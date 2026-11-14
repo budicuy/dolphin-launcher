@@ -1,11 +1,10 @@
-//! HomeStage HUD overlays: LimitedBanner, GameInfoOverlay, PlayStatsOverlay, and ActionBar.
+//! HomeStage HUD overlays: LimitedBanner, GameInfoOverlay, SessionStatusOverlay, and ActionBar.
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, relative, svg,
 };
 use hyperx_backend_api::LauncherBackend;
@@ -25,65 +24,6 @@ use crate::state::navigation::NavigationEntity;
 use crate::state::queue::{QueueState, QueueUiEntity};
 use crate::state::session::SessionEntity;
 use crate::views::render_game_icon;
-
-const SECS_PER_DAY: i64 = 86_400;
-const MONTH_NAMES: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-/// Formats a total playtime duration in seconds into concise English copy.
-pub fn format_playtime(total_seconds: u64) -> String {
-    let total_minutes = total_seconds / 60;
-    let hours = total_minutes / 60;
-    let minutes = total_minutes % 60;
-
-    let minute_label = if minutes == 1 { "minute" } else { "minutes" };
-    let hour_label = if hours == 1 { "hour" } else { "hours" };
-
-    if hours == 0 {
-        format!("{minutes} {minute_label}")
-    } else if minutes == 0 {
-        format!("{hours} {hour_label}")
-    } else {
-        format!("{hours} {hour_label} {minutes} {minute_label}")
-    }
-}
-
-/// Formats an optional Unix timestamp in seconds relative to `now_unix_ts` in pure `std`.
-///
-/// Produces `"Never"`, `"Today"`, `"Yesterday"`, or `"Mon DD, YYYY"` in UTC.
-pub fn format_last_played(unix_ts: Option<i64>, now_unix_ts: i64) -> String {
-    let Some(ts) = unix_ts else {
-        return "Never".to_string();
-    };
-
-    let ts_day = ts.div_euclid(SECS_PER_DAY);
-    let now_day = now_unix_ts.div_euclid(SECS_PER_DAY);
-
-    match now_day.saturating_sub(ts_day) {
-        0 => "Today".to_string(),
-        1 => "Yesterday".to_string(),
-        _ => format_utc_civil_date(ts_day),
-    }
-}
-
-/// Converts days since the Unix epoch into `"Mon DD, YYYY"` using proleptic Gregorian arithmetic.
-fn format_utc_civil_date(days_since_epoch: i64) -> String {
-    let z = days_since_epoch + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + if month <= 2 { 1 } else { 0 };
-
-    let month_idx = (month - 1).clamp(0, 11) as usize;
-    let month_name = MONTH_NAMES[month_idx];
-    format!("{month_name} {day:02}, {year}")
-}
 
 fn clamped_percent(fraction: f32) -> u32 {
     if fraction.is_nan() {
@@ -558,131 +498,50 @@ impl HomeOverlaysView {
             )
     }
 
-    fn render_play_stats_overlay(
+    fn render_session_status_overlay(
         &self,
-        details: Option<&InstallDetails>,
         running_state: RunningState,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Option<AnyElement> {
+        if running_state == RunningState::Idle {
+            return None;
+        }
+
         let t = *cx.tokens();
-        let playtime_seconds = details.map(|d| d.playtime_seconds).unwrap_or(0);
-        let last_played_ts = details.and_then(|d| d.last_played_timestamp);
-        let now_unix_ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let status_label = match running_state {
+            RunningState::Idle => "",
+            RunningState::Preparing => "Preparing session",
+            RunningState::Launching => "Launching game",
+            RunningState::Running => "Session running",
+        };
 
-        let playtime_text = format_playtime(playtime_seconds);
-        let last_played_text = format_last_played(last_played_ts, now_unix_ts);
-
-        let mut card = div()
-            .id("play_stats_overlay")
-            .min_w(t.scale.hud_stats_min_width())
-            .px(t.scale.space_lg())
-            .py(t.scale.space_md())
-            .bg(t.colors.bg_hud_pill)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .rounded(t.radius.lg)
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_lg())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child("Playtime"),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(playtime_text),
-                    ),
-            )
-            .child(
-                div()
-                    .h(t.scale.border_thin())
-                    .w_full()
-                    .bg(t.colors.border_divider),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_lg())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child("Last Played"),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_secondary)
-                            .child(last_played_text),
-                    ),
-            );
-
-        if running_state != RunningState::Idle {
-            let status_label = match running_state {
-                RunningState::Idle => "",
-                RunningState::Preparing => "Preparing session",
-                RunningState::Launching => "Launching game",
-                RunningState::Running => "Session running",
-            };
-            card = card
+        Some(
+            div()
+                .id("session_status_overlay")
+                .px(t.scale.space_md())
+                .py(t.scale.space_xs())
+                .bg(t.colors.bg_hud_pill)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .rounded(t.radius.full)
+                .flex()
+                .items_center()
+                .gap(t.scale.space_xs())
                 .child(
                     div()
-                        .h(t.scale.border_thin())
-                        .w_full()
-                        .bg(t.colors.border_divider),
+                        .size(t.scale.pulsing_dot_size())
+                        .rounded(t.radius.full)
+                        .bg(t.colors.accent_primary),
                 )
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child("Status"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    div()
-                                        .size(t.scale.pulsing_dot_size())
-                                        .rounded(t.radius.full)
-                                        .bg(t.colors.accent_primary),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(t.colors.accent_primary)
-                                        .child(status_label),
-                                ),
-                        ),
-                );
-        }
-
-        card
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.accent_primary)
+                        .child(status_label),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_game_info_overlay(
@@ -1191,7 +1050,7 @@ impl Render for HomeOverlaysView {
             .flex_col()
             .justify_between();
 
-        // Top HUD row: LimitedBanner (left) & PlayStatsOverlay (right, cleared below BackgroundControls)
+        // Top HUD row: LimitedBanner (left) & active SessionStatusOverlay (right, cleared below BackgroundControls)
         let mut top_row = div()
             .id("home_overlays_top_row")
             .w_full()
@@ -1206,8 +1065,9 @@ impl Render for HomeOverlaysView {
             top_row = top_row.child(div().id("home_overlays_top_spacer"));
         }
 
-        let play_stats = self.render_play_stats_overlay(details_opt.as_ref(), running_state, cx);
-        top_row = top_row.child(div().pt(t.scale.hud_top_clearance()).child(play_stats));
+        if let Some(session_status) = self.render_session_status_overlay(running_state, cx) {
+            top_row = top_row.child(div().pt(t.scale.hud_top_clearance()).child(session_status));
+        }
 
         // Bottom HUD row: GameInfoOverlay (left) & ActionBar (right)
         let game_info = self.render_game_info_overlay(

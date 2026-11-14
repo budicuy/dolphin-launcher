@@ -44,8 +44,6 @@ struct GameSeed {
     icon: &'static str,
     installed_version: &'static str,
     latest_version: &'static str,
-    playtime_seconds: u64,
-    last_played_timestamp: Option<i64>,
     preload_available: bool,
 }
 
@@ -58,8 +56,6 @@ const GAME_SEEDS: &[GameSeed] = &[
         icon: "game_icons/genshin.png",
         installed_version: "7.2.0",
         latest_version: "7.2.0",
-        playtime_seconds: 14_820,
-        last_played_timestamp: Some(1_763_040_000),
         preload_available: false,
     },
     GameSeed {
@@ -70,8 +66,6 @@ const GAME_SEEDS: &[GameSeed] = &[
         icon: "game_icons/hsr.png",
         installed_version: "4.6.0",
         latest_version: "4.7.0",
-        playtime_seconds: 42_300,
-        last_played_timestamp: Some(1_762_953_600),
         preload_available: true,
     },
     GameSeed {
@@ -82,8 +76,6 @@ const GAME_SEEDS: &[GameSeed] = &[
         icon: "game_icons/zzz.png",
         installed_version: "3.2.0",
         latest_version: "3.3.0",
-        playtime_seconds: 5_400,
-        last_played_timestamp: Some(1_762_694_400),
         preload_available: true,
     },
     GameSeed {
@@ -94,8 +86,6 @@ const GAME_SEEDS: &[GameSeed] = &[
         icon: "game_icons/wuwa.png",
         installed_version: "3.8.0",
         latest_version: "3.8.0",
-        playtime_seconds: 0,
-        last_played_timestamp: None,
         preload_available: false,
     },
     GameSeed {
@@ -106,8 +96,6 @@ const GAME_SEEDS: &[GameSeed] = &[
         icon: "game_icons/endfield.png",
         installed_version: "1.6.4",
         latest_version: "1.6.4",
-        playtime_seconds: 0,
-        last_played_timestamp: None,
         preload_available: false,
     },
 ];
@@ -155,8 +143,6 @@ impl MockState {
                     latest_version: Some(seed.latest_version.to_string()),
                     banner_url: Some(seed.banner.to_string()),
                     icon_url: Some(seed.icon.to_string()),
-                    playtime_seconds: seed.playtime_seconds,
-                    last_played_timestamp: seed.last_played_timestamp,
                     preload_available: seed.preload_available,
                     ignore_updates: false,
                     install_path,

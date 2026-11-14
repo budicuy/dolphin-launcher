@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use async_channel::{Receiver, Sender};
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
@@ -290,8 +290,6 @@ impl LauncherBackend for MockBackend {
                 latest_version: Some(latest_version.clone()),
                 banner_url,
                 icon_url,
-                playtime_seconds: 0,
-                last_played_timestamp: None,
                 preload_available: false,
                 ignore_updates: req.ignore_updates,
                 install_path: install_dir.to_string(),
@@ -1098,13 +1096,6 @@ fn advance_launch_tick(state: &mut MockState, events: &mut Vec<BackendEvent>) {
         });
 
         if new_running == RunningState::Idle {
-            if let Some(details) = state.details.get_mut(&launch.install_id) {
-                details.playtime_seconds = details.playtime_seconds.saturating_add(3);
-                details.last_played_timestamp = Some(unix_now_seconds());
-                if state.active_install_id.as_deref() == Some(launch.install_id.as_str()) {
-                    events.push(BackendEvent::InstallSelected(details.clone()));
-                }
-            }
             return;
         }
     }
@@ -1393,13 +1384,6 @@ fn next_id(state: &mut MockState, prefix: &str) -> JobId {
     let seq = state.next_seq;
     state.next_seq = state.next_seq.saturating_add(1);
     format!("{prefix}-{seq}")
-}
-
-fn unix_now_seconds() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]

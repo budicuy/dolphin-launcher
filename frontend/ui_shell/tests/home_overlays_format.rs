@@ -5,47 +5,9 @@ use hyperx_domain::{
 use hyperx_ui_kit::button::ButtonTone;
 use hyperx_ui_shell::state::QueueState;
 use hyperx_ui_shell::views::home_overlays::{
-    connectivity_banner_info, format_last_played, format_playtime, format_speed_bps,
-    map_button_tone, primary_button_presentation, resolve_active_action_state,
+    connectivity_banner_info, format_speed_bps, map_button_tone, primary_button_presentation,
+    resolve_active_action_state,
 };
-
-#[test]
-fn play_stats_formatting_handles_zero_plural_today_yesterday_and_never() {
-    assert_eq!(format_playtime(0), "0 minutes");
-    assert_eq!(format_playtime(59), "0 minutes");
-    assert_eq!(format_playtime(60), "1 minute");
-    assert_eq!(format_playtime(120), "2 minutes");
-    assert_eq!(format_playtime(3600), "1 hour");
-    assert_eq!(format_playtime(7200), "2 hours");
-    assert_eq!(format_playtime(3660), "1 hour 1 minute");
-    assert_eq!(format_playtime(7320), "2 hours 2 minutes");
-
-    let now = 1_763_126_400; // 2025-11-14 12:00:00 UTC
-    assert_eq!(format_last_played(None, now), "Never");
-    assert_eq!(format_last_played(Some(now - 3600), now), "Today");
-    assert_eq!(format_last_played(Some(now), now), "Today");
-    assert_eq!(format_last_played(Some(now - 86_400), now), "Yesterday");
-}
-
-#[test]
-fn last_played_formats_older_dates_and_leap_years_in_pure_std() {
-    let now = 1_763_126_400; // 2025-11-14 12:00:00 UTC
-    assert_eq!(
-        format_last_played(Some(now - 2 * 86_400), now),
-        "Nov 12, 2025"
-    );
-    assert_eq!(
-        format_last_played(Some(now - 5 * 86_400), now),
-        "Nov 09, 2025"
-    );
-    assert_eq!(format_last_played(Some(0), now), "Jan 01, 1970");
-    assert_eq!(format_last_played(Some(-86_400), now), "Dec 31, 1969");
-    // 2024-02-29 12:00:00 UTC
-    assert_eq!(
-        format_last_played(Some(1_709_208_000), now),
-        "Feb 29, 2024"
-    );
-}
 
 #[test]
 fn primary_button_tone_and_presentation_cover_all_states() {
@@ -222,8 +184,6 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         latest_version: Some("4.7.0".into()),
         banner_url: None,
         icon_url: None,
-        playtime_seconds: 42_300,
-        last_played_timestamp: None,
         preload_available: true,
         ignore_updates: false,
         install_path: "/games/hsr".into(),
