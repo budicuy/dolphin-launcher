@@ -54,8 +54,10 @@ impl DownloadsPage {
 
     /// Sets the hovered sample index.
     pub fn set_hovered_sample(&mut self, sample: Option<usize>, cx: &mut Context<Self>) {
-        self.hovered_sample = sample;
-        cx.notify();
+        if self.hovered_sample != sample {
+            self.hovered_sample = sample;
+            cx.notify();
+        }
     }
 
     /// Dispatches a queue command asynchronously via backend.

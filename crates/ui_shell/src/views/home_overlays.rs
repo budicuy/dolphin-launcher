@@ -17,6 +17,8 @@ use hyperx_domain::{
 use hyperx_ui_kit::ThemeExt;
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 
+pub use crate::formatting::{format_bytes, format_bytes_compact, format_speed, format_speed_bps};
+
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::{QueueState, QueueUiEntity};
@@ -79,36 +81,6 @@ fn format_utc_civil_date(days_since_epoch: i64) -> String {
     let month_idx = (month - 1).clamp(0, 11) as usize;
     let month_name = MONTH_NAMES[month_idx];
     format!("{month_name} {day:02}, {year}")
-}
-
-/// Formats throughput in bytes per second into human-readable decimal units.
-pub fn format_speed_bps(bytes_per_sec: u64) -> String {
-    if bytes_per_sec == 0 {
-        return "0 B/s".to_string();
-    }
-    if bytes_per_sec < 1_000 {
-        return format!("{bytes_per_sec} B/s");
-    }
-    if bytes_per_sec < 1_000_000 {
-        return format!("{:.1} KB/s", bytes_per_sec as f64 / 1_000.0);
-    }
-    if bytes_per_sec < 1_000_000_000 {
-        return format!("{:.1} MB/s", bytes_per_sec as f64 / 1_000_000.0);
-    }
-    format!("{:.2} GB/s", bytes_per_sec as f64 / 1_000_000_000.0)
-}
-
-fn format_bytes_compact(bytes: u64) -> String {
-    if bytes < 1_000 {
-        return format!("{bytes} B");
-    }
-    if bytes < 1_000_000 {
-        return format!("{:.1} KB", bytes as f64 / 1_000.0);
-    }
-    if bytes < 1_000_000_000 {
-        return format!("{:.1} MB", bytes as f64 / 1_000_000.0);
-    }
-    format!("{:.1} GB", bytes as f64 / 1_000_000_000.0)
 }
 
 fn clamped_percent(fraction: f32) -> u32 {

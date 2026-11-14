@@ -1,6 +1,7 @@
 //! `hyperx-ui-shell`: UI state management, asset sourcing, background caching, and views.
 
 pub mod assets;
+pub mod formatting;
 pub mod pages;
 pub mod state;
 pub mod views;

@@ -7,6 +7,9 @@ pub mod settings_page;
 pub use downloads_page::DownloadsPage;
 pub use runners_page::RunnersPage;
 pub use settings_page::SettingsPage;
+pub use crate::formatting::{
+    format_bytes, format_bytes_compact, format_eta, format_speed, format_speed_bps,
+};
 
 use hyperx_domain::{JobId, QueueJob, RunnerVersion};
 
@@ -54,42 +57,6 @@ pub fn runner_filter_matches(version: &RunnerVersion, query: &str) -> bool {
         .version
         .to_lowercase()
         .contains(&trimmed.to_lowercase())
-}
-
-/// Formats byte quantities into human-readable strings (B, KB, MB, GB).
-pub fn format_bytes(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.2} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.2} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
-}
-
-/// Formats bandwidth or disk throughput into human-readable rate string.
-pub fn format_speed(bytes_per_sec: u64) -> String {
-    format!("{}/s", format_bytes(bytes_per_sec))
-}
-
-/// Formats estimated time to completion from remaining bytes and current throughput.
-pub fn format_eta(bytes_remaining: u64, speed_bps: u64) -> String {
-    if bytes_remaining == 0 {
-        return "Complete".into();
-    }
-    if speed_bps == 0 {
-        return "--".into();
-    }
-    let secs = bytes_remaining / speed_bps;
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{}m {}s", secs / 60, secs % 60)
-    } else {
-        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
-    }
 }
 
 /// Helper to reorder queue items from `from_index` to `to_index`.
