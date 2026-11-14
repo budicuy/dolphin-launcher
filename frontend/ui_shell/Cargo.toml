@@ -5,9 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-hyperx-domain = { path = "../domain" }
-hyperx-backend-api = { path = "../backend_api" }
-hyperx-ui-kit = { path = "../ui_kit" }
+hyperx-domain = { workspace = true }
+hyperx-backend-api = { workspace = true }
+hyperx-ui-kit = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 rust-embed = { workspace = true }
@@ -15,4 +15,4 @@ image = { workspace = true }
 
 [dev-dependencies]
 gpui_platform = { workspace = true }
-hyperx-backend-mock = { path = "../backend_mock" }
+hyperx-backend-mock = { workspace = true }

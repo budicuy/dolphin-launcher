@@ -217,7 +217,7 @@ fn cli_help_and_embedded_fonts_are_available() {
 }
 
 fn is_allowed_token_file(root: &Path, candidate: &Path) -> bool {
-    candidate.strip_prefix(root).ok() == Some(Path::new("crates/ui_kit/src/tokens.rs"))
+    candidate.strip_prefix(root).ok() == Some(Path::new("frontend/ui_kit/src/tokens.rs"))
 }
 
 #[test]
@@ -225,18 +225,18 @@ fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     assert!(is_allowed_token_file(
         &root,
-        &root.join("crates/ui_kit/src/tokens.rs")
+        &root.join("frontend/ui_kit/src/tokens.rs")
     ));
     assert!(!is_allowed_token_file(
         &root,
-        &root.join("crates/ui_shell/src/tokens.rs")
+        &root.join("frontend/ui_shell/src/tokens.rs")
     ));
     assert!(!is_allowed_token_file(
         &root,
-        &root.join("crates/app/src/tokens.rs")
+        &root.join("frontend/app/src/tokens.rs")
     ));
 
-    for crate_dir in ["crates/ui_kit/src", "crates/ui_shell/src", "crates/app/src"] {
+    for crate_dir in ["frontend/ui_kit/src", "frontend/ui_shell/src", "frontend/app/src"] {
         let dir = root.join(crate_dir);
         assert!(dir.exists(), "expected crate source dir {}", dir.display());
         for entry in walk_rs_files(&dir) {

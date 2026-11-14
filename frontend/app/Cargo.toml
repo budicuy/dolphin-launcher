@@ -17,13 +17,13 @@ default = ["dev-mock"]
 dev-mock = []
 
 [dependencies]
-hyperx-domain = { path = "../domain" }
-hyperx-backend-api = { path = "../backend_api" }
-hyperx-backend-mock = { path = "../backend_mock" }
-hyperx-ui-kit = { path = "../ui_kit" }
-hyperx-ui-shell = { path = "../ui_shell" }
+hyperx-domain = { workspace = true }
+hyperx-backend-api = { workspace = true }
+hyperx-backend-mock = { workspace = true }
+hyperx-ui-kit = { workspace = true }
+hyperx-ui-shell = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 
 [dev-dependencies]
-hyperx-domain = { path = "../domain", features = ["test-helpers"] }
+hyperx-domain = { workspace = true, features = ["test-helpers"] }
