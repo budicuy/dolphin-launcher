@@ -1,0 +1,13 @@
+[package]
+name = "hyperx-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+test-helpers = []
+
+[dev-dependencies]
+hyperx-domain = { path = ".", features = ["test-helpers"] }
+
+[dependencies]
