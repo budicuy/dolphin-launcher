@@ -1,4 +1,5 @@
 pub mod button;
+pub mod charts;
 pub mod modal;
 pub mod select_dropdown;
 pub mod text_buffer;
@@ -8,6 +9,10 @@ pub mod tokens;
 pub mod tooltip;
 
 pub use button::{Button, ButtonSize, ButtonTone};
+pub use charts::{
+    ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction, hover_sample_index,
+    MAX_CHART_SAMPLES,
+};
 pub use modal::{ModalBackdrop, PopupFrame};
 pub use select_dropdown::SelectDropdown;
 pub use text_buffer::TextBuffer;
