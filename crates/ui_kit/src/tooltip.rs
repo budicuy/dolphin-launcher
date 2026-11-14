@@ -7,9 +7,13 @@ use gpui::{
 
 use crate::tokens::ThemeExt;
 
+/// Reusable content builder callback for `TooltipWrapper`.
+pub type TooltipContentBuilder =
+    Box<dyn Fn(&mut Window, &mut Context<TooltipWrapper>) -> AnyElement + 'static>;
+
 /// Floating tooltip container with hover debounce delay and `.anchored().deferred()` rendering.
 pub struct TooltipWrapper {
-    content: Option<AnyElement>,
+    content_builder: TooltipContentBuilder,
     tooltip_text: SharedString,
     is_hovered: bool,
     is_visible: bool,
@@ -17,10 +21,16 @@ pub struct TooltipWrapper {
 }
 
 impl TooltipWrapper {
-    /// Creates a new `TooltipWrapper` wrapping an element.
-    pub fn new(content: impl IntoElement, tooltip_text: impl Into<SharedString>) -> Self {
+    /// Creates a new `TooltipWrapper` with a reusable content builder closure.
+    pub fn new<F, E>(content_builder: F, tooltip_text: impl Into<SharedString>) -> Self
+    where
+        F: Fn(&mut Window, &mut Context<Self>) -> E + 'static,
+        E: IntoElement,
+    {
         Self {
-            content: Some(content.into_any_element()),
+            content_builder: Box::new(move |window, cx| {
+                content_builder(window, cx).into_any_element()
+            }),
             tooltip_text: tooltip_text.into(),
             is_hovered: false,
             is_visible: false,
@@ -28,9 +38,22 @@ impl TooltipWrapper {
         }
     }
 
-    /// Sets inner content.
-    pub fn set_content(&mut self, content: impl IntoElement, cx: &mut Context<Self>) {
-        self.content = Some(content.into_any_element());
+    /// Convenience constructor when wrapping a cloneable element.
+    pub fn for_element<E: IntoElement + Clone + 'static>(
+        element: E,
+        tooltip_text: impl Into<SharedString>,
+    ) -> Self {
+        Self::new(move |_window, _cx| element.clone(), tooltip_text)
+    }
+
+    /// Sets inner content builder.
+    pub fn set_content_builder<F, E>(&mut self, content_builder: F, cx: &mut Context<Self>)
+    where
+        F: Fn(&mut Window, &mut Context<Self>) -> E + 'static,
+        E: IntoElement,
+    {
+        self.content_builder =
+            Box::new(move |window, cx| content_builder(window, cx).into_any_element());
         cx.notify();
     }
 
@@ -39,11 +62,21 @@ impl TooltipWrapper {
         self.tooltip_text = text.into();
         cx.notify();
     }
+
+    /// Returns whether the tooltip bubble is currently visible.
+    pub fn is_visible(&self) -> bool {
+        self.is_visible
+    }
+
+    /// Returns whether the wrapped element is currently hovered.
+    pub fn is_hovered(&self) -> bool {
+        self.is_hovered
+    }
 }
 
 impl Render for TooltipWrapper {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.tokens();
         let debounce_ms = t.motion.fast_ms;
         let is_visible = self.is_visible;
         let text = self.tooltip_text.clone();
@@ -74,9 +107,9 @@ impl Render for TooltipWrapper {
                 cx.notify();
             }));
 
-        if let Some(content) = self.content.take() {
-            root = root.child(content);
-        }
+        // Render content via reusable builder so child is never lost on subsequent re-renders
+        let child = (self.content_builder)(window, cx);
+        root = root.child(child);
 
         if is_visible && !text.is_empty() {
             let tooltip_bubble = deferred(
