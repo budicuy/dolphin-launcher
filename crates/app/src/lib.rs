@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use gpui::{AppContext, AssetSource, Entity};
 use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{
     BootstrapSnapshot, GameEntry, InstallId, InstallSettings, MockScenarioPreset,
 };
@@ -138,7 +137,6 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
 #[allow(clippy::too_many_arguments)]
 pub fn spawn_bootstrap_sync(
     backend: Arc<dyn LauncherBackend>,
-    mock_backend: Arc<MockBackend>,
     cli_args: Option<CliArgs>,
     library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
@@ -146,6 +144,7 @@ pub fn spawn_bootstrap_sync(
     session: Entity<SessionEntity>,
     cx: &mut gpui::App,
 ) {
+    let active_preset = session.read(cx).active_preset;
     let bg_backend = Arc::clone(&backend);
     let bootstrap_task = cx
         .background_executor()
@@ -153,14 +152,6 @@ pub fn spawn_bootstrap_sync(
 
     cx.spawn(async move |cx| match bootstrap_task.await {
         Ok(snapshot) => {
-            let catalog = mock_backend.catalog_games();
-            let mut settings_map = HashMap::with_capacity(snapshot.installs.len());
-            for card in &snapshot.installs {
-                if let Some(cfg) = mock_backend.install_settings(&card.id) {
-                    settings_map.insert(card.id.clone(), cfg);
-                }
-            }
-
             let target_install_id = match cli_args.as_ref() {
                 Some(args) => match resolve_initial_install_focus(args, &snapshot.installs) {
                     Ok(Some(id)) => Some(id),
@@ -178,9 +169,9 @@ pub fn spawn_bootstrap_sync(
 
             hydrate_stores_from_snapshot(
                 &snapshot,
-                catalog,
-                settings_map,
-                mock_backend.current_preset(),
+                snapshot.catalog.clone(),
+                snapshot.install_settings.clone(),
+                active_preset,
                 &library,
                 &queue,
                 &runners,

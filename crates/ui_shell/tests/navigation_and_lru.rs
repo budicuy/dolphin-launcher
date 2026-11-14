@@ -1,5 +1,5 @@
 use hyperx_domain::{ActivePopup, DialogRequest, Route, TelemetrySample};
-use hyperx_ui_shell::assets::BackgroundCache;
+use hyperx_ui_shell::assets::{decode_and_downscale_image, BackgroundCache};
 use hyperx_ui_shell::state::{NavigationState, QueueState};
 
 #[test]
@@ -96,4 +96,26 @@ fn lru_cache_refreshes_on_access_and_avoids_evicting_accessed_item() {
     assert_eq!(cache.len(), 4);
     assert!(cache.contains("bg_0"));
     assert!(cache.contains("bg_4"));
+}
+
+#[test]
+fn decode_and_downscale_image_caps_oversized_images_to_full_hd() {
+    assert!(decode_and_downscale_image(b"not-valid-image").is_err());
+
+    let mut oversized_png = Vec::new();
+    let img = image::RgbaImage::from_pixel(2400, 1600, image::Rgba([20, 40, 60, 255]));
+    img.write_to(
+        &mut std::io::Cursor::new(&mut oversized_png),
+        image::ImageFormat::Png,
+    )
+    .unwrap();
+
+    let handle = decode_and_downscale_image(&oversized_png).unwrap();
+    let size = handle.size(0);
+    assert!(
+        size.width.0 <= 1920 && size.height.0 <= 1080,
+        "expected oversized background to be downscaled to <= 1920x1080, got {}x{}",
+        size.width.0,
+        size.height.0
+    );
 }

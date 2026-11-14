@@ -4,6 +4,7 @@ use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div,
 };
+use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
 /// Callback invoked when a background preset index is chosen.
@@ -17,7 +18,9 @@ pub struct BackgroundControls {
 
 impl BackgroundControls {
     /// Creates a new background controls entity with the active preset index.
-    pub fn new(active_preset: usize) -> Self {
+    pub fn new(active_preset: usize, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
         Self {
             active_preset: active_preset.clamp(1, 5),
             on_select: None,

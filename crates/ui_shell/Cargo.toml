@@ -14,4 +14,5 @@ rust-embed = { workspace = true }
 image = { workspace = true }
 
 [dev-dependencies]
-image = { workspace = true }
+gpui_platform = { workspace = true }
+hyperx-backend-mock = { path = "../backend_mock" }

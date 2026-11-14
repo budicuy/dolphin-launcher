@@ -2724,7 +2724,9 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "gpui-ce",
+ "gpui_ce_platform",
  "hyperx-backend-api",
+ "hyperx-backend-mock",
  "hyperx-domain",
  "hyperx-ui-kit",
  "image",

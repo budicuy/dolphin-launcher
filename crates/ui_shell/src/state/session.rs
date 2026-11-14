@@ -111,4 +111,16 @@ impl SessionEntity {
     pub fn new() -> Self {
         Self(SessionState::default())
     }
+
+    /// Mutates session state and notifies observers immediately.
+    pub fn update_and_notify<C: gpui::AppContext>(
+        entity: &gpui::Entity<Self>,
+        cx: &mut C,
+        mutate: impl FnOnce(&mut Self),
+    ) {
+        entity.update(cx, |sess, cx| {
+            mutate(sess);
+            cx.notify();
+        });
+    }
 }

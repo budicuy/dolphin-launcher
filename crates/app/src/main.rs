@@ -53,8 +53,9 @@ fn launch_application(args: CliArgs, cx: &mut App) {
     let queue = cx.new(|_| QueueUiEntity::new());
     let runners = cx.new(|_| RunnersEntity::new());
     let session = cx.new(|_| SessionEntity::new());
-    session.update(cx, |sess, _| {
+    session.update(cx, |sess, cx| {
         sess.set_preset(args.mock_preset);
+        cx.notify();
     });
 
     spawn_event_dispatcher(
@@ -69,7 +70,6 @@ fn launch_application(args: CliArgs, cx: &mut App) {
 
     spawn_bootstrap_sync(
         Arc::clone(&backend),
-        Arc::clone(&mock_backend),
         Some(args),
         library.clone(),
         queue.clone(),
@@ -96,6 +96,7 @@ fn launch_application(args: CliArgs, cx: &mut App) {
     register_global_shortcuts(
         navigation,
         backend,
+        #[cfg(feature = "dev-mock")]
         mock_backend,
         library,
         queue,
@@ -173,7 +174,7 @@ fn open_launcher_window(
 fn register_global_shortcuts(
     navigation: Entity<NavigationEntity>,
     backend: Arc<dyn LauncherBackend>,
-    mock_backend: Arc<MockBackend>,
+    #[cfg(feature = "dev-mock")] mock_backend: Arc<MockBackend>,
     library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
     runners: Entity<RunnersEntity>,
@@ -223,11 +224,14 @@ fn register_global_shortcuts(
             });
 
             let next = next_mock_preset(mock_backend.current_preset());
+            session.update(cx, |sess, cx| {
+                sess.set_preset(next);
+                cx.notify();
+            });
             mock_backend.switch_preset(next);
 
             spawn_bootstrap_sync(
                 Arc::clone(&backend),
-                Arc::clone(&mock_backend),
                 None,
                 library.clone(),
                 queue.clone(),

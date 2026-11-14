@@ -12,7 +12,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::RunnerVersion;
 use hyperx_ui_kit::button::{Button, ButtonTone};
 use hyperx_ui_kit::text_input::TextInput;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::runner_filter_matches;
 use crate::state::runners::RunnersEntity;
@@ -51,6 +51,9 @@ impl RunnersPage {
             cx.notify();
         })
         .detach();
+
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
 
         Self {
             backend,

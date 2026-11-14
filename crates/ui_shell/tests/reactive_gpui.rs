@@ -1,0 +1,548 @@
+//! Headless GPUI reactive integration tests covering focus handoff,
+//! store notifications, toggle observations, global DesignTokens reactivity,
+//! and settings save/discard behavior using `gpui_platform::headless()`.
+
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use gpui::{
+    AnyWindowHandle, App, AppContext, Context, Focusable, IntoElement, Keystroke, ParentElement,
+    QuitMode, Render, Styled, Window, WindowOptions, div,
+};
+use hyperx_backend_api::LauncherBackend;
+use hyperx_backend_mock::MockBackend;
+use hyperx_domain::{ActivePopup, DialogRequest, GameSettingTab, MockScenarioPreset, Route};
+use hyperx_ui_kit::select_dropdown::SelectDropdown;
+use hyperx_ui_kit::tokens::{DesignTokens, RootPalette};
+use hyperx_ui_shell::assets::BackgroundCache;
+use hyperx_ui_shell::popups::add_repo::AddRepoModal;
+use hyperx_ui_shell::state::library::LibraryEntity;
+use hyperx_ui_shell::state::navigation::NavigationEntity;
+use hyperx_ui_shell::state::queue::QueueUiEntity;
+use hyperx_ui_shell::state::runners::RunnersEntity;
+use hyperx_ui_shell::state::session::SessionEntity;
+use hyperx_ui_shell::views::root_shell::RootShell;
+
+fn draw_window(window: AnyWindowHandle, cx: &mut App) {
+    let arena = cx
+        .update_window(window, |_, win, app| win.draw(app))
+        .expect("headless window draw succeeds");
+    arena.clear(cx);
+}
+
+struct AddRepoHarness {
+    modal: gpui::Entity<AddRepoModal>,
+}
+
+impl Render for AddRepoHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.modal.clone())
+    }
+}
+
+#[test]
+fn headless_gpui_reactivity_focus_and_theme_suite() {
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx| {
+            cx.set_global(DesignTokens::default());
+
+            let backend_concrete = Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+            let backend: Arc<dyn LauncherBackend> = backend_concrete;
+
+            cx.spawn(async move |cx| {
+                let snapshot = backend
+                    .bootstrap()
+                    .await
+                    .expect("mock backend bootstraps cleanly");
+                let first_install_id = snapshot.installs[0].id.clone();
+                let alt_install_id = snapshot
+                    .installs
+                    .get(1)
+                    .map(|c| c.id.clone())
+                    .unwrap_or_else(|| first_install_id.clone());
+
+                let (
+                    navigation,
+                    library,
+                    queue,
+                    session,
+                    root_window,
+                    root_entity,
+                    sidebar,
+                    drawer,
+                    settings_page,
+                    downloads_page,
+                    runners_page,
+                    dialog_overlay,
+                    dl_modal,
+                    gs_modal,
+                    add_repo_modal,
+                    sidebar_hits,
+                    drawer_hits,
+                    root_hits,
+                    settings_page_hits,
+                    downloads_page_hits,
+                    runners_page_hits,
+                    dialog_hits,
+                    dl_modal_hits,
+                    gs_modal_hits,
+                ) = cx.update(|cx| {
+                    let navigation = cx.new(|_| NavigationEntity::default());
+                    let library = cx.new(|_| {
+                        let mut lib = LibraryEntity::default();
+                        lib.apply_bootstrap(&snapshot);
+                        lib
+                    });
+                    let queue = cx.new(|_| QueueUiEntity::default());
+                    let runners = cx.new(|_| RunnersEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let bg_cache = Arc::new(Mutex::new(BackgroundCache::new(4)));
+
+                    let nav_w = navigation.clone();
+                    let lib_w = library.clone();
+                    let queue_w = queue.clone();
+                    let runners_w = runners.clone();
+                    let sess_w = session.clone();
+                    let backend_w = Arc::clone(&backend);
+                    let bg_cache_w = Arc::clone(&bg_cache);
+
+                    let root_window = cx
+                        .open_window(WindowOptions::default(), move |_window, cx| {
+                            cx.new(|cx| {
+                                RootShell::new(
+                                    backend_w,
+                                    nav_w,
+                                    lib_w,
+                                    queue_w,
+                                    runners_w,
+                                    sess_w,
+                                    bg_cache_w,
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("headless RootShell window opens");
+
+                    let root_entity = root_window.entity(cx).expect("root entity exists");
+
+                    let sidebar_hits = Rc::new(Cell::new(0usize));
+                    let drawer_hits = Rc::new(Cell::new(0usize));
+                    let root_hits = Rc::new(Cell::new(0usize));
+                    let settings_page_hits = Rc::new(Cell::new(0usize));
+                    let downloads_page_hits = Rc::new(Cell::new(0usize));
+                    let runners_page_hits = Rc::new(Cell::new(0usize));
+                    let dialog_hits = Rc::new(Cell::new(0usize));
+                    let dl_modal_hits = Rc::new(Cell::new(0usize));
+                    let gs_modal_hits = Rc::new(Cell::new(0usize));
+
+                    let root_read = root_entity.read(cx);
+                    let sidebar = root_read.sidebar().clone();
+                    let drawer = root_read.manifests_drawer().clone();
+                    let settings_page = root_read.settings_page().clone();
+                    let downloads_page = root_read.downloads_page().clone();
+                    let runners_page = root_read.runners_page().clone();
+                    let dialog_overlay = root_read.dialog_overlay().clone();
+                    let dl_modal = root_read.download_game_modal().clone();
+                    let gs_modal = root_read.game_settings_modal().clone();
+                    let add_repo_modal = root_read.add_repo_modal().clone();
+
+                    {
+                        let h = sidebar_hits.clone();
+                        cx.observe(&sidebar, move |_, _| h.set(h.get() + 1)).detach();
+                    }
+                    {
+                        let h = drawer_hits.clone();
+                        cx.observe(&drawer, move |_, _| h.set(h.get() + 1)).detach();
+                    }
+                    {
+                        let h = root_hits.clone();
+                        cx.observe(&root_entity, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+                    {
+                        let h = settings_page_hits.clone();
+                        cx.observe(&settings_page, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+                    {
+                        let h = downloads_page_hits.clone();
+                        cx.observe(&downloads_page, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+                    {
+                        let h = runners_page_hits.clone();
+                        cx.observe(&runners_page, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+                    {
+                        let h = dialog_hits.clone();
+                        cx.observe(&dialog_overlay, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+                    {
+                        let h = dl_modal_hits.clone();
+                        cx.observe(&dl_modal, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+                    {
+                        let h = gs_modal_hits.clone();
+                        cx.observe(&gs_modal, move |_, _| h.set(h.get() + 1))
+                            .detach();
+                    }
+
+                    (
+                        navigation,
+                        library,
+                        queue,
+                        session,
+                        root_window,
+                        root_entity,
+                        sidebar,
+                        drawer,
+                        settings_page,
+                        downloads_page,
+                        runners_page,
+                        dialog_overlay,
+                        dl_modal,
+                        gs_modal,
+                        add_repo_modal,
+                        sidebar_hits,
+                        drawer_hits,
+                        root_hits,
+                        settings_page_hits,
+                        downloads_page_hits,
+                        runners_page_hits,
+                        dialog_hits,
+                        dl_modal_hits,
+                        gs_modal_hits,
+                    )
+                });
+
+                let _keep_alive = (
+                    &sidebar,
+                    &drawer,
+                    &settings_page,
+                    &downloads_page,
+                    &runners_page,
+                );
+                let any_root: AnyWindowHandle = root_window.into();
+
+                // Initial draw
+                cx.update(|cx| {
+                    draw_window(any_root, cx);
+                });
+
+                // 1. Critical #1 & #2: Navigation/Library/Queue notifications reach Sidebar & Drawer
+                let s0 = sidebar_hits.get();
+                let d0 = drawer_hits.get();
+                let r0 = root_hits.get();
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
+                        state.navigate_to(Route::Downloads);
+                    });
+                });
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                assert!(sidebar_hits.get() > s0, "Sidebar must observe NavigationEntity");
+                assert!(
+                    root_hits.get() > r0,
+                    "RootShell must receive notify from NavigationEntity::update_and_notify"
+                );
+
+                let s1 = sidebar_hits.get();
+                cx.update(|cx| {
+                    library.update(cx, |state, cx| {
+                        state.select_install(alt_install_id.clone());
+                        cx.notify();
+                    });
+                    queue.update(cx, |_state, cx| {
+                        cx.notify();
+                    });
+                });
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                assert!(
+                    sidebar_hits.get() > s1,
+                    "Sidebar must observe LibraryEntity & QueueUiEntity"
+                );
+                assert!(
+                    drawer_hits.get() > d0,
+                    "ManifestsDrawer must observe LibraryEntity & NavigationEntity"
+                );
+
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
+                        state.navigate_to(Route::Home);
+                    });
+                    draw_window(any_root, cx);
+                });
+
+                // 2. Important #1: DownloadGameModal & GameSettingsModal observe child ToggleSwitch entities
+                let dl0 = dl_modal_hits.get();
+                cx.update(|cx| {
+                    let toggle = dl_modal.read(cx).existing_install_toggle().clone();
+                    cx.update_window(any_root, |_, win, app| {
+                        toggle.update(app, |sw, cx| sw.toggle(win, cx));
+                    })
+                    .unwrap();
+                });
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                assert!(
+                    dl_modal_hits.get() > dl0,
+                    "DownloadGameModal must observe existing_install_toggle"
+                );
+
+                let gs0 = gs_modal_hits.get();
+                cx.update(|cx| {
+                    let toggle = gs_modal.read(cx).ack_toggle().clone();
+                    cx.update_window(any_root, |_, win, app| {
+                        toggle.update(app, |sw, cx| sw.toggle(win, cx));
+                    })
+                    .unwrap();
+                });
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                assert!(
+                    gs_modal_hits.get() > gs0,
+                    "GameSettingsModal must observe ack_toggle"
+                );
+
+                // 3. Important #2: RootShell hands focus into AddRepoModal on open, Tab advances to branch_input, close returns focus to RootShell
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
+                        state.open_popup(ActivePopup::AddRepo);
+                    });
+                    draw_window(any_root, cx);
+                    draw_window(any_root, cx);
+                });
+                cx.update(|cx| {
+                    cx.update_window(any_root, |_, win, app| {
+                        let url_focus = add_repo_modal.read(app).url_input_focus(app);
+                        assert!(
+                            url_focus.is_focused(win),
+                            "RootShell must call focus_initial moving focus to url_input on AddRepo open"
+                        );
+                    })
+                    .unwrap();
+                });
+
+                cx.update(|cx| {
+                    cx.update_window(any_root, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                    })
+                    .unwrap();
+                    draw_window(any_root, cx);
+                    cx.update_window(any_root, |_, win, app| {
+                        let branch_focus = add_repo_modal.read(app).branch_input_focus(app);
+                        assert!(
+                            branch_focus.is_focused(win),
+                            "Tab from url_input must advance focus cleanly to branch_input"
+                        );
+                    })
+                    .unwrap();
+                });
+
+                // Close back to None -> RootShell focus restores
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
+                        state.close_popup();
+                    });
+                    draw_window(any_root, cx);
+                });
+                cx.update(|cx| {
+                    cx.update_window(any_root, |_, win, app| {
+                        assert!(
+                            root_entity.read(app).focus_handle(app).is_focused(win),
+                            "Closing modal must return focus to RootShell"
+                        );
+                    })
+                    .unwrap();
+                });
+
+                // 4. Important #2: Standalone unfocused AddRepoModal Tab enters url_input at index 0 (never skips!)
+                cx.update(|cx| {
+                    let harness_win = cx
+                        .open_window(WindowOptions::default(), |_w, cx| {
+                            let nav_c = navigation.clone();
+                            let sess_c = session.clone();
+                            let lib_c = library.clone();
+                            let be_c = Arc::clone(&backend);
+                            let modal = cx.new(|cx| AddRepoModal::new(be_c, nav_c, sess_c, lib_c, cx));
+                            cx.new(|_| AddRepoHarness { modal })
+                        })
+                        .expect("standalone AddRepo harness window opens");
+                    let any_h: AnyWindowHandle = harness_win.into();
+                    draw_window(any_h, cx);
+                    let harness_entity = harness_win.entity(cx).unwrap();
+                    let modal = harness_entity.read(cx).modal.clone();
+                    assert_eq!(modal.read(cx).focused_control_idx(), None);
+
+                    cx.update_window(any_h, |_, win, app| {
+                        modal.update(app, |m, cx| m.cycle_focus(false, win, cx));
+                        assert_eq!(modal.read(app).focused_control_idx(), Some(0));
+                        assert!(
+                            modal.read(app).url_input_focus(app).is_focused(win),
+                            "First Tab on unfocused AddRepoModal must focus url_input (idx 0)"
+                        );
+                    })
+                    .unwrap();
+                    cx.update_window(any_h, |_, win, _| win.remove_window())
+                        .unwrap();
+                });
+
+                // 5. Important #2: DialogOverlay destructive focus -> Cancel, and Enter never silently confirms when unfocused
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
+                        state.push_dialog(DialogRequest::destructive(
+                            "Confirm Delete",
+                            "This removes files.",
+                        ));
+                    });
+                    draw_window(any_root, cx);
+                    draw_window(any_root, cx);
+                });
+                cx.update(|cx| {
+                    cx.update_window(any_root, |_, win, app| {
+                        assert!(
+                            dialog_overlay
+                                .read(app)
+                                .cancel_button_focus()
+                                .is_focused(win),
+                            "Destructive DialogOverlay must default focus to Cancel button"
+                        );
+                        // Unfocus Cancel onto backdrop root & press Enter -> must NOT confirm!
+                        dialog_overlay.read(app).focus_handle(app).focus(win, app);
+                        win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        navigation.read(cx).dialog_queue.len(),
+                        1,
+                        "Pressing Enter while Cancel/Confirm is NOT focused must not bypass DialogOverlay"
+                    );
+                    cx.update_window(any_root, |_, win, app| {
+                        let cancel_focus = dialog_overlay.read(app).cancel_button_focus().clone();
+                        cancel_focus.focus(win, app);
+                        win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                    })
+                    .unwrap();
+                    assert_eq!(
+                        navigation.read(cx).dialog_queue.len(),
+                        0,
+                        "Enter with Cancel focused triggers Cancel cleanly"
+                    );
+                    draw_window(any_root, cx);
+                });
+
+                // 6. Important #4: Global DesignTokens update notifies all views/pages/dialogs
+                let r_before = root_hits.get();
+                let s_before = sidebar_hits.get();
+                let sp_before = settings_page_hits.get();
+                let dp_before = downloads_page_hits.get();
+                let rp_before = runners_page_hits.get();
+                let dlg_before = dialog_hits.get();
+                let gs_before = gs_modal_hits.get();
+
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default().with_accent(RootPalette::GREEN_500));
+                });
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+                assert!(root_hits.get() > r_before, "RootShell must observe DesignTokens");
+                assert!(sidebar_hits.get() > s_before, "Sidebar must observe DesignTokens");
+                assert!(
+                    settings_page_hits.get() > sp_before,
+                    "SettingsPage must observe DesignTokens"
+                );
+                assert!(
+                    downloads_page_hits.get() > dp_before,
+                    "DownloadsPage must observe DesignTokens"
+                );
+                assert!(
+                    runners_page_hits.get() > rp_before,
+                    "RunnersPage must observe DesignTokens"
+                );
+                assert!(
+                    dialog_hits.get() > dlg_before,
+                    "DialogOverlay must observe DesignTokens"
+                );
+                assert!(
+                    gs_modal_hits.get() > gs_before,
+                    "GameSettingsModal must observe DesignTokens"
+                );
+
+                // 7. Important #7: GameSettingsModal::close discards unsaved edits, save_settings trims target_fps
+                let orig_launch = cx.update(|cx| {
+                    library
+                        .read(cx)
+                        .settings
+                        .get(&first_install_id)
+                        .map(|s| s.launch_args.clone())
+                        .unwrap_or_default()
+                });
+                cx.update(|cx| {
+                    gs_modal.update(cx, |m, cx| {
+                        m.sync_for_install(&first_install_id, GameSettingTab::Launch, cx);
+                    });
+                    let launch_input = gs_modal.read(cx).launch_args_input().clone();
+                    launch_input.update(cx, |ti, cx| ti.set_text("-unsaved-discard", cx));
+                    gs_modal.update(cx, |m, cx| m.close(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+                let after_close_launch = cx.update(|cx| {
+                    library
+                        .read(cx)
+                        .settings
+                        .get(&first_install_id)
+                        .map(|s| s.launch_args.clone())
+                        .unwrap_or_default()
+                });
+                assert_eq!(
+                    after_close_launch, orig_launch,
+                    "GameSettingsModal::close must discard unsaved edits without persisting"
+                );
+
+                // Now set target_fps with whitespace and explicitly save_settings
+                cx.update(|cx| {
+                    gs_modal.update(cx, |m, cx| {
+                        m.sync_for_install(&first_install_id, GameSettingTab::Fps, cx);
+                    });
+                    let fps_input = gs_modal.read(cx).target_fps_input().clone();
+                    fps_input.update(cx, |ti, cx| ti.set_text(" 144 ", cx));
+                    gs_modal.update(cx, |m, cx| m.save_settings(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+                let saved_fps = cx.update(|cx| {
+                    library
+                        .read(cx)
+                        .settings
+                        .get(&first_install_id)
+                        .map(|s| s.target_fps)
+                });
+                assert_eq!(
+                    saved_fps,
+                    Some(144),
+                    "save_settings must trim target_fps before parsing u32"
+                );
+
+                // 8. SelectDropdown sanity inside GPUI app context
+                cx.update(|cx| {
+                    let dd = cx.new(|cx| {
+                        SelectDropdown::new(
+                            vec!["Proton-GE-9-20".to_string(), "Wine-GE-8-26".to_string()],
+                            |v: &String| v.clone().into(),
+                            cx,
+                        )
+                    });
+                    dd.update(cx, |d, cx| {
+                        d.toggle_open(cx);
+                        assert!(d.open);
+                        d.close(cx);
+                        assert!(!d.open);
+                    });
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+}

@@ -1,7 +1,7 @@
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::tokens::DesignTokens;
-use hyperx_ui_kit::{ToggleSwitch, TooltipWrapper};
+use hyperx_ui_kit::{ToggleSwitch, TooltipPlacement, TooltipWrapper};
 
 #[test]
 fn button_builder_tones_and_sizes_construct_cleanly() {
@@ -70,8 +70,11 @@ fn tooltip_wrapper_builder_and_state() {
     let wrapper = TooltipWrapper::new(|_, _| Button::primary("Download"), "Click to start download");
     assert!(!wrapper.is_hovered());
     assert!(!wrapper.is_visible());
+    assert_eq!(wrapper.placement_mode(), TooltipPlacement::Bottom);
 
-    let closure_wrapper = TooltipWrapper::new(|_, _| gpui::div(), "Dynamic tooltip");
-    assert!(!closure_wrapper.is_hovered());
-    assert!(!closure_wrapper.is_visible());
+    let right_wrapper =
+        TooltipWrapper::new(|_, _| gpui::div(), "Sidebar item").placement(TooltipPlacement::Right);
+    assert!(!right_wrapper.is_hovered());
+    assert!(!right_wrapper.is_visible());
+    assert_eq!(right_wrapper.placement_mode(), TooltipPlacement::Right);
 }

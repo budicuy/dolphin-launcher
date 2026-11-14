@@ -1,9 +1,11 @@
 //! Backend events, errors, and bootstrap models.
 
-use crate::library::{InstallCard, InstallDetails};
+use std::collections::HashMap;
+
+use crate::library::{GameEntry, InstallCard, InstallDetails};
 use crate::navigation::InstallId;
 use crate::queue::{JobProgressSample, QueueSnapshot};
-use crate::settings::{GlobalSettings, RepoEntry, RunnerGroup};
+use crate::settings::{GlobalSettings, InstallSettings, RepoEntry, RunnerGroup};
 
 /// Initial launcher snapshot returned by bootstrap.
 #[derive(Debug, Clone, PartialEq)]
@@ -13,6 +15,8 @@ pub struct BootstrapSnapshot {
     pub queue: QueueSnapshot,
     pub runners: Vec<RunnerGroup>,
     pub repositories: Vec<RepoEntry>,
+    pub catalog: Vec<GameEntry>,
+    pub install_settings: HashMap<InstallId, InstallSettings>,
     pub global_settings: GlobalSettings,
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
@@ -73,7 +77,13 @@ impl std::error::Error for BackendError {}
 #[derive(Debug, Clone, PartialEq)]
 pub enum BackendEvent {
     LibrarySynced(Vec<InstallCard>),
+    CatalogSynced(Vec<GameEntry>),
+    RepositoriesSynced(Vec<RepoEntry>),
     InstallSelected(InstallDetails),
+    InstallSettingsUpdated {
+        install_id: InstallId,
+        settings: InstallSettings,
+    },
     QueueUpdated(QueueSnapshot),
     JobProgress(JobProgressSample),
     RunnerProgress {

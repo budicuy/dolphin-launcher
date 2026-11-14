@@ -9,7 +9,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, Route};
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use crate::assets::BackgroundCache;
 use crate::pages::{DownloadsPage, RunnersPage, SettingsPage};
@@ -29,6 +29,13 @@ use crate::views::manifests_drawer::ManifestsDrawer;
 use crate::views::resolve_background_asset_path;
 use crate::views::sidebar::Sidebar;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ActiveOverlay {
+    None,
+    Popup(ActivePopup),
+    Dialog,
+}
+
 /// Root view assembling Layer 0 through Layer 6 of HyperX Gaming Launcher.
 pub struct RootShell {
     _backend: Arc<dyn LauncherBackend>,
@@ -39,6 +46,7 @@ pub struct RootShell {
     session: Entity<SessionEntity>,
     _background_cache: Arc<Mutex<BackgroundCache>>,
     focus_handle: FocusHandle,
+    last_active_overlay: ActiveOverlay,
     background_stage: Entity<BackgroundStage>,
     background_controls: Entity<BackgroundControls>,
     home_overlays: Entity<HomeOverlaysView>,
@@ -80,8 +88,8 @@ impl RootShell {
 
         // Layer 1 Floating Controls: Background variation switcher
         let bg_stage_for_controls = background_stage.clone();
-        let background_controls = cx.new(|_| {
-            BackgroundControls::new(initial_preset).on_select(move |preset, _window, cx| {
+        let background_controls = cx.new(|cx| {
+            BackgroundControls::new(initial_preset, cx).on_select(move |preset, _window, cx| {
                 let path = resolve_background_asset_path(None, Some(preset));
                 bg_stage_for_controls.update(cx, |stage, cx| {
                     stage.set_background(path, cx);
@@ -91,24 +99,26 @@ impl RootShell {
 
         // Layer 4: Floating Install Context Menu
         let initial_anchor = cx.tokens().scale.pixels(0.0);
-        let install_context_menu = cx.new(|_| {
+        let install_context_menu = cx.new(|cx| {
             InstallContextMenu::new(
                 None,
                 initial_anchor,
                 Arc::clone(&backend),
                 navigation.clone(),
                 library.clone(),
+                cx,
             )
         });
 
         // Layer 2: Persistent Sidebar
-        let sidebar = cx.new(|_| {
+        let sidebar = cx.new(|cx| {
             Sidebar::new(
                 Arc::clone(&backend),
                 library.clone(),
                 navigation.clone(),
                 queue.clone(),
                 install_context_menu.clone(),
+                cx,
             )
         });
 
@@ -207,6 +217,9 @@ impl RootShell {
 
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
         let bg_controls_for_lib = background_controls.clone();
@@ -303,6 +316,7 @@ impl RootShell {
             session,
             _background_cache: background_cache,
             focus_handle,
+            last_active_overlay: ActiveOverlay::None,
             background_stage,
             background_controls,
             home_overlays,
@@ -393,14 +407,56 @@ impl Focusable for RootShell {
 }
 
 impl Render for RootShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
-        let nav_read = self.navigation.read(cx);
-        let active_route = nav_read.route;
-        let drawer_open = nav_read.manifests_drawer_open;
-        let context_menu_open = nav_read.context_menu_open;
-        let active_popup = nav_read.popup.clone();
+        let (active_route, drawer_open, context_menu_open, active_popup, has_dialog) = {
+            let nav_read = self.navigation.read(cx);
+            (
+                nav_read.route,
+                nav_read.manifests_drawer_open,
+                nav_read.context_menu_open,
+                nav_read.popup.clone(),
+                !nav_read.dialog_queue.is_empty(),
+            )
+        };
+
+        let current_overlay = if has_dialog {
+            ActiveOverlay::Dialog
+        } else if active_popup != ActivePopup::None {
+            ActiveOverlay::Popup(active_popup.clone())
+        } else {
+            ActiveOverlay::None
+        };
+
+        if current_overlay != self.last_active_overlay {
+            self.last_active_overlay = current_overlay.clone();
+            match &current_overlay {
+                ActiveOverlay::Dialog => {
+                    self.dialog_overlay
+                        .update(cx, |dlg, cx| dlg.focus_initial(window, cx));
+                }
+                ActiveOverlay::Popup(ActivePopup::RepoManager) => {
+                    self.repo_manager_modal
+                        .update(cx, |m, cx| m.focus_initial(window, cx));
+                }
+                ActiveOverlay::Popup(ActivePopup::AddRepo) => {
+                    self.add_repo_modal
+                        .update(cx, |m, cx| m.focus_initial(window, cx));
+                }
+                ActiveOverlay::Popup(ActivePopup::DownloadGame { .. }) => {
+                    self.download_game_modal
+                        .update(cx, |m, cx| m.focus_initial(window, cx));
+                }
+                ActiveOverlay::Popup(ActivePopup::GameSettings { .. }) => {
+                    self.game_settings_modal
+                        .update(cx, |m, cx| m.focus_initial(window, cx));
+                }
+                ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
+                    self.focus_handle.focus(window, cx);
+                }
+            }
+        }
 
         let mut root = div()
             .id("hyperx_root_shell")
@@ -540,7 +596,7 @@ impl Render for RootShell {
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.session.update(cx, |sess, _| {
+                                SessionEntity::update_and_notify(&this.session, cx, |sess| {
                                     sess.dismiss_toast(toast_id);
                                 });
                             }))
@@ -569,7 +625,7 @@ impl Render for RootShell {
         }
 
         // Layer 6: Dialog Overlay (Topmost Layer)
-        if !nav_read.dialog_queue.is_empty() {
+        if has_dialog {
             root = root.child(self.dialog_overlay.clone());
         }
 

@@ -10,6 +10,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, GameEntry, GameId};
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::text_input::TextInput;
+use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
@@ -48,6 +49,11 @@ impl ManifestsDrawer {
         })
         .detach();
 
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe(&navigation, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         Self {
             search_query: String::new(),
             search_input,
@@ -70,7 +76,7 @@ impl ManifestsDrawer {
 
     /// Closes this manifests drawer.
     fn close_drawer(&self, cx: &mut Context<Self>) {
-        self.navigation.update(cx, |nav, _| {
+        NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
             nav.set_manifests_drawer(false);
         });
     }
@@ -139,7 +145,7 @@ impl Render for ManifestsDrawer {
                         Button::secondary("Sources")
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.navigation.update(cx, |nav, _| {
+                                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                                     nav.set_manifests_drawer(false);
                                     nav.open_popup(ActivePopup::RepoManager);
                                 });
@@ -296,7 +302,7 @@ impl Render for ManifestsDrawer {
                         .tone(ButtonTone::Primary)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             let gid = id_for_download.clone();
-                            this.navigation.update(cx, |nav, _| {
+                            NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                                 nav.set_manifests_drawer(false);
                                 nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
                             });

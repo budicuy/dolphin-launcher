@@ -11,9 +11,9 @@ use hyperx_domain::ActivePopup;
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
-use super::{cycle_modal_focus, focusable_button};
+use super::{cycle_modal_focus, focusable_button, focusable_toggle};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
@@ -27,8 +27,8 @@ pub struct RepoManagerModal {
     focus_handle: FocusHandle,
     add_repo_focus: FocusHandle,
     close_focus: FocusHandle,
-    focused_control_idx: usize,
-    repo_toggles: Vec<(String, Entity<ToggleSwitch>)>,
+    focused_control_idx: Option<usize>,
+    repo_toggles: Vec<(String, Entity<ToggleSwitch>, FocusHandle)>,
 }
 
 impl RepoManagerModal {
@@ -40,6 +40,9 @@ impl RepoManagerModal {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         let focus_handle = cx.focus_handle();
         let add_repo_focus = cx.focus_handle();
         let close_focus = cx.focus_handle();
@@ -51,7 +54,7 @@ impl RepoManagerModal {
             focus_handle,
             add_repo_focus,
             close_focus,
-            focused_control_idx: 0,
+            focused_control_idx: None,
             repo_toggles: Vec::new(),
         };
 
@@ -73,7 +76,8 @@ impl RepoManagerModal {
 
         // 1. Update existing toggles or create new ones
         for repo in &repos {
-            if let Some((_, toggle_entity)) = self.repo_toggles.iter().find(|(id, _)| id == &repo.id)
+            if let Some((_, toggle_entity, _)) =
+                self.repo_toggles.iter().find(|(id, _, _)| id == &repo.id)
             {
                 toggle_entity.update(cx, |t, cx| {
                     if t.checked != repo.enabled {
@@ -122,13 +126,26 @@ impl RepoManagerModal {
                         .detach();
                     })
                 });
-                self.repo_toggles.push((repo.id.clone(), toggle));
+                let toggle_focus = cx.focus_handle();
+                self.repo_toggles
+                    .push((repo.id.clone(), toggle, toggle_focus));
             }
         }
 
         // 2. Retain only active repositories
         self.repo_toggles
-            .retain(|(id, _)| repos.iter().any(|r| &r.id == id));
+            .retain(|(id, _, _)| repos.iter().any(|r| &r.id == id));
+    }
+
+    /// Moves initial focus into the repository manager modal when opened.
+    pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, _, first_toggle_focus)) = self.repo_toggles.first() {
+            first_toggle_focus.focus(window, cx);
+        } else {
+            self.add_repo_focus.focus(window, cx);
+        }
+        self.focused_control_idx = Some(0);
+        cx.notify();
     }
 
     /// Closes the repository manager modal returning to None.
@@ -149,9 +166,15 @@ impl RepoManagerModal {
         cx.notify();
     }
 
-    /// Cycles focus between action buttons with Tab / Shift+Tab.
+    /// Cycles focus across repository toggles and action buttons with Tab / Shift+Tab.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let handles = vec![self.add_repo_focus.clone(), self.close_focus.clone()];
+        let mut handles: Vec<FocusHandle> = self
+            .repo_toggles
+            .iter()
+            .map(|(_, _, focus)| focus.clone())
+            .collect();
+        handles.push(self.add_repo_focus.clone());
+        handles.push(self.close_focus.clone());
         cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
         cx.notify();
     }
@@ -201,11 +224,19 @@ impl Render for RepoManagerModal {
             );
         } else {
             for repo in &repos {
-                let toggle_entity = self
+                let toggle_widget = self
                     .repo_toggles
                     .iter()
-                    .find(|(id, _)| id == &repo.id)
-                    .map(|(_, t)| t.clone());
+                    .find(|(id, _, _)| id == &repo.id)
+                    .map(|(_, toggle_entity, toggle_focus)| {
+                        focusable_toggle(
+                            ElementId::Name(format!("repo_toggle_{}", repo.id).into()),
+                            toggle_focus,
+                            toggle_entity.clone(),
+                            window,
+                            cx,
+                        )
+                    });
 
                 let repo_item = div()
                     .id(ElementId::Name(format!("repo_item_{}", repo.id).into()))
@@ -257,7 +288,7 @@ impl Render for RepoManagerModal {
                             .flex()
                             .items_center()
                             .gap(t.scale.space_sm())
-                            .children(toggle_entity),
+                            .children(toggle_widget),
                     );
 
                 list_container = list_container.child(repo_item);
@@ -332,13 +363,6 @@ impl Render for RepoManagerModal {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
                     this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "enter" {
-                    if this.focused_control_idx == 0 {
-                        this.open_add_repo(cx);
-                    } else {
-                        this.close(cx);
-                    }
                     cx.stop_propagation();
                 }
             }))

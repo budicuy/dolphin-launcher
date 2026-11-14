@@ -16,11 +16,11 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::text_input::{PathInput, TextInput};
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{
     can_confirm_uninstall, cycle_modal_focus, extract_runner_options, focusable_button,
-    sync_runner_selection_index, GAME_SETTING_TABS,
+    focusable_toggle, sync_runner_selection_index, GAME_SETTING_TABS,
 };
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
@@ -37,9 +37,25 @@ pub struct GameSettingsModal {
     install_id: String,
     active_tab: GameSettingTab,
     focus_handle: FocusHandle,
+    tab_focus_handles: [FocusHandle; 7],
+    ignore_updates_toggle_focus: FocusHandle,
+    xxmi_toggle_focus: FocusHandle,
+    fps_unlock_toggle_focus: FocusHandle,
+    mangohud_toggle_focus: FocusHandle,
+    gamemode_toggle_focus: FocusHandle,
+    gamescope_toggle_focus: FocusHandle,
+    open_install_dir_focus: FocusHandle,
+    open_prefix_dir_focus: FocusHandle,
+    copy_url_focus: FocusHandle,
+    copy_raw_focus: FocusHandle,
+    copy_clipboard_focus: FocusHandle,
+    delete_game_files_toggle_focus: FocusHandle,
+    delete_prefix_toggle_focus: FocusHandle,
+    ack_toggle_focus: FocusHandle,
+    confirm_uninstall_focus: FocusHandle,
     close_button_focus: FocusHandle,
     save_button_focus: FocusHandle,
-    focused_control_idx: usize,
+    focused_control_idx: Option<usize>,
 
     // Inputs & toggles allocated once in `new()`
     launch_args_input: Entity<TextInput>,
@@ -74,7 +90,32 @@ impl GameSettingsModal {
         runners: Entity<RunnersEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe(&runners, |this, _, cx| {
+            this.sync_runner_options(cx);
+            cx.notify();
+        })
+        .detach();
+
         let focus_handle = cx.focus_handle();
+        let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
+        let ignore_updates_toggle_focus = cx.focus_handle();
+        let xxmi_toggle_focus = cx.focus_handle();
+        let fps_unlock_toggle_focus = cx.focus_handle();
+        let mangohud_toggle_focus = cx.focus_handle();
+        let gamemode_toggle_focus = cx.focus_handle();
+        let gamescope_toggle_focus = cx.focus_handle();
+        let open_install_dir_focus = cx.focus_handle();
+        let open_prefix_dir_focus = cx.focus_handle();
+        let copy_url_focus = cx.focus_handle();
+        let copy_raw_focus = cx.focus_handle();
+        let copy_clipboard_focus = cx.focus_handle();
+        let delete_game_files_toggle_focus = cx.focus_handle();
+        let delete_prefix_toggle_focus = cx.focus_handle();
+        let ack_toggle_focus = cx.focus_handle();
+        let confirm_uninstall_focus = cx.focus_handle();
         let close_button_focus = cx.focus_handle();
         let save_button_focus = cx.focus_handle();
 
@@ -130,6 +171,20 @@ impl GameSettingsModal {
         let delete_prefix_toggle = cx.new(|_| ToggleSwitch::new(false));
         let ack_toggle = cx.new(|_| ToggleSwitch::new(false));
 
+        for toggle in [
+            &mangohud_toggle,
+            &gamemode_toggle,
+            &gamescope_toggle,
+            &fps_unlock_toggle,
+            &xxmi_toggle,
+            &ignore_updates_toggle,
+            &delete_game_files_toggle,
+            &delete_prefix_toggle,
+            &ack_toggle,
+        ] {
+            cx.observe(toggle, |_, _, cx| cx.notify()).detach();
+        }
+
         Self {
             backend,
             navigation,
@@ -139,9 +194,25 @@ impl GameSettingsModal {
             install_id: String::new(),
             active_tab: GameSettingTab::General,
             focus_handle,
+            tab_focus_handles,
+            ignore_updates_toggle_focus,
+            xxmi_toggle_focus,
+            fps_unlock_toggle_focus,
+            mangohud_toggle_focus,
+            gamemode_toggle_focus,
+            gamescope_toggle_focus,
+            open_install_dir_focus,
+            open_prefix_dir_focus,
+            copy_url_focus,
+            copy_raw_focus,
+            copy_clipboard_focus,
+            delete_game_files_toggle_focus,
+            delete_prefix_toggle_focus,
+            ack_toggle_focus,
+            confirm_uninstall_focus,
             close_button_focus,
             save_button_focus,
-            focused_control_idx: 0,
+            focused_control_idx: None,
 
             launch_args_input,
             env_vars_input,
@@ -165,6 +236,54 @@ impl GameSettingsModal {
         }
     }
 
+    /// Synchronizes available runner options when `RunnersEntity` updates.
+    fn sync_runner_options(&mut self, cx: &mut Context<Self>) {
+        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
+        let current = self
+            .runner_dropdown
+            .read(cx)
+            .selected_item()
+            .cloned()
+            .unwrap_or_default();
+        let runner_idx = sync_runner_selection_index(&runner_options, &current);
+        self.runner_dropdown.update(cx, |dd, cx| {
+            dd.items = runner_options;
+            dd.selected_index = runner_idx;
+            cx.notify();
+        });
+    }
+
+    /// Moves initial focus onto the active tab header when the modal opens.
+    pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tab_idx = GAME_SETTING_TABS
+            .iter()
+            .position(|&t| t == self.active_tab)
+            .unwrap_or(0);
+        self.tab_focus_handles[tab_idx].focus(window, cx);
+        self.focused_control_idx = Some(tab_idx);
+        cx.notify();
+    }
+
+    /// Returns the uninstall acknowledgement toggle entity (for reactive testing).
+    pub fn ack_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.ack_toggle
+    }
+
+    /// Returns the target FPS text input entity (for validation & save testing).
+    pub fn target_fps_input(&self) -> &Entity<TextInput> {
+        &self.target_fps_input
+    }
+
+    /// Returns the launch args text input entity (for discard-on-close testing).
+    pub fn launch_args_input(&self) -> &Entity<TextInput> {
+        &self.launch_args_input
+    }
+
+    /// Returns the active settings tab.
+    pub fn active_tab(&self) -> GameSettingTab {
+        self.active_tab
+    }
+
     /// Synchronizes the form state with the active installation settings.
     /// NEVER called inside `render()`.
     pub fn sync_for_install(
@@ -176,7 +295,7 @@ impl GameSettingsModal {
         self.install_id = install_id.to_string();
         self.active_tab = initial_tab;
         self.is_uninstalling = false;
-        self.focused_control_idx = 0;
+        self.focused_control_idx = None;
 
         let lib_read = self.library.read(cx);
         let current_settings = lib_read
@@ -272,22 +391,48 @@ impl GameSettingsModal {
         cx.notify();
     }
 
-    /// Cycles focus through active inputs and controls in the modal.
+    /// Cycles focus through tabs, active tab inputs/toggles/actions, and footer buttons.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut handles: Vec<FocusHandle> = match self.active_tab {
-            GameSettingTab::General => vec![self.prefix_path_input.read(cx).focus_handle(cx)],
+        let mut handles: Vec<FocusHandle> = self.tab_focus_handles.to_vec();
+        let tab_controls: Vec<FocusHandle> = match self.active_tab {
+            GameSettingTab::General => vec![
+                self.prefix_path_input.read(cx).focus_handle(cx),
+                self.ignore_updates_toggle_focus.clone(),
+            ],
             GameSettingTab::Launch => vec![
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
             ],
-            GameSettingTab::Xxmi => vec![self.xxmi_path_input.read(cx).focus_handle(cx)],
-            GameSettingTab::Fps => vec![self.target_fps_input.read(cx).focus_handle(cx)],
+            GameSettingTab::Xxmi => vec![
+                self.xxmi_toggle_focus.clone(),
+                self.xxmi_path_input.read(cx).focus_handle(cx),
+            ],
+            GameSettingTab::Fps => vec![
+                self.fps_unlock_toggle_focus.clone(),
+                self.target_fps_input.read(cx).focus_handle(cx),
+            ],
             GameSettingTab::Compat => vec![
                 self.runner_dropdown.read(cx).focus_handle(cx),
+                self.mangohud_toggle_focus.clone(),
+                self.gamemode_toggle_focus.clone(),
+                self.gamescope_toggle_focus.clone(),
                 self.gamescope_args_input.read(cx).focus_handle(cx),
             ],
-            GameSettingTab::Manage | GameSettingTab::Uninstall => vec![],
+            GameSettingTab::Manage => vec![
+                self.open_install_dir_focus.clone(),
+                self.open_prefix_dir_focus.clone(),
+                self.copy_url_focus.clone(),
+                self.copy_raw_focus.clone(),
+                self.copy_clipboard_focus.clone(),
+            ],
+            GameSettingTab::Uninstall => vec![
+                self.delete_game_files_toggle_focus.clone(),
+                self.delete_prefix_toggle_focus.clone(),
+                self.ack_toggle_focus.clone(),
+                self.confirm_uninstall_focus.clone(),
+            ],
         };
+        handles.extend(tab_controls);
         handles.push(self.close_button_focus.clone());
         handles.push(self.save_button_focus.clone());
 
@@ -311,6 +456,7 @@ impl GameSettingsModal {
             .target_fps_input
             .read(cx)
             .text()
+            .trim()
             .parse::<u32>()
             .ok();
 
@@ -491,9 +637,9 @@ impl GameSettingsModal {
         .detach();
     }
 
-    /// Closes the modal returning to `ActivePopup::None`.
+    /// Discards unsaved edits and closes the modal returning to `ActivePopup::None`.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.save_settings(cx);
+        self.is_uninstalling = false;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();
@@ -539,8 +685,10 @@ impl Render for GameSettingsModal {
             .border_color(t.colors.border_divider)
             .pb(t.scale.space_xs());
 
-        for tab in GAME_SETTING_TABS {
+        for (tab_idx, tab) in GAME_SETTING_TABS.iter().copied().enumerate() {
             let is_selected = active_tab == tab;
+            let tab_focus = &self.tab_focus_handles[tab_idx];
+            let is_tab_focused = tab_focus.is_focused(window);
             let tab_label = match tab {
                 GameSettingTab::General => "General",
                 GameSettingTab::Launch => "Launch",
@@ -594,7 +742,44 @@ impl Render for GameSettingsModal {
                 }))
                 .child(tab_label);
 
-            tab_bar = tab_bar.child(tab_btn);
+            let focused_tab_wrapper = div()
+                .id(gpui::ElementId::Name(format!("tab_focus_{:?}", tab).into()))
+                .track_focus(tab_focus)
+                .rounded(t.radius.sm)
+                .border_2()
+                .border_color(if is_tab_focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.transparent
+                })
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        this.active_tab = tab;
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "right" {
+                        let next_idx = (tab_idx + 1) % GAME_SETTING_TABS.len();
+                        this.active_tab = GAME_SETTING_TABS[next_idx];
+                        this.tab_focus_handles[next_idx].focus(window, cx);
+                        this.focused_control_idx = Some(next_idx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "left" {
+                        let prev_idx = if tab_idx == 0 {
+                            GAME_SETTING_TABS.len() - 1
+                        } else {
+                            tab_idx - 1
+                        };
+                        this.active_tab = GAME_SETTING_TABS[prev_idx];
+                        this.tab_focus_handles[prev_idx].focus(window, cx);
+                        this.focused_control_idx = Some(prev_idx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(tab_btn);
+
+            tab_bar = tab_bar.child(focused_tab_wrapper);
         }
 
         body = body.child(tab_bar);
@@ -682,7 +867,13 @@ impl Render for GameSettingsModal {
                                             .child("Do not prompt to update when newer manifest versions exist."),
                                     ),
                             )
-                            .child(self.ignore_updates_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_ignore_updates_toggle",
+                                &self.ignore_updates_toggle_focus,
+                                self.ignore_updates_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
             }
             GameSettingTab::Launch => {
@@ -753,7 +944,13 @@ impl Render for GameSettingsModal {
                                             .child("Inject 3DMigoto mod loader libraries when launching game."),
                                     ),
                             )
-                            .child(self.xxmi_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_xxmi_toggle",
+                                &self.xxmi_toggle_focus,
+                                self.xxmi_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -804,7 +1001,13 @@ impl Render for GameSettingsModal {
                                             .child("Unlock native 60 FPS cap to high-refresh monitor rate."),
                                     ),
                             )
-                            .child(self.fps_unlock_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_fps_unlock_toggle",
+                                &self.fps_unlock_toggle_focus,
+                                self.fps_unlock_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -856,7 +1059,13 @@ impl Render for GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Enable MangoHud Overlay"),
                             )
-                            .child(self.mangohud_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_mangohud_toggle",
+                                &self.mangohud_toggle_focus,
+                                self.mangohud_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -874,7 +1083,13 @@ impl Render for GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Enable GameMode (Feral)"),
                             )
-                            .child(self.gamemode_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_gamemode_toggle",
+                                &self.gamemode_toggle_focus,
+                                self.gamemode_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -892,7 +1107,13 @@ impl Render for GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Enable Gamescope Micro-Compositor"),
                             )
-                            .child(self.gamescope_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_gamescope_toggle",
+                                &self.gamescope_toggle_focus,
+                                self.gamescope_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         div()
@@ -911,9 +1132,17 @@ impl Render for GameSettingsModal {
             }
             GameSettingTab::Manage => {
                 let prefix_dir = self.prefix_path_input.read(cx).path(cx).to_string();
-                let install_dir = card
-                    .map(|c| format!("/home/games/{}", c.id))
-                    .unwrap_or_else(|| "/home/games".into());
+                let install_dir = lib_read
+                    .details
+                    .get(&install_id)
+                    .map(|d| d.install_path.clone())
+                    .unwrap_or_else(|| format!("/home/games/{install_id}"));
+
+                let entity_install_dir = cx.entity().clone();
+                let entity_prefix_dir = cx.entity().clone();
+                let entity_copy_url = cx.entity().clone();
+                let entity_copy_raw = cx.entity().clone();
+                let entity_copy_clip = cx.entity().clone();
 
                 div()
                     .flex()
@@ -948,14 +1177,21 @@ impl Render for GameSettingsModal {
                                             .child(install_dir.clone()),
                                     ),
                             )
-                            .child(
+                            .child(focusable_button(
+                                "gs_open_install_dir_btn",
+                                &self.open_install_dir_focus,
                                 Button::secondary("Open Folder")
                                     .size(ButtonSize::Sm)
-                                    .tone(ButtonTone::Primary)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_directory(install_dir.clone(), cx);
-                                    })),
-                            ),
+                                    .tone(ButtonTone::Primary),
+                                window,
+                                cx,
+                                move |_window, cx| {
+                                    let dir = install_dir.clone();
+                                    entity_install_dir.update(cx, |this, cx| {
+                                        this.open_directory(dir, cx);
+                                    });
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -986,14 +1222,21 @@ impl Render for GameSettingsModal {
                                             .child(prefix_dir.clone()),
                                     ),
                             )
-                            .child(
+                            .child(focusable_button(
+                                "gs_open_prefix_dir_btn",
+                                &self.open_prefix_dir_focus,
                                 Button::secondary("Open Folder")
                                     .size(ButtonSize::Sm)
-                                    .tone(ButtonTone::Primary)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_directory(prefix_dir.clone(), cx);
-                                    })),
-                            ),
+                                    .tone(ButtonTone::Primary),
+                                window,
+                                cx,
+                                move |_window, cx| {
+                                    let dir = prefix_dir.clone();
+                                    entity_prefix_dir.update(cx, |this, cx| {
+                                        this.open_directory(dir, cx);
+                                    });
+                                },
+                            )),
                     )
                     .child(
                         div()
@@ -1023,27 +1266,42 @@ impl Render for GameSettingsModal {
                                     .flex()
                                     .items_center()
                                     .gap(t.scale.space_sm())
-                                    .child(
-                                        Button::secondary("Copy URL")
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                    .child(focusable_button(
+                                        "gs_copy_authkey_url_btn",
+                                        &self.copy_url_focus,
+                                        Button::secondary("Copy URL").size(ButtonSize::Sm),
+                                        window,
+                                        cx,
+                                        move |_window, cx| {
+                                            entity_copy_url.update(cx, |this, cx| {
                                                 this.copy_authkey(AuthkeyMode::Url, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::secondary("Copy Raw Key")
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            });
+                                        },
+                                    ))
+                                    .child(focusable_button(
+                                        "gs_copy_authkey_raw_btn",
+                                        &self.copy_raw_focus,
+                                        Button::secondary("Copy Raw Key").size(ButtonSize::Sm),
+                                        window,
+                                        cx,
+                                        move |_window, cx| {
+                                            entity_copy_raw.update(cx, |this, cx| {
                                                 this.copy_authkey(AuthkeyMode::Raw, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::secondary("Direct Clipboard")
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            });
+                                        },
+                                    ))
+                                    .child(focusable_button(
+                                        "gs_copy_authkey_clip_btn",
+                                        &self.copy_clipboard_focus,
+                                        Button::secondary("Direct Clipboard").size(ButtonSize::Sm),
+                                        window,
+                                        cx,
+                                        move |_window, cx| {
+                                            entity_copy_clip.update(cx, |this, cx| {
                                                 this.copy_authkey(AuthkeyMode::Clipboard, cx);
-                                            })),
-                                    ),
+                                            });
+                                        },
+                                    )),
                             ),
                     )
             }
@@ -1098,7 +1356,13 @@ impl Render for GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Delete Game Files on Disk"),
                             )
-                            .child(self.delete_game_files_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_delete_game_files_toggle",
+                                &self.delete_game_files_toggle_focus,
+                                self.delete_game_files_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         // Delete Prefix
@@ -1117,7 +1381,13 @@ impl Render for GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Delete Wine / Proton Prefix"),
                             )
-                            .child(self.delete_prefix_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_delete_prefix_toggle",
+                                &self.delete_prefix_toggle_focus,
+                                self.delete_prefix_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
                     .child(
                         // Ack toggle
@@ -1140,14 +1410,23 @@ impl Render for GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("I understand this action is irreversible and will remove this game."),
                             )
-                            .child(self.ack_toggle.clone()),
+                            .child(focusable_toggle(
+                                "gs_ack_toggle",
+                                &self.ack_toggle_focus,
+                                self.ack_toggle.clone(),
+                                window,
+                                cx,
+                            )),
                     )
-                    .child(
+                    .child({
                         // Big Danger Action Button
+                        let entity_uninstall = cx.entity().clone();
                         div()
                             .flex()
                             .justify_end()
-                            .child(
+                            .child(focusable_button(
+                                "gs_confirm_uninstall_btn",
+                                &self.confirm_uninstall_focus,
                                 Button::new(if is_busy {
                                     "Uninstalling..."
                                 } else {
@@ -1158,12 +1437,16 @@ impl Render for GameSettingsModal {
                                     ButtonTone::Danger
                                 } else {
                                     ButtonTone::Ghost
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.confirm_uninstall(cx);
-                                })),
-                            ),
-                    )
+                                }),
+                                window,
+                                cx,
+                                move |_window, cx| {
+                                    entity_uninstall.update(cx, |this, cx| {
+                                        this.confirm_uninstall(cx);
+                                    });
+                                },
+                            ))
+                    })
             }
         };
 
@@ -1211,16 +1494,15 @@ impl Render for GameSettingsModal {
             .child(close_btn)
             .child(save_btn);
 
-        let nav_for_close = self.navigation.clone();
-        let nav_for_backdrop = self.navigation.clone();
+        let entity_frame_close = cx.entity().clone();
+        let entity_backdrop_close = cx.entity().clone();
 
         let frame = PopupFrame::new(format!("Game Settings - {}", display_name), body)
             .footer(footer)
             .max_width(t.scale.modal_wide_max_width())
             .on_close(move |_window, cx| {
-                nav_for_close.update(cx, |nav, cx| {
-                    nav.close_popup();
-                    cx.notify();
+                entity_frame_close.update(cx, |this, cx| {
+                    this.close(cx);
                 });
             });
 
@@ -1239,9 +1521,8 @@ impl Render for GameSettingsModal {
             }))
             .child(
                 ModalBackdrop::new(frame).on_close(move |_window, cx| {
-                    nav_for_backdrop.update(cx, |nav, cx| {
-                        nav.close_popup();
-                        cx.notify();
+                    entity_backdrop_close.update(cx, |this, cx| {
+                        this.close(cx);
                     });
                 }),
             )

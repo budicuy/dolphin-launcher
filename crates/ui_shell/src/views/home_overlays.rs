@@ -14,8 +14,9 @@ use hyperx_domain::{
     GameEntry, GameSettingTab, InstallCard, InstallDetails, InstallSettings, JobId, QueueCommand,
     RunningState, determine_button_type,
 };
-use hyperx_ui_kit::ThemeExt;
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
+use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_ui_kit::ThemeExt;
 
 pub use crate::formatting::{format_bytes, format_bytes_compact, format_speed, format_speed_bps};
 
@@ -395,6 +396,9 @@ impl HomeOverlaysView {
             cx.notify();
         })
         .detach();
+
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
 
         Self {
             backend,
