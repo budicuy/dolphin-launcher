@@ -64,3 +64,19 @@ pub fn resolve_background_asset_path(
     }
     "dev_bg/preview_01.webp".to_string()
 }
+
+/// Clamps the vertical anchor position of a floating context menu so it remains fully inside
+/// the window bounds without clipping past the bottom edge.
+pub fn clamp_context_menu_y(
+    anchor_y: f32,
+    menu_height: f32,
+    viewport_height: f32,
+    margin: f32,
+) -> f32 {
+    if viewport_height <= 0.0 || menu_height <= 0.0 {
+        return margin.max(0.0);
+    }
+    let min_y = margin.max(0.0);
+    let max_y = (viewport_height - menu_height - margin).max(min_y);
+    anchor_y.clamp(min_y, max_y)
+}
