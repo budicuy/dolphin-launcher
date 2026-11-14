@@ -155,7 +155,7 @@ fn make_card(id: &str, name: &str, installed_version: &str, latest_version: &str
 
 #[test]
 fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details() {
-    let card = make_card("aether", "Aether Vanguard", "1.8.0", "1.9.0");
+    let card = make_card("hsr", "Honkai: Star Rail", "4.6.0", "4.7.0");
 
     let empty_queue = QueueState::default();
     let update_state = resolve_active_action_state(&card, None, None, &empty_queue);
@@ -164,7 +164,7 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     assert!(!update_state.is_pausing);
 
     let ignored_settings = InstallSettings {
-        install_id: "aether".into(),
+        install_id: "hsr".into(),
         ignore_updates: true,
         ..InstallSettings::default()
     };
@@ -176,8 +176,8 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     live_queue.update_snapshot(QueueSnapshot {
         running: Some(QueueJob {
             id: "job-1".into(),
-            install_id: "aether".into(),
-            title: "Aether Vanguard 1.9.0 Update".into(),
+            install_id: "hsr".into(),
+            title: "Honkai: Star Rail 4.7.0 Update".into(),
             progress: 0.20,
             bytes_downloaded: 2_000_000_000,
             total_bytes: 10_000_000_000,
@@ -185,8 +185,8 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         }),
         queued: vec![QueueJob {
             id: "job-2".into(),
-            install_id: "chrono".into(),
-            title: "Chrono Drift Preload".into(),
+            install_id: "zzz".into(),
+            title: "Zenless Zone Zero Preload".into(),
             progress: 0.0,
             bytes_downloaded: 0,
             total_bytes: 5_000_000_000,
@@ -194,8 +194,8 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         }],
         paused_jobs: vec![QueueJob {
             id: "job-3".into(),
-            install_id: "starfall".into(),
-            title: "Starfall Update".into(),
+            install_id: "genshin".into(),
+            title: "Genshin Impact Update".into(),
             progress: 0.61,
             bytes_downloaded: 610,
             total_bytes: 1000,
@@ -215,18 +215,18 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     });
 
     let details = InstallDetails {
-        id: "aether".into(),
-        game_id: "aether".into(),
-        display_name: "Aether Vanguard".into(),
-        version: "1.8.0".into(),
-        latest_version: Some("1.9.0".into()),
+        id: "hsr".into(),
+        game_id: "hsr".into(),
+        display_name: "Honkai: Star Rail".into(),
+        version: "4.6.0".into(),
+        latest_version: Some("4.7.0".into()),
         banner_url: None,
         icon_url: None,
         playtime_seconds: 42_300,
         last_played_timestamp: None,
         preload_available: true,
         ignore_updates: false,
-        install_path: "/games/aether".into(),
+        install_path: "/games/hsr".into(),
     };
 
     let active = resolve_active_action_state(&card, Some(&details), None, &live_queue);
@@ -236,23 +236,23 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     assert_eq!(format_speed_bps(85_000_000), "81.06 MB/s");
     assert_eq!(format_speed_bps(0), "0 B/s");
 
-    let queued_card = make_card("chrono", "Chrono Drift", "3.1.0", "3.2.0");
+    let queued_card = make_card("zzz", "Zenless Zone Zero", "3.2.0", "3.3.0");
     let queued_state = resolve_active_action_state(&queued_card, None, None, &live_queue);
     assert_eq!(queued_state.button_type, ButtonType::Queued);
 
-    let paused_card = make_card("starfall", "Starfall Chronicles", "2.4.0", "2.5.0");
+    let paused_card = make_card("genshin", "Genshin Impact", "7.2.0", "7.3.0");
     let paused_state = resolve_active_action_state(&paused_card, None, None, &live_queue);
     assert_eq!(paused_state.button_type, ButtonType::Resume);
     assert_eq!(paused_state.progress, Some(0.61));
 
     // Incomplete initial install with no active/queued/paused job shows Download
-    let fresh_card = make_card("nebula", "Nebula Protocol", "0.0.0", "1.0.0");
+    let fresh_card = make_card("endfield", "Arknights: Endfield", "0.0.0", "1.6.4");
     let download_state = resolve_active_action_state(&fresh_card, None, None, &empty_queue);
     assert_eq!(download_state.button_type, ButtonType::Download);
 
     // Pausing install sets is_pausing flag while running
     let mut pausing_queue = live_queue.clone();
-    pausing_queue.snapshot.pausing_installs.push("aether".into());
+    pausing_queue.snapshot.pausing_installs.push("hsr".into());
     let pausing_state = resolve_active_action_state(&card, Some(&details), None, &pausing_queue);
     assert_eq!(pausing_state.button_type, ButtonType::Pause);
     assert!(pausing_state.is_pausing);

@@ -355,6 +355,9 @@ impl Render for RepoManagerModal {
 
         div()
             .id("repo_manager_modal_root")
+            .absolute()
+            .inset_0()
+            .size_full()
             .track_focus(&self.focus_handle)
             .key_context("repo_manager_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

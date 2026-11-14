@@ -73,11 +73,11 @@ fn cli_args_parse_defaults_equals_syntax_and_all_presets() {
 
     let eq_args = parse_cli_args([
         "hyperx-launcher".into(),
-        "--install=aether".into(),
+        "--install=hsr".into(),
         "--mock-preset=LIMITED_OFFLINE".into(),
     ])
     .unwrap();
-    assert_eq!(eq_args.install_id.as_deref(), Some("aether"));
+    assert_eq!(eq_args.install_id.as_deref(), Some("hsr"));
     assert_eq!(eq_args.mock_preset, MockScenarioPreset::LimitedOffline);
 
     let preset_cases = [
@@ -145,7 +145,7 @@ fn cli_args_reject_missing_values_empty_install_unknown_presets_and_unknown_flag
 
 #[test]
 fn cli_install_handles_known_unknown_and_none_ids() {
-    let installs = vec![InstallCard::test_stub("game_1", "Starfall Chronicles")];
+    let installs = vec![InstallCard::test_stub("game_1", "Genshin Impact")];
 
     let good = parse_cli_args([
         "hyperx-launcher".into(),

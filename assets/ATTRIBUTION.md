@@ -23,3 +23,11 @@ Temporary local static WebP artwork previews fetched for Phase 1 UI-First visual
 - `preview_03.webp` (`nap_global.json` `assets.game_background`)
 - `preview_04.webp` (`wuwa_global.json` `assets.game_background`)
 - `preview_05.webp` (`endfield_global.json` `assets.game_background`)
+
+## Game Icons (`assets/game_icons/`)
+
+- **`assets/game_icons/genshin.png`** (`96x96`): Official *Genshin Impact* game icon sourced via public `TwintailTeam/game-manifests` (`hk4e_global`) `assets.game_icon`.
+- **`assets/game_icons/hsr.png`** (`96x96`): Official *Honkai: Star Rail* game icon sourced via public `TwintailTeam/game-manifests` (`hkrpg_global`) `assets.game_icon`.
+- **`assets/game_icons/zzz.png`** (`96x96`): Official *Zenless Zone Zero* game icon sourced via public `TwintailTeam/game-manifests` (`nap_global`) `assets.game_icon`.
+- **`assets/game_icons/wuwa.png`** (`128x128`): Official *Wuthering Waves* game icon sourced via public `TwintailTeam/game-manifests` (`wuwa_global`) `assets.game_icon`, downscaled with `LANCZOS`.
+- **`assets/game_icons/endfield.png`** (`128x128`): Official *Arknights: Endfield* game icon sourced via public `TwintailTeam/game-manifests` (`endfield_global`) `assets.game_icon`, downscaled with `LANCZOS`.

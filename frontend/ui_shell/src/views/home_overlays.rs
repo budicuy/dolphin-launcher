@@ -24,6 +24,7 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::{QueueState, QueueUiEntity};
 use crate::state::session::SessionEntity;
+use crate::views::render_game_icon;
 
 const SECS_PER_DAY: i64 = 86_400;
 const MONTH_NAMES: [&str; 12] = [
@@ -716,12 +717,12 @@ impl HomeOverlaysView {
                 "Linux compatibility installation managed by HyperX Gaming Launcher.".to_string()
             });
 
-        let svg_icon_path = card
+        let icon_path = card
             .icon_path
             .as_deref()
-            .filter(|p| p.ends_with(".svg"))
-            .unwrap_or("icons/hyperx-logo.svg")
-            .to_string();
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| details.and_then(|d| d.icon_url.as_deref()))
+            .or_else(|| catalog_entry.and_then(|g| g.icon_url.as_deref()));
 
         let version_pill = div()
             .px(t.scale.space_sm())
@@ -815,15 +816,11 @@ impl HomeOverlaysView {
                             .bg(t.colors.bg_hud_pill)
                             .border_1()
                             .border_color(t.colors.border_subtle)
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                svg()
-                                    .path(svg_icon_path)
-                                    .size(t.scale.icon_lg())
-                                    .text_color(t.colors.accent_primary),
-                            ),
+                            .child(render_game_icon(icon_path, t.scale.icon_lg(), &t)),
                     )
                     .child(
                         div()

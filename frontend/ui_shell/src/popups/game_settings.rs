@@ -1508,6 +1508,9 @@ impl Render for GameSettingsModal {
 
         div()
             .id("game_settings_modal_root")
+            .absolute()
+            .inset_0()
+            .size_full()
             .track_focus(&self.focus_handle)
             .key_context("game_settings_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

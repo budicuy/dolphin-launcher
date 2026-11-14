@@ -370,6 +370,9 @@ impl Render for AddRepoModal {
 
         div()
             .id("add_repo_modal_root")
+            .absolute()
+            .inset_0()
+            .size_full()
             .track_focus(&self.focus_handle)
             .key_context("add_repo_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

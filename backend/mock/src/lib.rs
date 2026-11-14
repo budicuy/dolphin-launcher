@@ -1410,9 +1410,9 @@ mod tests {
     fn remove_jobs_for_install_prunes_queued_before_promoting_next_job() {
         let mut queue = QueueSnapshot {
             running: Some(QueueJob {
-                id: "job-running-starfall".into(),
-                install_id: "starfall".into(),
-                title: "Starfall Running".into(),
+                id: "job-running-genshin".into(),
+                install_id: "genshin".into(),
+                title: "Genshin Running".into(),
                 progress: 0.2,
                 bytes_downloaded: 200,
                 total_bytes: 1000,
@@ -1420,18 +1420,18 @@ mod tests {
             }),
             queued: vec![
                 QueueJob {
-                    id: "job-queued-starfall".into(),
-                    install_id: "starfall".into(),
-                    title: "Starfall Second Job".into(),
+                    id: "job-queued-genshin".into(),
+                    install_id: "genshin".into(),
+                    title: "Genshin Second Job".into(),
                     progress: 0.0,
                     bytes_downloaded: 0,
                     total_bytes: 500,
                     speed_bps: 0,
                 },
                 QueueJob {
-                    id: "job-queued-aether".into(),
-                    install_id: "aether".into(),
-                    title: "Aether Next".into(),
+                    id: "job-queued-hsr".into(),
+                    install_id: "hsr".into(),
+                    title: "HSR Next".into(),
                     progress: 0.0,
                     bytes_downloaded: 0,
                     total_bytes: 800,
@@ -1439,9 +1439,9 @@ mod tests {
                 },
             ],
             paused_jobs: vec![QueueJob {
-                id: "job-paused-starfall".into(),
-                install_id: "starfall".into(),
-                title: "Starfall Paused".into(),
+                id: "job-paused-genshin".into(),
+                install_id: "genshin".into(),
+                title: "Genshin Paused".into(),
                 progress: 0.5,
                 bytes_downloaded: 500,
                 total_bytes: 1000,
@@ -1451,11 +1451,11 @@ mod tests {
             completed: Vec::new(),
         };
 
-        let changed = remove_jobs_for_install(&mut queue, "starfall");
+        let changed = remove_jobs_for_install(&mut queue, "genshin");
         assert!(changed);
         assert_eq!(
             queue.running.as_ref().map(|j| j.install_id.as_str()),
-            Some("aether"),
+            Some("hsr"),
             "removed install's queued job must never be promoted into running"
         );
         assert!(queue.queued.is_empty());

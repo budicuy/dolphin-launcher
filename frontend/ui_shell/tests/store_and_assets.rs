@@ -17,10 +17,27 @@ fn asset_source_lists_and_loads_embedded_assets() {
     let all_assets = source.list("").expect("failed to list assets");
     assert!(!all_assets.is_empty());
 
-    // Should contain icons, fonts, and dev backgrounds
+    // Should contain icons, fonts, game icons, and dev backgrounds
     assert!(all_assets.iter().any(|p| p.ends_with("hyperx-logo.svg") || p.contains("icons/")));
     assert!(all_assets.iter().any(|p| p.contains("fonts/")));
     assert!(all_assets.iter().any(|p| p.contains("dev_bg/")));
+    for game_icon in [
+        "game_icons/genshin.png",
+        "game_icons/hsr.png",
+        "game_icons/zzz.png",
+        "game_icons/wuwa.png",
+        "game_icons/endfield.png",
+    ] {
+        assert!(
+            all_assets.iter().any(|p| p == game_icon),
+            "expected {game_icon} in HyperxAssetSource::list"
+        );
+        let bytes = source
+            .load(game_icon)
+            .expect("asset load should not error")
+            .unwrap_or_else(|| panic!("expected non-empty asset bytes for {game_icon}"));
+        assert!(!bytes.is_empty(), "{game_icon} must not be empty");
+    }
 
     // Test loading an icon with different prefix formats
     let icon_data1 = source.load("icons/play.svg").unwrap();
