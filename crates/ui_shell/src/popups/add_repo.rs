@@ -13,7 +13,7 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::text_input::TextInput;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::{next_focus_index, validate_repo_form};
+use super::{cycle_modal_focus, validate_repo_form};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
@@ -191,25 +191,13 @@ impl AddRepoModal {
 
     /// Cycles focus through inputs and buttons.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(next) = next_focus_index(Some(self.focused_control_idx), 3, reverse) {
-            self.focused_control_idx = next;
-            match next {
-                0 => {
-                    let fh = self.url_input.read(cx).focus_handle(cx);
-                    fh.focus(window, cx);
-                }
-                1 => {
-                    let fh = self.branch_input.read(cx).focus_handle(cx);
-                    fh.focus(window, cx);
-                }
-                2 => {
-                    let fh = self.name_input.read(cx).focus_handle(cx);
-                    fh.focus(window, cx);
-                }
-                _ => {}
-            }
-            cx.notify();
-        }
+        let handles = vec![
+            self.url_input.read(cx).focus_handle(cx),
+            self.branch_input.read(cx).focus_handle(cx),
+            self.name_input.read(cx).focus_handle(cx),
+        ];
+        cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
+        cx.notify();
     }
 }
 

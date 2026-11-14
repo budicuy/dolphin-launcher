@@ -1,7 +1,7 @@
 use hyperx_domain::GameSettingTab;
 use hyperx_ui_shell::popups::{
-    build_download_request, can_confirm_uninstall, next_focus_index, validate_repo_form,
-    GAME_SETTING_TABS,
+    build_download_request, can_confirm_uninstall, next_focus_index, sync_runner_selection_index,
+    validate_repo_form, GAME_SETTING_TABS,
 };
 
 #[test]
@@ -90,4 +90,30 @@ fn game_setting_tabs_completeness() {
     ] {
         assert!(GAME_SETTING_TABS.contains(&tab));
     }
+}
+
+#[test]
+fn runner_selection_index_sync_test() {
+    let options = vec![
+        "Proton-GE-9-20".to_string(),
+        "Proton-Experimental".to_string(),
+        "Wine-GE-8-26".to_string(),
+        "System Wine".to_string(),
+    ];
+
+    // Exact matches
+    assert_eq!(sync_runner_selection_index(&options, "Wine-GE-8-26"), Some(2));
+    assert_eq!(sync_runner_selection_index(&options, "Proton-GE-9-20"), Some(0));
+    assert_eq!(sync_runner_selection_index(&options, "System Wine"), Some(3));
+
+    // Whitespace trimming
+    assert_eq!(sync_runner_selection_index(&options, "  Proton-Experimental  "), Some(1));
+
+    // Fallback to index 0 for unknown target runner or empty target
+    assert_eq!(sync_runner_selection_index(&options, "Proton-Custom-99"), Some(0));
+    assert_eq!(sync_runner_selection_index(&options, ""), Some(0));
+    assert_eq!(sync_runner_selection_index(&options, "   "), Some(0));
+
+    // Empty options returns None
+    assert_eq!(sync_runner_selection_index(&[], "Wine-GE-8-26"), None);
 }
