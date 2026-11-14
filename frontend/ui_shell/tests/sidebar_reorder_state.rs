@@ -1,7 +1,9 @@
+use gpui::{Pixels, px};
 use hyperx_domain::{GameEntry, InstallId};
+use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_shell::views::{
-    clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries, pick_game_icon_path,
-    resolve_background_asset_path,
+    clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries, inner_corner_radius,
+    pick_game_icon_path, resolve_background_asset_path,
 };
 
 #[test]
@@ -179,4 +181,25 @@ fn pick_game_icon_path_skips_empty_and_trims_candidates() {
         Some("game_icons/hsr.png")
     );
     assert_eq!(pick_game_icon_path([None, Some(""), Some("\t\n")]), None);
+}
+
+#[test]
+fn inner_corner_radius_matches_concentric_border_and_clamps_to_zero() {
+    let t = DesignTokens::default();
+    assert_eq!(
+        inner_corner_radius(t.radius.md, t.scale.border_focus()),
+        px(8.0)
+    );
+    assert_eq!(
+        inner_corner_radius(t.radius.md, t.scale.border_thin()),
+        px(9.0)
+    );
+    assert_eq!(
+        inner_corner_radius(t.radius.sm, t.scale.border_thin()),
+        px(5.0)
+    );
+    assert_eq!(
+        inner_corner_radius(px(2.0), px(4.0)),
+        Pixels::ZERO
+    );
 }

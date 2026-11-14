@@ -19,7 +19,9 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
 use crate::views::install_context_menu::InstallContextMenu;
-use crate::views::{compute_reordered_ids, pick_game_icon_path, render_game_icon};
+use crate::views::{
+    compute_reordered_ids, inner_corner_radius, pick_game_icon_path, render_game_icon,
+};
 
 /// Payload attached to dragged game cards during sidebar reordering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -489,9 +491,18 @@ impl Sidebar {
                             });
                     }
 
+                    let icon_radius = inner_corner_radius(
+                        t.radius.md,
+                        if is_active {
+                            t.scale.border_focus()
+                        } else {
+                            t.scale.border_thin()
+                        },
+                    );
                     card_item = card_item.child(render_game_icon(
                         icon_path,
                         t.scale.icon_lg(),
+                        icon_radius,
                         &t,
                     ));
 

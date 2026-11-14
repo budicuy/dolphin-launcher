@@ -23,7 +23,7 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::{QueueState, QueueUiEntity};
 use crate::state::session::SessionEntity;
-use crate::views::{pick_game_icon_path, render_game_icon};
+use crate::views::{inner_corner_radius, pick_game_icon_path, render_game_icon};
 
 fn clamped_percent(fraction: f32) -> u32 {
     if fraction.is_nan() {
@@ -678,7 +678,12 @@ impl HomeOverlaysView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(render_game_icon(icon_path, t.scale.icon_lg(), &t)),
+                            .child(render_game_icon(
+                                icon_path,
+                                t.scale.icon_lg(),
+                                inner_corner_radius(t.radius.lg, t.scale.border_thin()),
+                                &t,
+                            )),
                     )
                     .child(
                         div()

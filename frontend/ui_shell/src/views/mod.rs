@@ -31,10 +31,16 @@ pub fn pick_game_icon_path<'a>(
         .find(|path| !path.is_empty())
 }
 
-/// Renders a game icon asset (raster artwork cropped cleanly, or SVG logo fallback).
+/// Computes the concentric inner corner radius inside a bordered rounded container.
+pub fn inner_corner_radius(outer_radius: Pixels, border_width: Pixels) -> Pixels {
+    (outer_radius - border_width).max(Pixels::ZERO)
+}
+
+/// Renders a game icon asset (raster artwork cropped and rounded cleanly, or SVG logo fallback).
 pub fn render_game_icon(
     icon_path: Option<&str>,
     fallback_size: Pixels,
+    corner_radius: Pixels,
     t: &DesignTokens,
 ) -> AnyElement {
     let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/hyperx-logo.svg");
@@ -46,8 +52,11 @@ pub fn render_game_icon(
             .text_color(t.colors.accent_primary)
             .into_any_element()
     } else {
+        // GPUI overflow_hidden() clips only to an axis-aligned rectangle, so rounded corners
+        // must be applied directly on img() to match the outer bordered frame.
         img(resolved.to_string())
             .size_full()
+            .rounded(corner_radius.max(Pixels::ZERO))
             .object_fit(ObjectFit::Cover)
             .into_any_element()
     }

@@ -15,7 +15,7 @@ use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
-use crate::views::{filter_catalog_entries, render_game_icon};
+use crate::views::{filter_catalog_entries, inner_corner_radius, render_game_icon};
 
 /// Sliding drawer displaying installable game manifests and search filtering.
 pub struct ManifestsDrawer {
@@ -246,6 +246,7 @@ impl Render for ManifestsDrawer {
                     .child(render_game_icon(
                         entry.icon_url.as_deref(),
                         t.scale.icon_md(),
+                        inner_corner_radius(t.radius.sm, t.scale.border_thin()),
                         &t,
                     ));
 

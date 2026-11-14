@@ -23,14 +23,14 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::tokens::{DesignTokens, RootPalette};
 use hyperx_ui_kit::tooltip::TooltipWrapper;
-use hyperx_ui_shell::assets::BackgroundCache;
+use hyperx_ui_shell::assets::{BackgroundCache, HyperxAssetSource};
 use hyperx_ui_shell::popups::add_repo::AddRepoModal;
 use hyperx_ui_shell::state::library::LibraryEntity;
 use hyperx_ui_shell::state::navigation::NavigationEntity;
 use hyperx_ui_shell::state::queue::QueueUiEntity;
 use hyperx_ui_shell::state::runners::RunnersEntity;
 use hyperx_ui_shell::state::session::SessionEntity;
-use hyperx_ui_shell::views::root_shell::RootShell;
+use hyperx_ui_shell::views::{inner_corner_radius, render_game_icon, root_shell::RootShell};
 
 fn draw_window(window: AnyWindowHandle, cx: &mut App) {
     let arena = cx
@@ -109,6 +109,7 @@ impl Render for TooltipHarness {
 #[test]
 fn headless_gpui_reactivity_focus_and_theme_suite() {
     gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx| {
             cx.set_global(DesignTokens::default());
@@ -830,6 +831,56 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     0.72,
                     "live_progress_for must return latest JobProgressSample progress"
                 );
+
+                // Exercise raster game icon rendering with concentric inner rounding
+                let icon_win: AnyWindowHandle = cx
+                    .update(|cx| {
+                        cx.open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(120.), px(120.)),
+                                ))),
+                                ..Default::default()
+                            },
+                            |_win, cx| {
+                                cx.new(|_| {
+                                    struct GameIconPreview;
+                                    impl Render for GameIconPreview {
+                                        fn render(
+                                            &mut self,
+                                            _win: &mut Window,
+                                            _cx: &mut Context<Self>,
+                                        ) -> impl IntoElement {
+                                            let t = DesignTokens::default();
+                                            div()
+                                                .size(t.scale.sidebar_item_size())
+                                                .rounded(t.radius.md)
+                                                .border_2()
+                                                .border_color(t.colors.accent_primary)
+                                                .overflow_hidden()
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(render_game_icon(
+                                                    Some("game_icons/genshin.png"),
+                                                    t.scale.icon_lg(),
+                                                    inner_corner_radius(
+                                                        t.radius.md,
+                                                        t.scale.border_focus(),
+                                                    ),
+                                                    &t,
+                                                ))
+                                        }
+                                    }
+                                    GameIconPreview
+                                })
+                            },
+                        )
+                        .expect("headless icon preview window opens")
+                        .into()
+                    });
+                cx.update(|cx| draw_window(icon_win, cx));
 
                 cx.update(|cx| cx.quit());
             })
