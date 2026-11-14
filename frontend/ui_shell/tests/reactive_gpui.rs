@@ -15,7 +15,10 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_mock::MockBackend;
-use hyperx_domain::{ActivePopup, DialogRequest, GameSettingTab, MockScenarioPreset, Route};
+use hyperx_domain::{
+    ActivePopup, DialogRequest, GameSettingTab, JobProgressSample, MockScenarioPreset, QueueJob,
+    QueueSnapshot, Route,
+};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::tokens::{DesignTokens, RootPalette};
@@ -781,6 +784,51 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 assert!(
                     !cx.update(|cx| tooltip_entity.read(cx).is_visible()),
                     "tooltip bubble must dismiss immediately on mouse click"
+                );
+
+                let s_dl_before = sidebar_hits.get();
+                cx.update(|cx| {
+                    queue.update(cx, |q, cx| {
+                        q.update_snapshot(QueueSnapshot {
+                            running: Some(QueueJob {
+                                id: "job-dl-1".to_string(),
+                                install_id: "inst-1".to_string(),
+                                title: "Downloading Genshin Impact".to_string(),
+                                progress: 0.25,
+                                bytes_downloaded: 250,
+                                total_bytes: 1000,
+                                speed_bps: 100,
+                            }),
+                            queued: vec![QueueJob {
+                                id: "job-dl-2".to_string(),
+                                install_id: "inst-2".to_string(),
+                                title: "Downloading Honkai: Star Rail".to_string(),
+                                progress: 0.0,
+                                bytes_downloaded: 0,
+                                total_bytes: 500,
+                                speed_bps: 0,
+                            }],
+                            ..Default::default()
+                        });
+                        q.record_progress(JobProgressSample {
+                            job_id: "job-dl-1".to_string(),
+                            progress: 0.72,
+                            bytes_downloaded: 720,
+                            total_bytes: 1000,
+                            speed_bps: 256,
+                        });
+                        cx.notify();
+                    });
+                });
+                cx.update(|cx| draw_window(any_root, cx));
+                assert!(
+                    sidebar_hits.get() > s_dl_before,
+                    "Sidebar must observe active download queue and progress updates"
+                );
+                assert_eq!(
+                    cx.update(|cx| queue.read(cx).live_progress_for("job-dl-1", 0.25)),
+                    0.72,
+                    "live_progress_for must return latest JobProgressSample progress"
                 );
 
                 cx.update(|cx| cx.quit());

@@ -329,7 +329,7 @@ impl Default for ScaleTokens {
             chart_stroke_px: 2.0,
             chart_dot_size_px: 6.0,
             ring_stroke_px: 2.5,
-            ring_size_px: 24.0,
+            ring_size_px: 32.0,
             drawer_width_px: 360.0,
             context_menu_width_px: 190.0,
             context_menu_height_px: 260.0,

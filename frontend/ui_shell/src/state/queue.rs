@@ -71,6 +71,14 @@ impl QueueState {
         self.snapshot = snapshot;
         self.last_progress_tick = None;
     }
+
+    /// Returns live progress fraction for `job_id` if present, otherwise `fallback`.
+    pub fn live_progress_for(&self, job_id: &str, fallback: f32) -> f32 {
+        self.progress_by_job_id
+            .get(job_id)
+            .map(|sample| sample.progress)
+            .unwrap_or(fallback)
+    }
 }
 
 /// GPUI entity wrapper for [`QueueState`].

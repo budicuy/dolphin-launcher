@@ -147,6 +147,8 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Queue);
+    assert_eq!(queue.live_progress_for("job-1", 0.5), 0.55);
+    assert_eq!(queue.live_progress_for("job-missing", 0.25), 0.25);
 
     // Immediate second progress tick is throttled (returns None)
     let target2 = dispatch_backend_event_sync(

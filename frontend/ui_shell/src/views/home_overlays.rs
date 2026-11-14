@@ -232,7 +232,7 @@ pub fn resolve_active_action_state(
     let (active_job_id, active_job_title, progress, bytes_downloaded, total_bytes, speed_bps) =
         if let Some(job) = running_job {
             let live = queue.progress_by_job_id.get(&job.id);
-            let prog = live.map(|s| s.progress).unwrap_or(job.progress);
+            let prog = queue.live_progress_for(&job.id, job.progress);
             let dl = live
                 .map(|s| s.bytes_downloaded)
                 .unwrap_or(job.bytes_downloaded);
