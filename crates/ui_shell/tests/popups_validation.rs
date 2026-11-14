@@ -1,0 +1,93 @@
+use hyperx_domain::GameSettingTab;
+use hyperx_ui_shell::popups::{
+    build_download_request, can_confirm_uninstall, next_focus_index, validate_repo_form,
+    GAME_SETTING_TABS,
+};
+
+#[test]
+fn repo_form_uninstall_ack_and_import_existing_validation() {
+    assert!(validate_repo_form("", "", "").is_err());
+    assert!(validate_repo_form("   ", "", "").is_err());
+    assert!(validate_repo_form("ftp://bad.example/repo", "", "").is_err());
+    assert!(validate_repo_form("javascript:alert(1)", "", "").is_err());
+
+    let req = validate_repo_form(
+        "https://github.com/example/manifests.git",
+        "main",
+        "Community",
+    )
+    .unwrap();
+    assert_eq!(req.url, "https://github.com/example/manifests.git");
+    assert_eq!(req.branch.as_deref(), Some("main"));
+    assert_eq!(req.name.as_deref(), Some("Community"));
+
+    // Optional branch and name
+    let req_minimal = validate_repo_form("git@github.com:example/repo.git", "  ", "").unwrap();
+    assert_eq!(req_minimal.url, "git@github.com:example/repo.git");
+    assert_eq!(req_minimal.branch, None);
+    assert_eq!(req_minimal.name, None);
+
+    // Uninstall confirmation gate
+    assert!(!can_confirm_uninstall(false));
+    assert!(can_confirm_uninstall(true));
+
+    // Download request builder
+    let dl = build_download_request(
+        "game_a",
+        "/games/game_a",
+        "/prefixes/game_a",
+        true,
+        false,
+        true,
+    );
+    assert_eq!(dl.game_id, "game_a");
+    assert_eq!(dl.install_dir, "/games/game_a");
+    assert_eq!(dl.prefix_dir, "/prefixes/game_a");
+    assert!(dl.existing_install);
+    assert!(!dl.skip_hash);
+    assert!(dl.ignore_updates);
+}
+
+#[test]
+fn focus_scoping_wrap_around_test() {
+    // Empty controls count
+    assert_eq!(next_focus_index(None, 0, false), None);
+    assert_eq!(next_focus_index(Some(0), 0, false), None);
+
+    // Forward Tab wrap-around (count = 3)
+    assert_eq!(next_focus_index(None, 3, false), Some(0));
+    assert_eq!(next_focus_index(Some(0), 3, false), Some(1));
+    assert_eq!(next_focus_index(Some(1), 3, false), Some(2));
+    assert_eq!(next_focus_index(Some(2), 3, false), Some(0));
+
+    // Reverse Shift+Tab wrap-around (count = 3)
+    assert_eq!(next_focus_index(None, 3, true), Some(2));
+    assert_eq!(next_focus_index(Some(2), 3, true), Some(1));
+    assert_eq!(next_focus_index(Some(1), 3, true), Some(0));
+    assert_eq!(next_focus_index(Some(0), 3, true), Some(2));
+}
+
+#[test]
+fn game_setting_tabs_completeness() {
+    assert_eq!(GAME_SETTING_TABS.len(), 7);
+    assert_eq!(GAME_SETTING_TABS[0], GameSettingTab::General);
+    assert_eq!(GAME_SETTING_TABS[1], GameSettingTab::Launch);
+    assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Xxmi);
+    assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Fps);
+    assert_eq!(GAME_SETTING_TABS[4], GameSettingTab::Compat);
+    assert_eq!(GAME_SETTING_TABS[5], GameSettingTab::Manage);
+    assert_eq!(GAME_SETTING_TABS[6], GameSettingTab::Uninstall);
+
+    // Ensure every variant is represented in GAME_SETTING_TABS
+    for tab in [
+        GameSettingTab::General,
+        GameSettingTab::Launch,
+        GameSettingTab::Xxmi,
+        GameSettingTab::Fps,
+        GameSettingTab::Compat,
+        GameSettingTab::Manage,
+        GameSettingTab::Uninstall,
+    ] {
+        assert!(GAME_SETTING_TABS.contains(&tab));
+    }
+}

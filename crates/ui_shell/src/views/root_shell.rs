@@ -9,11 +9,13 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, Route};
-use hyperx_ui_kit::button::Button;
 use hyperx_ui_kit::tokens::ThemeExt;
 
 use crate::assets::BackgroundCache;
 use crate::pages::{DownloadsPage, RunnersPage, SettingsPage};
+use crate::popups::{
+    AddRepoModal, DialogOverlay, DownloadGameModal, GameSettingsModal, RepoManagerModal,
+};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
@@ -46,6 +48,11 @@ pub struct RootShell {
     downloads_page: Entity<DownloadsPage>,
     runners_page: Entity<RunnersPage>,
     settings_page: Entity<SettingsPage>,
+    repo_manager_modal: Entity<RepoManagerModal>,
+    add_repo_modal: Entity<AddRepoModal>,
+    download_game_modal: Entity<DownloadGameModal>,
+    game_settings_modal: Entity<GameSettingsModal>,
+    dialog_overlay: Entity<DialogOverlay>,
 }
 
 impl RootShell {
@@ -156,6 +163,50 @@ impl RootShell {
             )
         });
 
+        // Layer 5 & 6 Modal Popups and Dialogs
+        let repo_manager_modal = cx.new(|cx| {
+            RepoManagerModal::new(
+                Arc::clone(&backend),
+                library.clone(),
+                navigation.clone(),
+                session.clone(),
+                cx,
+            )
+        });
+
+        let add_repo_modal = cx.new(|cx| {
+            AddRepoModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
+                library.clone(),
+                cx,
+            )
+        });
+
+        let download_game_modal = cx.new(|cx| {
+            DownloadGameModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
+                runners.clone(),
+                cx,
+            )
+        });
+
+        let game_settings_modal = cx.new(|cx| {
+            GameSettingsModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
+                library.clone(),
+                runners.clone(),
+                cx,
+            )
+        });
+
+        let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
+
         // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
@@ -171,8 +222,47 @@ impl RootShell {
         })
         .detach();
 
-        // 2. Observe navigation state for reactive layer dismissals and route switching
-        cx.observe(&navigation, |_this, _, cx| {
+        // 2. Observe navigation state for reactive layer dismissals, popup syncing, and route switching
+        let dl_modal_for_nav = download_game_modal.clone();
+        let gs_modal_for_nav = game_settings_modal.clone();
+        let rm_modal_for_nav = repo_manager_modal.clone();
+        let ar_modal_for_nav = add_repo_modal.clone();
+        let sess_for_nav = session.clone();
+
+        cx.observe(&navigation, move |_this, nav_entity, cx| {
+            let nav = nav_entity.read(cx);
+            match &nav.popup {
+                ActivePopup::DownloadGame { game_id } => {
+                    let sess = sess_for_nav.read(cx);
+                    let def_install = sess.global_settings.default_install_dir.clone();
+                    let def_prefix = sess.global_settings.default_prefix_dir.clone();
+                    let gid = game_id.clone();
+                    dl_modal_for_nav.update(cx, |modal, cx| {
+                        modal.set_game(gid, &def_install, &def_prefix, cx);
+                    });
+                }
+                ActivePopup::GameSettings {
+                    install_id,
+                    initial_tab,
+                } => {
+                    let iid = install_id.clone();
+                    let tab = *initial_tab;
+                    gs_modal_for_nav.update(cx, |modal, cx| {
+                        modal.sync_for_install(&iid, tab, cx);
+                    });
+                }
+                ActivePopup::RepoManager => {
+                    rm_modal_for_nav.update(cx, |modal, cx| {
+                        modal.sync_repos(cx);
+                    });
+                }
+                ActivePopup::AddRepo => {
+                    ar_modal_for_nav.update(cx, |modal, cx| {
+                        modal.reset_form(cx);
+                    });
+                }
+                ActivePopup::None => {}
+            }
             cx.notify();
         })
         .detach();
@@ -213,6 +303,11 @@ impl RootShell {
             downloads_page,
             runners_page,
             settings_page,
+            repo_manager_modal,
+            add_repo_modal,
+            download_game_modal,
+            game_settings_modal,
+            dialog_overlay,
         }
     }
 
@@ -255,6 +350,31 @@ impl RootShell {
     pub fn settings_page(&self) -> &Entity<SettingsPage> {
         &self.settings_page
     }
+
+    /// Accessor for the repo manager modal entity.
+    pub fn repo_manager_modal(&self) -> &Entity<RepoManagerModal> {
+        &self.repo_manager_modal
+    }
+
+    /// Accessor for the add repo modal entity.
+    pub fn add_repo_modal(&self) -> &Entity<AddRepoModal> {
+        &self.add_repo_modal
+    }
+
+    /// Accessor for the download game modal entity.
+    pub fn download_game_modal(&self) -> &Entity<DownloadGameModal> {
+        &self.download_game_modal
+    }
+
+    /// Accessor for the game settings modal entity.
+    pub fn game_settings_modal(&self) -> &Entity<GameSettingsModal> {
+        &self.game_settings_modal
+    }
+
+    /// Accessor for the dialog overlay entity.
+    pub fn dialog_overlay(&self) -> &Entity<DialogOverlay> {
+        &self.dialog_overlay
+    }
 }
 
 impl Focusable for RootShell {
@@ -284,8 +404,9 @@ impl Render for RootShell {
             // Global keyboard dismiss dispatcher
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
-                    this.navigation.update(cx, |nav, _| {
+                    this.navigation.update(cx, |nav, cx| {
                         nav.dismiss_top_layer();
+                        cx.notify();
                     });
                 }
             }));
@@ -421,51 +542,26 @@ impl Render for RootShell {
             root = root.child(toast_container);
         }
 
-        // Layer 6: Popup Modal Host Slot (Tasks 9/10 populate full dialogs)
-        if active_popup != ActivePopup::None {
-            let popup_desc = format!("Modal Host Active: {:?}", active_popup);
-            let modal_placeholder = div()
-                .id("popup_modal_placeholder")
-                .absolute()
-                .inset_0()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(t.colors.bg_overlay_dim)
-                .child(
-                    div()
-                        .p(t.scale.space_xl())
-                        .bg(t.colors.bg_modal)
-                        .border_1()
-                        .border_color(t.colors.border_focus)
-                        .rounded(t.radius.lg)
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_md())
-                        .child(
-                            div()
-                                .text_size(t.typography.title())
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.colors.text_primary)
-                                .child("Popup Modal Host"),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.body())
-                                .text_color(t.colors.text_secondary)
-                                .child(popup_desc),
-                        )
-                        .child(
-                            Button::secondary("Close")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigation.update(cx, |nav, _| {
-                                        nav.close_popup();
-                                    });
-                                })),
-                        ),
-                );
-            root = root.child(modal_placeholder);
+        // Layer 5: Popup Modal Host
+        match &active_popup {
+            ActivePopup::RepoManager => {
+                root = root.child(self.repo_manager_modal.clone());
+            }
+            ActivePopup::AddRepo => {
+                root = root.child(self.add_repo_modal.clone());
+            }
+            ActivePopup::DownloadGame { .. } => {
+                root = root.child(self.download_game_modal.clone());
+            }
+            ActivePopup::GameSettings { .. } => {
+                root = root.child(self.game_settings_modal.clone());
+            }
+            ActivePopup::None => {}
+        }
+
+        // Layer 6: Dialog Overlay (Topmost Layer)
+        if !nav_read.dialog_queue.is_empty() {
+            root = root.child(self.dialog_overlay.clone());
         }
 
         root

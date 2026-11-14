@@ -1,0 +1,192 @@
+//! Topmost Layer 6 modal dialog overlay for destructive confirmations and system prompts.
+
+use gpui::{
+    App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, ParentElement, Render, Styled, Window, div,
+};
+use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
+use hyperx_ui_kit::tokens::ThemeExt;
+
+use super::next_focus_index;
+use crate::state::navigation::NavigationEntity;
+
+/// Modal dialog overlay rendering pending confirmation requests from the navigation dialog queue.
+pub struct DialogOverlay {
+    navigation: Entity<NavigationEntity>,
+    focus_handle: FocusHandle,
+    focused_button_idx: usize,
+}
+
+impl DialogOverlay {
+    /// Creates a new `DialogOverlay`.
+    pub fn new(navigation: Entity<NavigationEntity>, cx: &mut Context<Self>) -> Self {
+        Self {
+            navigation,
+            focus_handle: cx.focus_handle(),
+            focused_button_idx: 0,
+        }
+    }
+
+    /// Confirms and dismisses the topmost dialog.
+    pub fn confirm(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.update(cx, |nav, cx| {
+            nav.pop_dialog();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Cancels and dismisses the topmost dialog.
+    pub fn cancel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.navigation.update(cx, |nav, cx| {
+            nav.pop_dialog();
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Cycles focus across the dialog action buttons.
+    pub fn cycle_focus(&mut self, reverse: bool, cx: &mut Context<Self>) {
+        if let Some(next) = next_focus_index(Some(self.focused_button_idx), 2, reverse) {
+            self.focused_button_idx = next;
+            cx.notify();
+        }
+    }
+}
+
+impl Focusable for DialogOverlay {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for DialogOverlay {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.tokens();
+        let nav_read = self.navigation.read(cx);
+        let current_dialog = nav_read.dialog_queue.last().cloned();
+
+        let Some(dialog) = current_dialog else {
+            return div().id("dialog_overlay_empty");
+        };
+
+        let is_destructive = dialog.is_destructive;
+        let focused_idx = self.focused_button_idx;
+
+        div()
+            .id("dialog_overlay_root")
+            .track_focus(&self.focus_handle)
+            .key_context("dialog_overlay")
+            .absolute()
+            .inset_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(t.colors.bg_overlay_dim)
+            // Block all mouse click penetrations to lower layers
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            // Esc and Tab keyboard capture
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    this.cancel(window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
+                    this.cycle_focus(event.keystroke.modifiers.shift, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "enter" {
+                    if this.focused_button_idx == 0 {
+                        this.confirm(window, cx);
+                    } else {
+                        this.cancel(window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                // Dialog modal card
+                div()
+                    .id("dialog_card")
+                    .w_full()
+                    .max_w(t.scale.dialog_max_width())
+                    .p(t.scale.space_xl())
+                    .bg(t.colors.bg_modal)
+                    .border_1()
+                    .border_color(if is_destructive {
+                        t.colors.danger
+                    } else {
+                        t.colors.border_strong
+                    })
+                    .rounded(t.radius.lg)
+                    .shadow_xl()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_md())
+                    // Prevent click inside card from bubbling to backdrop
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        // Title
+                        div()
+                            .text_size(t.typography.title())
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(if is_destructive {
+                                t.colors.danger
+                            } else {
+                                t.colors.text_primary
+                            })
+                            .child(dialog.title),
+                    )
+                    .child(
+                        // Message
+                        div()
+                            .text_size(t.typography.body())
+                            .text_color(t.colors.text_secondary)
+                            .child(dialog.message),
+                    )
+                    .child(
+                        // Action row
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(t.scale.space_sm())
+                            .pt(t.scale.space_sm())
+                            .child(
+                                Button::secondary("Cancel")
+                                    .size(ButtonSize::Md)
+                                    .tone(if focused_idx == 1 {
+                                        ButtonTone::Primary
+                                    } else {
+                                        ButtonTone::Ghost
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.cancel(window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new(if is_destructive {
+                                    "Confirm"
+                                } else {
+                                    "OK"
+                                })
+                                .size(ButtonSize::Md)
+                                .tone(if is_destructive {
+                                    ButtonTone::Danger
+                                } else {
+                                    ButtonTone::Primary
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm(window, cx);
+                                })),
+                            ),
+                    ),
+            )
+    }
+}

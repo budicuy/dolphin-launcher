@@ -260,7 +260,11 @@ pub struct ScaleTokens {
     pub toggle_track_height_px: f32,
     pub toggle_knob_size_px: f32,
     pub modal_max_width_px: f32,
+    pub modal_wide_max_width_px: f32,
     pub modal_header_height_px: f32,
+    pub dialog_max_width_px: f32,
+    pub tab_bar_height_px: f32,
+    pub disk_bar_height_px: f32,
     pub dropdown_menu_max_height_px: f32,
     pub tooltip_offset_px: f32,
     pub chart_stroke_px: f32,
@@ -316,7 +320,11 @@ impl Default for ScaleTokens {
             toggle_track_height_px: 22.0,
             toggle_knob_size_px: 16.0,
             modal_max_width_px: 560.0,
+            modal_wide_max_width_px: 760.0,
             modal_header_height_px: 52.0,
+            dialog_max_width_px: 440.0,
+            tab_bar_height_px: 42.0,
+            disk_bar_height_px: 12.0,
             dropdown_menu_max_height_px: 280.0,
             tooltip_offset_px: 6.0,
             chart_stroke_px: 2.0,
@@ -432,8 +440,24 @@ impl ScaleTokens {
         px(self.modal_max_width_px)
     }
 
+    pub const fn modal_wide_max_width(&self) -> Pixels {
+        px(self.modal_wide_max_width_px)
+    }
+
     pub const fn modal_header_height(&self) -> Pixels {
         px(self.modal_header_height_px)
+    }
+
+    pub const fn dialog_max_width(&self) -> Pixels {
+        px(self.dialog_max_width_px)
+    }
+
+    pub const fn tab_bar_height(&self) -> Pixels {
+        px(self.tab_bar_height_px)
+    }
+
+    pub const fn disk_bar_height(&self) -> Pixels {
+        px(self.disk_bar_height_px)
     }
 
     pub const fn dropdown_menu_max_height(&self) -> Pixels {

@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod formatting;
 pub mod pages;
+pub mod popups;
 pub mod state;
 pub mod views;
 
