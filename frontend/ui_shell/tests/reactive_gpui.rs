@@ -8,14 +8,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Context, Focusable, IntoElement, Keystroke, ParentElement,
-    QuitMode, Render, Styled, Window, WindowOptions, div,
+    AnyWindowHandle, App, AppContext, Bounds, Context, Focusable, InteractiveElement, IntoElement,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
+    PlatformInput, QuitMode, Render, StatefulInteractiveElement, Styled, Window, WindowBounds,
+    WindowOptions, bounds, div, point, px, size,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{ActivePopup, DialogRequest, GameSettingTab, MockScenarioPreset, Route};
+use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::tokens::{DesignTokens, RootPalette};
+use hyperx_ui_kit::tooltip::TooltipWrapper;
 use hyperx_ui_shell::assets::BackgroundCache;
 use hyperx_ui_shell::popups::add_repo::AddRepoModal;
 use hyperx_ui_shell::state::library::LibraryEntity;
@@ -39,6 +43,63 @@ struct AddRepoHarness {
 impl Render for AddRepoHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().child(self.modal.clone())
+    }
+}
+
+struct CenteredModalHarness {
+    body_height: Pixels,
+    root_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    body_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    footer_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Render for CenteredModalHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let root_bounds = Rc::clone(&self.root_bounds);
+        let body_bounds = Rc::clone(&self.body_bounds);
+        let footer_bounds = Rc::clone(&self.footer_bounds);
+        let body_height = self.body_height;
+
+        div().size_full().relative().child(
+            div()
+                .id("harness_modal_root")
+                .absolute()
+                .inset_0()
+                .size_full()
+                .on_prepaint(move |info, _, _| root_bounds.set(Some(info.bounds)))
+                .child(ModalBackdrop::new(
+                    PopupFrame::new(
+                        "Settings Check",
+                        div()
+                            .id("harness_body_marker")
+                            .h(body_height)
+                            .on_prepaint(move |info, _, _| body_bounds.set(Some(info.bounds)))
+                            .child("Body"),
+                    )
+                    .footer(
+                        div()
+                            .id("harness_footer_marker")
+                            .h(px(32.))
+                            .on_prepaint(move |info, _, _| {
+                                footer_bounds.set(Some(info.bounds))
+                            })
+                            .child("Footer"),
+                    ),
+                )),
+        )
+    }
+}
+
+struct TooltipHarness {
+    tooltip: gpui::Entity<TooltipWrapper>,
+}
+
+impl Render for TooltipHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .p(px(20.))
+            .child(div().size(px(44.)).child(self.tooltip.clone()))
     }
 }
 
@@ -540,6 +601,187 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         assert!(!d.open);
                     });
                 });
+
+                // 9. Popup modal root fills full viewport and keeps short & tall modals inside [0, 720]
+                for body_height in [px(260.), px(900.)] {
+                    let root_bounds = Rc::new(Cell::new(None));
+                    let body_bounds = Rc::new(Cell::new(None));
+                    let footer_bounds = Rc::new(Cell::new(None));
+                    let modal_win: AnyWindowHandle = cx
+                        .update(|cx| {
+                            let rb = Rc::clone(&root_bounds);
+                            let bb = Rc::clone(&body_bounds);
+                            let fb = Rc::clone(&footer_bounds);
+                            cx.open_window(
+                                WindowOptions {
+                                    window_bounds: Some(WindowBounds::Windowed(bounds(
+                                        point(px(0.), px(0.)),
+                                        size(px(1280.), px(720.)),
+                                    ))),
+                                    ..WindowOptions::default()
+                                },
+                                move |_, cx| {
+                                    cx.new(|_| CenteredModalHarness {
+                                        body_height,
+                                        root_bounds: rb,
+                                        body_bounds: bb,
+                                        footer_bounds: fb,
+                                    })
+                                },
+                            )
+                            .expect("modal bounds test window opens")
+                            .into()
+                        });
+                    cx.update(|cx| draw_window(modal_win, cx));
+
+                    let r = root_bounds.get().expect("modal root bounds recorded");
+                    let b = body_bounds.get().expect("modal body bounds recorded");
+                    let f = footer_bounds.get().expect("modal footer bounds recorded");
+                    assert_eq!(f32::from(r.size.height), 720.0, "modal root must span full window height");
+                    assert!(
+                        f32::from(b.top()) > 16.0,
+                        "modal top clipped off-screen: body_top={:?} for height={body_height:?}",
+                        b.top()
+                    );
+                    assert!(
+                        f32::from(f.bottom()) <= 704.0,
+                        "modal footer pushed past viewport bottom: footer_bottom={:?} for height={body_height:?}",
+                        f.bottom()
+                    );
+                }
+
+                // 10. GameSettingsModal opens inside RootShell without clipping or panicking
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.open_popup(ActivePopup::GameSettings {
+                            install_id: first_install_id.clone(),
+                            initial_tab: GameSettingTab::Launch,
+                        });
+                    });
+                    draw_window(any_root, cx);
+                });
+
+                // 11. TooltipWrapper shows after hover debounce and hides immediately on pointer exit or click
+                let (tooltip_entity, tooltip_win) = cx.update(|cx| {
+                    let tooltip = cx.new(|_| {
+                        TooltipWrapper::new(
+                            |_, _| div().size(px(44.)).child("Game"),
+                            "Genshin Impact",
+                        )
+                    });
+                    let tt = tooltip.clone();
+                    let win: AnyWindowHandle = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(300.), px(200.)),
+                                ))),
+                                ..WindowOptions::default()
+                            },
+                            move |_, cx| cx.new(|_| TooltipHarness { tooltip: tt }),
+                        )
+                        .expect("tooltip test window opens")
+                        .into();
+                    draw_window(win, cx);
+                    (tooltip, win)
+                });
+
+                assert!(!cx.update(|cx| tooltip_entity.read(cx).is_hovered()));
+                assert!(!cx.update(|cx| tooltip_entity.read(cx).is_visible()));
+
+                cx.update(|cx| {
+                    cx.update_window(tooltip_win, |_, win, app| {
+                        win.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: point(px(36.), px(36.)),
+                                modifiers: Modifiers::default(),
+                                pressed_button: None,
+                            }),
+                            app,
+                        );
+                        win.draw(app).clear(app);
+                    })
+                    .unwrap();
+                });
+                assert!(
+                    cx.update(|cx| tooltip_entity.read(cx).is_hovered()),
+                    "tooltip wrapper must track hover enter"
+                );
+
+                cx.background_executor()
+                    .timer(Duration::from_millis(220))
+                    .await;
+                cx.update(|cx| draw_window(tooltip_win, cx));
+                assert!(
+                    cx.update(|cx| tooltip_entity.read(cx).is_visible()),
+                    "tooltip bubble must appear after debounce while still hovered"
+                );
+
+                cx.update(|cx| {
+                    cx.update_window(tooltip_win, |_, win, app| {
+                        win.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: point(px(220.), px(160.)),
+                                modifiers: Modifiers::default(),
+                                pressed_button: None,
+                            }),
+                            app,
+                        );
+                        win.draw(app).clear(app);
+                    })
+                    .unwrap();
+                });
+                assert!(
+                    !cx.update(|cx| tooltip_entity.read(cx).is_hovered()),
+                    "tooltip wrapper must clear hover immediately when mouse moves off target"
+                );
+                assert!(
+                    !cx.update(|cx| tooltip_entity.read(cx).is_visible()),
+                    "tooltip bubble must vanish immediately when mouse moves off target"
+                );
+
+                // Hover again, wait until visible, then click to verify immediate dismissal
+                cx.update(|cx| {
+                    cx.update_window(tooltip_win, |_, win, app| {
+                        win.dispatch_event(
+                            PlatformInput::MouseMove(MouseMoveEvent {
+                                position: point(px(36.), px(36.)),
+                                modifiers: Modifiers::default(),
+                                pressed_button: None,
+                            }),
+                            app,
+                        );
+                        win.draw(app).clear(app);
+                    })
+                    .unwrap();
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(220))
+                    .await;
+                cx.update(|cx| draw_window(tooltip_win, cx));
+                assert!(cx.update(|cx| tooltip_entity.read(cx).is_visible()));
+
+                cx.update(|cx| {
+                    cx.update_window(tooltip_win, |_, win, app| {
+                        win.dispatch_event(
+                            PlatformInput::MouseDown(MouseDownEvent {
+                                button: MouseButton::Left,
+                                position: point(px(36.), px(36.)),
+                                modifiers: Modifiers::default(),
+                                click_count: 1,
+                                first_mouse: false,
+                            }),
+                            app,
+                        );
+                        win.draw(app).clear(app);
+                    })
+                    .unwrap();
+                });
+                assert!(
+                    !cx.update(|cx| tooltip_entity.read(cx).is_visible()),
+                    "tooltip bubble must dismiss immediately on mouse click"
+                );
 
                 cx.update(|cx| cx.quit());
             })

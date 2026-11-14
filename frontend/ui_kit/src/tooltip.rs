@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    Anchor, AnchoredPositionMode, AnyElement, Bounds, Context, InteractiveElement, IntoElement,
-    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
+    Anchor, AnchoredPositionMode, AnyElement, Bounds, Context, ElementId, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, Styled, Task, Window, anchored, deferred, div, point,
 };
 
@@ -109,6 +109,34 @@ impl TooltipWrapper {
     pub fn is_hovered(&self) -> bool {
         self.is_hovered
     }
+
+    /// Transitions hover/visibility state cleanly and cancels pending debounce on exit.
+    fn set_hovered(&mut self, hovered: bool, debounce_ms: u64, cx: &mut Context<Self>) {
+        if hovered {
+            if !self.is_hovered {
+                self.is_hovered = true;
+                self.debounce_task = Some(cx.spawn(async move |entity, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(debounce_ms))
+                        .await;
+                    let _ = entity.update(cx, |view, cx| {
+                        if view.is_hovered && !view.is_visible {
+                            view.is_visible = true;
+                            cx.notify();
+                        }
+                    });
+                }));
+            }
+        } else {
+            let changed = self.is_hovered || self.is_visible;
+            self.is_hovered = false;
+            self.is_visible = false;
+            self.debounce_task = None;
+            if changed {
+                cx.notify();
+            }
+        }
+    }
 }
 
 impl Render for TooltipWrapper {
@@ -119,35 +147,29 @@ impl Render for TooltipWrapper {
         let text = self.tooltip_text.clone();
 
         let target_bounds = Rc::clone(&self.target_bounds);
+        let wrapper_id = ElementId::NamedInteger("tooltip_wrapper".into(), cx.entity_id().as_u64());
 
         let mut root = div()
-            .id("tooltip_wrapper")
+            .id(wrapper_id)
             .relative()
             .on_prepaint(move |info, _window, _cx| {
                 target_bounds.set(Some(info.bounds));
             })
-            .on_mouse_move(cx.listener(move |this, _event: &MouseMoveEvent, _, cx| {
-                if !this.is_hovered {
-                    this.is_hovered = true;
-                    this.debounce_task = Some(cx.spawn(async move |entity, cx| {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(debounce_ms))
-                            .await;
-                        let _ = entity.update(cx, |view, cx| {
-                            if view.is_hovered {
-                                view.is_visible = true;
-                                cx.notify();
-                            }
-                        });
-                    }));
-                }
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                this.set_hovered(*hovered, debounce_ms, cx);
             }))
-            .on_mouse_exit(cx.listener(|this, _event: &MouseExitEvent, _, cx| {
-                this.is_hovered = false;
-                this.is_visible = false;
-                this.debounce_task = None;
-                cx.notify();
-            }));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _, cx| {
+                    this.set_hovered(false, 0, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _event: &MouseDownEvent, _, cx| {
+                    this.set_hovered(false, 0, cx);
+                }),
+            );
 
         // Render content via reusable builder so child is never lost on subsequent re-renders
         let child = (self.content_builder)(window, cx);

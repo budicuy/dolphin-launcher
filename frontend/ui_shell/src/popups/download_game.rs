@@ -597,6 +597,9 @@ impl Render for DownloadGameModal {
 
         div()
             .id("download_game_modal_root")
+            .absolute()
+            .inset_0()
+            .size_full()
             .track_focus(&self.focus_handle)
             .key_context("download_game_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

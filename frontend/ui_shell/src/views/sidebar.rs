@@ -18,8 +18,8 @@ use hyperx_ui_kit::ThemeExt;
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
-use crate::views::compute_reordered_ids;
 use crate::views::install_context_menu::InstallContextMenu;
+use crate::views::{compute_reordered_ids, render_game_icon};
 
 /// Payload attached to dragged game cards during sidebar reordering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -426,18 +426,24 @@ impl Sidebar {
                     let t = *cx.tokens();
                     let lib_read = library.read(cx);
                     let card_pos = lib_read.installs.iter().position(|c| c.id == card_id);
-                    let display_name = card_pos
-                        .and_then(|idx| lib_read.installs.get(idx))
+                    let card_opt = card_pos.and_then(|idx| lib_read.installs.get(idx));
+                    let display_name = card_opt
                         .map(|c| c.display_name.clone())
                         .unwrap_or_else(|| card_id.clone());
                     let is_active = lib_read.active_install_id.as_ref() == Some(&card_id);
                     let drag_idx = card_pos.unwrap_or(0);
-
-                    let initial = display_name
-                        .chars()
-                        .next()
-                        .map(|c| c.to_uppercase().to_string())
-                        .unwrap_or_else(|| "G".to_string());
+                    let icon_path = card_opt
+                        .and_then(|c| c.icon_path.as_deref())
+                        .filter(|p| !p.trim().is_empty())
+                        .or_else(|| {
+                            let game_id = card_opt.map(|c| c.game_id.as_str())?;
+                            lib_read
+                                .catalog
+                                .iter()
+                                .find(|entry| entry.id == game_id)
+                                .and_then(|entry| entry.icon_url.as_deref())
+                        })
+                        .map(str::to_string);
 
                     let mut card_item = div()
                         .id(ElementId::Name(format!("sidebar_game_{card_id}").into()))
@@ -446,7 +452,8 @@ impl Sidebar {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(t.radius.md);
+                        .rounded(t.radius.md)
+                        .overflow_hidden();
 
                     if is_active {
                         card_item = card_item
@@ -454,17 +461,6 @@ impl Sidebar {
                             .border_1()
                             .border_color(t.colors.accent_primary)
                             .text_color(t.colors.text_primary);
-
-                        let active_indicator = div()
-                            .id("active_game_strip")
-                            .absolute()
-                            .left_0()
-                            .top(t.scale.space_xs())
-                            .bottom(t.scale.space_xs())
-                            .w(t.scale.space_xxs())
-                            .bg(t.colors.accent_primary)
-                            .rounded_r(t.radius.xs);
-                        card_item = card_item.child(active_indicator);
                     } else {
                         card_item = card_item
                             .bg(t.colors.bg_surface)
@@ -476,16 +472,24 @@ impl Sidebar {
                             });
                     }
 
-                    let letter_icon = div()
-                        .text_size(t.typography.body())
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(if is_active {
-                            t.colors.text_primary
-                        } else {
-                            t.colors.text_secondary
-                        })
-                        .child(initial);
-                    card_item = card_item.child(letter_icon);
+                    card_item = card_item.child(render_game_icon(
+                        icon_path.as_deref(),
+                        t.scale.icon_lg(),
+                        &t,
+                    ));
+
+                    if is_active {
+                        let active_indicator = div()
+                            .id("active_game_strip")
+                            .absolute()
+                            .left_0()
+                            .top(t.scale.space_xs())
+                            .bottom(t.scale.space_xs())
+                            .w(t.scale.space_xxs())
+                            .bg(t.colors.accent_primary)
+                            .rounded_r(t.radius.xs);
+                        card_item = card_item.child(active_indicator);
+                    }
 
                     // Left Click -> Select game
                     let nav_click = navigation.clone();

@@ -16,7 +16,34 @@ pub use manifests_drawer::ManifestsDrawer;
 pub use root_shell::RootShell;
 pub use sidebar::Sidebar;
 
+use gpui::{AnyElement, IntoElement, ObjectFit, Pixels, Styled, StyledImage, img, svg};
 use hyperx_domain::{GameEntry, InstallId};
+use hyperx_ui_kit::tokens::DesignTokens;
+
+/// Renders a game icon asset (raster artwork cropped cleanly, or SVG logo fallback).
+pub fn render_game_icon(
+    icon_path: Option<&str>,
+    fallback_size: Pixels,
+    t: &DesignTokens,
+) -> AnyElement {
+    let resolved = icon_path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+        .unwrap_or("icons/hyperx-logo.svg");
+
+    if resolved.ends_with(".svg") {
+        svg()
+            .path(resolved.to_string())
+            .size(fallback_size)
+            .text_color(t.colors.accent_primary)
+            .into_any_element()
+    } else {
+        img(resolved.to_string())
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element()
+    }
+}
 
 /// Reorders an array of installation IDs by moving an element from `from_idx` to `to_idx`.
 ///

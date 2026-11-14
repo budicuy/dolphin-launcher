@@ -15,7 +15,7 @@ use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
-use crate::views::filter_catalog_entries;
+use crate::views::{filter_catalog_entries, render_game_icon};
 
 /// Sliding drawer displaying installable game manifests and search filtering.
 pub struct ManifestsDrawer {
@@ -231,20 +231,48 @@ impl Render for ManifestsDrawer {
                     .flex_col()
                     .gap(t.scale.space_xs());
 
-                // Top: Title and Version
+                // Top: Icon, Title, and Version
+                let icon_badge = div()
+                    .size(t.scale.control_height_sm())
+                    .flex_shrink_0()
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(render_game_icon(
+                        entry.icon_url.as_deref(),
+                        t.scale.icon_md(),
+                        &t,
+                    ));
+
                 let title_row = div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(t.scale.space_sm())
                     .child(
                         div()
-                            .text_size(t.typography.body())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(entry.title.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_sm())
+                            .min_w_0()
+                            .child(icon_badge)
+                            .child(
+                                div()
+                                    .text_size(t.typography.body())
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .truncate()
+                                    .child(entry.title.clone()),
+                            ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
                             .child(format!("v{}", entry.latest_version)),

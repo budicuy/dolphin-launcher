@@ -52,6 +52,8 @@ impl RenderOnce for ModalBackdrop {
             .absolute()
             .inset_0()
             .size_full()
+            .p(t.scale.space_lg())
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
@@ -82,6 +84,10 @@ impl RenderOnce for ModalBackdrop {
         // Inner modal container: intercepts clicks so only clicks on outer backdrop trigger dismiss
         let inner_shield = div()
             .id("modal_inner_shield")
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                 cx.stop_propagation();
             })
@@ -142,6 +148,7 @@ impl RenderOnce for PopupFrame {
 
         let mut header = div()
             .flex()
+            .flex_shrink_0()
             .items_center()
             .justify_between()
             .h(t.scale.modal_header_height())
@@ -167,11 +174,21 @@ impl RenderOnce for PopupFrame {
             );
         }
 
-        let body_container = div().p(t.scale.space_lg()).child(self.body);
+        let body_container = div()
+            .id("popup_frame_body")
+            .p(t.scale.space_lg())
+            .min_h_0()
+            .flex_shrink(1.0)
+            .overflow_y_scroll()
+            .child(self.body);
 
         let mut frame = div()
-            .w_full()
-            .max_w(max_w)
+            .w(max_w)
+            .max_w_full()
+            .max_h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
             .bg(t.colors.bg_modal)
             .border_1()
             .border_color(t.colors.border_strong)
@@ -183,6 +200,7 @@ impl RenderOnce for PopupFrame {
         if let Some(footer) = self.footer {
             let footer_row = div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .justify_end()
                 .gap(t.scale.space_sm())

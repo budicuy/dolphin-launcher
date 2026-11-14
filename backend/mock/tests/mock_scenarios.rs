@@ -152,8 +152,8 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     let rx2 = backend.subscribe_events();
 
     // Select install & verify NotFound
-    let details = block_on(backend.select_install("aether")).unwrap();
-    assert_eq!(details.id, "aether");
+    let details = block_on(backend.select_install("hsr")).unwrap();
+    assert_eq!(details.id, "hsr");
     assert!(matches!(
         block_on(backend.select_install("nonexistent")),
         Err(BackendError::NotFound(_))
@@ -161,16 +161,16 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
 
     // Import existing install (should not queue download) + add normal install (queues download)
     let imported_id = block_on(backend.add_install(CreateInstallRequest {
-        game_id: "nebula".into(),
-        install_dir: "/home/user/.local/share/hyperx-launcher/games/nebula".into(),
-        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/nebula".into(),
+        game_id: "endfield".into(),
+        install_dir: "/home/user/.local/share/hyperx-launcher/games/endfield".into(),
+        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
         existing_install: true,
         skip_hash: false,
         ignore_updates: true,
         runner_version: None,
     }))
     .unwrap();
-    assert_eq!(imported_id, "nebula");
+    assert_eq!(imported_id, "endfield");
     assert!(backend.current_queue_snapshot().running.is_none());
 
     let validation_err = block_on(backend.add_install(CreateInstallRequest {
@@ -209,7 +209,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
 
     // Update install settings (Linux compatibility options + ignore_updates sync)
     block_on(backend.update_install_setting(
-        "starfall",
+        "genshin",
         InstallSettingPatch {
             enable_mangohud: Some(true),
             enable_gamescope: Some(true),
@@ -219,28 +219,28 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         },
     ))
     .unwrap();
-    let saved_settings = backend.install_settings("starfall").unwrap();
+    let saved_settings = backend.install_settings("genshin").unwrap();
     assert!(saved_settings.enable_mangohud);
     assert!(saved_settings.enable_gamescope);
     assert_eq!(saved_settings.target_fps, 144);
     assert!(
-        block_on(backend.select_install("starfall"))
+        block_on(backend.select_install("genshin"))
             .unwrap()
             .ignore_updates
     );
 
     // Trigger game actions: Launch + concurrent Launch rejection + cleanup on uninstall
-    block_on(backend.trigger_game_action("nebula", GameAction::Launch)).unwrap();
+    block_on(backend.trigger_game_action("endfield", GameAction::Launch)).unwrap();
     assert_eq!(
         block_on(backend.bootstrap()).unwrap().running_state,
         RunningState::Preparing
     );
     let concurrent_launch =
-        block_on(backend.trigger_game_action("aether", GameAction::Launch)).unwrap_err();
+        block_on(backend.trigger_game_action("hsr", GameAction::Launch)).unwrap_err();
     assert!(matches!(concurrent_launch, BackendError::Validation(_)));
 
     block_on(backend.remove_install(
-        "nebula",
+        "endfield",
         UninstallOptions {
             delete_game_files: false,
             delete_prefix: false,
@@ -277,9 +277,9 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     assert!(backend.current_queue_snapshot().running.is_none());
 
     // Queue Pause / Resume / Prioritize / Reorder
-    block_on(backend.trigger_game_action("aether", GameAction::Update)).unwrap();
-    block_on(backend.trigger_game_action("chrono", GameAction::Preload)).unwrap();
-    block_on(backend.trigger_game_action("valkyrie", GameAction::Download)).unwrap();
+    block_on(backend.trigger_game_action("hsr", GameAction::Update)).unwrap();
+    block_on(backend.trigger_game_action("zzz", GameAction::Preload)).unwrap();
+    block_on(backend.trigger_game_action("wuwa", GameAction::Download)).unwrap();
 
     let q1 = backend.current_queue_snapshot();
     let running_id = q1.running.as_ref().unwrap().id.clone();
@@ -352,8 +352,8 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     }))
     .unwrap();
 
-    let key = block_on(backend.copy_authkey("starfall", AuthkeyMode::Clipboard)).unwrap();
-    assert!(key.contains("starfall"));
+    let key = block_on(backend.copy_authkey("genshin", AuthkeyMode::Clipboard)).unwrap();
+    assert!(key.contains("genshin"));
 
     block_on(backend.open_external(ExternalTarget::Discord)).unwrap();
     assert!(matches!(
@@ -406,7 +406,7 @@ fn limited_connectivity_ticks_do_not_compound_speed_decay() {
     let backend = MockBackend::new(MockScenarioPreset::LimitedOffline);
     let rx = backend.subscribe_events();
 
-    block_on(backend.trigger_game_action("aether", GameAction::Download)).unwrap();
+    block_on(backend.trigger_game_action("hsr", GameAction::Download)).unwrap();
 
     let mut samples = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -439,9 +439,9 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
 
     let custom_runner = "Wine-GE-Proton8-26";
     let imported_id = block_on(backend.add_install(CreateInstallRequest {
-        game_id: "nebula".into(),
-        install_dir: "/home/user/.local/share/hyperx-launcher/games/nebula".into(),
-        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/nebula".into(),
+        game_id: "endfield".into(),
+        install_dir: "/home/user/.local/share/hyperx-launcher/games/endfield".into(),
+        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
         existing_install: true,
         skip_hash: false,
         ignore_updates: true,
@@ -460,7 +460,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
     assert!(snap
         .catalog
         .iter()
-        .any(|g| g.id == "nebula" && g.installed));
+        .any(|g| g.id == "endfield" && g.installed));
 
     let mut saw_install_settings = false;
     let mut saw_catalog_installed = false;
@@ -474,7 +474,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
                 saw_install_settings = true;
             }
             BackendEvent::CatalogSynced(catalog)
-                if catalog.iter().any(|g| g.id == "nebula" && g.installed) =>
+                if catalog.iter().any(|g| g.id == "endfield" && g.installed) =>
             {
                 saw_catalog_installed = true;
             }
@@ -556,7 +556,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
     let mut saw_catalog_uninstalled = false;
     while let Ok(ev) = rx.try_recv() {
         if let BackendEvent::CatalogSynced(catalog) = ev
-            && catalog.iter().any(|g| g.id == "nebula" && !g.installed)
+            && catalog.iter().any(|g| g.id == "endfield" && !g.installed)
         {
             saw_catalog_uninstalled = true;
         }
