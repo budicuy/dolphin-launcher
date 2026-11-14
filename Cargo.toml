@@ -3,6 +3,8 @@ resolver = "2"
 members = [
     "crates/domain",
     "crates/ui_kit",
+    "crates/backend_api",
+    "crates/backend_mock",
 ]
 
 [workspace.package]

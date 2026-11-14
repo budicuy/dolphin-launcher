@@ -1,0 +1,17 @@
+[package]
+name = "hyperx-backend-mock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_backend_mock"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { path = "../domain" }
+hyperx-backend-api = { path = "../backend_api" }
+async-channel = { workspace = true }
+
+[dev-dependencies]
+futures-lite = "2"
