@@ -263,6 +263,10 @@ pub struct ScaleTokens {
     pub modal_header_height_px: f32,
     pub dropdown_menu_max_height_px: f32,
     pub tooltip_offset_px: f32,
+    pub chart_stroke_px: f32,
+    pub chart_dot_size_px: f32,
+    pub ring_stroke_px: f32,
+    pub ring_size_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
 }
@@ -293,6 +297,10 @@ impl Default for ScaleTokens {
             modal_header_height_px: 52.0,
             dropdown_menu_max_height_px: 280.0,
             tooltip_offset_px: 6.0,
+            chart_stroke_px: 2.0,
+            chart_dot_size_px: 6.0,
+            ring_stroke_px: 2.5,
+            ring_size_px: 24.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
         }
@@ -390,6 +398,22 @@ impl ScaleTokens {
 
     pub const fn tooltip_offset(&self) -> Pixels {
         px(self.tooltip_offset_px)
+    }
+
+    pub const fn chart_stroke(&self) -> Pixels {
+        px(self.chart_stroke_px)
+    }
+
+    pub const fn chart_dot_size(&self) -> Pixels {
+        px(self.chart_dot_size_px)
+    }
+
+    pub const fn ring_stroke(&self) -> Pixels {
+        px(self.ring_stroke_px)
+    }
+
+    pub const fn ring_size(&self) -> Pixels {
+        px(self.ring_size_px)
     }
 
     /// Converts raw pixel values dynamically derived from animation interpolations

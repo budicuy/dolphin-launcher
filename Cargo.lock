@@ -1153,6 +1153,7 @@ name = "hyperx-ui-kit"
 version = "0.1.0"
 dependencies = [
  "gpui-ce",
+ "hyperx-domain",
 ]
 
 [[package]]
