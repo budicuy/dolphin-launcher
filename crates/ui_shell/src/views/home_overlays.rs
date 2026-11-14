@@ -451,6 +451,17 @@ impl HomeOverlaysView {
         .detach();
     }
 
+    /// Mutates [`NavigationEntity`] and notifies shell observers so drawers and popups update immediately.
+    fn update_navigation<F>(&self, cx: &mut Context<Self>, mutate: F)
+    where
+        F: FnOnce(&mut NavigationEntity),
+    {
+        self.navigation.update(cx, |nav, cx| {
+            mutate(nav);
+            cx.notify();
+        });
+    }
+
     fn render_limited_banner(
         &self,
         banner: ConnectivityBannerInfo,
@@ -561,7 +572,7 @@ impl HomeOverlaysView {
                                         .text_color(t.colors.text_on_accent),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigation.update(cx, |nav, _| {
+                                    this.update_navigation(cx, |nav| {
                                         nav.set_manifests_drawer(true);
                                     });
                                 })),
@@ -1074,7 +1085,7 @@ impl HomeOverlaysView {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 let target_id = id_settings.clone();
-                this.navigation.update(cx, |nav, _| {
+                this.update_navigation(cx, |nav| {
                     nav.open_popup(ActivePopup::GameSettings {
                         install_id: target_id,
                         initial_tab: GameSettingTab::General,
