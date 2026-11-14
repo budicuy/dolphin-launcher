@@ -10,8 +10,8 @@ pub mod tooltip;
 
 pub use button::{Button, ButtonSize, ButtonTone};
 pub use charts::{
-    ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction, hover_sample_index,
-    MAX_CHART_SAMPLES,
+    ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction,
+    dispatch_chart_hover, hover_sample_index, MAX_CHART_SAMPLES,
 };
 pub use modal::{ModalBackdrop, PopupFrame};
 pub use select_dropdown::SelectDropdown;
