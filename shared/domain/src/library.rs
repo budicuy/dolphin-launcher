@@ -55,8 +55,6 @@ pub struct InstallDetails {
     pub latest_version: Option<String>,
     pub banner_url: Option<String>,
     pub icon_url: Option<String>,
-    pub playtime_seconds: u64,
-    pub last_played_timestamp: Option<i64>,
     pub preload_available: bool,
     pub ignore_updates: bool,
     pub install_path: String,

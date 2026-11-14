@@ -281,7 +281,6 @@ pub struct ScaleTokens {
     pub hud_top_clearance_px: f32,
     pub hud_info_max_width_px: f32,
     pub hud_banner_max_width_px: f32,
-    pub hud_stats_min_width_px: f32,
     pub hud_action_btn_min_width_px: f32,
     pub hud_telemetry_min_width_px: f32,
     pub hud_progress_bar_height_px: f32,
@@ -341,7 +340,6 @@ impl Default for ScaleTokens {
             hud_top_clearance_px: 56.0,
             hud_info_max_width_px: 540.0,
             hud_banner_max_width_px: 520.0,
-            hud_stats_min_width_px: 220.0,
             hud_action_btn_min_width_px: 168.0,
             hud_telemetry_min_width_px: 290.0,
             hud_progress_bar_height_px: 6.0,
@@ -522,10 +520,6 @@ impl ScaleTokens {
 
     pub const fn hud_banner_max_width(&self) -> Pixels {
         px(self.hud_banner_max_width_px)
-    }
-
-    pub const fn hud_stats_min_width(&self) -> Pixels {
-        px(self.hud_stats_min_width_px)
     }
 
     pub const fn hud_action_btn_min_width(&self) -> Pixels {

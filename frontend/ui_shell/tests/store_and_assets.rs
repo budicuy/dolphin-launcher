@@ -90,8 +90,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         latest_version: Some("1.0.0".into()),
         banner_url: None,
         icon_url: None,
-        playtime_seconds: 3600,
-        last_played_timestamp: None,
         preload_available: false,
         ignore_updates: false,
         install_path: "/games/g1".into(),
@@ -105,7 +103,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     );
     assert_eq!(target, DispatchTarget::Library);
     assert_eq!(library.active_install_id.as_deref(), Some("game-1"));
-    assert_eq!(library.active_details().unwrap().playtime_seconds, 3600);
+    assert_eq!(library.active_details().unwrap().version, "1.0.0");
 
     // 3. QueueUpdated
     let snapshot = QueueSnapshot {
