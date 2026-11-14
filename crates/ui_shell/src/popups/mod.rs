@@ -12,6 +12,7 @@ pub use download_game::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
 pub use repo_manager::RepoManagerModal;
 
+use gpui::{App, FocusHandle, Window};
 use hyperx_domain::{AddRepoRequest, CreateInstallRequest, GameSettingTab};
 
 /// Complete canonical list of all 7 Linux GameSettings tabs.
@@ -97,4 +98,43 @@ pub fn next_focus_index(current: Option<usize>, count: usize, reverse: bool) -> 
         (Some(idx), false) => Some((idx + 1) % count),
         (Some(idx), true) => Some(if idx == 0 { count - 1 } else { idx - 1 }),
     }
+}
+
+/// Resolves the selected dropdown index for a target runner version.
+/// Returns exact matching index if found, or index 0 if target is not found but options exist,
+/// or None if options is empty.
+pub fn sync_runner_selection_index(options: &[String], target: &str) -> Option<usize> {
+    if options.is_empty() {
+        return None;
+    }
+    let target_trimmed = target.trim();
+    if target_trimmed.is_empty() {
+        return Some(0);
+    }
+    options
+        .iter()
+        .position(|opt| opt == target_trimmed)
+        .or(Some(0))
+}
+
+/// Helper to cycle focus across an ordered slice of [`FocusHandle`]s in a modal.
+///
+/// Wraps around in either direction using [`next_focus_index`].
+/// Returns the new active index, or `None` if `handles` is empty.
+pub fn cycle_modal_focus(
+    current: &mut usize,
+    handles: &[FocusHandle],
+    reverse: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<usize> {
+    if handles.is_empty() {
+        return None;
+    }
+    let next = next_focus_index(Some(*current), handles.len(), reverse)?;
+    *current = next;
+    if let Some(handle) = handles.get(next) {
+        handle.focus(window, cx);
+    }
+    Some(next)
 }

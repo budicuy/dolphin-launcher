@@ -18,7 +18,7 @@ use hyperx_ui_kit::text_input::{PathInput, TextInput};
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::{can_confirm_uninstall, GAME_SETTING_TABS};
+use super::{can_confirm_uninstall, cycle_modal_focus, sync_runner_selection_index, GAME_SETTING_TABS};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
@@ -30,10 +30,11 @@ pub struct GameSettingsModal {
     navigation: Entity<NavigationEntity>,
     session: Entity<SessionEntity>,
     library: Entity<LibraryEntity>,
-    _runners: Entity<RunnersEntity>,
+    runners: Entity<RunnersEntity>,
     install_id: String,
     active_tab: GameSettingTab,
     focus_handle: FocusHandle,
+    focused_control_idx: usize,
 
     // Inputs & toggles allocated once in `new()`
     launch_args_input: Entity<TextInput>,
@@ -137,10 +138,11 @@ impl GameSettingsModal {
             navigation,
             session,
             library,
-            _runners: runners,
+            runners,
             install_id: String::new(),
             active_tab: GameSettingTab::General,
             focus_handle,
+            focused_control_idx: 0,
 
             launch_args_input,
             env_vars_input,
@@ -175,6 +177,7 @@ impl GameSettingsModal {
         self.install_id = install_id.to_string();
         self.active_tab = initial_tab;
         self.is_uninstalling = false;
+        self.focused_control_idx = 0;
 
         let lib_read = self.library.read(cx);
         let current_settings = lib_read
@@ -258,6 +261,56 @@ impl GameSettingsModal {
             cx.notify();
         });
 
+        // 4. Runner dropdown synchronization
+        let current_runners = self.runners.read(cx).runner_groups.clone();
+        let mut runner_options: Vec<String> = current_runners
+            .iter()
+            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
+            .collect();
+        if runner_options.is_empty() {
+            runner_options = vec![
+                "Proton-GE-9-20".into(),
+                "Proton-Experimental".into(),
+                "Wine-GE-8-26".into(),
+                "System Wine".into(),
+            ];
+        }
+        let runner_idx = sync_runner_selection_index(&runner_options, &current_settings.runner_version);
+        self.runner_dropdown.update(cx, |dd, cx| {
+            dd.items = runner_options;
+            dd.selected_index = runner_idx;
+            cx.notify();
+        });
+
+        cx.notify();
+    }
+
+    /// Cycles focus through active inputs and controls in the modal.
+    pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let handles: Vec<FocusHandle> = match self.active_tab {
+            GameSettingTab::General => vec![self.prefix_path_input.read(cx).focus_handle(cx)],
+            GameSettingTab::Launch => vec![
+                self.launch_args_input.read(cx).focus_handle(cx),
+                self.env_vars_input.read(cx).focus_handle(cx),
+            ],
+            GameSettingTab::Xxmi => vec![self.xxmi_path_input.read(cx).focus_handle(cx)],
+            GameSettingTab::Fps => vec![self.target_fps_input.read(cx).focus_handle(cx)],
+            GameSettingTab::Compat => vec![
+                self.runner_dropdown.read(cx).focus_handle(cx),
+                self.gamescope_args_input.read(cx).focus_handle(cx),
+            ],
+            GameSettingTab::Manage | GameSettingTab::Uninstall => {
+                vec![self.focus_handle.clone()]
+            }
+        };
+
+        cycle_modal_focus(
+            &mut self.focused_control_idx,
+            &handles,
+            reverse,
+            window,
+            cx,
+        );
         cx.notify();
     }
 
@@ -1170,9 +1223,12 @@ impl Render for GameSettingsModal {
             .id("game_settings_modal_root")
             .track_focus(&self.focus_handle)
             .key_context("game_settings_modal")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.close(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
+                    this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
                     cx.stop_propagation();
                 }
             }))

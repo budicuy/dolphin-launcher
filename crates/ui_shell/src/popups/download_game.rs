@@ -15,7 +15,7 @@ use hyperx_ui_kit::text_input::PathInput;
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::build_download_request;
+use super::{build_download_request, cycle_modal_focus};
 use crate::formatting::format_bytes;
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
@@ -26,7 +26,7 @@ pub struct DownloadGameModal {
     backend: Arc<dyn LauncherBackend>,
     navigation: Entity<NavigationEntity>,
     session: Entity<SessionEntity>,
-    _runners: Entity<RunnersEntity>,
+    runners: Entity<RunnersEntity>,
     game_id: String,
     install_dir_input: Entity<PathInput>,
     prefix_dir_input: Entity<PathInput>,
@@ -37,6 +37,9 @@ pub struct DownloadGameModal {
     disk_estimate: DiskSpaceEstimate,
     is_submitting: bool,
     focus_handle: FocusHandle,
+    cancel_button_focus: FocusHandle,
+    submit_button_focus: FocusHandle,
+    focused_control_idx: usize,
 }
 
 impl DownloadGameModal {
@@ -88,11 +91,14 @@ impl DownloadGameModal {
             free_bytes: 120 * 1024 * 1024 * 1024,
         };
 
+        let cancel_button_focus = cx.focus_handle();
+        let submit_button_focus = cx.focus_handle();
+
         Self {
             backend,
             navigation,
             session,
-            _runners: runners,
+            runners,
             game_id: String::new(),
             install_dir_input,
             prefix_dir_input,
@@ -103,6 +109,9 @@ impl DownloadGameModal {
             disk_estimate,
             is_submitting: false,
             focus_handle,
+            cancel_button_focus,
+            submit_button_focus,
+            focused_control_idx: 0,
         }
     }
 
@@ -116,6 +125,28 @@ impl DownloadGameModal {
     ) {
         self.game_id = game_id.clone();
         self.is_submitting = false;
+        self.focused_control_idx = 0;
+
+        let current_runners = self.runners.read(cx).runner_groups.clone();
+        let mut runner_options: Vec<String> = current_runners
+            .iter()
+            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
+            .collect();
+        if runner_options.is_empty() {
+            runner_options = vec![
+                "Proton-GE-9-20".into(),
+                "Proton-Experimental".into(),
+                "Wine-GE-8-26".into(),
+                "System Wine".into(),
+            ];
+        }
+        self.runner_dropdown.update(cx, |dd, cx| {
+            dd.items = runner_options;
+            if dd.selected_index.is_none() {
+                dd.selected_index = Some(0);
+            }
+            cx.notify();
+        });
 
         let install_path = if default_install_dir.is_empty() {
             format!("/home/games/{}", game_id)
@@ -234,6 +265,19 @@ impl DownloadGameModal {
             nav.close_popup();
             cx.notify();
         });
+        cx.notify();
+    }
+
+    /// Cycles focus through inputs and buttons with Tab / Shift+Tab.
+    pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let handles = vec![
+            self.install_dir_input.read(cx).focus_handle(cx),
+            self.prefix_dir_input.read(cx).focus_handle(cx),
+            self.runner_dropdown.read(cx).focus_handle(cx),
+            self.cancel_button_focus.clone(),
+            self.submit_button_focus.clone(),
+        ];
+        cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
         cx.notify();
     }
 }
@@ -492,9 +536,19 @@ impl Render for DownloadGameModal {
             .id("download_game_modal_root")
             .track_focus(&self.focus_handle)
             .key_context("download_game_modal")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.close(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
+                    this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "enter" {
+                    if this.focused_control_idx == 3 {
+                        this.close(cx);
+                    } else if this.focused_control_idx == 4 {
+                        this.submit(cx);
+                    }
                     cx.stop_propagation();
                 }
             }))

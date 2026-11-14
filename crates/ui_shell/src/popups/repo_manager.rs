@@ -13,6 +13,7 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
 
+use super::cycle_modal_focus;
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
@@ -24,6 +25,9 @@ pub struct RepoManagerModal {
     navigation: Entity<NavigationEntity>,
     session: Entity<SessionEntity>,
     focus_handle: FocusHandle,
+    add_repo_focus: FocusHandle,
+    close_focus: FocusHandle,
+    focused_control_idx: usize,
     repo_toggles: Vec<(String, Entity<ToggleSwitch>)>,
 }
 
@@ -37,12 +41,17 @@ impl RepoManagerModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let add_repo_focus = cx.focus_handle();
+        let close_focus = cx.focus_handle();
         let mut modal = Self {
             backend,
             library: library.clone(),
             navigation,
             session,
             focus_handle,
+            add_repo_focus,
+            close_focus,
+            focused_control_idx: 0,
             repo_toggles: Vec::new(),
         };
 
@@ -137,6 +146,13 @@ impl RepoManagerModal {
             nav.open_popup(ActivePopup::AddRepo);
             cx.notify();
         });
+        cx.notify();
+    }
+
+    /// Cycles focus between action buttons with Tab / Shift+Tab.
+    pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let handles = vec![self.add_repo_focus.clone(), self.close_focus.clone()];
+        cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
         cx.notify();
     }
 }
@@ -290,9 +306,19 @@ impl Render for RepoManagerModal {
             .id("repo_manager_modal_root")
             .track_focus(&self.focus_handle)
             .key_context("repo_manager_modal")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     this.close(cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "tab" {
+                    this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
+                    cx.stop_propagation();
+                } else if event.keystroke.key == "enter" {
+                    if this.focused_control_idx == 0 {
+                        this.open_add_repo(cx);
+                    } else {
+                        this.close(cx);
+                    }
                     cx.stop_propagation();
                 }
             }))
