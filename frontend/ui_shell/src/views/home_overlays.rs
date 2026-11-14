@@ -23,7 +23,7 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::{QueueState, QueueUiEntity};
 use crate::state::session::SessionEntity;
-use crate::views::render_game_icon;
+use crate::views::{pick_game_icon_path, render_game_icon};
 
 fn clamped_percent(fraction: f32) -> u32 {
     if fraction.is_nan() {
@@ -576,12 +576,11 @@ impl HomeOverlaysView {
                 "Linux compatibility installation managed by HyperX Gaming Launcher.".to_string()
             });
 
-        let icon_path = card
-            .icon_path
-            .as_deref()
-            .filter(|p| !p.trim().is_empty())
-            .or_else(|| details.and_then(|d| d.icon_url.as_deref()))
-            .or_else(|| catalog_entry.and_then(|g| g.icon_url.as_deref()));
+        let icon_path = pick_game_icon_path([
+            card.icon_path.as_deref(),
+            details.and_then(|d| d.icon_url.as_deref()),
+            catalog_entry.and_then(|g| g.icon_url.as_deref()),
+        ]);
 
         let version_pill = div()
             .px(t.scale.space_sm())
