@@ -1,0 +1,8 @@
+//! `hyperx-ui-shell`: UI state management, asset sourcing, background caching, and views.
+
+pub mod assets;
+pub mod state;
+
+// Re-export core backend and UI kit foundations consumed across shell views.
+pub use hyperx_backend_api as backend;
+pub use hyperx_ui_kit as ui_kit;

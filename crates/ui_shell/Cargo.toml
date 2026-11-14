@@ -1,0 +1,17 @@
+[package]
+name = "hyperx-ui-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyperx-domain = { path = "../domain" }
+hyperx-backend-api = { path = "../backend_api" }
+hyperx-ui-kit = { path = "../ui_kit" }
+gpui = { workspace = true }
+async-channel = { workspace = true }
+rust-embed = { workspace = true }
+image = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }

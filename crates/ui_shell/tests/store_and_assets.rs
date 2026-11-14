@@ -1,0 +1,200 @@
+use gpui::AssetSource;
+use hyperx_domain::{
+    BackendEvent, ConnectivityStatus, InstallCard, InstallDetails, JobProgressSample, QueueJob,
+    QueueSnapshot, RunnerGroup, RunnerVersion, RunningState,
+};
+use hyperx_ui_shell::assets::HyperxAssetSource;
+use hyperx_ui_shell::state::{
+    dispatch_backend_event_sync, DispatchTarget, LibraryState, QueueState, RunnersState,
+    SessionState,
+};
+
+#[test]
+fn asset_source_lists_and_loads_embedded_assets() {
+    let source = HyperxAssetSource;
+
+    let all_assets = source.list("").expect("failed to list assets");
+    assert!(!all_assets.is_empty());
+
+    // Should contain icons, fonts, and dev backgrounds
+    assert!(all_assets.iter().any(|p| p.ends_with("hyperx-logo.svg") || p.contains("icons/")));
+    assert!(all_assets.iter().any(|p| p.contains("fonts/")));
+    assert!(all_assets.iter().any(|p| p.contains("dev_bg/")));
+
+    // Test loading an icon with different prefix formats
+    let icon_data1 = source.load("icons/play.svg").unwrap();
+    assert!(icon_data1.is_some());
+
+    let icon_data2 = source.load("assets/icons/play.svg").unwrap();
+    assert!(icon_data2.is_some());
+
+    let icon_data3 = source.load("/icons/play.svg").unwrap();
+    assert!(icon_data3.is_some());
+
+    // Non-existent asset
+    assert!(source.load("non_existent_file.png").unwrap().is_none());
+}
+
+#[test]
+fn dispatcher_routes_events_strictly_to_affected_stores() {
+    let mut library = LibraryState::default();
+    let mut queue = QueueState::default();
+    let mut runners = RunnersState::default();
+    let mut session = SessionState::default();
+
+    // 1. LibrarySynced
+    let card = InstallCard {
+        id: "game-1".into(),
+        game_id: "g1".into(),
+        display_name: "Game 1".into(),
+        icon_path: None,
+        background_path: None,
+        installed_version: "1.0.0".into(),
+        latest_version: "1.0.0".into(),
+        sort_order: 0,
+    };
+    let target = dispatch_backend_event_sync(
+        BackendEvent::LibrarySynced(vec![card.clone()]),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Library);
+    assert_eq!(library.installs.len(), 1);
+
+    // 2. InstallSelected
+    let details = InstallDetails {
+        id: "game-1".into(),
+        game_id: "g1".into(),
+        display_name: "Game 1".into(),
+        version: "1.0.0".into(),
+        latest_version: Some("1.0.0".into()),
+        banner_url: None,
+        icon_url: None,
+        playtime_seconds: 3600,
+        last_played_timestamp: None,
+        preload_available: false,
+        ignore_updates: false,
+        install_path: "/games/g1".into(),
+    };
+    let target = dispatch_backend_event_sync(
+        BackendEvent::InstallSelected(details.clone()),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Library);
+    assert_eq!(library.active_install_id.as_deref(), Some("game-1"));
+    assert_eq!(library.active_details().unwrap().playtime_seconds, 3600);
+
+    // 3. QueueUpdated
+    let snapshot = QueueSnapshot {
+        running: Some(QueueJob {
+            id: "job-1".into(),
+            install_id: "game-1".into(),
+            title: "Downloading".into(),
+            progress: 0.5,
+            bytes_downloaded: 500,
+            total_bytes: 1000,
+            speed_bps: 100_000,
+        }),
+        queued: Vec::new(),
+        paused_jobs: Vec::new(),
+        pausing_installs: Vec::new(),
+        completed: Vec::new(),
+    };
+    let target = dispatch_backend_event_sync(
+        BackendEvent::QueueUpdated(snapshot),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Queue);
+    assert!(queue.snapshot.running.is_some());
+
+    // 4. JobProgress (first tick triggers Queue target)
+    let sample = JobProgressSample {
+        job_id: "job-1".into(),
+        progress: 0.55,
+        bytes_downloaded: 550,
+        total_bytes: 1000,
+        speed_bps: 120_000,
+    };
+    let target = dispatch_backend_event_sync(
+        BackendEvent::JobProgress(sample.clone()),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Queue);
+
+    // Immediate second progress tick is throttled (returns None)
+    let target2 = dispatch_backend_event_sync(
+        BackendEvent::JobProgress(sample),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target2, DispatchTarget::None);
+
+    // 5. RunnerProgress
+    runners.apply_bootstrap(vec![RunnerGroup {
+        name: "Proton".into(),
+        description: "Valve Proton".into(),
+        versions: vec![RunnerVersion {
+            version: "Proton-GE-1".into(),
+            installed: false,
+            downloading: false,
+            progress: 0.0,
+        }],
+    }]);
+    let target = dispatch_backend_event_sync(
+        BackendEvent::RunnerProgress {
+            version: "Proton-GE-1".into(),
+            progress: 0.8,
+            installed: false,
+        },
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Runners);
+    assert!(runners.runner_groups[0].versions[0].downloading);
+    assert_eq!(runners.runner_groups[0].versions[0].progress, 0.8);
+
+    // 6. SessionChanged
+    let target = dispatch_backend_event_sync(
+        BackendEvent::SessionChanged {
+            connectivity: ConnectivityStatus::Offline,
+            running: RunningState::Running,
+        },
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Session);
+    assert_eq!(session.connectivity, ConnectivityStatus::Offline);
+    assert_eq!(session.running_state, RunningState::Running);
+
+    // 7. Toast
+    let target = dispatch_backend_event_sync(
+        BackendEvent::Toast {
+            message: "Test Toast".into(),
+            is_error: false,
+        },
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Session);
+    assert_eq!(session.toasts.len(), 1);
+    assert_eq!(session.toasts[0].message, "Test Toast");
+}
