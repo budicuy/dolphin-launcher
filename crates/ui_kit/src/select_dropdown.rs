@@ -1,0 +1,338 @@
+use std::ops::Range;
+use std::rc::Rc;
+
+use gpui::{
+    App, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseDownEvent, ParentElement, Render, SharedString, Styled, Window,
+    anchored, deferred, div, uniform_list,
+};
+
+use crate::tokens::ThemeExt;
+
+/// Selection callback handler type for `SelectDropdown`.
+pub type DropdownSelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut Context<SelectDropdown<T>>)>;
+
+/// Generic searchable dropdown selector powered by `anchored().deferred()` and `uniform_list`.
+pub struct SelectDropdown<T: Clone + 'static> {
+    pub focus_handle: FocusHandle,
+    pub items: Vec<T>,
+    pub label_fn: Rc<dyn Fn(&T) -> SharedString>,
+    pub selected_index: Option<usize>,
+    pub highlighted_index: usize,
+    pub open: bool,
+    pub filter_query: String,
+    pub placeholder: SharedString,
+    pub on_select: Option<DropdownSelectHandler<T>>,
+}
+
+impl<T: Clone + 'static> SelectDropdown<T> {
+    /// Creates a new `SelectDropdown`.
+    pub fn new(
+        items: Vec<T>,
+        label_fn: impl Fn(&T) -> SharedString + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+            items,
+            label_fn: Rc::new(label_fn),
+            selected_index: None,
+            highlighted_index: 0,
+            open: false,
+            filter_query: String::new(),
+            placeholder: SharedString::from("Select an option..."),
+            on_select: None,
+        }
+    }
+
+    /// Sets placeholder string.
+    pub fn placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
+        self.placeholder = placeholder.into();
+        self
+    }
+
+    /// Attaches selection callback.
+    pub fn on_select(
+        mut self,
+        handler: impl Fn(&T, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Self {
+        self.on_select = Some(Rc::new(handler));
+        self
+    }
+
+    /// Returns the currently selected item reference.
+    pub fn selected_item(&self) -> Option<&T> {
+        self.selected_index.and_then(|idx| self.items.get(idx))
+    }
+
+    /// Sets selected item index.
+    pub fn set_selected_index(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
+        self.selected_index = idx;
+        if let (Some(item), Some(handler)) = (
+            idx.and_then(|i| self.items.get(i).cloned()),
+            self.on_select.clone(),
+        ) {
+            let _ = (handler, item);
+        }
+        cx.notify();
+    }
+
+    /// Toggles open state.
+    pub fn toggle_open(&mut self, cx: &mut Context<Self>) {
+        self.open = !self.open;
+        if self.open {
+            self.filter_query.clear();
+            self.highlighted_index = self.selected_index.unwrap_or(0);
+        }
+        cx.notify();
+    }
+
+    /// Closes dropdown.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.open = false;
+        cx.notify();
+    }
+
+    fn filtered_indices(&self) -> Vec<usize> {
+        if self.filter_query.is_empty() {
+            (0..self.items.len()).collect()
+        } else {
+            let q = self.filter_query.to_lowercase();
+            self.items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| (self.label_fn)(item).to_lowercase().contains(&q))
+                .map(|(idx, _)| idx)
+                .collect()
+        }
+    }
+
+    fn select_filtered(&mut self, filtered_idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let indices = self.filtered_indices();
+        if let Some(&original_idx) = indices.get(filtered_idx) {
+            self.selected_index = Some(original_idx);
+            self.open = false;
+            let item = self.items[original_idx].clone();
+            if let Some(ref handler) = self.on_select.clone() {
+                handler(&item, window, cx);
+            }
+            cx.notify();
+        }
+    }
+}
+
+impl<T: Clone + 'static> Focusable for SelectDropdown<T> {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl<T: Clone + 'static> Render for SelectDropdown<T> {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens();
+        let is_focused = self.focus_handle.is_focused(window);
+
+        let current_label = if let Some(selected) = self.selected_item() {
+            (self.label_fn)(selected)
+        } else {
+            self.placeholder.clone()
+        };
+
+        let has_selection = self.selected_index.is_some();
+        let text_color = if has_selection {
+            t.colors.text_primary
+        } else {
+            t.colors.text_muted
+        };
+
+        let border_color = if is_focused || self.open {
+            t.colors.border_focus
+        } else {
+            t.colors.border_subtle
+        };
+
+        let mut trigger = div()
+            .id("select_dropdown_trigger")
+            .flex()
+            .items_center()
+            .justify_between()
+            .h(t.scale.control_height_md())
+            .px(t.scale.space_md())
+            .rounded(t.radius.md)
+            .border_1()
+            .border_color(border_color)
+            .bg(t.colors.bg_input)
+            .font_family(t.typography.font_sans)
+            .text_size(t.typography.body())
+            .cursor_pointer()
+            .track_focus(&self.focus_handle)
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.toggle_open(cx);
+                }),
+            )
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if !this.open {
+                    if event.keystroke.key == "enter" || event.keystroke.key == "down" {
+                        this.open = true;
+                        cx.notify();
+                    }
+                    return;
+                }
+
+                let filtered = this.filtered_indices();
+                let count = filtered.len();
+
+                match event.keystroke.key.as_str() {
+                    "escape" => {
+                        this.open = false;
+                        cx.notify();
+                    }
+                    "up" => {
+                        this.highlighted_index = this.highlighted_index.saturating_sub(1);
+                        cx.notify();
+                    }
+                    "down" => {
+                        if count > 0 && this.highlighted_index + 1 < count {
+                            this.highlighted_index += 1;
+                        }
+                        cx.notify();
+                    }
+                    "enter" => {
+                        if count > 0 && this.highlighted_index < count {
+                            this.select_filtered(this.highlighted_index, window, cx);
+                        }
+                    }
+                    "backspace" => {
+                        this.filter_query.pop();
+                        this.highlighted_index = 0;
+                        cx.notify();
+                    }
+                    _ => {
+                        if let Some(ref char_str) = event.keystroke.key_char {
+                            this.filter_query.push_str(char_str);
+                            this.highlighted_index = 0;
+                            cx.notify();
+                        } else if event.keystroke.key.chars().count() == 1 {
+                            this.filter_query.push_str(&event.keystroke.key);
+                            this.highlighted_index = 0;
+                            cx.notify();
+                        }
+                    }
+                }
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(text_color)
+                    .child(current_label),
+            )
+            .child(
+                div()
+                    .text_color(t.colors.text_muted)
+                    .text_size(t.typography.sm())
+                    .child(if self.open { "▲" } else { "▼" }),
+            );
+
+        if self.open {
+            let filtered_indices = self.filtered_indices();
+            let count = filtered_indices.len();
+            let label_fn = self.label_fn.clone();
+            let items = self.items.clone();
+            let highlighted = self.highlighted_index;
+            let selected = self.selected_index;
+            let entity = cx.entity();
+
+            let menu_list = uniform_list(
+                "dropdown_uniform_list",
+                count,
+                move |range: Range<usize>, _window: &mut Window, cx: &mut App| {
+                    let t = cx.tokens();
+                    range
+                        .map(|i| {
+                            let original_idx = filtered_indices[i];
+                            let item = &items[original_idx];
+                            let label = label_fn(item);
+                            let is_highlighted = i == highlighted;
+                            let is_selected = selected == Some(original_idx);
+
+                            let (row_bg, row_color) = if is_selected {
+                                (t.colors.accent_soft, t.colors.accent_primary)
+                            } else if is_highlighted {
+                                (t.colors.bg_surface_hover, t.colors.text_primary)
+                            } else {
+                                (t.colors.transparent, t.colors.text_secondary)
+                            };
+
+                            let entity = entity.clone();
+                            div()
+                                .id(ElementId::NamedInteger("item".into(), i as u64))
+                                .flex()
+                                .items_center()
+                                .h(t.scale.control_height_sm())
+                                .px(t.scale.space_md())
+                                .rounded(t.radius.sm)
+                                .bg(row_bg)
+                                .text_color(row_color)
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    move |_, window, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.select_filtered(i, window, cx);
+                                        });
+                                    },
+                                )
+                                .child(label)
+                        })
+                        .collect()
+                },
+            )
+            .max_h(t.scale.dropdown_menu_max_height());
+
+            let filter_hint = if !self.filter_query.is_empty() {
+                Some(
+                    div()
+                        .px(t.scale.space_md())
+                        .py(t.scale.space_xxs())
+                        .border_b_1()
+                        .border_color(t.colors.border_divider)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child(format!("Filter: \"{}\"", self.filter_query)),
+                )
+            } else {
+                None
+            };
+
+            let menu_overlay = deferred(
+                anchored()
+                    .snap_to_window()
+                    .child(
+                        div()
+                            .id("select_dropdown_menu")
+                            .w_full()
+                            .min_w(t.scale.control_height_lg() * 4.0)
+                            .mt(t.scale.space_xs())
+                            .p(t.scale.space_xs())
+                            .bg(t.colors.bg_surface_elevated)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .rounded(t.radius.md)
+                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                                this.open = false;
+                                cx.notify();
+                            }))
+                            .children(filter_hint)
+                            .child(menu_list),
+                    ),
+            );
+
+            trigger = trigger.child(menu_overlay);
+        }
+
+        trigger
+    }
+}

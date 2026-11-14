@@ -1,0 +1,66 @@
+use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
+use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
+use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_ui_kit::ToggleSwitch;
+
+#[test]
+fn button_builder_tones_and_sizes_construct_cleanly() {
+    let btn_primary = Button::primary("Play Game")
+        .size(ButtonSize::Lg)
+        .full_width(true);
+    let _ = btn_primary;
+
+    let btn_secondary = Button::secondary("Settings").size(ButtonSize::Md);
+    let _ = btn_secondary;
+
+    let tones = [
+        ButtonTone::Primary,
+        ButtonTone::Secondary,
+        ButtonTone::Blue,
+        ButtonTone::Green,
+        ButtonTone::Amber,
+        ButtonTone::Yellow,
+        ButtonTone::Muted,
+        ButtonTone::Danger,
+        ButtonTone::Ghost,
+    ];
+
+    for tone in tones {
+        let btn = Button::new("Action").tone(tone).disabled(true);
+        let _ = btn;
+    }
+}
+
+#[test]
+fn toggle_switch_state_and_disable() {
+    let toggle = ToggleSwitch::new(false);
+    assert!(!toggle.checked);
+    assert!(!toggle.disabled);
+
+    let active_toggle = ToggleSwitch::new(true).disabled(true);
+    assert!(active_toggle.checked);
+    assert!(active_toggle.disabled);
+}
+
+#[test]
+fn modal_backdrop_and_popup_frame_construct_cleanly() {
+    let frame = PopupFrame::new("Install Game", gpui::div())
+        .footer(gpui::div())
+        .max_width(gpui::px(600.0));
+    let _ = frame;
+
+    let backdrop = ModalBackdrop::new(gpui::div()).on_close(|_window, _cx| {});
+    let _ = backdrop;
+}
+
+#[test]
+fn design_tokens_initialized_properly() {
+    let tokens = DesignTokens::default();
+    assert!(tokens.scale.toggle_track_width_px > 0.0);
+    assert!(tokens.scale.toggle_track_height_px > 0.0);
+    assert!(tokens.scale.toggle_knob_size_px > 0.0);
+    assert!(tokens.scale.modal_max_width_px > 0.0);
+    assert!(tokens.scale.modal_header_height_px > 0.0);
+    assert!(tokens.scale.dropdown_menu_max_height_px > 0.0);
+    assert!(tokens.scale.tooltip_offset_px > 0.0);
+}

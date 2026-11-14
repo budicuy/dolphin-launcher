@@ -256,6 +256,13 @@ pub struct ScaleTokens {
     pub control_height_sm_px: f32,
     pub control_height_md_px: f32,
     pub control_height_lg_px: f32,
+    pub toggle_track_width_px: f32,
+    pub toggle_track_height_px: f32,
+    pub toggle_knob_size_px: f32,
+    pub modal_max_width_px: f32,
+    pub modal_header_height_px: f32,
+    pub dropdown_menu_max_height_px: f32,
+    pub tooltip_offset_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
 }
@@ -279,6 +286,13 @@ impl Default for ScaleTokens {
             control_height_sm_px: 32.0,
             control_height_md_px: 38.0,
             control_height_lg_px: 44.0,
+            toggle_track_width_px: 40.0,
+            toggle_track_height_px: 22.0,
+            toggle_knob_size_px: 16.0,
+            modal_max_width_px: 560.0,
+            modal_header_height_px: 52.0,
+            dropdown_menu_max_height_px: 280.0,
+            tooltip_offset_px: 6.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
         }
@@ -348,6 +362,34 @@ impl ScaleTokens {
 
     pub const fn control_height_lg(&self) -> Pixels {
         px(self.control_height_lg_px)
+    }
+
+    pub const fn toggle_track_width(&self) -> Pixels {
+        px(self.toggle_track_width_px)
+    }
+
+    pub const fn toggle_track_height(&self) -> Pixels {
+        px(self.toggle_track_height_px)
+    }
+
+    pub const fn toggle_knob_size(&self) -> Pixels {
+        px(self.toggle_knob_size_px)
+    }
+
+    pub const fn modal_max_width(&self) -> Pixels {
+        px(self.modal_max_width_px)
+    }
+
+    pub const fn modal_header_height(&self) -> Pixels {
+        px(self.modal_header_height_px)
+    }
+
+    pub const fn dropdown_menu_max_height(&self) -> Pixels {
+        px(self.dropdown_menu_max_height_px)
+    }
+
+    pub const fn tooltip_offset(&self) -> Pixels {
+        px(self.tooltip_offset_px)
     }
 }
 
