@@ -13,6 +13,7 @@ use hyperx_ui_kit::button::Button;
 use hyperx_ui_kit::tokens::ThemeExt;
 
 use crate::assets::BackgroundCache;
+use crate::pages::{DownloadsPage, RunnersPage, SettingsPage};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
@@ -42,6 +43,9 @@ pub struct RootShell {
     sidebar: Entity<Sidebar>,
     manifests_drawer: Entity<ManifestsDrawer>,
     install_context_menu: Entity<InstallContextMenu>,
+    downloads_page: Entity<DownloadsPage>,
+    runners_page: Entity<RunnersPage>,
+    settings_page: Entity<SettingsPage>,
 }
 
 impl RootShell {
@@ -123,6 +127,35 @@ impl RootShell {
             )
         });
 
+        // Layer 1 Full Pages: Downloads, Runners, Settings
+        let downloads_page = cx.new(|cx| {
+            DownloadsPage::new(
+                Arc::clone(&backend),
+                queue.clone(),
+                navigation.clone(),
+                cx,
+            )
+        });
+
+        let runners_page = cx.new(|cx| {
+            RunnersPage::new(
+                Arc::clone(&backend),
+                runners.clone(),
+                session.clone(),
+                cx,
+            )
+        });
+
+        let settings_page = cx.new(|cx| {
+            SettingsPage::new(
+                Arc::clone(&backend),
+                session.clone(),
+                runners.clone(),
+                navigation.clone(),
+                cx,
+            )
+        });
+
         // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
@@ -177,6 +210,9 @@ impl RootShell {
             sidebar,
             manifests_drawer,
             install_context_menu,
+            downloads_page,
+            runners_page,
+            settings_page,
         }
     }
 
@@ -203,6 +239,21 @@ impl RootShell {
     /// Accessor for the install context menu entity.
     pub fn install_context_menu(&self) -> &Entity<InstallContextMenu> {
         &self.install_context_menu
+    }
+
+    /// Accessor for the downloads page entity.
+    pub fn downloads_page(&self) -> &Entity<DownloadsPage> {
+        &self.downloads_page
+    }
+
+    /// Accessor for the runners page entity.
+    pub fn runners_page(&self) -> &Entity<RunnersPage> {
+        &self.runners_page
+    }
+
+    /// Accessor for the settings page entity.
+    pub fn settings_page(&self) -> &Entity<SettingsPage> {
+        &self.settings_page
     }
 }
 
@@ -264,49 +315,34 @@ impl Render for RootShell {
 
                 root = root.child(home_stage);
             }
-            route => {
-                // PageHost placeholder (Task 9 replaces with DownloadsPage, RunnersPage, SettingsPage)
-                let page_title = match route {
-                    Route::Downloads => "Downloads & Queue Management",
-                    Route::Runners => "Linux Runners & Compatibility",
-                    Route::Settings => "Launcher Settings",
-                    _ => "Page Host",
-                };
-
+            Route::Downloads => {
                 let page_host = div()
-                    .id("page_host_panel")
+                    .id("page_host_downloads")
                     .size_full()
                     .absolute()
                     .inset_0()
                     .pl(t.scale.sidebar_width())
-                    .p(t.scale.space_xxl())
-                    .bg(t.colors.bg_surface)
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .text_size(t.typography.heading())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(page_title),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.body())
-                            .text_color(t.colors.text_secondary)
-                            .child("Full view implementation loaded in Task 9."),
-                    )
-                    .child(
-                        div().pt(t.scale.space_md()).child(
-                            Button::secondary("Return to Home")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigation.update(cx, |nav, _| {
-                                        nav.navigate_to(Route::Home);
-                                    });
-                                })),
-                        ),
-                    );
+                    .child(self.downloads_page.clone());
+                root = root.child(page_host);
+            }
+            Route::Runners => {
+                let page_host = div()
+                    .id("page_host_runners")
+                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .pl(t.scale.sidebar_width())
+                    .child(self.runners_page.clone());
+                root = root.child(page_host);
+            }
+            Route::Settings => {
+                let page_host = div()
+                    .id("page_host_settings")
+                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .pl(t.scale.sidebar_width())
+                    .child(self.settings_page.clone());
                 root = root.child(page_host);
             }
         }
