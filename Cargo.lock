@@ -1111,6 +1111,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-domain"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+]
+
+[[package]]
 name = "hyperx-ui-kit"
 version = "0.1.0"
 dependencies = [

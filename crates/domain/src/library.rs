@@ -1,0 +1,170 @@
+//! Game catalog, library installation models, and button state machine.
+
+use crate::navigation::{GameId, InstallId};
+
+/// Entry in the game catalog / manifests drawer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameEntry {
+    pub id: GameId,
+    pub title: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub latest_version: String,
+    pub installed: bool,
+}
+
+/// Installation card displayed in the persistent sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallCard {
+    pub id: InstallId,
+    pub game_id: GameId,
+    pub display_name: String,
+    pub icon_path: Option<String>,
+    pub background_path: Option<String>,
+    pub installed_version: String,
+    pub latest_version: String,
+    pub sort_order: usize,
+}
+
+impl InstallCard {
+    /// Creates a test stub for downstream unit/integration tests without polluting release builds.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub fn test_stub(id: impl Into<String>, display_name: impl Into<String>) -> Self {
+        let id = id.into();
+        Self {
+            id: id.clone(),
+            game_id: id,
+            display_name: display_name.into(),
+            icon_path: None,
+            background_path: None,
+            installed_version: "1.0.0".into(),
+            latest_version: "1.0.0".into(),
+            sort_order: 0,
+        }
+    }
+}
+
+/// Detailed installation view data for the active game stage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallDetails {
+    pub id: InstallId,
+    pub game_id: GameId,
+    pub display_name: String,
+    pub version: String,
+    pub latest_version: Option<String>,
+    pub banner_url: Option<String>,
+    pub icon_url: Option<String>,
+    pub playtime_seconds: u64,
+    pub last_played_timestamp: Option<i64>,
+    pub preload_available: bool,
+    pub ignore_updates: bool,
+    pub install_path: String,
+}
+
+/// Action button state variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonType {
+    #[default]
+    Download,
+    Update,
+    Launch,
+    Resume,
+    Pause,
+    Queued,
+}
+
+/// User actions triggered on a game installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GameAction {
+    Download,
+    Update,
+    Launch,
+    Resume,
+    Pause,
+    Cancel,
+    Preload,
+}
+
+/// Input parameters for determining primary action button state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ButtonDetermineInput<'a> {
+    pub has_install: bool,
+    pub installed_version: Option<&'a str>,
+    pub latest_version: Option<&'a str>,
+    pub ignore_updates: bool,
+    pub has_resume_state: bool,
+    pub is_updating_resume: bool,
+    pub is_downloading: bool,
+    pub is_queued: bool,
+}
+
+/// Pure state machine function determining primary button behavior based on exact priority:
+/// 1. `Pause` if `is_downloading`
+/// 2. `Queued` if `is_queued`
+/// 3. `Download` if `!has_install`
+/// 4. `Update` if updates not ignored and an update is needed, unless update is currently paused (`is_updating_resume`)
+/// 5. `Resume` if paused (`has_resume_state` or `is_updating_resume`)
+/// 6. `Launch` otherwise
+pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
+    if input.is_downloading {
+        return ButtonType::Pause;
+    }
+    if input.is_queued {
+        return ButtonType::Queued;
+    }
+    if !input.has_install {
+        return ButtonType::Download;
+    }
+
+    let update_needed = !input.ignore_updates
+        && match (input.installed_version, input.latest_version) {
+            (Some(installed), Some(latest)) => installed != latest,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+
+    if update_needed && !input.is_updating_resume {
+        ButtonType::Update
+    } else if input.has_resume_state || input.is_updating_resume {
+        ButtonType::Resume
+    } else {
+        ButtonType::Launch
+    }
+}
+
+/// Request payload to add a new game installation or import existing folder.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CreateInstallRequest {
+    pub game_id: GameId,
+    pub install_dir: String,
+    pub prefix_dir: String,
+    pub existing_install: bool,
+    pub skip_hash: bool,
+    pub ignore_updates: bool,
+}
+
+/// Options payload for multi-tier uninstall confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UninstallOptions {
+    pub delete_game_files: bool,
+    pub delete_prefix: bool,
+    pub acknowledged: bool,
+}
+
+/// Disk space estimate for installation and updates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DiskSpaceEstimate {
+    pub used_bytes: u64,
+    pub required_bytes: u64,
+    pub free_bytes: u64,
+}
+
+/// Authkey export mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthkeyMode {
+    #[default]
+    Url,
+    Raw,
+    Clipboard,
+}

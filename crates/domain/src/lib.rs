@@ -1,0 +1,15 @@
+//! `hyperx-domain`: Pure-Rust UI-first domain models and state machines for HyperX Gaming Launcher.
+//!
+//! Zero external runtime dependencies (`std` only).
+
+pub mod events;
+pub mod library;
+pub mod navigation;
+pub mod queue;
+pub mod settings;
+
+pub use events::*;
+pub use library::*;
+pub use navigation::*;
+pub use queue::*;
+pub use settings::*;
