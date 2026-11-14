@@ -1,8 +1,12 @@
-use hyperx_domain::{QueueJob, RunnerVersion};
+use hyperx_domain::{GlobalSettings, QueueJob, RunnerGroup, RunnerVersion};
 use hyperx_ui_shell::pages::{
     SettingsCategory, format_bytes, format_eta, format_speed, move_job_down, move_job_up,
     reorder_queue_jobs, runner_filter_matches, validate_concurrent_downloads,
     validate_speed_limit_kbps,
+};
+use hyperx_ui_shell::pages::settings_page::{
+    RunnerSyncUpdate, SettingsSyncDiff, collect_runner_names, compute_runner_sync,
+    compute_settings_sync_diff, settings_runner_options,
 };
 
 #[test]
@@ -138,5 +142,108 @@ fn design_tokens_page_scales_and_preset_accents_are_consistent() {
         let themed = t.with_accent(*accent);
         assert_eq!(themed.colors.accent_primary, *accent);
     }
+}
+
+#[test]
+fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields() {
+    let default_settings = GlobalSettings::default();
+    let arrived_settings = GlobalSettings {
+        locale: "en_US".into(),
+        exit_after_launch: true,
+        max_concurrent_downloads: 5,
+        max_download_speed_kbps: 25_000,
+        default_install_dir: "/games/hyperx".into(),
+        default_prefix_dir: "/prefixes/hyperx".into(),
+        default_runner: "Proton-GE-9-20".into(),
+    };
+
+    // Bootstrap arrives after SettingsPage::new -> every changed field must sync.
+    let diff = compute_settings_sync_diff(&default_settings, &arrived_settings);
+    assert_eq!(
+        diff,
+        SettingsSyncDiff {
+            exit_after_launch: Some(true),
+            max_concurrent_downloads: Some(5),
+            max_download_speed_kbps: Some(25_000),
+            default_install_dir: Some("/games/hyperx".into()),
+            default_prefix_dir: Some("/prefixes/hyperx".into()),
+            default_runner: Some("Proton-GE-9-20".into()),
+        }
+    );
+
+    // Unrelated session notifications (e.g. toasts/connectivity) keep GlobalSettings equal ->
+    // no input controls should be overwritten while the user is typing.
+    let no_change = compute_settings_sync_diff(&arrived_settings, &arrived_settings);
+    assert_eq!(no_change, SettingsSyncDiff::default());
+
+    // Partial update only flags the field that actually changed.
+    let mut runner_only = arrived_settings.clone();
+    runner_only.default_runner = "Wine-GE-8-26".into();
+    let partial_diff = compute_settings_sync_diff(&arrived_settings, &runner_only);
+    assert_eq!(
+        partial_diff,
+        SettingsSyncDiff {
+            default_runner: Some("Wine-GE-8-26".into()),
+            ..SettingsSyncDiff::default()
+        }
+    );
+
+    // Empty runners uses the fallback preset list; populated runner_groups overrides it.
+    let fallback = settings_runner_options(&[]);
+    assert_eq!(fallback.first().map(String::as_str), Some("Default Proton"));
+
+    let groups = vec![
+        RunnerGroup {
+            name: "Proton".into(),
+            description: "Proton builds".into(),
+            versions: vec![
+                RunnerVersion {
+                    version: "Proton-Experimental".into(),
+                    installed: true,
+                    downloading: false,
+                    progress: 1.0,
+                },
+                RunnerVersion {
+                    version: "Proton-GE-9-20".into(),
+                    installed: true,
+                    downloading: false,
+                    progress: 1.0,
+                },
+            ],
+        },
+        RunnerGroup {
+            name: "Wine".into(),
+            description: "Wine builds".into(),
+            versions: vec![RunnerVersion {
+                version: "Wine-GE-8-26".into(),
+                installed: true,
+                downloading: false,
+                progress: 1.0,
+            }],
+        },
+    ];
+
+    let names = collect_runner_names(&groups);
+    assert_eq!(
+        names,
+        vec![
+            "Proton-Experimental".to_string(),
+            "Proton-GE-9-20".to_string(),
+            "Wine-GE-8-26".to_string(),
+        ]
+    );
+
+    let runner_update = compute_runner_sync(&[], &groups, "Proton-GE-9-20");
+    assert_eq!(
+        runner_update,
+        Some(RunnerSyncUpdate {
+            names: names.clone(),
+            options: names.clone(),
+            selected_index: Some(1),
+        })
+    );
+
+    // Repeated notifications with unchanged runner versions emit None.
+    assert_eq!(compute_runner_sync(&names, &groups, "Proton-GE-9-20"), None);
 }
 

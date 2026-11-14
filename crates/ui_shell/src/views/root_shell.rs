@@ -209,15 +209,24 @@ impl RootShell {
 
         // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
+        let bg_controls_for_lib = background_controls.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
-            let lib = lib_entity.read(cx);
-            if let Some(active_card) = lib.active_install() {
-                let custom_path = active_card.background_path.as_deref();
-                let resolved = resolve_background_asset_path(custom_path, None);
-                bg_stage_for_lib.update(cx, |stage, cx| {
-                    stage.set_background(resolved, cx);
-                });
-            }
+            let active_custom_bg = lib_entity
+                .read(cx)
+                .active_install()
+                .map(|card| card.background_path.clone());
+            let resolved = match active_custom_bg {
+                Some(custom_path) => {
+                    resolve_background_asset_path(custom_path.as_deref(), None)
+                }
+                None => {
+                    let preset = bg_controls_for_lib.read(cx).active_preset();
+                    resolve_background_asset_path(None, Some(preset))
+                }
+            };
+            bg_stage_for_lib.update(cx, |stage, cx| {
+                stage.set_background(resolved, cx);
+            });
             cx.notify();
         })
         .detach();

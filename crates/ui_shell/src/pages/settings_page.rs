@@ -7,7 +7,7 @@ use gpui::{
     IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{GlobalSettingsPatch, Route};
+use hyperx_domain::{GlobalSettings, GlobalSettingsPatch, Route, RunnerGroup};
 use hyperx_ui_kit::button::Button;
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::text_input::{PathInput, TextInput};
@@ -16,9 +16,105 @@ use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 use super::{
     SettingsCategory, validate_concurrent_downloads, validate_speed_limit_kbps,
 };
+use crate::popups::sync_runner_selection_index;
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
+
+const DEFAULT_FALLBACK_RUNNERS: &[&str] = &[
+    "Default Proton",
+    "Proton-GE-9-20",
+    "Proton-Experimental",
+    "Wine-GE-8-26",
+    "System Wine",
+];
+
+/// Collects all runner version names across runner groups in display order.
+pub fn collect_runner_names(runners: &[RunnerGroup]) -> Vec<String> {
+    runners
+        .iter()
+        .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
+        .collect()
+}
+
+/// Resolves the global default runner dropdown items, falling back to Linux defaults
+/// before backend runner groups have been populated.
+pub fn settings_runner_options(runners: &[RunnerGroup]) -> Vec<String> {
+    let names = collect_runner_names(runners);
+    if names.is_empty() {
+        DEFAULT_FALLBACK_RUNNERS
+            .iter()
+            .map(|name| (*name).to_string())
+            .collect()
+    } else {
+        names
+    }
+}
+
+/// Field-level diff between previously synced [`GlobalSettings`] and new store state.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettingsSyncDiff {
+    pub exit_after_launch: Option<bool>,
+    pub max_concurrent_downloads: Option<u32>,
+    pub max_download_speed_kbps: Option<u64>,
+    pub default_install_dir: Option<String>,
+    pub default_prefix_dir: Option<String>,
+    pub default_runner: Option<String>,
+}
+
+/// Computes which [`SettingsPage`] child inputs changed relative to the last synced baseline.
+pub fn compute_settings_sync_diff(
+    previous: &GlobalSettings,
+    current: &GlobalSettings,
+) -> SettingsSyncDiff {
+    SettingsSyncDiff {
+        exit_after_launch: (previous.exit_after_launch != current.exit_after_launch)
+            .then_some(current.exit_after_launch),
+        max_concurrent_downloads: (previous.max_concurrent_downloads
+            != current.max_concurrent_downloads)
+            .then_some(current.max_concurrent_downloads),
+        max_download_speed_kbps: (previous.max_download_speed_kbps
+            != current.max_download_speed_kbps)
+            .then_some(current.max_download_speed_kbps),
+        default_install_dir: (previous.default_install_dir != current.default_install_dir)
+            .then(|| current.default_install_dir.clone()),
+        default_prefix_dir: (previous.default_prefix_dir != current.default_prefix_dir)
+            .then(|| current.default_prefix_dir.clone()),
+        default_runner: (previous.default_runner != current.default_runner)
+            .then(|| current.default_runner.clone()),
+    }
+}
+
+/// Updated dropdown options and active index computed when backend runner groups change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerSyncUpdate {
+    pub names: Vec<String>,
+    pub options: Vec<String>,
+    pub selected_index: Option<usize>,
+}
+
+/// Returns updated runner dropdown options and selection when runner version names changed.
+pub fn compute_runner_sync(
+    previous_names: &[String],
+    current_groups: &[RunnerGroup],
+    target_runner: &str,
+) -> Option<RunnerSyncUpdate> {
+    let names = collect_runner_names(current_groups);
+    if names == previous_names {
+        return None;
+    }
+    let options = if names.is_empty() {
+        settings_runner_options(&[])
+    } else {
+        names.clone()
+    };
+    let selected_index = sync_runner_selection_index(&options, target_runner);
+    Some(RunnerSyncUpdate {
+        names,
+        options,
+        selected_index,
+    })
+}
 
 /// Application settings page view.
 pub struct SettingsPage {
@@ -33,6 +129,8 @@ pub struct SettingsPage {
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
     default_runner_dropdown: Entity<SelectDropdown<String>>,
+    last_synced_global_settings: GlobalSettings,
+    last_synced_runner_names: Vec<String>,
     focus_handle: FocusHandle,
 }
 
@@ -132,30 +230,10 @@ impl SettingsPage {
         });
 
         // 6. Default runner dropdown
-        let mut runner_options: Vec<String> = current_runners
-            .iter()
-            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-            .collect();
-        if runner_options.is_empty() {
-            runner_options = vec![
-                "Default Proton".to_string(),
-                "Proton-GE-9-20".to_string(),
-                "Proton-Experimental".to_string(),
-                "Wine-GE-8-26".to_string(),
-                "System Wine".to_string(),
-            ];
-        }
-
-        let selected_runner_idx = current_settings
-            .default_runner
-            .is_empty()
-            .then_some(0)
-            .or_else(|| {
-                runner_options
-                    .iter()
-                    .position(|r| r == &current_settings.default_runner)
-            })
-            .or(Some(0));
+        let initial_runner_names = collect_runner_names(&current_runners);
+        let runner_options = settings_runner_options(&current_runners);
+        let selected_runner_idx =
+            sync_runner_selection_index(&runner_options, &current_settings.default_runner);
 
         let backend_for_runner = Arc::clone(&backend);
         let session_for_runner = session.clone();
@@ -201,12 +279,16 @@ impl SettingsPage {
             dd
         });
 
-        cx.observe(&session, |_this, _, cx| {
+        cx.observe(&session, |this, session_entity, cx| {
+            let next_settings = session_entity.read(cx).global_settings.clone();
+            this.sync_from_session(&next_settings, cx);
             cx.notify();
         })
         .detach();
 
-        cx.observe(&runners, |_this, _, cx| {
+        cx.observe(&runners, |this, runners_entity, cx| {
+            let groups = runners_entity.read(cx).runner_groups.clone();
+            this.sync_from_runners(&groups, cx);
             cx.notify();
         })
         .detach();
@@ -223,7 +305,57 @@ impl SettingsPage {
             default_install_dir_input,
             default_prefix_dir_input,
             default_runner_dropdown,
+            last_synced_global_settings: current_settings,
+            last_synced_runner_names: initial_runner_names,
             focus_handle: cx.focus_handle(),
+        }
+    }
+
+    fn sync_from_session(&mut self, next: &GlobalSettings, cx: &mut Context<Self>) {
+        let diff = compute_settings_sync_diff(&self.last_synced_global_settings, next);
+        if let Some(exit) = diff.exit_after_launch {
+            self.exit_after_launch_dropdown.update(cx, |dd, cx| {
+                dd.set_selected_index(Some(if exit { 1 } else { 0 }), cx);
+            });
+        }
+        if let Some(concurrent) = diff.max_concurrent_downloads {
+            self.concurrent_downloads_input.update(cx, |ti, cx| {
+                ti.set_text(concurrent.to_string(), cx);
+            });
+        }
+        if let Some(speed) = diff.max_download_speed_kbps {
+            self.speed_limit_input.update(cx, |ti, cx| {
+                ti.set_text(speed.to_string(), cx);
+            });
+        }
+        if let Some(install_dir) = diff.default_install_dir {
+            self.default_install_dir_input.update(cx, |pi, cx| {
+                pi.set_path(install_dir, cx);
+            });
+        }
+        if let Some(prefix_dir) = diff.default_prefix_dir {
+            self.default_prefix_dir_input.update(cx, |pi, cx| {
+                pi.set_path(prefix_dir, cx);
+            });
+        }
+        if let Some(default_runner) = diff.default_runner {
+            self.default_runner_dropdown.update(cx, |dd, cx| {
+                let idx = sync_runner_selection_index(&dd.items, &default_runner);
+                dd.set_selected_index(idx, cx);
+            });
+        }
+        self.last_synced_global_settings = next.clone();
+    }
+
+    fn sync_from_runners(&mut self, groups: &[RunnerGroup], cx: &mut Context<Self>) {
+        let target_runner = self.session.read(cx).global_settings.default_runner.clone();
+        if let Some(update) = compute_runner_sync(&self.last_synced_runner_names, groups, &target_runner)
+        {
+            self.default_runner_dropdown.update(cx, |dd, cx| {
+                dd.items = update.options;
+                dd.set_selected_index(update.selected_index, cx);
+            });
+            self.last_synced_runner_names = update.names;
         }
     }
 

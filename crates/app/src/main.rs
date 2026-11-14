@@ -180,6 +180,9 @@ fn register_global_shortcuts(
     session: Entity<SessionEntity>,
     cx: &mut App,
 ) {
+    #[cfg(feature = "dev-mock")]
+    let nav_for_preset = navigation.clone();
+
     // Fallback Escape handler in case focus sits outside RootShell's dispatch path.
     cx.observe_keystrokes(move |event, _window, cx| {
         let handled_by_root_shell = event
@@ -211,6 +214,13 @@ fn register_global_shortcuts(
             }
 
             cx.stop_propagation();
+
+            nav_for_preset.update(cx, |nav, cx| {
+                nav.dialog_queue.clear();
+                nav.set_context_menu(false);
+                nav.close_popup();
+                cx.notify();
+            });
 
             let next = next_mock_preset(mock_backend.current_preset());
             mock_backend.switch_preset(next);
