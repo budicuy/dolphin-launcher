@@ -280,6 +280,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     move |_, window, cx| {
+                                        cx.stop_propagation();
                                         entity.update(cx, |this, cx| {
                                             this.select_filtered(i, window, cx);
                                         });
@@ -313,6 +314,12 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                     .child(
                         div()
                             .id("select_dropdown_menu")
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .w_full()
                             .min_w(t.scale.control_height_lg() * 4.0)
                             .mt(t.scale.space_xs())

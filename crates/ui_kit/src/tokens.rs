@@ -391,6 +391,12 @@ impl ScaleTokens {
     pub const fn tooltip_offset(&self) -> Pixels {
         px(self.tooltip_offset_px)
     }
+
+    /// Converts raw pixel values dynamically derived from animation interpolations
+    /// into logical GPUI `Pixels` without raw literals in widget files.
+    pub const fn pixels(&self, val: f32) -> Pixels {
+        px(val)
+    }
 }
 
 /// Corner radius tokens as GPUI `Pixels`.

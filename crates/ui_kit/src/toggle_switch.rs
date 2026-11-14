@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Context, InteractiveElement, IntoElement, MouseDownEvent,
-    ParentElement, Render, Styled, Window, div, px,
+    ParentElement, Render, Styled, Window, div,
 };
 
 use crate::tokens::ThemeExt;
@@ -87,6 +87,7 @@ impl Render for ToggleSwitch {
         let target_x = if self.checked { max_slide } else { pad };
         let anim_duration = Duration::from_millis(t.motion.fast_ms);
 
+        let scale = t.scale;
         let knob = div()
             .w(t.scale.toggle_knob_size())
             .h(t.scale.toggle_knob_size())
@@ -105,7 +106,7 @@ impl Render for ToggleSwitch {
                     } else {
                         max_slide - (max_slide - pad) * delta
                     };
-                    knob.left(px(current_x))
+                    knob.left(scale.pixels(current_x))
                 },
             );
 

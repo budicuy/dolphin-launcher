@@ -324,6 +324,7 @@ impl Render for TextInput {
         let after_cursor = text_content[cursor_byte..].to_string();
 
         let mut container = div()
+            .relative()
             .flex()
             .items_center()
             .h(t.scale.control_height_md())
@@ -354,14 +355,24 @@ impl Render for TextInput {
                 }));
         }
 
-        // Native IME / input registration via canvas prepaint
-        let input_canvas = canvas(
-            |_, _, _| {},
-            move |bounds, _, window, cx| {
-                window.handle_input(&focus_handle, ElementInputHandler::new(bounds, view), cx);
-            },
-        )
-        .size_full();
+        // Native IME / input registration positioned as an absolute overlay to match container bounds
+        let input_canvas = div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus_handle,
+                            ElementInputHandler::new(bounds, view),
+                            cx,
+                        );
+                    },
+                )
+                .size_full(),
+            );
 
         let content_row = div().flex().items_center().w_full().overflow_hidden();
 
@@ -405,7 +416,7 @@ impl Render for TextInput {
             row
         };
 
-        container.child(display).child(input_canvas)
+        container.child(input_canvas).child(display)
     }
 }
 
