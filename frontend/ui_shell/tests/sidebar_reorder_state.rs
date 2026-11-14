@@ -1,6 +1,6 @@
 use hyperx_domain::{GameEntry, InstallId};
 use hyperx_ui_shell::views::{
-    clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries,
+    clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries, pick_game_icon_path,
     resolve_background_asset_path,
 };
 
@@ -166,4 +166,17 @@ fn clamp_context_menu_y_keeps_menu_within_viewport_bounds() {
         clamp_context_menu_y(100.0, 0.0, viewport_height, margin),
         margin
     );
+}
+
+#[test]
+fn pick_game_icon_path_skips_empty_and_trims_candidates() {
+    assert_eq!(
+        pick_game_icon_path([None, Some("   "), Some(" game_icons/genshin.png ")]),
+        Some("game_icons/genshin.png")
+    );
+    assert_eq!(
+        pick_game_icon_path([Some("game_icons/hsr.png"), Some("icons/hyperx-logo.svg")]),
+        Some("game_icons/hsr.png")
+    );
+    assert_eq!(pick_game_icon_path([None, Some(""), Some("\t\n")]), None);
 }

@@ -20,16 +20,24 @@ use gpui::{AnyElement, IntoElement, ObjectFit, Pixels, Styled, StyledImage, img,
 use hyperx_domain::{GameEntry, InstallId};
 use hyperx_ui_kit::tokens::DesignTokens;
 
+/// Selects the first non-empty trimmed icon path from priority candidates.
+pub fn pick_game_icon_path<'a>(
+    candidates: impl IntoIterator<Item = Option<&'a str>>,
+) -> Option<&'a str> {
+    candidates
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|path| !path.is_empty())
+}
+
 /// Renders a game icon asset (raster artwork cropped cleanly, or SVG logo fallback).
 pub fn render_game_icon(
     icon_path: Option<&str>,
     fallback_size: Pixels,
     t: &DesignTokens,
 ) -> AnyElement {
-    let resolved = icon_path
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
-        .unwrap_or("icons/hyperx-logo.svg");
+    let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/hyperx-logo.svg");
 
     if resolved.ends_with(".svg") {
         svg()
