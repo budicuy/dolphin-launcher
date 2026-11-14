@@ -5,7 +5,7 @@ use gpui::{
     MouseButton, ParentElement, Render, Styled, Window, div,
 };
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{cycle_modal_focus, focusable_button};
 use crate::state::navigation::NavigationEntity;
@@ -16,19 +16,51 @@ pub struct DialogOverlay {
     focus_handle: FocusHandle,
     cancel_button_focus: FocusHandle,
     confirm_button_focus: FocusHandle,
-    focused_button_idx: usize,
+    focused_button_idx: Option<usize>,
 }
 
 impl DialogOverlay {
     /// Creates a new `DialogOverlay`.
     pub fn new(navigation: Entity<NavigationEntity>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&navigation, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         Self {
             navigation,
             focus_handle: cx.focus_handle(),
             cancel_button_focus: cx.focus_handle(),
             confirm_button_focus: cx.focus_handle(),
-            focused_button_idx: 0,
+            focused_button_idx: None,
         }
+    }
+
+    /// Moves initial focus to Cancel for destructive dialogs or Confirm otherwise.
+    pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_destructive = self
+            .navigation
+            .read(cx)
+            .dialog_queue
+            .last()
+            .is_some_and(|d| d.is_destructive);
+        if is_destructive {
+            self.cancel_button_focus.focus(window, cx);
+            self.focused_button_idx = Some(0);
+        } else {
+            self.confirm_button_focus.focus(window, cx);
+            self.focused_button_idx = Some(1);
+        }
+        cx.notify();
+    }
+
+    /// Returns the cancel button focus handle.
+    pub fn cancel_button_focus(&self) -> &FocusHandle {
+        &self.cancel_button_focus
+    }
+
+    /// Returns the confirm button focus handle.
+    pub fn confirm_button_focus(&self) -> &FocusHandle {
+        &self.confirm_button_focus
     }
 
     /// Confirms and dismisses the topmost dialog.
@@ -143,9 +175,6 @@ impl Render for DialogOverlay {
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
                     this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "enter" {
-                    this.confirm(cx);
                     cx.stop_propagation();
                 }
             }))

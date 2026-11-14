@@ -1,5 +1,6 @@
-//! Persistent 64px vertical sidebar with drag-drop reordering, active status, and nav links.
+//! Persistent vertical navigation rail with drag-drop reordering, active status, and nav links.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui::{
@@ -10,7 +11,8 @@ use gpui::{
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{InstallId, Route};
 use hyperx_ui_kit::charts::CircularProgressRing;
-use hyperx_ui_kit::tooltip::TooltipWrapper;
+use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_ui_kit::tooltip::{TooltipPlacement, TooltipWrapper};
 use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
@@ -47,83 +49,118 @@ impl Render for DragPreviewView {
     }
 }
 
-/// Fixed 64px persistent vertical navigation rail.
+/// Fixed-width persistent vertical navigation rail.
 pub struct Sidebar {
     backend: Arc<dyn LauncherBackend>,
     library: Entity<LibraryEntity>,
     navigation: Entity<NavigationEntity>,
     queue: Entity<QueueUiEntity>,
     install_context_menu: Entity<InstallContextMenu>,
+    brand_tooltip: Entity<TooltipWrapper>,
+    add_tooltip: Entity<TooltipWrapper>,
+    card_tooltips: HashMap<InstallId, Entity<TooltipWrapper>>,
+    downloads_tooltip: Entity<TooltipWrapper>,
+    runners_tooltip: Entity<TooltipWrapper>,
+    settings_tooltip: Entity<TooltipWrapper>,
 }
 
 impl Sidebar {
-    /// Creates a new `Sidebar` entity.
+    /// Creates a new `Sidebar` entity, registers reactive store observers, and builds persistent tooltips.
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
         library: Entity<LibraryEntity>,
         navigation: Entity<NavigationEntity>,
         queue: Entity<QueueUiEntity>,
         install_context_menu: Entity<InstallContextMenu>,
+        cx: &mut Context<Self>,
     ) -> Self {
-        Self {
+        let brand_tooltip = Self::build_brand_tooltip(navigation.clone(), cx);
+        let add_tooltip = Self::build_add_tooltip(library.clone(), navigation.clone(), cx);
+        let downloads_tooltip = Self::build_downloads_tooltip(navigation.clone(), queue.clone(), cx);
+        let runners_tooltip = Self::build_nav_icon_tooltip(
+            navigation.clone(),
+            Route::Runners,
+            "nav_runners_button",
+            "icons/cpu.svg",
+            "Runners & Compatibility",
+            cx,
+        );
+        let settings_tooltip = Self::build_nav_icon_tooltip(
+            navigation.clone(),
+            Route::Settings,
+            "nav_settings_button",
+            "icons/settings.svg",
+            "Settings",
+            cx,
+        );
+
+        let mut sidebar = Self {
             backend,
-            library,
-            navigation,
-            queue,
+            library: library.clone(),
+            navigation: navigation.clone(),
+            queue: queue.clone(),
             install_context_menu,
-        }
-    }
-}
-
-impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = *cx.tokens();
-
-        let library_read = self.library.read(cx);
-        let installs = library_read.installs.clone();
-        let active_id = library_read.active_install_id.clone();
-        let no_installs = installs.is_empty();
-
-        let nav_read = self.navigation.read(cx);
-        let active_route = nav_read.route;
-        let drawer_open = nav_read.manifests_drawer_open;
-
-        let queue_read = self.queue.read(cx);
-        let running_job_count = if queue_read.snapshot.running.is_some() {
-            1
-        } else {
-            0
+            brand_tooltip,
+            add_tooltip,
+            card_tooltips: HashMap::new(),
+            downloads_tooltip,
+            runners_tooltip,
+            settings_tooltip,
         };
-        let active_jobs_count = running_job_count + queue_read.snapshot.queued.len();
-        let total_progress = queue_read
-            .snapshot
-            .running
-            .as_ref()
-            .map(|job| job.progress)
-            .unwrap_or(0.0);
 
-        let mut rail = div()
-            .id("persistent_sidebar")
-            .w(t.scale.sidebar_width())
-            .top_0()
-            .bottom_0()
-            .left_0()
-            .absolute()
-            .flex()
-            .flex_col()
-            .items_center()
-            .py(t.scale.space_sm())
-            .bg(t.colors.bg_sidebar)
-            .border_r_1()
-            .border_color(t.colors.border_divider);
+        sidebar.sync_card_tooltips(false, cx);
+        sidebar.sync_nav_tooltips(cx);
 
-        // Top Brand Mark
-        let nav_brand = self.navigation.clone();
-        let brand_tooltip = cx.new(|_| {
+        cx.observe(&library, |this, _, cx| {
+            this.sync_card_tooltips(true, cx);
+            Self::notify_tooltip(&this.add_tooltip, cx);
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe(&navigation, |this, _, cx| {
+            this.sync_nav_tooltips(cx);
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe(&queue, |this, _, cx| {
+            this.sync_nav_tooltips(cx);
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe_global::<DesignTokens>(|this, cx| {
+            Self::notify_tooltip(&this.brand_tooltip, cx);
+            Self::notify_tooltip(&this.add_tooltip, cx);
+            Self::notify_tooltip(&this.downloads_tooltip, cx);
+            Self::notify_tooltip(&this.runners_tooltip, cx);
+            Self::notify_tooltip(&this.settings_tooltip, cx);
+            for tip in this.card_tooltips.values() {
+                Self::notify_tooltip(tip, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+
+        sidebar
+    }
+
+    fn notify_tooltip(tooltip: &Entity<TooltipWrapper>, cx: &mut Context<Self>) {
+        tooltip.update(cx, |_, cx| {
+            cx.notify();
+        });
+    }
+
+    fn build_brand_tooltip(
+        navigation: Entity<NavigationEntity>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TooltipWrapper> {
+        cx.new(|_| {
             TooltipWrapper::new(
                 move |_, cx| {
                     let t = *cx.tokens();
-                    let nav = nav_brand.clone();
+                    let nav = navigation.clone();
                     div()
                         .id("sidebar_brand_mark")
                         .size(t.scale.sidebar_item_size())
@@ -133,7 +170,7 @@ impl Render for Sidebar {
                         .rounded(t.radius.md)
                         .hover(|s| s.bg(t.colors.bg_surface_hover))
                         .on_click(move |_, _, cx| {
-                            nav.update(cx, |nav, _| {
+                            NavigationEntity::update_and_notify(&nav, cx, |nav| {
                                 nav.navigate_to(Route::Home);
                             });
                         })
@@ -146,16 +183,27 @@ impl Render for Sidebar {
                 },
                 "HyperX Launcher",
             )
-        });
-        rail = rail.child(brand_tooltip);
+            .placement(TooltipPlacement::Right)
+        })
+    }
 
-        // Add Game / Toggle Manifests Drawer button
-        let nav_drawer = self.navigation.clone();
-        let add_tooltip = cx.new(move |_| {
+    fn build_add_tooltip(
+        library: Entity<LibraryEntity>,
+        navigation: Entity<NavigationEntity>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TooltipWrapper> {
+        let initial_label = if navigation.read(cx).manifests_drawer_open {
+            "Close Game Catalog"
+        } else {
+            "Add Game / Browse Catalog"
+        };
+        cx.new(|_| {
             TooltipWrapper::new(
                 move |_, cx| {
                     let t = *cx.tokens();
-                    let nav = nav_drawer.clone();
+                    let drawer_open = navigation.read(cx).manifests_drawer_open;
+                    let no_installs = library.read(cx).installs.is_empty();
+                    let nav = navigation.clone();
                     let mut btn = div()
                         .id("sidebar_add_game_button")
                         .relative()
@@ -166,7 +214,7 @@ impl Render for Sidebar {
                         .rounded(t.radius.md)
                         .my(t.scale.space_xs())
                         .on_click(move |_, _, cx| {
-                            nav.update(cx, |nav, _| {
+                            NavigationEntity::update_and_notify(&nav, cx, |nav| {
                                 nav.toggle_manifests_drawer();
                             });
                         });
@@ -214,206 +262,33 @@ impl Render for Sidebar {
                     }
                     btn
                 },
-                if drawer_open {
-                    "Close Game Catalog"
-                } else {
-                    "Add Game / Browse Catalog"
-                },
+                initial_label,
             )
-        });
-        rail = rail.child(add_tooltip);
+            .placement(TooltipPlacement::Right)
+        })
+    }
 
-        // Divider
-        rail = rail.child(
-            div()
-                .h(t.scale.border_thin())
-                .w_3_4()
-                .bg(t.colors.border_divider)
-                .my(t.scale.space_xxs()),
-        );
-
-        // Middle: Game Cards List with drag-drop reordering
-        let mut cards_container = div()
-            .id("sidebar_game_list")
-            .flex_1()
-            .w_full()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(t.scale.space_xs());
-
-        for (idx, card) in installs.iter().enumerate() {
-            let is_active = Some(&card.id) == active_id.as_ref();
-            let card_id = card.id.clone();
-            let card_name = card.display_name.clone();
-
-            let nav_card = self.navigation.clone();
-            let backend_card = Arc::clone(&self.backend);
-            let menu_card = self.install_context_menu.clone();
-            let lib_card = self.library.clone();
-            let card_id_for_tip = card_id.clone();
-            let card_name_for_tip = card_name.clone();
-
-            let card_tooltip = cx.new(move |_| {
-                TooltipWrapper::new(
-                    move |_, cx| {
-                        let t = *cx.tokens();
-                        let initial = card_name_for_tip
-                            .chars()
-                            .next()
-                            .map(|c| c.to_uppercase().to_string())
-                            .unwrap_or_else(|| "G".to_string());
-
-                        let mut card_item = div()
-                            .id(ElementId::Name(format!("sidebar_game_{}", card_id_for_tip).into()))
-                            .relative()
-                            .size(t.scale.sidebar_item_size())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(t.radius.md);
-
-                        if is_active {
-                            card_item = card_item
-                                .bg(t.colors.bg_surface_elevated)
-                                .border_1()
-                                .border_color(t.colors.accent_primary)
-                                .text_color(t.colors.text_primary);
-
-                            let active_indicator = div()
-                                .id("active_game_strip")
-                                .absolute()
-                                .left_0()
-                                .top(t.scale.space_xs())
-                                .bottom(t.scale.space_xs())
-                                .w(t.scale.space_xxs())
-                                .bg(t.colors.accent_primary)
-                                .rounded_r(t.radius.xs);
-                            card_item = card_item.child(active_indicator);
-                        } else {
-                            card_item = card_item
-                                .bg(t.colors.bg_surface)
-                                .border_1()
-                                .border_color(t.colors.border_subtle)
-                                .hover(|s| {
-                                    s.bg(t.colors.bg_surface_hover)
-                                        .border_color(t.colors.border_focus)
-                                });
-                        }
-
-                        let letter_icon = div()
-                            .text_size(t.typography.body())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(if is_active {
-                                t.colors.text_primary
-                            } else {
-                                t.colors.text_secondary
-                            })
-                            .child(initial);
-                        card_item = card_item.child(letter_icon);
-
-                        // Left Click -> Select game
-                        let nav_click = nav_card.clone();
-                        let backend_click = Arc::clone(&backend_card);
-                        let id_click = card_id_for_tip.clone();
-                        card_item = card_item.on_click(move |_, _, cx| {
-                            let id = id_click.clone();
-                            nav_click.update(cx, |nav, _| {
-                                nav.navigate_to(Route::Home);
-                            });
-                            let b = Arc::clone(&backend_click);
-                            cx.spawn(async move |_cx| {
-                                let _ = b.select_install(&id).await;
-                            })
-                            .detach();
-                        });
-
-                        // Right Click -> Open InstallContextMenu
-                        let menu_rmb = menu_card.clone();
-                        let nav_rmb = nav_card.clone();
-                        let id_rmb = card_id_for_tip.clone();
-                        card_item = card_item.on_mouse_down(
-                            MouseButton::Right,
-                            move |event: &MouseDownEvent, _win, cx| {
-                                cx.stop_propagation();
-                                let id = id_rmb.clone();
-                                let anchor_y: Pixels = event.position.y;
-                                menu_rmb.update(cx, |menu, cx| {
-                                    menu.set_target(Some(id), anchor_y, cx);
-                                });
-                                nav_rmb.update(cx, |nav, _| {
-                                    nav.set_context_menu(true);
-                                });
-                            },
-                        );
-
-                        // Drag and Drop reordering
-                        let drag_payload = DraggedInstall {
-                            id: card_id_for_tip.clone(),
-                            index: idx,
-                        };
-                        let preview_name = card_name_for_tip.clone();
-                        let backend_drop = Arc::clone(&backend_card);
-                        let lib_drop = lib_card.clone();
-
-                        card_item
-                            .on_drag(drag_payload, move |_dragged, _offset, _window, cx| {
-                                let name: SharedString = preview_name.clone().into();
-                                cx.new(|_| DragPreviewView { display_name: name })
-                            })
-                            .on_drag_over::<DraggedInstall>(|style, _dragged, _window, cx| {
-                                let t = *cx.tokens();
-                                style.border_color(t.colors.accent_primary)
-                            })
-                            .on_drop::<DraggedInstall>(move |dragged: &DraggedInstall, _window, cx| {
-                                let current_installs = &lib_drop.read(cx).installs;
-                                let current_ids: Vec<InstallId> =
-                                    current_installs.iter().map(|c| c.id.clone()).collect();
-                                let reordered =
-                                    compute_reordered_ids(&current_ids, dragged.index, idx);
-                                let b = Arc::clone(&backend_drop);
-                                cx.spawn(async move |_cx| {
-                                    let _ = b.reorder_installs(reordered).await;
-                                })
-                                .detach();
-                            })
-                    },
-                    card_name,
-                )
-            });
-
-            cards_container = cards_container.child(card_tooltip);
-        }
-
-        rail = rail.child(cards_container);
-
-        // Bottom Nav Stack
-        let mut bottom_nav = div()
-            .id("sidebar_bottom_nav")
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(t.scale.space_xs())
-            .pt(t.scale.space_xs())
-            .border_t_1()
-            .border_color(t.colors.border_divider);
-
-        // 1. Downloads nav button with CircularProgressRing and badge
-        let is_downloads_active = active_route == Route::Downloads;
-        let nav_dl = self.navigation.clone();
-        let dl_label = if active_jobs_count > 0 {
-            format!("Downloads ({active_jobs_count} active)")
-        } else {
-            "Downloads".to_string()
-        };
-
-        let downloads_tooltip = cx.new(move |_| {
+    fn build_downloads_tooltip(
+        navigation: Entity<NavigationEntity>,
+        queue: Entity<QueueUiEntity>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TooltipWrapper> {
+        cx.new(|_| {
             TooltipWrapper::new(
                 move |_, cx| {
                     let t = *cx.tokens();
-                    let nav = nav_dl.clone();
+                    let is_downloads_active = navigation.read(cx).route == Route::Downloads;
+                    let queue_read = queue.read(cx);
+                    let running_job_count = usize::from(queue_read.snapshot.running.is_some());
+                    let active_jobs_count = running_job_count + queue_read.snapshot.queued.len();
+                    let total_progress = queue_read
+                        .snapshot
+                        .running
+                        .as_ref()
+                        .map(|job| job.progress)
+                        .unwrap_or(0.0);
+
+                    let nav = navigation.clone();
                     let mut btn = div()
                         .id("nav_downloads_button")
                         .relative()
@@ -423,7 +298,7 @@ impl Render for Sidebar {
                         .justify_center()
                         .rounded(t.radius.md)
                         .on_click(move |_, _, cx| {
-                            nav.update(cx, |nav, _| {
+                            NavigationEntity::update_and_notify(&nav, cx, |nav| {
                                 nav.navigate_to(Route::Downloads);
                             });
                         });
@@ -475,33 +350,40 @@ impl Render for Sidebar {
                     }
                     btn
                 },
-                dl_label,
+                "Downloads",
             )
-        });
-        bottom_nav = bottom_nav.child(downloads_tooltip);
+            .placement(TooltipPlacement::Right)
+        })
+    }
 
-        // 2. Runners nav button
-        let is_runners_active = active_route == Route::Runners;
-        let nav_run = self.navigation.clone();
-        let runners_tooltip = cx.new(move |_| {
+    fn build_nav_icon_tooltip(
+        navigation: Entity<NavigationEntity>,
+        target_route: Route,
+        element_id: &'static str,
+        icon_path: &'static str,
+        tooltip_label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Entity<TooltipWrapper> {
+        cx.new(|_| {
             TooltipWrapper::new(
                 move |_, cx| {
                     let t = *cx.tokens();
-                    let nav = nav_run.clone();
+                    let is_active = navigation.read(cx).route == target_route;
+                    let nav = navigation.clone();
                     let mut btn = div()
-                        .id("nav_runners_button")
+                        .id(element_id)
                         .size(t.scale.sidebar_item_size())
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded(t.radius.md)
                         .on_click(move |_, _, cx| {
-                            nav.update(cx, |nav, _| {
-                                nav.navigate_to(Route::Runners);
+                            NavigationEntity::update_and_notify(&nav, cx, |nav| {
+                                nav.navigate_to(target_route);
                             });
                         });
 
-                    if is_runners_active {
+                    if is_active {
                         btn = btn
                             .bg(t.colors.bg_surface_elevated)
                             .border_1()
@@ -510,69 +392,316 @@ impl Render for Sidebar {
                         btn = btn.hover(|s| s.bg(t.colors.bg_surface_hover));
                     }
 
-                    btn = btn.child(
+                    btn.child(
                         svg()
-                            .path("icons/cpu.svg")
+                            .path(icon_path)
                             .size(t.scale.icon_md())
-                            .text_color(if is_runners_active {
+                            .text_color(if is_active {
                                 t.colors.accent_primary
                             } else {
                                 t.colors.text_secondary
                             }),
-                    );
-                    btn
+                    )
                 },
-                "Runners & Compatibility",
+                tooltip_label,
             )
-        });
-        bottom_nav = bottom_nav.child(runners_tooltip);
+            .placement(TooltipPlacement::Right)
+        })
+    }
 
-        // 3. Settings nav button
-        let is_settings_active = active_route == Route::Settings;
-        let nav_sett = self.navigation.clone();
-        let settings_tooltip = cx.new(move |_| {
+    fn build_card_tooltip(
+        &self,
+        card_id: InstallId,
+        card_name: String,
+        cx: &mut Context<Self>,
+    ) -> Entity<TooltipWrapper> {
+        let library = self.library.clone();
+        let navigation = self.navigation.clone();
+        let backend = Arc::clone(&self.backend);
+        let menu = self.install_context_menu.clone();
+
+        cx.new(|_| {
             TooltipWrapper::new(
                 move |_, cx| {
                     let t = *cx.tokens();
-                    let nav = nav_sett.clone();
-                    let mut btn = div()
-                        .id("nav_settings_button")
+                    let lib_read = library.read(cx);
+                    let card_pos = lib_read.installs.iter().position(|c| c.id == card_id);
+                    let display_name = card_pos
+                        .and_then(|idx| lib_read.installs.get(idx))
+                        .map(|c| c.display_name.clone())
+                        .unwrap_or_else(|| card_id.clone());
+                    let is_active = lib_read.active_install_id.as_ref() == Some(&card_id);
+                    let drag_idx = card_pos.unwrap_or(0);
+
+                    let initial = display_name
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().to_string())
+                        .unwrap_or_else(|| "G".to_string());
+
+                    let mut card_item = div()
+                        .id(ElementId::Name(format!("sidebar_game_{card_id}").into()))
+                        .relative()
                         .size(t.scale.sidebar_item_size())
                         .flex()
                         .items_center()
                         .justify_center()
-                        .rounded(t.radius.md)
-                        .on_click(move |_, _, cx| {
-                            nav.update(cx, |nav, _| {
-                                nav.navigate_to(Route::Settings);
-                            });
-                        });
+                        .rounded(t.radius.md);
 
-                    if is_settings_active {
-                        btn = btn
+                    if is_active {
+                        card_item = card_item
                             .bg(t.colors.bg_surface_elevated)
                             .border_1()
-                            .border_color(t.colors.accent_primary);
+                            .border_color(t.colors.accent_primary)
+                            .text_color(t.colors.text_primary);
+
+                        let active_indicator = div()
+                            .id("active_game_strip")
+                            .absolute()
+                            .left_0()
+                            .top(t.scale.space_xs())
+                            .bottom(t.scale.space_xs())
+                            .w(t.scale.space_xxs())
+                            .bg(t.colors.accent_primary)
+                            .rounded_r(t.radius.xs);
+                        card_item = card_item.child(active_indicator);
                     } else {
-                        btn = btn.hover(|s| s.bg(t.colors.bg_surface_hover));
+                        card_item = card_item
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .hover(|s| {
+                                s.bg(t.colors.bg_surface_hover)
+                                    .border_color(t.colors.border_focus)
+                            });
                     }
 
-                    btn = btn.child(
-                        svg()
-                            .path("icons/settings.svg")
-                            .size(t.scale.icon_md())
-                            .text_color(if is_settings_active {
-                                t.colors.accent_primary
-                            } else {
-                                t.colors.text_secondary
-                            }),
+                    let letter_icon = div()
+                        .text_size(t.typography.body())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(if is_active {
+                            t.colors.text_primary
+                        } else {
+                            t.colors.text_secondary
+                        })
+                        .child(initial);
+                    card_item = card_item.child(letter_icon);
+
+                    // Left Click -> Select game
+                    let nav_click = navigation.clone();
+                    let backend_click = Arc::clone(&backend);
+                    let id_click = card_id.clone();
+                    card_item = card_item.on_click(move |_, _, cx| {
+                        let id = id_click.clone();
+                        NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
+                            nav.navigate_to(Route::Home);
+                        });
+                        let b = Arc::clone(&backend_click);
+                        cx.spawn(async move |_cx| {
+                            let _ = b.select_install(&id).await;
+                        })
+                        .detach();
+                    });
+
+                    // Right Click -> Open InstallContextMenu
+                    let menu_rmb = menu.clone();
+                    let nav_rmb = navigation.clone();
+                    let id_rmb = card_id.clone();
+                    card_item = card_item.on_mouse_down(
+                        MouseButton::Right,
+                        move |event: &MouseDownEvent, _win, cx| {
+                            cx.stop_propagation();
+                            let id = id_rmb.clone();
+                            let anchor_y: Pixels = event.position.y;
+                            menu_rmb.update(cx, |menu, cx| {
+                                menu.set_target(Some(id), anchor_y, cx);
+                            });
+                            NavigationEntity::update_and_notify(&nav_rmb, cx, |nav| {
+                                nav.set_context_menu(true);
+                            });
+                        },
                     );
-                    btn
+
+                    // Drag and Drop reordering resolving both indices dynamically by install ID
+                    let drag_payload = DraggedInstall {
+                        id: card_id.clone(),
+                        index: drag_idx,
+                    };
+                    let preview_name = display_name;
+                    let backend_drop = Arc::clone(&backend);
+                    let lib_drop = library.clone();
+                    let target_id = card_id.clone();
+
+                    card_item
+                        .on_drag(drag_payload, move |_dragged, _offset, _window, cx| {
+                            let name: SharedString = preview_name.clone().into();
+                            cx.new(|_| DragPreviewView { display_name: name })
+                        })
+                        .on_drag_over::<DraggedInstall>(|style, _dragged, _window, cx| {
+                            let t = *cx.tokens();
+                            style.border_color(t.colors.accent_primary)
+                        })
+                        .on_drop::<DraggedInstall>(move |dragged: &DraggedInstall, _window, cx| {
+                            let current_ids: Vec<InstallId> = lib_drop
+                                .read(cx)
+                                .installs
+                                .iter()
+                                .map(|c| c.id.clone())
+                                .collect();
+                            let Some(from_idx) =
+                                current_ids.iter().position(|id| id == &dragged.id)
+                            else {
+                                return;
+                            };
+                            let Some(to_idx) = current_ids.iter().position(|id| id == &target_id)
+                            else {
+                                return;
+                            };
+                            let reordered = compute_reordered_ids(&current_ids, from_idx, to_idx);
+                            if reordered == current_ids {
+                                return;
+                            }
+                            let b = Arc::clone(&backend_drop);
+                            cx.spawn(async move |_cx| {
+                                let _ = b.reorder_installs(reordered).await;
+                            })
+                            .detach();
+                        })
                 },
-                "Settings",
+                card_name,
             )
+            .placement(TooltipPlacement::Right)
+        })
+    }
+
+    fn sync_card_tooltips(&mut self, notify_existing: bool, cx: &mut Context<Self>) {
+        let installs: Vec<(InstallId, String)> = self
+            .library
+            .read(cx)
+            .installs
+            .iter()
+            .map(|c| (c.id.clone(), c.display_name.clone()))
+            .collect();
+
+        let valid_ids: HashSet<&str> = installs.iter().map(|(id, _)| id.as_str()).collect();
+        self.card_tooltips
+            .retain(|id, _| valid_ids.contains(id.as_str()));
+
+        for (id, name) in installs {
+            if let Some(existing) = self.card_tooltips.get(&id) {
+                existing.update(cx, |tip, cx| {
+                    tip.set_text(name, cx);
+                    if notify_existing {
+                        cx.notify();
+                    }
+                });
+            } else {
+                let tooltip = self.build_card_tooltip(id.clone(), name, cx);
+                self.card_tooltips.insert(id, tooltip);
+            }
+        }
+    }
+
+    fn sync_nav_tooltips(&self, cx: &mut Context<Self>) {
+        let drawer_open = self.navigation.read(cx).manifests_drawer_open;
+        let add_label = if drawer_open {
+            "Close Game Catalog"
+        } else {
+            "Add Game / Browse Catalog"
+        };
+        self.add_tooltip.update(cx, |tip, cx| {
+            tip.set_text(add_label, cx);
+            cx.notify();
         });
-        bottom_nav = bottom_nav.child(settings_tooltip);
+
+        let queue_read = self.queue.read(cx);
+        let running_job_count = usize::from(queue_read.snapshot.running.is_some());
+        let active_jobs_count = running_job_count + queue_read.snapshot.queued.len();
+        let dl_label = if active_jobs_count > 0 {
+            format!("Downloads ({active_jobs_count} active)")
+        } else {
+            "Downloads".to_string()
+        };
+        self.downloads_tooltip.update(cx, |tip, cx| {
+            tip.set_text(dl_label, cx);
+            cx.notify();
+        });
+
+        Self::notify_tooltip(&self.runners_tooltip, cx);
+        Self::notify_tooltip(&self.settings_tooltip, cx);
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.tokens();
+        let install_ids: Vec<(InstallId, String)> = self
+            .library
+            .read(cx)
+            .installs
+            .iter()
+            .map(|c| (c.id.clone(), c.display_name.clone()))
+            .collect();
+
+        let mut rail = div()
+            .id("persistent_sidebar")
+            .w(t.scale.sidebar_width())
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .absolute()
+            .flex()
+            .flex_col()
+            .items_center()
+            .py(t.scale.space_sm())
+            .bg(t.colors.bg_sidebar)
+            .border_r_1()
+            .border_color(t.colors.border_divider)
+            .child(self.brand_tooltip.clone())
+            .child(self.add_tooltip.clone())
+            .child(
+                div()
+                    .h(t.scale.border_thin())
+                    .w_3_4()
+                    .bg(t.colors.border_divider)
+                    .my(t.scale.space_xxs()),
+            );
+
+        let mut cards_container = div()
+            .id("sidebar_game_list")
+            .flex_1()
+            .w_full()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(t.scale.space_xs());
+
+        for (card_id, card_name) in install_ids {
+            if !self.card_tooltips.contains_key(&card_id) {
+                let tooltip = self.build_card_tooltip(card_id.clone(), card_name, cx);
+                self.card_tooltips.insert(card_id.clone(), tooltip);
+            }
+            if let Some(card_tooltip) = self.card_tooltips.get(&card_id) {
+                cards_container = cards_container.child(card_tooltip.clone());
+            }
+        }
+
+        rail = rail.child(cards_container);
+
+        let bottom_nav = div()
+            .id("sidebar_bottom_nav")
+            .w_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .pt(t.scale.space_xs())
+            .border_t_1()
+            .border_color(t.colors.border_divider)
+            .child(self.downloads_tooltip.clone())
+            .child(self.runners_tooltip.clone())
+            .child(self.settings_tooltip.clone());
 
         rail.child(bottom_nav)
     }

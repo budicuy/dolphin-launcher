@@ -6,9 +6,10 @@ use gpui::{
     Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Window, div, img, linear_color_stop, linear_gradient,
 };
+use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
-use crate::assets::{BackgroundCache, CachedImageHandle, HyperxAssets};
+use crate::assets::{decode_and_downscale_image, BackgroundCache, CachedImageHandle, HyperxAssets};
 use crate::views::resolve_background_asset_path;
 
 /// Full-bleed background view implementing Layer 0 of the launcher Z-stack.
@@ -27,6 +28,8 @@ impl BackgroundStage {
         initial_path: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
         let path = initial_path.unwrap_or_else(|| resolve_background_asset_path(None, None));
         let mut this = Self {
             current_path: path.clone(),
@@ -90,15 +93,16 @@ impl BackgroundStage {
                 });
 
             if let Some(bytes) = bytes_opt {
-                let handle_res = {
-                    if let Ok(mut lock) = cache.lock() {
-                        lock.insert_or_decode_bytes(&path_owned, &bytes)
-                    } else {
-                        Err("Cache lock poisoned".to_string())
-                    }
-                };
+                // Decode/downscale off the UI thread without holding the cache mutex.
+                let decoded_res = cx
+                    .background_executor()
+                    .spawn(async move { decode_and_downscale_image(&bytes) })
+                    .await;
 
-                if let Ok(handle) = handle_res {
+                if let Ok(handle) = decoded_res {
+                    if let Ok(mut lock) = cache.lock() {
+                        lock.insert(path_owned.clone(), Arc::clone(&handle));
+                    }
                     let _ = entity.update(cx, |this, cx| {
                         if this.current_path == path_owned
                             && this.cached_image.as_ref() != Some(&handle)

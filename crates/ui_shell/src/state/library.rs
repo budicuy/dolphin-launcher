@@ -26,6 +26,8 @@ impl LibraryState {
         self.sort_installs();
         self.active_install_id = snapshot.active_install_id.clone();
         self.repositories = snapshot.repositories.clone();
+        self.catalog = snapshot.catalog.clone();
+        self.settings = snapshot.install_settings.clone();
     }
 
     /// Sorts install cards in ascending order of their `sort_order` index.
@@ -55,10 +57,23 @@ impl LibraryState {
         self.details.insert(details.id.clone(), details);
     }
 
-    /// Updates the complete list of install cards and restores sort ordering.
+    /// Updates the complete list of install cards, restores sort ordering,
+    /// prunes details/settings for removed installs, and updates active selection if removed.
     pub fn update_installs(&mut self, installs: Vec<InstallCard>) {
         self.installs = installs;
         self.sort_installs();
+
+        let valid_ids: std::collections::HashSet<&str> =
+            self.installs.iter().map(|card| card.id.as_str()).collect();
+        self.details.retain(|id, _| valid_ids.contains(id.as_str()));
+        self.settings
+            .retain(|id, _| valid_ids.contains(id.as_str()));
+
+        if let Some(active) = &self.active_install_id
+            && !valid_ids.contains(active.as_str())
+        {
+            self.active_install_id = self.installs.first().map(|card| card.id.clone());
+        }
     }
 
     /// Sets the available repository manifests list.
@@ -69,6 +84,11 @@ impl LibraryState {
     /// Sets the catalog of installable games for the drawer.
     pub fn set_catalog(&mut self, catalog: Vec<GameEntry>) {
         self.catalog = catalog;
+    }
+
+    /// Inserts or updates installation-specific settings.
+    pub fn set_install_settings(&mut self, install_id: InstallId, settings: InstallSettings) {
+        self.settings.insert(install_id, settings);
     }
 }
 

@@ -11,7 +11,7 @@ use hyperx_domain::{ActivePopup, RepoEntry};
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::text_input::TextInput;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{cycle_modal_focus, focusable_button, validate_repo_form};
 use crate::state::library::LibraryEntity;
@@ -32,7 +32,7 @@ pub struct AddRepoModal {
     focus_handle: FocusHandle,
     cancel_button_focus: FocusHandle,
     submit_button_focus: FocusHandle,
-    focused_control_idx: usize,
+    focused_control_idx: Option<usize>,
 }
 
 impl AddRepoModal {
@@ -44,6 +44,9 @@ impl AddRepoModal {
         library: Entity<LibraryEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         let focus_handle = cx.focus_handle();
         let cancel_button_focus = cx.focus_handle();
         let submit_button_focus = cx.focus_handle();
@@ -79,8 +82,30 @@ impl AddRepoModal {
             focus_handle,
             cancel_button_focus,
             submit_button_focus,
-            focused_control_idx: 0,
+            focused_control_idx: None,
         }
+    }
+
+    /// Moves initial focus into the repository URL field when the modal opens.
+    pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.url_input.read(cx).focus_handle(cx).focus(window, cx);
+        self.focused_control_idx = Some(0);
+        cx.notify();
+    }
+
+    /// Returns the currently tracked focus index inside the modal.
+    pub fn focused_control_idx(&self) -> Option<usize> {
+        self.focused_control_idx
+    }
+
+    /// Returns the URL input focus handle.
+    pub fn url_input_focus(&self, cx: &App) -> FocusHandle {
+        self.url_input.read(cx).focus_handle(cx)
+    }
+
+    /// Returns the branch input focus handle.
+    pub fn branch_input_focus(&self, cx: &App) -> FocusHandle {
+        self.branch_input.read(cx).focus_handle(cx)
     }
 
     /// Resets all form fields and error state.
@@ -99,7 +124,7 @@ impl AddRepoModal {
         });
         self.error_message = None;
         self.is_submitting = false;
-        self.focused_control_idx = 0;
+        self.focused_control_idx = None;
         cx.notify();
     }
 
@@ -355,7 +380,7 @@ impl Render for AddRepoModal {
                     this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "enter" {
-                    if !this.is_submitting {
+                    if !this.cancel_button_focus.is_focused(window) && !this.is_submitting {
                         this.submit(cx);
                     }
                     cx.stop_propagation();

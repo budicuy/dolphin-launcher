@@ -22,4 +22,4 @@ pub use tokens::{
     ColorTokens, DesignTokens, MotionTokens, RadiusTokens, RootPalette, ScaleTokens, ThemeEntity,
     ThemeExt, TypographyTokens, init_design_system,
 };
-pub use tooltip::TooltipWrapper;
+pub use tooltip::{TooltipPlacement, TooltipWrapper};

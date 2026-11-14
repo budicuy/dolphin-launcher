@@ -13,10 +13,11 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::text_input::PathInput;
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{
     build_download_request, cycle_modal_focus, extract_runner_options, focusable_button,
+    focusable_toggle,
 };
 use crate::formatting::format_bytes;
 use crate::state::navigation::NavigationEntity;
@@ -39,9 +40,12 @@ pub struct DownloadGameModal {
     disk_estimate: DiskSpaceEstimate,
     is_submitting: bool,
     focus_handle: FocusHandle,
+    existing_install_toggle_focus: FocusHandle,
+    skip_hash_toggle_focus: FocusHandle,
+    ignore_updates_toggle_focus: FocusHandle,
     cancel_button_focus: FocusHandle,
     submit_button_focus: FocusHandle,
-    focused_control_idx: usize,
+    focused_control_idx: Option<usize>,
 }
 
 impl DownloadGameModal {
@@ -53,6 +57,9 @@ impl DownloadGameModal {
         runners: Entity<RunnersEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         let focus_handle = cx.focus_handle();
 
         let install_dir_input = cx.new(|cx| PathInput::new(true, cx));
@@ -74,6 +81,15 @@ impl DownloadGameModal {
         let skip_hash_toggle = cx.new(|_| ToggleSwitch::new(false));
         let ignore_updates_toggle = cx.new(|_| ToggleSwitch::new(false));
 
+        for toggle in [&existing_install_toggle, &skip_hash_toggle, &ignore_updates_toggle] {
+            cx.observe(toggle, |_, _, cx| cx.notify()).detach();
+        }
+        cx.observe(&runners, |this, _, cx| {
+            this.sync_runner_options(cx);
+            cx.notify();
+        })
+        .detach();
+
         // Default Linux disk space estimate stub (e.g. 45 GB required, 120 GB free)
         let disk_estimate = DiskSpaceEstimate {
             used_bytes: 0,
@@ -81,6 +97,9 @@ impl DownloadGameModal {
             free_bytes: 120 * 1024 * 1024 * 1024,
         };
 
+        let existing_install_toggle_focus = cx.focus_handle();
+        let skip_hash_toggle_focus = cx.focus_handle();
+        let ignore_updates_toggle_focus = cx.focus_handle();
         let cancel_button_focus = cx.focus_handle();
         let submit_button_focus = cx.focus_handle();
 
@@ -99,10 +118,39 @@ impl DownloadGameModal {
             disk_estimate,
             is_submitting: false,
             focus_handle,
+            existing_install_toggle_focus,
+            skip_hash_toggle_focus,
+            ignore_updates_toggle_focus,
             cancel_button_focus,
             submit_button_focus,
-            focused_control_idx: 0,
+            focused_control_idx: None,
         }
+    }
+
+    /// Synchronizes available compatibility runner choices from `RunnersEntity`.
+    fn sync_runner_options(&mut self, cx: &mut Context<Self>) {
+        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
+        self.runner_dropdown.update(cx, |dd, cx| {
+            dd.items = runner_options;
+            if dd.items.is_empty() {
+                dd.selected_index = None;
+            } else if dd.selected_index.is_none_or(|i| i >= dd.items.len()) {
+                dd.selected_index = Some(0);
+            }
+            cx.notify();
+        });
+    }
+
+    /// Moves initial focus into the install directory field when opened.
+    pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.install_dir_input.read(cx).focus_handle(cx).focus(window, cx);
+        self.focused_control_idx = Some(1);
+        cx.notify();
+    }
+
+    /// Returns the existing install toggle entity (for reactive testing).
+    pub fn existing_install_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.existing_install_toggle
     }
 
     /// Configures the active target game and populates default installation and prefix paths.
@@ -115,18 +163,9 @@ impl DownloadGameModal {
     ) {
         self.game_id = game_id.clone();
         self.is_submitting = false;
-        self.focused_control_idx = 0;
+        self.focused_control_idx = None;
 
-        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
-        self.runner_dropdown.update(cx, |dd, cx| {
-            dd.items = runner_options;
-            if dd.items.is_empty() {
-                dd.selected_index = None;
-            } else if dd.selected_index.is_none_or(|i| i >= dd.items.len()) {
-                dd.selected_index = Some(0);
-            }
-            cx.notify();
-        });
+        self.sync_runner_options(cx);
 
         let install_path = if default_install_dir.is_empty() {
             format!("/home/games/{}", game_id)
@@ -175,6 +214,11 @@ impl DownloadGameModal {
         let existing = self.existing_install_toggle.read(cx).checked;
         let skip_hash = self.skip_hash_toggle.read(cx).checked;
         let ignore_updates = self.ignore_updates_toggle.read(cx).checked;
+        let selected_runner = self
+            .runner_dropdown
+            .read(cx)
+            .selected_item()
+            .cloned();
 
         let req = build_download_request(
             &self.game_id,
@@ -183,6 +227,7 @@ impl DownloadGameModal {
             existing,
             skip_hash,
             ignore_updates,
+            selected_runner.as_deref(),
         );
 
         self.is_submitting = true;
@@ -248,12 +293,15 @@ impl DownloadGameModal {
         cx.notify();
     }
 
-    /// Cycles focus through inputs and buttons with Tab / Shift+Tab.
+    /// Cycles focus through inputs, toggles, dropdown, and buttons with Tab / Shift+Tab.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let handles = vec![
+            self.existing_install_toggle_focus.clone(),
             self.install_dir_input.read(cx).focus_handle(cx),
             self.prefix_dir_input.read(cx).focus_handle(cx),
             self.runner_dropdown.read(cx).focus_handle(cx),
+            self.skip_hash_toggle_focus.clone(),
+            self.ignore_updates_toggle_focus.clone(),
             self.cancel_button_focus.clone(),
             self.submit_button_focus.clone(),
         ];
@@ -310,7 +358,13 @@ impl Render for DownloadGameModal {
                             .child("Point to already installed files to skip downloading game archives."),
                     ),
             )
-            .child(self.existing_install_toggle.clone());
+            .child(focusable_toggle(
+                "download_existing_install_toggle",
+                &self.existing_install_toggle_focus,
+                self.existing_install_toggle.clone(),
+                window,
+                cx,
+            ));
 
         body = body.child(existing_card);
 
@@ -377,7 +431,13 @@ impl Render for DownloadGameModal {
                     .flex()
                     .items_center()
                     .gap(t.scale.space_sm())
-                    .child(self.skip_hash_toggle.clone())
+                    .child(focusable_toggle(
+                        "download_skip_hash_toggle",
+                        &self.skip_hash_toggle_focus,
+                        self.skip_hash_toggle.clone(),
+                        window,
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(t.typography.xs())
@@ -390,7 +450,13 @@ impl Render for DownloadGameModal {
                     .flex()
                     .items_center()
                     .gap(t.scale.space_sm())
-                    .child(self.ignore_updates_toggle.clone())
+                    .child(focusable_toggle(
+                        "download_ignore_updates_toggle",
+                        &self.ignore_updates_toggle_focus,
+                        self.ignore_updates_toggle.clone(),
+                        window,
+                        cx,
+                    ))
                     .child(
                         div()
                             .text_size(t.typography.xs())
@@ -541,9 +607,18 @@ impl Render for DownloadGameModal {
                     this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "enter" {
-                    if this.focused_control_idx == 3 {
-                        this.close(cx);
-                    } else if this.focused_control_idx == 4 {
+                    let cancel_focused = this.cancel_button_focus.is_focused(window);
+                    let input_focused = this
+                        .install_dir_input
+                        .read(cx)
+                        .focus_handle(cx)
+                        .is_focused(window)
+                        || this
+                            .prefix_dir_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .is_focused(window);
+                    if input_focused && !cancel_focused && !this.is_submitting {
                         this.submit(cx);
                     }
                     cx.stop_propagation();

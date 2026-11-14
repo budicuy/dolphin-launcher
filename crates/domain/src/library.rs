@@ -142,6 +142,7 @@ pub struct CreateInstallRequest {
     pub existing_install: bool,
     pub skip_hash: bool,
     pub ignore_updates: bool,
+    pub runner_version: Option<String>,
 }
 
 /// Options payload for multi-tier uninstall confirmation.

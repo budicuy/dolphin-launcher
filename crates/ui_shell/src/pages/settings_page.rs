@@ -293,6 +293,9 @@ impl SettingsPage {
         })
         .detach();
 
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         Self {
             backend,
             session,
@@ -1015,9 +1018,13 @@ impl Render for SettingsPage {
                             .child(
                                 Button::secondary("Open Runners Page").on_click(cx.listener(
                                     |this, _, _, cx| {
-                                        this.navigation.update(cx, |nav, _| {
-                                            nav.navigate_to(Route::Runners);
-                                        });
+                                        NavigationEntity::update_and_notify(
+                                            &this.navigation,
+                                            cx,
+                                            |nav| {
+                                                nav.navigate_to(Route::Runners);
+                                            },
+                                        );
                                     },
                                 )),
                             ),

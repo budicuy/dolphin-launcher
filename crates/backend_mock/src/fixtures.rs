@@ -235,6 +235,8 @@ impl MockState {
             queue: self.queue.clone(),
             runners: self.runners.clone(),
             repositories: self.repositories.clone(),
+            catalog: self.catalog.clone(),
+            install_settings: self.install_settings.clone(),
             global_settings: self.global_settings.clone(),
             connectivity: self.connectivity,
             running_state: self.running_state,

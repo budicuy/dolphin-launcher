@@ -1,13 +1,14 @@
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, Render, SharedString, Styled, Window,
-    anchored, deferred, div, uniform_list,
+    App, Bounds, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, uniform_list,
 };
 
-use crate::tokens::ThemeExt;
+use crate::tokens::{DesignTokens, ThemeExt};
 
 /// Selection callback handler type for `SelectDropdown`.
 pub type DropdownSelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut Context<SelectDropdown<T>>)>;
@@ -23,6 +24,7 @@ pub struct SelectDropdown<T: Clone + 'static> {
     pub filter_query: String,
     pub placeholder: SharedString,
     pub on_select: Option<DropdownSelectHandler<T>>,
+    trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl<T: Clone + 'static> SelectDropdown<T> {
@@ -32,6 +34,8 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         label_fn: impl Fn(&T) -> SharedString + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
         Self {
             focus_handle: cx.focus_handle(),
             items,
@@ -42,6 +46,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             filter_query: String::new(),
             placeholder: SharedString::from("Select an option..."),
             on_select: None,
+            trigger_bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -65,15 +70,9 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         self.selected_index.and_then(|idx| self.items.get(idx))
     }
 
-    /// Sets selected item index.
+    /// Updates selected item index programmatically without triggering `on_select`.
     pub fn set_selected_index(&mut self, idx: Option<usize>, cx: &mut Context<Self>) {
         self.selected_index = idx;
-        if let (Some(item), Some(handler)) = (
-            idx.and_then(|i| self.items.get(i).cloned()),
-            self.on_select.clone(),
-        ) {
-            let _ = (handler, item);
-        }
         cx.notify();
     }
 
@@ -151,6 +150,8 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
             t.colors.border_subtle
         };
 
+        let bounds_cell = Rc::clone(&self.trigger_bounds);
+
         let mut trigger = div()
             .id("select_dropdown_trigger")
             .flex()
@@ -166,6 +167,9 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
             .text_size(t.typography.body())
             .cursor_pointer()
             .track_focus(&self.focus_handle)
+            .on_prepaint(move |info, _window, _cx| {
+                bounds_cell.set(Some(info.bounds));
+            })
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, _event: &MouseDownEvent, window, cx| {
@@ -328,7 +332,15 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                             .border_1()
                             .border_color(t.colors.border_subtle)
                             .rounded(t.radius.md)
-                            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                if this
+                                    .trigger_bounds
+                                    .get()
+                                    .is_some_and(|b| b.contains(&event.position))
+                                {
+                                    // Trigger's own on_mouse_down toggles open -> closed cleanly.
+                                    return;
+                                }
                                 this.open = false;
                                 cx.notify();
                             }))

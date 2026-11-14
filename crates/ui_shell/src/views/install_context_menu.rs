@@ -8,6 +8,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, GameAction, GameSettingTab, InstallId};
+use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
@@ -24,14 +25,19 @@ pub struct InstallContextMenu {
 }
 
 impl InstallContextMenu {
-    /// Creates a new `InstallContextMenu` entity.
+    /// Creates a new `InstallContextMenu` entity and observes library and theme updates.
     pub fn new(
         target_install_id: Option<InstallId>,
         anchor_y: Pixels,
         backend: Arc<dyn LauncherBackend>,
         navigation: Entity<NavigationEntity>,
         library: Entity<LibraryEntity>,
+        cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
         Self {
             target_install_id,
             anchor_y,
@@ -55,7 +61,7 @@ impl InstallContextMenu {
 
     /// Closes this context menu in the navigation state.
     fn close_menu(&self, cx: &mut Context<Self>) {
-        self.navigation.update(cx, |nav, _| {
+        NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
             nav.set_context_menu(false);
         });
     }
@@ -197,7 +203,7 @@ impl Render for InstallContextMenu {
             .child("Game Settings")
             .on_click(cx.listener(move |this, _, _, cx| {
                 let id_clone = id_settings.clone();
-                this.navigation.update(cx, |nav, _| {
+                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                     nav.set_context_menu(false);
                     nav.open_popup(ActivePopup::GameSettings {
                         install_id: id_clone,
@@ -229,7 +235,7 @@ impl Render for InstallContextMenu {
             .child("Manage Files")
             .on_click(cx.listener(move |this, _, _, cx| {
                 let id_clone = id_files.clone();
-                this.navigation.update(cx, |nav, _| {
+                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                     nav.set_context_menu(false);
                     nav.open_popup(ActivePopup::GameSettings {
                         install_id: id_clone,
@@ -341,7 +347,7 @@ impl Render for InstallContextMenu {
             .child("Uninstall...")
             .on_click(cx.listener(move |this, _, _, cx| {
                 let id_clone = id_uninstall.clone();
-                this.navigation.update(cx, |nav, _| {
+                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                     nav.set_context_menu(false);
                     nav.open_popup(ActivePopup::GameSettings {
                         install_id: id_clone,

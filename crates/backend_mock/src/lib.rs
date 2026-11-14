@@ -86,8 +86,17 @@ impl MockBackend {
                     running: guard.running_state,
                 },
                 BackendEvent::LibrarySynced(guard.installs.clone()),
+                BackendEvent::CatalogSynced(guard.catalog.clone()),
+                BackendEvent::RepositoriesSynced(guard.repositories.clone()),
                 BackendEvent::QueueUpdated(guard.queue.clone()),
             ];
+
+            for (install_id, settings) in &guard.install_settings {
+                events.push(BackendEvent::InstallSettingsUpdated {
+                    install_id: install_id.clone(),
+                    settings: settings.clone(),
+                });
+            }
 
             if let Some(active_id) = &guard.active_install_id
                 && let Some(details) = guard.details.get(active_id)
@@ -287,9 +296,17 @@ impl LauncherBackend for MockBackend {
                 ignore_updates: req.ignore_updates,
                 install_path: install_dir.to_string(),
             };
+            let runner_version = req
+                .runner_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| state.global_settings.default_runner.clone());
+
             let settings = InstallSettings {
                 install_id: install_id.clone(),
-                runner_version: state.global_settings.default_runner.clone(),
+                runner_version,
                 prefix_path: prefix_dir.to_string(),
                 enable_gamemode: true,
                 target_fps: 120,
@@ -299,11 +316,18 @@ impl LauncherBackend for MockBackend {
 
             state.installs.push(card);
             state.details.insert(install_id.clone(), details.clone());
-            state.install_settings.insert(install_id.clone(), settings);
+            state
+                .install_settings
+                .insert(install_id.clone(), settings.clone());
             state.active_install_id = Some(install_id.clone());
 
             let mut events = vec![
                 BackendEvent::LibrarySynced(state.installs.clone()),
+                BackendEvent::CatalogSynced(state.catalog.clone()),
+                BackendEvent::InstallSettingsUpdated {
+                    install_id: install_id.clone(),
+                    settings,
+                },
                 BackendEvent::InstallSelected(details),
             ];
 
@@ -370,8 +394,12 @@ impl LauncherBackend for MockBackend {
                 .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
 
             apply_install_setting_patch(settings, &patch);
+            let updated_settings = settings.clone();
 
-            let mut events = Vec::new();
+            let mut events = vec![BackendEvent::InstallSettingsUpdated {
+                install_id: id.clone(),
+                settings: updated_settings,
+            }];
             if let Some(ignore) = patch.ignore_updates
                 && let Some(details) = state.details.get_mut(&id)
             {
@@ -429,7 +457,10 @@ impl LauncherBackend for MockBackend {
             }
 
             let queue_changed = remove_jobs_for_install(&mut state.queue, &id);
-            let mut events = vec![BackendEvent::LibrarySynced(state.installs.clone())];
+            let mut events = vec![
+                BackendEvent::LibrarySynced(state.installs.clone()),
+                BackendEvent::CatalogSynced(state.catalog.clone()),
+            ];
 
             if state
                 .active_launch
@@ -734,10 +765,13 @@ impl LauncherBackend for MockBackend {
 
             Ok((
                 info,
-                vec![BackendEvent::Toast {
-                    message: format!("Added repository '{name}'"),
-                    is_error: false,
-                }],
+                vec![
+                    BackendEvent::RepositoriesSynced(state.repositories.clone()),
+                    BackendEvent::Toast {
+                        message: format!("Added repository '{name}'"),
+                        is_error: false,
+                    },
+                ],
             ))
         })
     }
@@ -761,10 +795,13 @@ impl LauncherBackend for MockBackend {
             let name = repo.name.clone();
             Ok((
                 (),
-                vec![BackendEvent::Toast {
-                    message: format!("{label} repository '{name}'"),
-                    is_error: false,
-                }],
+                vec![
+                    BackendEvent::RepositoriesSynced(state.repositories.clone()),
+                    BackendEvent::Toast {
+                        message: format!("{label} repository '{name}'"),
+                        is_error: false,
+                    },
+                ],
             ))
         })
     }
@@ -939,11 +976,8 @@ fn advance_running_job_tick(state: &mut MockState, events: &mut Vec<BackendEvent
         return;
     };
 
-    let base_speed = if job.speed_bps == 0 {
-        DEFAULT_MOCK_SPEED_BPS
-    } else {
-        job.speed_bps
-    };
+    // Always derive speed from nominal baseline rather than compounding previous modulated ticks.
+    let base_speed = DEFAULT_MOCK_SPEED_BPS;
     let speed_factor = match state.connectivity {
         hyperx_domain::ConnectivityStatus::Limited | hyperx_domain::ConnectivityStatus::Slow => {
             0.25
@@ -1170,7 +1204,14 @@ fn cancel_job_by_id(queue: &mut QueueSnapshot, job_id: &str) -> Result<(), Backe
 }
 
 fn remove_jobs_for_install(queue: &mut QueueSnapshot, install_id: &str) -> bool {
-    let mut changed = false;
+    let prev_queued = queue.queued.len();
+    queue.queued.retain(|j| j.install_id != install_id);
+    let mut changed = queue.queued.len() != prev_queued;
+
+    let prev_paused = queue.paused_jobs.len();
+    queue.paused_jobs.retain(|j| j.install_id != install_id);
+    changed |= queue.paused_jobs.len() != prev_paused;
+
     if queue
         .running
         .take_if(|j| j.install_id == install_id)
@@ -1179,14 +1220,6 @@ fn remove_jobs_for_install(queue: &mut QueueSnapshot, install_id: &str) -> bool 
         changed = true;
         promote_next_queued(queue);
     }
-
-    let prev_queued = queue.queued.len();
-    queue.queued.retain(|j| j.install_id != install_id);
-    changed |= queue.queued.len() != prev_queued;
-
-    let prev_paused = queue.paused_jobs.len();
-    queue.paused_jobs.retain(|j| j.install_id != install_id);
-    changed |= queue.paused_jobs.len() != prev_paused;
 
     changed
 }
@@ -1367,4 +1400,65 @@ fn unix_now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_jobs_for_install_prunes_queued_before_promoting_next_job() {
+        let mut queue = QueueSnapshot {
+            running: Some(QueueJob {
+                id: "job-running-starfall".into(),
+                install_id: "starfall".into(),
+                title: "Starfall Running".into(),
+                progress: 0.2,
+                bytes_downloaded: 200,
+                total_bytes: 1000,
+                speed_bps: 92_000_000,
+            }),
+            queued: vec![
+                QueueJob {
+                    id: "job-queued-starfall".into(),
+                    install_id: "starfall".into(),
+                    title: "Starfall Second Job".into(),
+                    progress: 0.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 500,
+                    speed_bps: 0,
+                },
+                QueueJob {
+                    id: "job-queued-aether".into(),
+                    install_id: "aether".into(),
+                    title: "Aether Next".into(),
+                    progress: 0.0,
+                    bytes_downloaded: 0,
+                    total_bytes: 800,
+                    speed_bps: 0,
+                },
+            ],
+            paused_jobs: vec![QueueJob {
+                id: "job-paused-starfall".into(),
+                install_id: "starfall".into(),
+                title: "Starfall Paused".into(),
+                progress: 0.5,
+                bytes_downloaded: 500,
+                total_bytes: 1000,
+                speed_bps: 0,
+            }],
+            pausing_installs: Vec::new(),
+            completed: Vec::new(),
+        };
+
+        let changed = remove_jobs_for_install(&mut queue, "starfall");
+        assert!(changed);
+        assert_eq!(
+            queue.running.as_ref().map(|j| j.install_id.as_str()),
+            Some("aether"),
+            "removed install's queued job must never be promoted into running"
+        );
+        assert!(queue.queued.is_empty());
+        assert!(queue.paused_jobs.is_empty());
+    }
 }

@@ -39,6 +39,7 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
         true,
         false,
         true,
+        Some("Wine-GE-Proton8-26"),
     );
     assert_eq!(dl.game_id, "game_a");
     assert_eq!(dl.install_dir, "/games/game_a");
@@ -46,6 +47,18 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
     assert!(dl.existing_install);
     assert!(!dl.skip_hash);
     assert!(dl.ignore_updates);
+    assert_eq!(dl.runner_version.as_deref(), Some("Wine-GE-Proton8-26"));
+
+    let dl_blank_runner = build_download_request(
+        "game_b",
+        "/games/game_b",
+        "/prefixes/game_b",
+        false,
+        false,
+        false,
+        Some("   "),
+    );
+    assert_eq!(dl_blank_runner.runner_version, None);
 }
 
 #[test]

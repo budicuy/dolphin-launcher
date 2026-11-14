@@ -10,7 +10,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{QueueCommand, Route, TelemetrySample};
 use hyperx_ui_kit::button::{Button, ButtonTone};
 use hyperx_ui_kit::charts::SpeedChartCanvas;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{format_bytes, format_eta, format_speed, move_job_down, move_job_up};
 use crate::state::navigation::NavigationEntity;
@@ -37,6 +37,9 @@ impl DownloadsPage {
             cx.notify();
         })
         .detach();
+
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
 
         Self {
             backend,
@@ -150,7 +153,7 @@ impl Render for DownloadsPage {
             .child(
                 Button::secondary("Back to Library")
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.navigation.update(cx, |nav, _| {
+                        NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                             nav.navigate_to(Route::Home);
                         });
                     })),
@@ -654,7 +657,7 @@ impl Render for DownloadsPage {
                 .child(
                     Button::secondary("Browse Library").on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.navigation.update(cx, |nav, _| {
+                            NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
                                 nav.navigate_to(Route::Home);
                             });
                         },

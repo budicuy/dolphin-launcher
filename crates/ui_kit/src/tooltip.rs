@@ -1,8 +1,11 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent,
-    ParentElement, Render, SharedString, Styled, Task, Window, anchored, deferred, div,
+    Anchor, AnchoredPositionMode, AnyElement, Bounds, Context, InteractiveElement, IntoElement,
+    MouseExitEvent, MouseMoveEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Task, Window, anchored, deferred, div, point,
 };
 
 use crate::tokens::ThemeExt;
@@ -11,10 +14,20 @@ use crate::tokens::ThemeExt;
 pub type TooltipContentBuilder =
     Box<dyn Fn(&mut Window, &mut Context<TooltipWrapper>) -> AnyElement + 'static>;
 
+/// Side on which a [`TooltipWrapper`] displays its floating bubble.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TooltipPlacement {
+    #[default]
+    Bottom,
+    Right,
+}
+
 /// Floating tooltip container with hover debounce delay and `.anchored().deferred()` rendering.
 pub struct TooltipWrapper {
     content_builder: TooltipContentBuilder,
     tooltip_text: SharedString,
+    placement: TooltipPlacement,
+    target_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     is_hovered: bool,
     is_visible: bool,
     debounce_task: Option<Task<()>>,
@@ -32,10 +45,31 @@ impl TooltipWrapper {
                 content_builder(window, cx).into_any_element()
             }),
             tooltip_text: tooltip_text.into(),
+            placement: TooltipPlacement::default(),
+            target_bounds: Rc::new(Cell::new(None)),
             is_hovered: false,
             is_visible: false,
             debounce_task: None,
         }
+    }
+
+    /// Sets the tooltip placement side cleanly via builder pattern.
+    pub fn placement(mut self, placement: TooltipPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
+    /// Updates the tooltip placement side dynamically.
+    pub fn set_placement(&mut self, placement: TooltipPlacement, cx: &mut Context<Self>) {
+        if self.placement != placement {
+            self.placement = placement;
+            cx.notify();
+        }
+    }
+
+    /// Returns the configured tooltip placement side.
+    pub fn placement_mode(&self) -> TooltipPlacement {
+        self.placement
     }
 
     /// Convenience constructor when wrapping a cloneable element.
@@ -57,10 +91,13 @@ impl TooltipWrapper {
         cx.notify();
     }
 
-    /// Sets tooltip text.
+    /// Sets tooltip text when changed.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.tooltip_text = text.into();
-        cx.notify();
+        let next = text.into();
+        if self.tooltip_text != next {
+            self.tooltip_text = next;
+            cx.notify();
+        }
     }
 
     /// Returns whether the tooltip bubble is currently visible.
@@ -81,9 +118,14 @@ impl Render for TooltipWrapper {
         let is_visible = self.is_visible;
         let text = self.tooltip_text.clone();
 
+        let target_bounds = Rc::clone(&self.target_bounds);
+
         let mut root = div()
             .id("tooltip_wrapper")
             .relative()
+            .on_prepaint(move |info, _window, _cx| {
+                target_bounds.set(Some(info.bounds));
+            })
             .on_mouse_move(cx.listener(move |this, _event: &MouseMoveEvent, _, cx| {
                 if !this.is_hovered {
                     this.is_hovered = true;
@@ -112,26 +154,49 @@ impl Render for TooltipWrapper {
         root = root.child(child);
 
         if is_visible && !text.is_empty() {
-            let tooltip_bubble = deferred(
-                anchored()
-                    .snap_to_window()
-                    .child(
-                        div()
-                            .mt(t.scale.tooltip_offset())
-                            .px(t.scale.space_sm())
-                            .py(t.scale.space_xs())
-                            .bg(t.colors.bg_tooltip)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .rounded(t.radius.sm)
-                            .text_color(t.colors.text_primary)
-                            .text_size(t.typography.sm())
-                            .font_family(t.typography.font_sans)
-                            .shadow_md()
-                            .child(text),
-                    ),
-            );
+            let mut bubble = div()
+                .px(t.scale.space_sm())
+                .py(t.scale.space_xs())
+                .bg(t.colors.bg_tooltip)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .rounded(t.radius.sm)
+                .text_color(t.colors.text_primary)
+                .text_size(t.typography.sm())
+                .font_family(t.typography.font_sans)
+                .shadow_md()
+                .child(text);
 
+            let positioned = match self.placement {
+                TooltipPlacement::Bottom => {
+                    bubble = bubble.mt(t.scale.tooltip_offset());
+                    anchored().snap_to_window().child(bubble)
+                }
+                TooltipPlacement::Right => {
+                    if let Some(bounds) = self.target_bounds.get() {
+                        anchored()
+                            .anchor(Anchor::TopLeft)
+                            .position(point(
+                                bounds.right() + t.scale.tooltip_offset(),
+                                bounds.top() + t.scale.space_xxs(),
+                            ))
+                            .snap_to_window()
+                            .child(bubble)
+                    } else {
+                        anchored()
+                            .anchor(Anchor::TopLeft)
+                            .position_mode(AnchoredPositionMode::Local)
+                            .offset(point(
+                                t.scale.sidebar_item_size() + t.scale.tooltip_offset(),
+                                t.scale.space_xxs(),
+                            ))
+                            .snap_to_window()
+                            .child(bubble)
+                    }
+                }
+            };
+
+            let tooltip_bubble = deferred(positioned);
             root = root.child(tooltip_bubble);
         }
 

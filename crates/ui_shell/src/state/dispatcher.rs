@@ -35,9 +35,24 @@ pub fn dispatch_backend_event_sync(
             library.update_installs(installs);
             DispatchTarget::Library
         }
+        BackendEvent::CatalogSynced(catalog) => {
+            library.set_catalog(catalog);
+            DispatchTarget::Library
+        }
+        BackendEvent::RepositoriesSynced(repos) => {
+            library.set_repositories(repos);
+            DispatchTarget::Library
+        }
         BackendEvent::InstallSelected(details) => {
             library.select_install(details.id.clone());
             library.set_details(details);
+            DispatchTarget::Library
+        }
+        BackendEvent::InstallSettingsUpdated {
+            install_id,
+            settings,
+        } => {
+            library.set_install_settings(install_id, settings);
             DispatchTarget::Library
         }
         BackendEvent::QueueUpdated(snapshot) => {
@@ -93,10 +108,31 @@ pub fn spawn_event_dispatcher(
                         cx.notify();
                     });
                 }
+                BackendEvent::CatalogSynced(catalog) => {
+                    library.update(cx, |lib, cx| {
+                        lib.set_catalog(catalog);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::RepositoriesSynced(repos) => {
+                    library.update(cx, |lib, cx| {
+                        lib.set_repositories(repos);
+                        cx.notify();
+                    });
+                }
                 BackendEvent::InstallSelected(details) => {
                     library.update(cx, |lib, cx| {
                         lib.select_install(details.id.clone());
                         lib.set_details(details);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::InstallSettingsUpdated {
+                    install_id,
+                    settings,
+                } => {
+                    library.update(cx, |lib, cx| {
+                        lib.set_install_settings(install_id, settings);
                         cx.notify();
                     });
                 }

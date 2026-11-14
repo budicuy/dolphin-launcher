@@ -167,6 +167,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         existing_install: true,
         skip_hash: false,
         ignore_updates: true,
+        runner_version: None,
     }))
     .unwrap();
     assert_eq!(imported_id, "nebula");
@@ -188,6 +189,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         existing_install: false,
         skip_hash: false,
         ignore_updates: false,
+        runner_version: None,
     }))
     .unwrap();
     assert!(backend.current_queue_snapshot().running.is_some());
@@ -397,4 +399,170 @@ fn wait_next_event(
         }
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+#[test]
+fn limited_connectivity_ticks_do_not_compound_speed_decay() {
+    let backend = MockBackend::new(MockScenarioPreset::LimitedOffline);
+    let rx = backend.subscribe_events();
+
+    block_on(backend.trigger_game_action("aether", GameAction::Download)).unwrap();
+
+    let mut samples = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while samples.len() < 6 && Instant::now() < deadline {
+        if let Some(BackendEvent::JobProgress(sample)) =
+            wait_next_event(&rx, Duration::from_millis(300))
+        {
+            samples.push(sample);
+        }
+    }
+
+    assert!(
+        samples.len() >= 5,
+        "expected >= 5 progress samples under Limited connectivity, got {}",
+        samples.len()
+    );
+    for (idx, sample) in samples.iter().enumerate() {
+        assert!(
+            sample.speed_bps >= 15_000_000,
+            "tick {idx} speed decayed below nominal 25% band: {}",
+            sample.speed_bps
+        );
+    }
+}
+
+#[test]
+fn backend_syncs_catalog_repositories_and_install_settings_events() {
+    let backend = MockBackend::new(MockScenarioPreset::PopulatedIdle);
+    let rx = backend.subscribe_events();
+
+    let custom_runner = "Wine-GE-Proton8-26";
+    let imported_id = block_on(backend.add_install(CreateInstallRequest {
+        game_id: "nebula".into(),
+        install_dir: "/home/user/.local/share/hyperx-launcher/games/nebula".into(),
+        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/nebula".into(),
+        existing_install: true,
+        skip_hash: false,
+        ignore_updates: true,
+        runner_version: Some(custom_runner.to_string()),
+    }))
+    .unwrap();
+
+    let snap = block_on(backend.bootstrap()).unwrap();
+    assert!(!snap.catalog.is_empty());
+    assert_eq!(
+        snap.install_settings
+            .get(&imported_id)
+            .map(|s| s.runner_version.as_str()),
+        Some(custom_runner)
+    );
+    assert!(snap
+        .catalog
+        .iter()
+        .any(|g| g.id == "nebula" && g.installed));
+
+    let mut saw_install_settings = false;
+    let mut saw_catalog_installed = false;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            BackendEvent::InstallSettingsUpdated {
+                install_id,
+                settings,
+            } if install_id == imported_id => {
+                assert_eq!(settings.runner_version, custom_runner);
+                saw_install_settings = true;
+            }
+            BackendEvent::CatalogSynced(catalog)
+                if catalog.iter().any(|g| g.id == "nebula" && g.installed) =>
+            {
+                saw_catalog_installed = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        saw_install_settings,
+        "add_install must emit InstallSettingsUpdated"
+    );
+    assert!(saw_catalog_installed, "add_install must emit CatalogSynced");
+
+    block_on(backend.update_install_setting(
+        &imported_id,
+        InstallSettingPatch {
+            target_fps: Some(144),
+            ..Default::default()
+        },
+    ))
+    .unwrap();
+
+    let mut saw_updated_fps = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::InstallSettingsUpdated {
+            install_id,
+            settings,
+        } = ev
+            && install_id == imported_id
+            && settings.target_fps == 144
+        {
+            saw_updated_fps = true;
+        }
+    }
+    assert!(
+        saw_updated_fps,
+        "update_install_setting must emit InstallSettingsUpdated"
+    );
+
+    let added_repo = block_on(backend.add_repository(AddRepoRequest {
+        url: "https://example.invalid/manifests.git".into(),
+        branch: Some("main".into()),
+        name: Some("CustomRepo".into()),
+    }))
+    .unwrap();
+
+    let mut saw_repo_added = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::RepositoriesSynced(repos) = ev
+            && repos.iter().any(|r| r.id == added_repo.id && r.enabled)
+        {
+            saw_repo_added = true;
+        }
+    }
+    assert!(
+        saw_repo_added,
+        "add_repository must emit RepositoriesSynced"
+    );
+
+    block_on(backend.toggle_manifest(&added_repo.id, false)).unwrap();
+    let mut saw_repo_disabled = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::RepositoriesSynced(repos) = ev
+            && repos.iter().any(|r| r.id == added_repo.id && !r.enabled)
+        {
+            saw_repo_disabled = true;
+        }
+    }
+    assert!(
+        saw_repo_disabled,
+        "toggle_manifest must emit RepositoriesSynced with updated enabled state"
+    );
+
+    block_on(backend.remove_install(&imported_id, UninstallOptions {
+        acknowledged: true,
+        delete_game_files: false,
+        delete_prefix: false,
+    }))
+    .unwrap();
+    let mut saw_catalog_uninstalled = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::CatalogSynced(catalog) = ev
+            && catalog.iter().any(|g| g.id == "nebula" && !g.installed)
+        {
+            saw_catalog_uninstalled = true;
+        }
+    }
+    assert!(
+        saw_catalog_uninstalled,
+        "remove_install must emit CatalogSynced"
+    );
 }

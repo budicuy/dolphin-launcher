@@ -128,6 +128,24 @@ impl BackgroundCache {
         self.entries.remove(key)
     }
 
+    /// Inserts a pre-decoded [`CachedImageHandle`] into the cache, evicting the oldest entry if full.
+    pub fn insert(&mut self, key: String, handle: CachedImageHandle) {
+        if self.capacity == 0 {
+            return;
+        }
+        if !self.entries.contains_key(&key) {
+            while self.entries.len() >= self.capacity {
+                if let Some(oldest) = self.lru_order.pop_front() {
+                    self.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+        }
+        self.entries.insert(key.clone(), handle);
+        self.touch(&key);
+    }
+
     /// Inserts or decodes an image from raw bytes, evicting the oldest entry if full.
     ///
     /// If `key` is already present, its recency is refreshed and the existing handle
@@ -144,38 +162,30 @@ impl BackgroundCache {
             return Ok(handle);
         }
 
-        let decoded = image::load_from_memory(bytes).map_err(|err| err.to_string())?;
-
-        let scaled = if decoded.width() > MAX_DECODED_WIDTH || decoded.height() > MAX_DECODED_HEIGHT
-        {
-            decoded.thumbnail(MAX_DECODED_WIDTH, MAX_DECODED_HEIGHT)
-        } else {
-            decoded
-        };
-
-        let mut pixel_buffer = scaled.into_rgba8();
-        // Convert to BGRA order expected by gpui GPU texture pipeline
-        for pixel in pixel_buffer.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-        }
-
-        let frame = image::Frame::new(pixel_buffer);
-        let render_image = Arc::new(RenderImage::new(vec![frame]));
-
-        if self.capacity > 0 {
-            while self.entries.len() >= self.capacity {
-                if let Some(oldest) = self.lru_order.pop_front() {
-                    self.entries.remove(&oldest);
-                } else {
-                    break;
-                }
-            }
-            self.entries.insert(key.to_string(), Arc::clone(&render_image));
-            self.touch(key);
-        }
-
+        let render_image = decode_and_downscale_image(bytes)?;
+        self.insert(key.to_string(), Arc::clone(&render_image));
         Ok(render_image)
     }
+}
+
+/// Pure CPU decoding and Full-HD downscaling into GPUI BGRA [`CachedImageHandle`].
+pub fn decode_and_downscale_image(bytes: &[u8]) -> Result<CachedImageHandle, String> {
+    let decoded = image::load_from_memory(bytes).map_err(|err| err.to_string())?;
+
+    let scaled = if decoded.width() > MAX_DECODED_WIDTH || decoded.height() > MAX_DECODED_HEIGHT {
+        decoded.thumbnail(MAX_DECODED_WIDTH, MAX_DECODED_HEIGHT)
+    } else {
+        decoded
+    };
+
+    let mut pixel_buffer = scaled.into_rgba8();
+    // Convert to BGRA order expected by gpui GPU texture pipeline
+    for pixel in pixel_buffer.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+
+    let frame = image::Frame::new(pixel_buffer);
+    Ok(Arc::new(RenderImage::new(vec![frame])))
 }
 
 impl Default for BackgroundCache {
