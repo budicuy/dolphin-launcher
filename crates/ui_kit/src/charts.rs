@@ -1,8 +1,10 @@
+use std::cell::Cell;
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Hsla, IntoElement, PaintQuad, ParentElement, PathBuilder, Pixels, RenderOnce,
+    App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent,
+    PaintQuad, ParentElement, PathBuilder, Pixels, Point, RenderOnce, StatefulInteractiveElement,
     Styled, Window, canvas, div, point, px, size,
 };
 use hyperx_domain::TelemetrySample;
@@ -37,6 +39,36 @@ pub fn hover_sample_index(cursor_x: f32, width: f32, sample_count: usize) -> Opt
     let ratio = (cursor_x / width).clamp(0.0, 1.0);
     let index = (ratio * (sample_count - 1) as f32).round() as usize;
     Some(index.min(sample_count - 1))
+}
+
+/// Helper to resolve cursor position against chart bounds and dispatch hover state if changed.
+pub fn dispatch_chart_hover(
+    cursor_position: Point<Pixels>,
+    bounds: Option<Bounds<Pixels>>,
+    sample_count: usize,
+    last_hovered: &mut Option<usize>,
+    mut handler: impl FnMut(Option<usize>),
+) -> bool {
+    let new_hover = bounds.and_then(|b| {
+        let x_in_bounds =
+            cursor_position.x >= b.origin.x && cursor_position.x <= b.origin.x + b.size.width;
+        let y_in_bounds =
+            cursor_position.y >= b.origin.y && cursor_position.y <= b.origin.y + b.size.height;
+        if !x_in_bounds || !y_in_bounds {
+            return None;
+        }
+        let cursor_x = (cursor_position.x - b.origin.x).as_f32();
+        let width = b.size.width.as_f32();
+        hover_sample_index(cursor_x, width, sample_count)
+    });
+
+    if *last_hovered != new_hover {
+        *last_hovered = new_hover;
+        handler(new_hover);
+        true
+    } else {
+        false
+    }
 }
 
 /// Computed 2D canvas coordinates for network and disk throughput curves.
@@ -234,6 +266,7 @@ pub type ChartHoverHandler = Rc<dyn Fn(Option<usize>, &mut Window, &mut App) + '
 /// Pure GPUI dual-curve bandwidth & disk I/O throughput chart canvas.
 #[derive(IntoElement)]
 pub struct SpeedChartCanvas {
+    id: Option<ElementId>,
     samples: Vec<TelemetrySample>,
     hover_index: Option<usize>,
     on_hover: Option<ChartHoverHandler>,
@@ -249,6 +282,7 @@ impl SpeedChartCanvas {
     /// Creates a chart canvas with historical throughput samples.
     pub fn new(samples: impl Into<Vec<TelemetrySample>>) -> Self {
         Self {
+            id: None,
             samples: samples.into(),
             hover_index: None,
             on_hover: None,
@@ -259,6 +293,12 @@ impl SpeedChartCanvas {
             net_fill: None,
             disk_fill: None,
         }
+    }
+
+    /// Sets element ID for interactive state tracking.
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 
     /// Sets hovered sample index indicator.
@@ -332,10 +372,14 @@ impl RenderOnce for SpeedChartCanvas {
         let half_dot = dot_size / 2.0;
         let dot_radius = t.radius.full;
 
+        let bounds_cell = Rc::new(Cell::new(None));
+        let bounds_for_prepaint = bounds_cell.clone();
+
         let chart = canvas(
             {
                 let samples = samples.clone();
                 move |bounds, _window, _cx| {
+                    bounds_for_prepaint.set(Some(bounds));
                     let w = bounds.size.width.as_f32();
                     let h = bounds.size.height.as_f32();
                     ChartGeometry::from_samples(&samples, w, h)
@@ -482,6 +526,51 @@ impl RenderOnce for SpeedChartCanvas {
         )
         .size_full();
 
-        div().size_full().relative().child(chart)
+        let container = div()
+            .id(self
+                .id
+                .unwrap_or_else(|| ElementId::Name("speed_chart_canvas".into())))
+            .size_full()
+            .relative()
+            .child(chart);
+
+        if let Some(on_hover) = self.on_hover {
+            let sample_count = samples.len().min(MAX_CHART_SAMPLES);
+            let bounds_cell_for_move = bounds_cell.clone();
+            let last_hovered = Rc::new(Cell::new(None));
+            let last_hovered_for_move = last_hovered.clone();
+            let last_hovered_for_exit = last_hovered.clone();
+            let on_hover_move = on_hover.clone();
+            let on_hover_exit = on_hover.clone();
+
+            container
+                .on_mouse_move(move |event: &MouseMoveEvent, window, cx| {
+                    let mut current = last_hovered_for_move.get();
+                    let changed = dispatch_chart_hover(
+                        event.position,
+                        bounds_cell_for_move.get(),
+                        sample_count,
+                        &mut current,
+                        |idx| on_hover_move(idx, window, cx),
+                    );
+                    if changed {
+                        last_hovered_for_move.set(current);
+                    }
+                })
+                .on_mouse_exit(move |_event: &MouseExitEvent, window, cx| {
+                    if last_hovered_for_exit.get().is_some() {
+                        last_hovered_for_exit.set(None);
+                        on_hover_exit(None, window, cx);
+                    }
+                })
+                .on_hover(move |is_hovered: &bool, window, cx| {
+                    if !*is_hovered && last_hovered.get().is_some() {
+                        last_hovered.set(None);
+                        on_hover(None, window, cx);
+                    }
+                })
+        } else {
+            container
+        }
     }
 }

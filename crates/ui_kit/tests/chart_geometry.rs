@@ -1,7 +1,8 @@
+use gpui::{Bounds, ElementId, point, px, size};
 use hyperx_domain::TelemetrySample;
 use hyperx_ui_kit::charts::{
-    clamp_ring_fraction, hover_sample_index, ChartGeometry, CircularProgressRing,
-    SpeedChartCanvas, MAX_CHART_SAMPLES,
+    clamp_ring_fraction, dispatch_chart_hover, hover_sample_index, ChartGeometry,
+    CircularProgressRing, SpeedChartCanvas, MAX_CHART_SAMPLES,
 };
 
 #[test]
@@ -134,8 +135,117 @@ fn hover_sample_index_lookup_handles_bounds_and_edge_cases() {
 }
 
 #[test]
+fn dispatch_chart_hover_wiring_and_bounds_emission() {
+    let bounds = Some(Bounds {
+        origin: point(px(100.0), px(50.0)),
+        size: size(px(400.0), px(120.0)),
+    });
+    let sample_count = 5;
+    let mut last_hovered = None;
+    let mut events = Vec::new();
+
+    // 1. Move inside bounds at origin (x=100.0, y=60.0) -> index 0
+    let changed = dispatch_chart_hover(
+        point(px(100.0), px(60.0)),
+        bounds,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, Some(0));
+    assert_eq!(events, vec![Some(0)]);
+
+    // 2. Micro movement within same sample index -> no change, no redundant emission
+    let changed = dispatch_chart_hover(
+        point(px(105.0), px(60.0)),
+        bounds,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(!changed);
+    assert_eq!(events, vec![Some(0)]);
+
+    // 3. Move across to quarter width (x=200.0, y=60.0 -> rel_x=100.0, width=400.0) -> index 1
+    let changed = dispatch_chart_hover(
+        point(px(200.0), px(60.0)),
+        bounds,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, Some(1));
+    assert_eq!(events, vec![Some(0), Some(1)]);
+
+    // 4. Move horizontally outside bounds (x=550.0) -> emits None
+    let changed = dispatch_chart_hover(
+        point(px(550.0), px(60.0)),
+        bounds,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, None);
+    assert_eq!(events, vec![Some(0), Some(1), None]);
+
+    // 5. Move back in bounds -> emits Some(1)
+    let changed = dispatch_chart_hover(
+        point(px(200.0), px(60.0)),
+        bounds,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, Some(1));
+    assert_eq!(events, vec![Some(0), Some(1), None, Some(1)]);
+
+    // 6. Move vertically outside bounds (y=200.0 > 50 + 120) -> emits None
+    let changed = dispatch_chart_hover(
+        point(px(200.0), px(200.0)),
+        bounds,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, None);
+    assert_eq!(events, vec![Some(0), Some(1), None, Some(1), None]);
+
+    // 7. None bounds -> emits None safely
+    last_hovered = Some(2);
+    let changed = dispatch_chart_hover(
+        point(px(200.0), px(60.0)),
+        None,
+        sample_count,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, None);
+
+    // 8. Zero samples -> emits None safely
+    last_hovered = Some(1);
+    let changed = dispatch_chart_hover(
+        point(px(200.0), px(60.0)),
+        bounds,
+        0,
+        &mut last_hovered,
+        |idx| events.push(idx),
+    );
+    assert!(changed);
+    assert_eq!(last_hovered, None);
+}
+
+#[test]
 fn elements_can_be_constructed_without_panics() {
     let samples = vec![TelemetrySample { net_bps: 100, disk_bps: 200 }];
-    let _chart = SpeedChartCanvas::new(samples.clone()).hover_index(Some(0));
+    let _chart = SpeedChartCanvas::new(samples.clone())
+        .id(ElementId::Name("test_chart".into()))
+        .hover_index(Some(0))
+        .on_hover(|_idx, _window, _cx| {});
     let _ring = CircularProgressRing::new(0.75);
 }
