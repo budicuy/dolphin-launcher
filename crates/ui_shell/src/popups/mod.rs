@@ -12,8 +12,15 @@ pub use download_game::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
 pub use repo_manager::RepoManagerModal;
 
-use gpui::{App, FocusHandle, Window};
-use hyperx_domain::{AddRepoRequest, CreateInstallRequest, GameSettingTab};
+use std::rc::Rc;
+
+use gpui::{
+    div, App, ElementId, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
+    ParentElement, Styled, Window,
+};
+use hyperx_domain::{AddRepoRequest, CreateInstallRequest, GameSettingTab, RunnerGroup};
+use hyperx_ui_kit::button::Button;
+use hyperx_ui_kit::tokens::ThemeExt;
 
 /// Complete canonical list of all 7 Linux GameSettings tabs.
 pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
@@ -95,6 +102,7 @@ pub fn next_focus_index(current: Option<usize>, count: usize, reverse: bool) -> 
     match (current, reverse) {
         (None, false) => Some(0),
         (None, true) => Some(count - 1),
+        (Some(idx), _) if idx >= count => Some(if reverse { count - 1 } else { 0 }),
         (Some(idx), false) => Some((idx + 1) % count),
         (Some(idx), true) => Some(if idx == 0 { count - 1 } else { idx - 1 }),
     }
@@ -117,9 +125,30 @@ pub fn sync_runner_selection_index(options: &[String], target: &str) -> Option<u
         .or(Some(0))
 }
 
+/// Extracts all runner version strings across runner groups,
+/// falling back to the default Linux runner set if empty.
+pub fn extract_runner_options(runners: &[RunnerGroup]) -> Vec<String> {
+    let options: Vec<String> = runners
+        .iter()
+        .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
+        .collect();
+    if options.is_empty() {
+        vec![
+            "Proton-GE-9-20".into(),
+            "Proton-Experimental".into(),
+            "Wine-GE-8-26".into(),
+            "System Wine".into(),
+        ]
+    } else {
+        options
+    }
+}
+
 /// Helper to cycle focus across an ordered slice of [`FocusHandle`]s in a modal.
 ///
 /// Wraps around in either direction using [`next_focus_index`].
+/// Synchronizes with the currently focused element (e.g. from mouse clicks)
+/// before advancing focus.
 /// Returns the new active index, or `None` if `handles` is empty.
 pub fn cycle_modal_focus(
     current: &mut usize,
@@ -131,10 +160,52 @@ pub fn cycle_modal_focus(
     if handles.is_empty() {
         return None;
     }
+    if let Some(active_pos) = handles.iter().position(|h| h.is_focused(window)) {
+        *current = active_pos;
+    }
     let next = next_focus_index(Some(*current), handles.len(), reverse)?;
     *current = next;
     if let Some(handle) = handles.get(next) {
         handle.focus(window, cx);
     }
     Some(next)
+}
+
+/// Wraps an action button to bind its focus handle to the render tree,
+/// render a visible focus ring when active, and trigger the action on Enter or Space.
+pub fn focusable_button(
+    id: impl Into<ElementId>,
+    handle: &FocusHandle,
+    button: Button,
+    window: &Window,
+    cx: &App,
+    on_trigger: impl Fn(&mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let t = cx.tokens();
+    let is_focused = handle.is_focused(window);
+    let trigger = Rc::new(on_trigger);
+    let trigger_click = trigger.clone();
+    let trigger_key = trigger;
+
+    let button_with_click = button.on_click(move |_event, window, cx| {
+        trigger_click(window, cx);
+    });
+
+    div()
+        .id(id)
+        .track_focus(handle)
+        .rounded(t.radius.sm)
+        .border_2()
+        .border_color(if is_focused {
+            t.colors.border_focus
+        } else {
+            t.colors.transparent
+        })
+        .on_key_down(move |event: &KeyDownEvent, window, cx| {
+            if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                trigger_key(window, cx);
+                cx.stop_propagation();
+            }
+        })
+        .child(button_with_click)
 }

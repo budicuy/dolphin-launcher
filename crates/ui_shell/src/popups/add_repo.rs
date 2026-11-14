@@ -13,7 +13,7 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::text_input::TextInput;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::{cycle_modal_focus, validate_repo_form};
+use super::{cycle_modal_focus, focusable_button, validate_repo_form};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
@@ -30,6 +30,8 @@ pub struct AddRepoModal {
     error_message: Option<String>,
     is_submitting: bool,
     focus_handle: FocusHandle,
+    cancel_button_focus: FocusHandle,
+    submit_button_focus: FocusHandle,
     focused_control_idx: usize,
 }
 
@@ -43,6 +45,8 @@ impl AddRepoModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let cancel_button_focus = cx.focus_handle();
+        let submit_button_focus = cx.focus_handle();
 
         let url_input = cx.new(|cx| {
             let mut ti = TextInput::new(cx);
@@ -73,6 +77,8 @@ impl AddRepoModal {
             error_message: None,
             is_submitting: false,
             focus_handle,
+            cancel_button_focus,
+            submit_button_focus,
             focused_control_idx: 0,
         }
     }
@@ -195,6 +201,8 @@ impl AddRepoModal {
             self.url_input.read(cx).focus_handle(cx),
             self.branch_input.read(cx).focus_handle(cx),
             self.name_input.read(cx).focus_handle(cx),
+            self.cancel_button_focus.clone(),
+            self.submit_button_focus.clone(),
         ];
         cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
         cx.notify();
@@ -208,7 +216,7 @@ impl Focusable for AddRepoModal {
 }
 
 impl Render for AddRepoModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
         let mut body = div()
@@ -278,30 +286,49 @@ impl Render for AddRepoModal {
 
         // Footer action buttons
         let is_submitting = self.is_submitting;
+
+        let entity_cancel = cx.entity().clone();
+        let cancel_btn = focusable_button(
+            "add_repo_cancel_btn",
+            &self.cancel_button_focus,
+            Button::secondary("Back to Repositories")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_cancel.update(cx, |modal, cx| {
+                    modal.cancel(cx);
+                });
+            },
+        );
+
+        let entity_submit = cx.entity().clone();
+        let submit_btn = focusable_button(
+            "add_repo_submit_btn",
+            &self.submit_button_focus,
+            Button::primary(if is_submitting { "Adding..." } else { "Add Repository" })
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_submit.update(cx, |modal, cx| {
+                    if !modal.is_submitting {
+                        modal.submit(cx);
+                    }
+                });
+            },
+        );
+
         let footer = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_sm())
             .w_full()
-            .child(
-                Button::secondary("Back to Repositories")
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Ghost)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.cancel(cx);
-                    })),
-            )
-            .child(
-                Button::primary(if is_submitting { "Adding..." } else { "Add Repository" })
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if !this.is_submitting {
-                            this.submit(cx);
-                        }
-                    })),
-            );
+            .child(cancel_btn)
+            .child(submit_btn);
 
         let nav_for_close = self.navigation.clone();
         let nav_for_backdrop = self.navigation.clone();

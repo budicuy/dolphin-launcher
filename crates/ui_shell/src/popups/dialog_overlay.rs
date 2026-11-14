@@ -7,13 +7,15 @@ use gpui::{
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::next_focus_index;
+use super::{cycle_modal_focus, focusable_button};
 use crate::state::navigation::NavigationEntity;
 
 /// Modal dialog overlay rendering pending confirmation requests from the navigation dialog queue.
 pub struct DialogOverlay {
     navigation: Entity<NavigationEntity>,
     focus_handle: FocusHandle,
+    cancel_button_focus: FocusHandle,
+    confirm_button_focus: FocusHandle,
     focused_button_idx: usize,
 }
 
@@ -23,12 +25,14 @@ impl DialogOverlay {
         Self {
             navigation,
             focus_handle: cx.focus_handle(),
+            cancel_button_focus: cx.focus_handle(),
+            confirm_button_focus: cx.focus_handle(),
             focused_button_idx: 0,
         }
     }
 
     /// Confirms and dismisses the topmost dialog.
-    pub fn confirm(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn confirm(&mut self, cx: &mut Context<Self>) {
         self.navigation.update(cx, |nav, cx| {
             nav.pop_dialog();
             cx.notify();
@@ -37,7 +41,7 @@ impl DialogOverlay {
     }
 
     /// Cancels and dismisses the topmost dialog.
-    pub fn cancel(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.navigation.update(cx, |nav, cx| {
             nav.pop_dialog();
             cx.notify();
@@ -46,11 +50,13 @@ impl DialogOverlay {
     }
 
     /// Cycles focus across the dialog action buttons.
-    pub fn cycle_focus(&mut self, reverse: bool, cx: &mut Context<Self>) {
-        if let Some(next) = next_focus_index(Some(self.focused_button_idx), 2, reverse) {
-            self.focused_button_idx = next;
-            cx.notify();
-        }
+    pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let handles = [
+            self.cancel_button_focus.clone(),
+            self.confirm_button_focus.clone(),
+        ];
+        cycle_modal_focus(&mut self.focused_button_idx, &handles, reverse, window, cx);
+        cx.notify();
     }
 }
 
@@ -61,7 +67,7 @@ impl Focusable for DialogOverlay {
 }
 
 impl Render for DialogOverlay {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
         let nav_read = self.navigation.read(cx);
         let current_dialog = nav_read.dialog_queue.last().cloned();
@@ -71,7 +77,46 @@ impl Render for DialogOverlay {
         };
 
         let is_destructive = dialog.is_destructive;
-        let focused_idx = self.focused_button_idx;
+
+        let entity_cancel = cx.entity().clone();
+        let cancel_btn = focusable_button(
+            "dialog_cancel_btn",
+            &self.cancel_button_focus,
+            Button::secondary("Cancel")
+                .size(ButtonSize::Md)
+                .tone(ButtonTone::Ghost),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_cancel.update(cx, |this, cx| {
+                    this.cancel(cx);
+                });
+            },
+        );
+
+        let entity_confirm = cx.entity().clone();
+        let confirm_btn = focusable_button(
+            "dialog_confirm_btn",
+            &self.confirm_button_focus,
+            Button::new(if is_destructive {
+                "Confirm"
+            } else {
+                "OK"
+            })
+            .size(ButtonSize::Md)
+            .tone(if is_destructive {
+                ButtonTone::Danger
+            } else {
+                ButtonTone::Primary
+            }),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_confirm.update(cx, |this, cx| {
+                    this.confirm(cx);
+                });
+            },
+        );
 
         div()
             .id("dialog_overlay_root")
@@ -94,17 +139,13 @@ impl Render for DialogOverlay {
             // Esc and Tab keyboard capture
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.cancel(window, cx);
+                    this.cancel(cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
-                    this.cycle_focus(event.keystroke.modifiers.shift, cx);
+                    this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
                     cx.stop_propagation();
                 } else if event.keystroke.key == "enter" {
-                    if this.focused_button_idx == 0 {
-                        this.confirm(window, cx);
-                    } else {
-                        this.cancel(window, cx);
-                    }
+                    this.confirm(cx);
                     cx.stop_propagation();
                 }
             }))
@@ -158,34 +199,8 @@ impl Render for DialogOverlay {
                             .justify_end()
                             .gap(t.scale.space_sm())
                             .pt(t.scale.space_sm())
-                            .child(
-                                Button::secondary("Cancel")
-                                    .size(ButtonSize::Md)
-                                    .tone(if focused_idx == 1 {
-                                        ButtonTone::Primary
-                                    } else {
-                                        ButtonTone::Ghost
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.cancel(window, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new(if is_destructive {
-                                    "Confirm"
-                                } else {
-                                    "OK"
-                                })
-                                .size(ButtonSize::Md)
-                                .tone(if is_destructive {
-                                    ButtonTone::Danger
-                                } else {
-                                    ButtonTone::Primary
-                                })
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm(window, cx);
-                                })),
-                            ),
+                            .child(cancel_btn)
+                            .child(confirm_btn),
                     ),
             )
     }

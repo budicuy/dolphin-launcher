@@ -13,7 +13,7 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::cycle_modal_focus;
+use super::{cycle_modal_focus, focusable_button};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
@@ -164,7 +164,7 @@ impl Focusable for RepoManagerModal {
 }
 
 impl Render for RepoManagerModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
         let repos = self.library.read(cx).repositories.clone();
 
@@ -267,27 +267,47 @@ impl Render for RepoManagerModal {
         body = body.child(list_container);
 
         // Footer action row
+        let nav_add = self.navigation.clone();
+        let add_btn = focusable_button(
+            "repo_manager_add_btn",
+            &self.add_repo_focus,
+            Button::primary("+ Add Repository")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary),
+            window,
+            cx,
+            move |_window, cx| {
+                nav_add.update(cx, |nav, cx| {
+                    nav.open_popup(ActivePopup::AddRepo);
+                    cx.notify();
+                });
+            },
+        );
+
+        let nav_close = self.navigation.clone();
+        let close_btn = focusable_button(
+            "repo_manager_close_btn",
+            &self.close_focus,
+            Button::secondary("Close")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost),
+            window,
+            cx,
+            move |_window, cx| {
+                nav_close.update(cx, |nav, cx| {
+                    nav.close_popup();
+                    cx.notify();
+                });
+            },
+        );
+
         let footer = div()
             .flex()
             .items_center()
             .justify_between()
             .w_full()
-            .child(
-                Button::primary("+ Add Repository")
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_add_repo(cx);
-                    })),
-            )
-            .child(
-                Button::secondary("Close")
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Ghost)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    })),
-            );
+            .child(add_btn)
+            .child(close_btn);
 
         let nav_for_close = self.navigation.clone();
         let nav_for_backdrop = self.navigation.clone();
