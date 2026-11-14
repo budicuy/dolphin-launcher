@@ -283,6 +283,12 @@ pub struct ScaleTokens {
     pub hud_progress_bar_height_px: f32,
     pub hud_game_icon_size_px: f32,
     pub hud_toast_bottom_offset_px: f32,
+    pub page_sidebar_width_px: f32,
+    pub chart_height_px: f32,
+    pub list_item_height_sm_px: f32,
+    pub list_item_height_md_px: f32,
+    pub list_item_height_lg_px: f32,
+    pub color_swatch_size_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
 }
@@ -333,6 +339,12 @@ impl Default for ScaleTokens {
             hud_progress_bar_height_px: 6.0,
             hud_game_icon_size_px: 48.0,
             hud_toast_bottom_offset_px: 104.0,
+            page_sidebar_width_px: 220.0,
+            chart_height_px: 180.0,
+            list_item_height_sm_px: 40.0,
+            list_item_height_md_px: 56.0,
+            list_item_height_lg_px: 72.0,
+            color_swatch_size_px: 28.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
         }
@@ -512,6 +524,30 @@ impl ScaleTokens {
         px(self.hud_toast_bottom_offset_px)
     }
 
+    pub const fn page_sidebar_width(&self) -> Pixels {
+        px(self.page_sidebar_width_px)
+    }
+
+    pub const fn chart_height(&self) -> Pixels {
+        px(self.chart_height_px)
+    }
+
+    pub const fn list_item_height_sm(&self) -> Pixels {
+        px(self.list_item_height_sm_px)
+    }
+
+    pub const fn list_item_height_md(&self) -> Pixels {
+        px(self.list_item_height_md_px)
+    }
+
+    pub const fn list_item_height_lg(&self) -> Pixels {
+        px(self.list_item_height_lg_px)
+    }
+
+    pub const fn color_swatch_size(&self) -> Pixels {
+        px(self.color_swatch_size_px)
+    }
+
     /// Converts raw pixel values dynamically derived from animation interpolations
     /// into logical GPUI `Pixels` without raw literals in widget files.
     pub const fn pixels(&self, val: f32) -> Pixels {
@@ -648,6 +684,15 @@ pub struct DesignTokens {
 impl Global for DesignTokens {}
 
 impl DesignTokens {
+    /// Curated set of brand and theme preset accents for live previewing.
+    pub const PRESET_ACCENTS: &'static [(&'static str, Hsla)] = &[
+        ("HyperX Purple", RootPalette::ACCENT_PRIMARY),
+        ("Neon Blue", RootPalette::BLUE_500),
+        ("Emerald Green", RootPalette::GREEN_500),
+        ("Solar Amber", RootPalette::AMBER_500),
+        ("Crimson Red", RootPalette::RED_500),
+    ];
+
     /// Returns a copy of these tokens with a custom accent color propagated across
     /// all accent-dependent semantic slots (`accent_primary`, `accent_hover`,
     /// `accent_active`, `accent_soft`, `accent_glow`, `border_focus`, `action_play`,
