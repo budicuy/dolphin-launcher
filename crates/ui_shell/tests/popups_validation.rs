@@ -1,7 +1,7 @@
 use hyperx_domain::GameSettingTab;
 use hyperx_ui_shell::popups::{
-    build_download_request, can_confirm_uninstall, next_focus_index, sync_runner_selection_index,
-    validate_repo_form, GAME_SETTING_TABS,
+    build_download_request, can_confirm_uninstall, extract_runner_options, next_focus_index,
+    sync_runner_selection_index, validate_repo_form, GAME_SETTING_TABS,
 };
 
 #[test]
@@ -65,6 +65,44 @@ fn focus_scoping_wrap_around_test() {
     assert_eq!(next_focus_index(Some(2), 3, true), Some(1));
     assert_eq!(next_focus_index(Some(1), 3, true), Some(0));
     assert_eq!(next_focus_index(Some(0), 3, true), Some(2));
+
+    // Out-of-bounds index handling (current >= count)
+    // reverse == true clamps to count - 1
+    assert_eq!(next_focus_index(Some(10), 3, true), Some(2));
+    assert_eq!(next_focus_index(Some(3), 3, true), Some(2));
+
+    // reverse == false clamps to 0
+    assert_eq!(next_focus_index(Some(10), 3, false), Some(0));
+    assert_eq!(next_focus_index(Some(3), 3, false), Some(0));
+}
+
+#[test]
+fn extract_runner_options_and_selection_clamp_test() {
+    use hyperx_domain::{RunnerGroup, RunnerVersion};
+
+    // When empty, returns default 4 Linux runners
+    let empty_runners: Vec<RunnerGroup> = vec![];
+    let defaults = extract_runner_options(&empty_runners);
+    assert_eq!(defaults.len(), 4);
+    assert_eq!(defaults[0], "Proton-GE-9-20");
+
+    // When runners present, extracts all versions
+    let populated = vec![
+        RunnerGroup {
+            name: "Proton".into(),
+            description: "Valve Proton".into(),
+            versions: vec![
+                RunnerVersion {
+                    version: "GE-Proton-9-20".into(),
+                    installed: true,
+                    downloading: false,
+                    progress: 1.0,
+                },
+            ],
+        },
+    ];
+    let extracted = extract_runner_options(&populated);
+    assert_eq!(extracted, vec!["GE-Proton-9-20".to_string()]);
 }
 
 #[test]

@@ -18,7 +18,10 @@ use hyperx_ui_kit::text_input::{PathInput, TextInput};
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::{can_confirm_uninstall, cycle_modal_focus, sync_runner_selection_index, GAME_SETTING_TABS};
+use super::{
+    can_confirm_uninstall, cycle_modal_focus, extract_runner_options, focusable_button,
+    sync_runner_selection_index, GAME_SETTING_TABS,
+};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
@@ -34,6 +37,8 @@ pub struct GameSettingsModal {
     install_id: String,
     active_tab: GameSettingTab,
     focus_handle: FocusHandle,
+    close_button_focus: FocusHandle,
+    save_button_focus: FocusHandle,
     focused_control_idx: usize,
 
     // Inputs & toggles allocated once in `new()`
@@ -70,6 +75,8 @@ impl GameSettingsModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
+        let close_button_focus = cx.focus_handle();
+        let save_button_focus = cx.focus_handle();
 
         let launch_args_input = cx.new(|cx| {
             let mut ti = TextInput::new(cx);
@@ -98,19 +105,7 @@ impl GameSettingsModal {
         let prefix_path_input = cx.new(|cx| PathInput::new(true, cx));
         let xxmi_path_input = cx.new(|cx| PathInput::new(true, cx));
 
-        let current_runners = runners.read(cx).runner_groups.clone();
-        let mut runner_options: Vec<String> = current_runners
-            .iter()
-            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-            .collect();
-        if runner_options.is_empty() {
-            runner_options = vec![
-                "Proton-GE-9-20".into(),
-                "Proton-Experimental".into(),
-                "Wine-GE-8-26".into(),
-                "System Wine".into(),
-            ];
-        }
+        let runner_options = extract_runner_options(&runners.read(cx).runner_groups);
 
         let runner_dropdown = cx.new(|cx| {
             let mut dd = SelectDropdown::new(
@@ -118,7 +113,9 @@ impl GameSettingsModal {
                 |v: &String| v.clone().into(),
                 cx,
             );
-            dd.selected_index = Some(0);
+            if !dd.items.is_empty() {
+                dd.selected_index = Some(0);
+            }
             dd
         });
 
@@ -142,6 +139,8 @@ impl GameSettingsModal {
             install_id: String::new(),
             active_tab: GameSettingTab::General,
             focus_handle,
+            close_button_focus,
+            save_button_focus,
             focused_control_idx: 0,
 
             launch_args_input,
@@ -262,19 +261,7 @@ impl GameSettingsModal {
         });
 
         // 4. Runner dropdown synchronization
-        let current_runners = self.runners.read(cx).runner_groups.clone();
-        let mut runner_options: Vec<String> = current_runners
-            .iter()
-            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-            .collect();
-        if runner_options.is_empty() {
-            runner_options = vec![
-                "Proton-GE-9-20".into(),
-                "Proton-Experimental".into(),
-                "Wine-GE-8-26".into(),
-                "System Wine".into(),
-            ];
-        }
+        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
         let runner_idx = sync_runner_selection_index(&runner_options, &current_settings.runner_version);
         self.runner_dropdown.update(cx, |dd, cx| {
             dd.items = runner_options;
@@ -287,7 +274,7 @@ impl GameSettingsModal {
 
     /// Cycles focus through active inputs and controls in the modal.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let handles: Vec<FocusHandle> = match self.active_tab {
+        let mut handles: Vec<FocusHandle> = match self.active_tab {
             GameSettingTab::General => vec![self.prefix_path_input.read(cx).focus_handle(cx)],
             GameSettingTab::Launch => vec![
                 self.launch_args_input.read(cx).focus_handle(cx),
@@ -299,10 +286,10 @@ impl GameSettingsModal {
                 self.runner_dropdown.read(cx).focus_handle(cx),
                 self.gamescope_args_input.read(cx).focus_handle(cx),
             ],
-            GameSettingTab::Manage | GameSettingTab::Uninstall => {
-                vec![self.focus_handle.clone()]
-            }
+            GameSettingTab::Manage | GameSettingTab::Uninstall => vec![],
         };
+        handles.push(self.close_button_focus.clone());
+        handles.push(self.save_button_focus.clone());
 
         cycle_modal_focus(
             &mut self.focused_control_idx,
@@ -522,7 +509,7 @@ impl Focusable for GameSettingsModal {
 }
 
 impl Render for GameSettingsModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
         let active_tab = self.active_tab;
@@ -1183,28 +1170,46 @@ impl Render for GameSettingsModal {
         body = body.child(tab_content);
 
         // Footer buttons
+        let entity_close = cx.entity().clone();
+        let close_btn = focusable_button(
+            "game_settings_close_btn",
+            &self.close_button_focus,
+            Button::secondary("Close")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_close.update(cx, |this, cx| {
+                    this.close(cx);
+                });
+            },
+        );
+
+        let entity_save = cx.entity().clone();
+        let save_btn = focusable_button(
+            "game_settings_save_btn",
+            &self.save_button_focus,
+            Button::primary("Save Settings")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_save.update(cx, |this, cx| {
+                    this.save_settings(cx);
+                });
+            },
+        );
+
         let footer = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_sm())
             .w_full()
-            .child(
-                Button::secondary("Close")
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Ghost)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    })),
-            )
-            .child(
-                Button::primary("Save Settings")
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.save_settings(cx);
-                    })),
-            );
+            .child(close_btn)
+            .child(save_btn);
 
         let nav_for_close = self.navigation.clone();
         let nav_for_backdrop = self.navigation.clone();

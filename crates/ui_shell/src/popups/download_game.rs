@@ -15,7 +15,9 @@ use hyperx_ui_kit::text_input::PathInput;
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
 
-use super::{build_download_request, cycle_modal_focus};
+use super::{
+    build_download_request, cycle_modal_focus, extract_runner_options, focusable_button,
+};
 use crate::formatting::format_bytes;
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
@@ -56,19 +58,7 @@ impl DownloadGameModal {
         let install_dir_input = cx.new(|cx| PathInput::new(true, cx));
         let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
 
-        let current_runners = runners.read(cx).runner_groups.clone();
-        let mut runner_options: Vec<String> = current_runners
-            .iter()
-            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-            .collect();
-        if runner_options.is_empty() {
-            runner_options = vec![
-                "Proton-GE-9-20".into(),
-                "Proton-Experimental".into(),
-                "Wine-GE-8-26".into(),
-                "System Wine".into(),
-            ];
-        }
+        let runner_options = extract_runner_options(&runners.read(cx).runner_groups);
 
         let runner_dropdown = cx.new(|cx| {
             let mut dd = SelectDropdown::new(
@@ -127,22 +117,12 @@ impl DownloadGameModal {
         self.is_submitting = false;
         self.focused_control_idx = 0;
 
-        let current_runners = self.runners.read(cx).runner_groups.clone();
-        let mut runner_options: Vec<String> = current_runners
-            .iter()
-            .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-            .collect();
-        if runner_options.is_empty() {
-            runner_options = vec![
-                "Proton-GE-9-20".into(),
-                "Proton-Experimental".into(),
-                "Wine-GE-8-26".into(),
-                "System Wine".into(),
-            ];
-        }
+        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
         self.runner_dropdown.update(cx, |dd, cx| {
             dd.items = runner_options;
-            if dd.selected_index.is_none() {
+            if dd.items.is_empty() {
+                dd.selected_index = None;
+            } else if dd.selected_index.is_none_or(|i| i >= dd.items.len()) {
                 dd.selected_index = Some(0);
             }
             cx.notify();
@@ -289,7 +269,7 @@ impl Focusable for DownloadGameModal {
 }
 
 impl Render for DownloadGameModal {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
         let existing_install = self.existing_install_toggle.read(cx).checked;
@@ -486,32 +466,49 @@ impl Render for DownloadGameModal {
             "Start Download"
         };
 
+        let nav_cancel = self.navigation.clone();
+        let cancel_btn = focusable_button(
+            "download_game_cancel_btn",
+            &self.cancel_button_focus,
+            Button::secondary("Cancel")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost),
+            window,
+            cx,
+            move |_window, cx| {
+                nav_cancel.update(cx, |nav, cx| {
+                    nav.close_popup();
+                    cx.notify();
+                });
+            },
+        );
+
+        let entity = cx.entity().clone();
+        let submit_btn = focusable_button(
+            "download_game_submit_btn",
+            &self.submit_button_focus,
+            Button::primary(submit_label).size(ButtonSize::Sm).tone(if existing_install {
+                ButtonTone::Primary
+            } else {
+                ButtonTone::Blue
+            }),
+            window,
+            cx,
+            move |_window, cx| {
+                entity.update(cx, |this, cx| {
+                    this.submit(cx);
+                });
+            },
+        );
+
         let footer = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_sm())
             .w_full()
-            .child(
-                Button::secondary("Cancel")
-                    .size(ButtonSize::Sm)
-                    .tone(ButtonTone::Ghost)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.close(cx);
-                    })),
-            )
-            .child(
-                Button::primary(submit_label)
-                    .size(ButtonSize::Sm)
-                    .tone(if existing_install {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Blue
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.submit(cx);
-                    })),
-            );
+            .child(cancel_btn)
+            .child(submit_btn);
 
         let title = if self.game_id.is_empty() {
             "Install Game".to_string()
