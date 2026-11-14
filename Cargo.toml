@@ -26,6 +26,17 @@ async-channel = "2.5.0"
 rust-embed = "8.14.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 
+# Fast incremental workspace rebuilds while keeping file:line panic backtraces
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+# Compile third-party crates once with optimizations and without heavy DWARF tables
+# so GPUI/image decoding stay smooth and lld links workspace changes quickly
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
 [profile.release]
 lto = "thin"
 strip = true
