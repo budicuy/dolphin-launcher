@@ -1,11 +1,16 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use hyperx_app::cli::{
     next_mock_preset, parse_cli_args, parse_cli_command, resolve_initial_install_focus,
     usage_text, CliArgs, CliCommand,
 };
-use hyperx_app::collect_embedded_fonts;
-use hyperx_domain::{InstallCard, MockScenarioPreset};
+use hyperx_app::{collect_embedded_fonts, hydrate_store_states};
+use hyperx_domain::{
+    BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallCard, InstallDetails,
+    JobProgressSample, MockScenarioPreset, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
+};
+use hyperx_ui_shell::state::{LibraryState, QueueState, RunnersState, SessionState};
 
 fn walk_rs_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -114,6 +119,13 @@ fn cli_args_reject_missing_values_empty_install_unknown_presets_and_unknown_flag
         vec!["hyperx-launcher".into(), "--install".into(), "".into()],
         vec!["hyperx-launcher".into(), "--install".into(), "   ".into()],
         vec!["hyperx-launcher".into(), "--install=".into()],
+        vec!["hyperx-launcher".into(), "--install".into(), "--help".into()],
+        vec!["hyperx-launcher".into(), "--install=-h".into()],
+        vec![
+            "hyperx-launcher".into(),
+            "--install".into(),
+            "--mock-preset".into(),
+        ],
         vec!["hyperx-launcher".into(), "--mock-preset".into()],
         vec!["hyperx-launcher".into(), "--mock-preset=".into()],
         vec![
@@ -204,14 +216,31 @@ fn cli_help_and_embedded_fonts_are_available() {
     assert!(fonts.iter().all(|font| !font.is_empty()));
 }
 
+fn is_allowed_token_file(root: &Path, candidate: &Path) -> bool {
+    candidate.strip_prefix(root).ok() == Some(Path::new("crates/ui_kit/src/tokens.rs"))
+}
+
 #[test]
 fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    assert!(is_allowed_token_file(
+        &root,
+        &root.join("crates/ui_kit/src/tokens.rs")
+    ));
+    assert!(!is_allowed_token_file(
+        &root,
+        &root.join("crates/ui_shell/src/tokens.rs")
+    ));
+    assert!(!is_allowed_token_file(
+        &root,
+        &root.join("crates/app/src/tokens.rs")
+    ));
+
     for crate_dir in ["crates/ui_kit/src", "crates/ui_shell/src", "crates/app/src"] {
         let dir = root.join(crate_dir);
         assert!(dir.exists(), "expected crate source dir {}", dir.display());
         for entry in walk_rs_files(&dir) {
-            if entry.file_name().and_then(|n| n.to_str()) == Some("tokens.rs") {
+            if is_allowed_token_file(&root, &entry) {
                 continue;
             }
             let src = std::fs::read_to_string(&entry).unwrap();
@@ -233,4 +262,115 @@ fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
             }
         }
     }
+}
+
+#[test]
+fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_details() {
+    let mut library = LibraryState::default();
+    let mut queue = QueueState::default();
+    let mut runners = RunnersState::default();
+    let mut session = SessionState::default();
+
+    // Seed stale details, job progress cache, and telemetry samples from a prior preset.
+    library.details.insert(
+        "stale-game".into(),
+        InstallDetails {
+            id: "stale-game".into(),
+            game_id: "stale-game".into(),
+            display_name: "Stale Game".into(),
+            version: "1.0.0".into(),
+            latest_version: Some("1.0.0".into()),
+            banner_url: None,
+            icon_url: None,
+            playtime_seconds: 120,
+            last_played_timestamp: None,
+            preload_available: false,
+            ignore_updates: false,
+            install_path: "/tmp/stale".into(),
+        },
+    );
+
+    queue.update_snapshot(QueueSnapshot {
+        running: Some(QueueJob {
+            id: "stale-job".into(),
+            install_id: "stale-game".into(),
+            title: "Stale Download".into(),
+            progress: 0.4,
+            bytes_downloaded: 400,
+            total_bytes: 1000,
+            speed_bps: 100_000,
+        }),
+        ..Default::default()
+    });
+    queue.record_progress(JobProgressSample {
+        job_id: "stale-job".into(),
+        progress: 0.65,
+        bytes_downloaded: 650,
+        total_bytes: 1000,
+        speed_bps: 250_000,
+    });
+    queue.push_telemetry(TelemetrySample {
+        net_bps: 250_000,
+        disk_bps: 120_000,
+    });
+    assert!(!queue.progress_by_job_id.is_empty());
+    assert!(!queue.telemetry_samples().is_empty());
+
+    // Hydrate with a new snapshot that ALSO has an active_install_id (the bug only triggered
+    // when active_install_id was Some(...), leaving prior non-active details in the map).
+    let next_card = InstallCard::test_stub("fresh-game", "Fresh Game");
+    let next_snapshot = BootstrapSnapshot {
+        installs: vec![next_card],
+        active_install_id: Some("fresh-game".into()),
+        queue: QueueSnapshot {
+            running: Some(QueueJob {
+                id: "fresh-job".into(),
+                install_id: "fresh-game".into(),
+                title: "Fresh Update".into(),
+                progress: 0.1,
+                bytes_downloaded: 100,
+                total_bytes: 1000,
+                speed_bps: 50_000,
+            }),
+            ..Default::default()
+        },
+        runners: Vec::new(),
+        repositories: Vec::new(),
+        global_settings: GlobalSettings::default(),
+        connectivity: ConnectivityStatus::Online,
+        running_state: RunningState::Idle,
+    };
+
+    hydrate_store_states(
+        &next_snapshot,
+        Vec::new(),
+        HashMap::new(),
+        MockScenarioPreset::DownloadingAndQueued,
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+
+    assert!(
+        library.details.is_empty(),
+        "expected stale details to be cleared unconditionally on bootstrap, found: {:?}",
+        library.details.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        queue.progress_by_job_id.is_empty(),
+        "expected stale progress_by_job_id to be cleared on bootstrap"
+    );
+    assert!(
+        queue.telemetry_samples().is_empty(),
+        "expected stale telemetry samples to be cleared on bootstrap"
+    );
+    assert_eq!(
+        queue.snapshot.running.as_ref().map(|j| j.id.as_str()),
+        Some("fresh-job")
+    );
+    assert_eq!(
+        session.active_preset,
+        MockScenarioPreset::DownloadingAndQueued
+    );
 }

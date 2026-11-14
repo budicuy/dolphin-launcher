@@ -14,7 +14,8 @@ use hyperx_domain::{
 };
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
-    LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity,
+    LibraryEntity, LibraryState, QueueState, QueueUiEntity, RunnersEntity, RunnersState,
+    SessionEntity, SessionState,
 };
 
 use crate::cli::{resolve_initial_install_focus, CliArgs};
@@ -38,6 +39,66 @@ pub fn collect_embedded_fonts() -> Vec<Cow<'static, [u8]>> {
     fonts
 }
 
+/// Hydrates library store state from a bootstrap snapshot, clearing any prior install details.
+pub fn hydrate_library_state(
+    library: &mut LibraryState,
+    snapshot: &BootstrapSnapshot,
+    catalog: Vec<GameEntry>,
+    install_settings: HashMap<InstallId, InstallSettings>,
+) {
+    library.apply_bootstrap(snapshot);
+    library.set_catalog(catalog);
+    library.settings = install_settings;
+    library.details.clear();
+}
+
+/// Resets and hydrates queue store state from a bootstrap snapshot so prior telemetry
+/// samples and per-job progress caches never leak across preset switches.
+pub fn hydrate_queue_state(queue: &mut QueueState, snapshot: &BootstrapSnapshot) {
+    *queue = QueueState::default();
+    queue.update_snapshot(snapshot.queue.clone());
+}
+
+/// Hydrates runner store state from a bootstrap snapshot while clearing invalid category filters.
+pub fn hydrate_runners_state(runners: &mut RunnersState, snapshot: &BootstrapSnapshot) {
+    let active_still_valid = runners
+        .active_category
+        .as_ref()
+        .is_some_and(|cat| snapshot.runners.iter().any(|group| &group.name == cat));
+    if !active_still_valid {
+        runners.active_category = None;
+    }
+    runners.apply_bootstrap(snapshot.runners.clone());
+}
+
+/// Hydrates session store state and active preset label from a bootstrap snapshot.
+pub fn hydrate_session_state(
+    session: &mut SessionState,
+    snapshot: &BootstrapSnapshot,
+    preset: MockScenarioPreset,
+) {
+    session.apply_bootstrap(snapshot);
+    session.set_preset(preset);
+}
+
+/// Applies a fresh [`BootstrapSnapshot`] and auxiliary catalog/settings data to raw store states.
+#[allow(clippy::too_many_arguments)]
+pub fn hydrate_store_states(
+    snapshot: &BootstrapSnapshot,
+    catalog: Vec<GameEntry>,
+    install_settings: HashMap<InstallId, InstallSettings>,
+    preset: MockScenarioPreset,
+    library: &mut LibraryState,
+    queue: &mut QueueState,
+    runners: &mut RunnersState,
+    session: &mut SessionState,
+) {
+    hydrate_library_state(library, snapshot, catalog, install_settings);
+    hydrate_queue_state(queue, snapshot);
+    hydrate_runners_state(runners, snapshot);
+    hydrate_session_state(session, snapshot, preset);
+}
+
 /// Applies a fresh [`BootstrapSnapshot`] and auxiliary catalog/settings data into UI stores.
 #[allow(clippy::too_many_arguments)]
 pub fn hydrate_stores_from_snapshot<C: AppContext>(
@@ -52,35 +113,22 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
     cx: &mut C,
 ) {
     library.update(cx, |lib, cx| {
-        lib.apply_bootstrap(snapshot);
-        lib.set_catalog(catalog);
-        lib.settings = install_settings;
-        if snapshot.active_install_id.is_none() {
-            lib.details.clear();
-        }
+        hydrate_library_state(lib, snapshot, catalog, install_settings);
         cx.notify();
     });
 
     queue.update(cx, |q, cx| {
-        q.update_snapshot(snapshot.queue.clone());
+        hydrate_queue_state(q, snapshot);
         cx.notify();
     });
 
     runners.update(cx, |r, cx| {
-        let active_still_valid = r
-            .active_category
-            .as_ref()
-            .is_some_and(|cat| snapshot.runners.iter().any(|group| &group.name == cat));
-        if !active_still_valid {
-            r.active_category = None;
-        }
-        r.apply_bootstrap(snapshot.runners.clone());
+        hydrate_runners_state(r, snapshot);
         cx.notify();
     });
 
     session.update(cx, |s, cx| {
-        s.apply_bootstrap(snapshot);
-        s.set_preset(preset);
+        hydrate_session_state(s, snapshot, preset);
         cx.notify();
     });
 }

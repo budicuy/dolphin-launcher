@@ -89,8 +89,14 @@ pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs
 }
 
 fn validate_install_id(raw: &str) -> Result<String, String> {
-    if raw.trim().is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return Err("Install ID for --install cannot be empty".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err(format!(
+            "Invalid install ID '{raw}': value for --install cannot start with '-'"
+        ));
     }
     Ok(raw.to_string())
 }
