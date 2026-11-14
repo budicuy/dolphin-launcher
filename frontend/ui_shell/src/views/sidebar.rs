@@ -285,7 +285,7 @@ impl Sidebar {
                         .snapshot
                         .running
                         .as_ref()
-                        .map(|job| job.progress)
+                        .map(|job| queue_read.live_progress_for(&job.id, job.progress))
                         .unwrap_or(0.0);
 
                     let nav = navigation.clone();
@@ -312,19 +312,42 @@ impl Sidebar {
                         btn = btn.hover(|s| s.bg(t.colors.bg_surface_hover));
                     }
 
+                    let icon_color = if is_downloads_active {
+                        t.colors.accent_primary
+                    } else if active_jobs_count > 0 {
+                        t.colors.text_primary
+                    } else {
+                        t.colors.text_secondary
+                    };
+
                     if active_jobs_count > 0 {
-                        btn = btn.child(
-                            CircularProgressRing::new(total_progress)
-                                .size(t.scale.ring_size())
-                                .track_color(t.colors.ring_track)
-                                .fill_color(t.colors.ring_fill),
-                        );
+                        btn = btn
+                            .child(
+                                CircularProgressRing::new(total_progress)
+                                    .size(t.scale.ring_size())
+                                    .track_color(t.colors.ring_track)
+                                    .fill_color(t.colors.ring_fill),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("icons/download.svg")
+                                            .size(t.scale.icon_sm())
+                                            .text_color(icon_color),
+                                    ),
+                            );
 
                         let badge = div()
                             .id("downloads_badge")
                             .absolute()
-                            .top(t.scale.space_xxs())
-                            .right(t.scale.space_xxs())
+                            .top_0()
+                            .right_0()
                             .size(t.scale.badge_size())
                             .rounded(t.radius.full)
                             .bg(t.colors.accent_primary)
@@ -341,11 +364,7 @@ impl Sidebar {
                             svg()
                                 .path("icons/download.svg")
                                 .size(t.scale.icon_md())
-                                .text_color(if is_downloads_active {
-                                    t.colors.accent_primary
-                                } else {
-                                    t.colors.text_secondary
-                                }),
+                                .text_color(icon_color),
                         );
                     }
                     btn
