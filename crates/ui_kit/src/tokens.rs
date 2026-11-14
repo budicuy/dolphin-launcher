@@ -1,0 +1,586 @@
+use std::time::Duration;
+
+use gpui::{App, Context, Global, Hsla, Pixels, px};
+
+/// Layer 1: Root CSS-like primitive design variables.
+///
+/// Every semantic color, border opacity, radius, scale, and animation timing
+/// in HyperX Gaming Launcher derives from constants in `RootPalette`.
+pub struct RootPalette;
+
+impl RootPalette {
+    // Deep Obsidian Neutral Surfaces
+    pub const SURFACE_950: Hsla = gpui::hsla(0.66, 0.24, 0.05, 1.0);
+    pub const SURFACE_900: Hsla = gpui::hsla(0.66, 0.20, 0.08, 0.94);
+    pub const SURFACE_850: Hsla = gpui::hsla(0.66, 0.18, 0.11, 0.88);
+    pub const SURFACE_800: Hsla = gpui::hsla(0.66, 0.16, 0.15, 0.92);
+    pub const SURFACE_750: Hsla = gpui::hsla(0.66, 0.14, 0.19, 0.96);
+    pub const SURFACE_700: Hsla = gpui::hsla(0.66, 0.13, 0.25, 1.0);
+
+    // Ink / Text Neutrals
+    pub const INK_50: Hsla = gpui::hsla(0.64, 0.18, 0.96, 1.0);
+    pub const INK_300: Hsla = gpui::hsla(0.64, 0.12, 0.74, 1.0);
+    pub const INK_500: Hsla = gpui::hsla(0.64, 0.10, 0.54, 1.0);
+    pub const INK_950: Hsla = gpui::hsla(0.66, 0.28, 0.07, 1.0);
+
+    // Translucent White Hairline Borders
+    pub const HAIRLINE_SUBTLE: Hsla = gpui::hsla(0.0, 0.0, 1.0, 0.09);
+    pub const HAIRLINE_STRONG: Hsla = gpui::hsla(0.0, 0.0, 1.0, 0.18);
+    pub const HAIRLINE_DIVIDER: Hsla = gpui::hsla(0.0, 0.0, 1.0, 0.06);
+
+    // Translucent Backdrop & Scrim Overlays
+    pub const OVERLAY_DIM: Hsla = gpui::hsla(0.66, 0.28, 0.03, 0.74);
+    pub const OVERLAY_HERO_SCRIM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.48);
+    pub const TRANSPARENT: Hsla = gpui::hsla(0.0, 0.0, 0.0, 0.0);
+
+    // Brand & Semantic Action Accents
+    pub const ACCENT_PRIMARY: Hsla = gpui::hsla(0.73, 0.85, 0.64, 1.0);
+    pub const BLUE_500: Hsla = gpui::hsla(0.59, 0.88, 0.58, 1.0);
+    pub const GREEN_500: Hsla = gpui::hsla(0.41, 0.76, 0.48, 1.0);
+    pub const AMBER_500: Hsla = gpui::hsla(0.09, 0.90, 0.54, 1.0);
+    pub const YELLOW_500: Hsla = gpui::hsla(0.13, 0.90, 0.55, 1.0);
+    pub const RED_500: Hsla = gpui::hsla(0.98, 0.82, 0.56, 1.0);
+
+    // Structural Scales & Radii
+    pub const SIDEBAR_WIDTH_PX: f32 = 64.0;
+    pub const RADIUS_XS_PX: f32 = 4.0;
+    pub const RADIUS_SM_PX: f32 = 6.0;
+    pub const RADIUS_MD_PX: f32 = 10.0;
+    pub const RADIUS_LG_PX: f32 = 14.0;
+    pub const RADIUS_XL_PX: f32 = 20.0;
+    pub const RADIUS_FULL_PX: f32 = 9999.0;
+
+    // Motion Timings
+    pub const ANIM_FAST_MS: u64 = 150;
+    pub const ANIM_NORMAL_MS: u64 = 250;
+    pub const ANIM_SLOW_MS: u64 = 350;
+}
+
+const fn shift_lightness(mut color: Hsla, delta: f32) -> Hsla {
+    color.color.lightness = (color.color.lightness + delta).clamp(0.0, 1.0);
+    color
+}
+
+const fn derive_hover(color: Hsla) -> Hsla {
+    let delta = if color.color.lightness > 0.82 {
+        -0.08
+    } else {
+        0.07
+    };
+    shift_lightness(color, delta)
+}
+
+const fn derive_active(color: Hsla) -> Hsla {
+    let delta = if color.color.lightness < 0.18 {
+        0.08
+    } else {
+        -0.06
+    };
+    shift_lightness(color, delta)
+}
+
+const fn with_alpha(mut color: Hsla, alpha: f32) -> Hsla {
+    color.alpha = alpha.clamp(0.0, 1.0);
+    color
+}
+
+/// Layer 2: Semantic color tokens consumed by all UI primitives and shell views.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorTokens {
+    // Surfaces & Overlays
+    pub bg_canvas: Hsla,
+    pub bg_sidebar: Hsla,
+    pub bg_surface: Hsla,
+    pub bg_surface_hover: Hsla,
+    pub bg_surface_elevated: Hsla,
+    pub bg_modal: Hsla,
+    pub bg_tooltip: Hsla,
+    pub bg_input: Hsla,
+    pub bg_input_disabled: Hsla,
+    pub bg_overlay_dim: Hsla,
+    pub bg_hero_scrim: Hsla,
+    pub bg_hud_pill: Hsla,
+    pub bg_fallback_start: Hsla,
+    pub bg_fallback_end: Hsla,
+    pub transparent: Hsla,
+
+    // Typography Ink
+    pub text_primary: Hsla,
+    pub text_secondary: Hsla,
+    pub text_muted: Hsla,
+    pub text_on_accent: Hsla,
+    pub text_on_bright: Hsla,
+
+    // Borders & Dividers
+    pub border_subtle: Hsla,
+    pub border_strong: Hsla,
+    pub border_focus: Hsla,
+    pub border_divider: Hsla,
+
+    // Brand Accent & Derived States
+    pub accent_primary: Hsla,
+    pub accent_hover: Hsla,
+    pub accent_active: Hsla,
+    pub accent_soft: Hsla,
+    pub accent_glow: Hsla,
+    pub selection_bg: Hsla,
+
+    // Semantic Button / Action Colors
+    pub action_play: Hsla,
+    pub action_play_hover: Hsla,
+    pub action_download: Hsla,
+    pub action_download_hover: Hsla,
+    pub action_update: Hsla,
+    pub action_update_hover: Hsla,
+    pub action_resume: Hsla,
+    pub action_resume_hover: Hsla,
+    pub action_pause: Hsla,
+    pub action_pause_hover: Hsla,
+    pub action_queued: Hsla,
+    pub action_queued_hover: Hsla,
+
+    // Status & Feedback
+    pub danger: Hsla,
+    pub danger_hover: Hsla,
+    pub danger_soft: Hsla,
+    pub success: Hsla,
+    pub warning: Hsla,
+    pub warning_soft: Hsla,
+    pub info: Hsla,
+
+    // Charts & Telemetry
+    pub chart_network_stroke: Hsla,
+    pub chart_network_fill: Hsla,
+    pub chart_disk_stroke: Hsla,
+    pub chart_disk_fill: Hsla,
+    pub chart_grid_line: Hsla,
+    pub ring_track: Hsla,
+    pub ring_fill: Hsla,
+}
+
+impl Default for ColorTokens {
+    fn default() -> Self {
+        Self::from_accent(RootPalette::ACCENT_PRIMARY)
+    }
+}
+
+impl ColorTokens {
+    /// Builds the semantic color palette anchored to a primary brand accent.
+    pub const fn from_accent(accent: Hsla) -> Self {
+        let accent_hover = derive_hover(accent);
+        let accent_active = derive_active(accent);
+
+        Self {
+            bg_canvas: RootPalette::SURFACE_950,
+            bg_sidebar: RootPalette::SURFACE_900,
+            bg_surface: RootPalette::SURFACE_850,
+            bg_surface_hover: RootPalette::SURFACE_800,
+            bg_surface_elevated: RootPalette::SURFACE_750,
+            bg_modal: RootPalette::SURFACE_900,
+            bg_tooltip: RootPalette::SURFACE_750,
+            bg_input: with_alpha(RootPalette::SURFACE_950, 0.85),
+            bg_input_disabled: with_alpha(RootPalette::SURFACE_900, 0.55),
+            bg_overlay_dim: RootPalette::OVERLAY_DIM,
+            bg_hero_scrim: RootPalette::OVERLAY_HERO_SCRIM,
+            bg_hud_pill: with_alpha(RootPalette::SURFACE_950, 0.68),
+            bg_fallback_start: shift_lightness(RootPalette::SURFACE_950, 0.04),
+            bg_fallback_end: RootPalette::SURFACE_950,
+            transparent: RootPalette::TRANSPARENT,
+
+            text_primary: RootPalette::INK_50,
+            text_secondary: RootPalette::INK_300,
+            text_muted: RootPalette::INK_500,
+            text_on_accent: RootPalette::INK_50,
+            text_on_bright: RootPalette::INK_950,
+
+            border_subtle: RootPalette::HAIRLINE_SUBTLE,
+            border_strong: RootPalette::HAIRLINE_STRONG,
+            border_focus: with_alpha(accent, 0.88),
+            border_divider: RootPalette::HAIRLINE_DIVIDER,
+
+            accent_primary: accent,
+            accent_hover,
+            accent_active,
+            accent_soft: with_alpha(accent, 0.16),
+            accent_glow: with_alpha(accent, 0.35),
+            selection_bg: with_alpha(accent, 0.28),
+
+            action_play: accent,
+            action_play_hover: accent_hover,
+            action_download: RootPalette::BLUE_500,
+            action_download_hover: derive_hover(RootPalette::BLUE_500),
+            action_update: RootPalette::GREEN_500,
+            action_update_hover: derive_hover(RootPalette::GREEN_500),
+            action_resume: RootPalette::AMBER_500,
+            action_resume_hover: derive_hover(RootPalette::AMBER_500),
+            action_pause: RootPalette::YELLOW_500,
+            action_pause_hover: derive_hover(RootPalette::YELLOW_500),
+            action_queued: RootPalette::SURFACE_700,
+            action_queued_hover: derive_hover(RootPalette::SURFACE_700),
+
+            danger: RootPalette::RED_500,
+            danger_hover: derive_hover(RootPalette::RED_500),
+            danger_soft: with_alpha(RootPalette::RED_500, 0.16),
+            success: RootPalette::GREEN_500,
+            warning: RootPalette::AMBER_500,
+            warning_soft: with_alpha(RootPalette::AMBER_500, 0.16),
+            info: RootPalette::BLUE_500,
+
+            chart_network_stroke: RootPalette::BLUE_500,
+            chart_network_fill: with_alpha(RootPalette::BLUE_500, 0.20),
+            chart_disk_stroke: accent,
+            chart_disk_fill: with_alpha(accent, 0.18),
+            chart_grid_line: RootPalette::HAIRLINE_DIVIDER,
+            ring_track: RootPalette::HAIRLINE_STRONG,
+            ring_fill: accent,
+        }
+    }
+}
+
+/// Layout spacing, sizing, and structural dimensions in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScaleTokens {
+    pub sidebar_width_px: f32,
+    pub space_xxs_px: f32,
+    pub space_xs_px: f32,
+    pub space_sm_px: f32,
+    pub space_md_px: f32,
+    pub space_lg_px: f32,
+    pub space_xl_px: f32,
+    pub space_xxl_px: f32,
+    pub border_thin_px: f32,
+    pub border_focus_px: f32,
+    pub icon_sm_px: f32,
+    pub icon_md_px: f32,
+    pub icon_lg_px: f32,
+    pub control_height_sm_px: f32,
+    pub control_height_md_px: f32,
+    pub control_height_lg_px: f32,
+    pub window_min_width_px: f32,
+    pub window_min_height_px: f32,
+}
+
+impl Default for ScaleTokens {
+    fn default() -> Self {
+        Self {
+            sidebar_width_px: RootPalette::SIDEBAR_WIDTH_PX,
+            space_xxs_px: 4.0,
+            space_xs_px: 6.0,
+            space_sm_px: 8.0,
+            space_md_px: 12.0,
+            space_lg_px: 16.0,
+            space_xl_px: 24.0,
+            space_xxl_px: 32.0,
+            border_thin_px: 1.0,
+            border_focus_px: 2.0,
+            icon_sm_px: 16.0,
+            icon_md_px: 20.0,
+            icon_lg_px: 24.0,
+            control_height_sm_px: 32.0,
+            control_height_md_px: 38.0,
+            control_height_lg_px: 44.0,
+            window_min_width_px: 1280.0,
+            window_min_height_px: 720.0,
+        }
+    }
+}
+
+impl ScaleTokens {
+    pub const fn sidebar_width(&self) -> Pixels {
+        px(self.sidebar_width_px)
+    }
+
+    pub const fn space_xxs(&self) -> Pixels {
+        px(self.space_xxs_px)
+    }
+
+    pub const fn space_xs(&self) -> Pixels {
+        px(self.space_xs_px)
+    }
+
+    pub const fn space_sm(&self) -> Pixels {
+        px(self.space_sm_px)
+    }
+
+    pub const fn space_md(&self) -> Pixels {
+        px(self.space_md_px)
+    }
+
+    pub const fn space_lg(&self) -> Pixels {
+        px(self.space_lg_px)
+    }
+
+    pub const fn space_xl(&self) -> Pixels {
+        px(self.space_xl_px)
+    }
+
+    pub const fn space_xxl(&self) -> Pixels {
+        px(self.space_xxl_px)
+    }
+
+    pub const fn border_thin(&self) -> Pixels {
+        px(self.border_thin_px)
+    }
+
+    pub const fn border_focus(&self) -> Pixels {
+        px(self.border_focus_px)
+    }
+
+    pub const fn icon_sm(&self) -> Pixels {
+        px(self.icon_sm_px)
+    }
+
+    pub const fn icon_md(&self) -> Pixels {
+        px(self.icon_md_px)
+    }
+
+    pub const fn icon_lg(&self) -> Pixels {
+        px(self.icon_lg_px)
+    }
+
+    pub const fn control_height_sm(&self) -> Pixels {
+        px(self.control_height_sm_px)
+    }
+
+    pub const fn control_height_md(&self) -> Pixels {
+        px(self.control_height_md_px)
+    }
+
+    pub const fn control_height_lg(&self) -> Pixels {
+        px(self.control_height_lg_px)
+    }
+}
+
+/// Corner radius tokens as GPUI `Pixels`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadiusTokens {
+    pub xs: Pixels,
+    pub sm: Pixels,
+    pub md: Pixels,
+    pub lg: Pixels,
+    pub xl: Pixels,
+    pub full: Pixels,
+}
+
+impl Default for RadiusTokens {
+    fn default() -> Self {
+        Self {
+            xs: px(RootPalette::RADIUS_XS_PX),
+            sm: px(RootPalette::RADIUS_SM_PX),
+            md: px(RootPalette::RADIUS_MD_PX),
+            lg: px(RootPalette::RADIUS_LG_PX),
+            xl: px(RootPalette::RADIUS_XL_PX),
+            full: px(RootPalette::RADIUS_FULL_PX),
+        }
+    }
+}
+
+/// Font family names and type scale sizes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TypographyTokens {
+    pub font_sans: &'static str,
+    pub font_mono: &'static str,
+    pub xs_px: f32,
+    pub sm_px: f32,
+    pub body_px: f32,
+    pub lg_px: f32,
+    pub title_px: f32,
+    pub heading_px: f32,
+    pub hero_px: f32,
+}
+
+impl Default for TypographyTokens {
+    fn default() -> Self {
+        Self {
+            font_sans: "Inter",
+            font_mono: "JetBrains Mono",
+            xs_px: 11.0,
+            sm_px: 12.0,
+            body_px: 14.0,
+            lg_px: 16.0,
+            title_px: 20.0,
+            heading_px: 24.0,
+            hero_px: 34.0,
+        }
+    }
+}
+
+impl TypographyTokens {
+    pub const fn xs(&self) -> Pixels {
+        px(self.xs_px)
+    }
+
+    pub const fn sm(&self) -> Pixels {
+        px(self.sm_px)
+    }
+
+    pub const fn body(&self) -> Pixels {
+        px(self.body_px)
+    }
+
+    pub const fn lg(&self) -> Pixels {
+        px(self.lg_px)
+    }
+
+    pub const fn title(&self) -> Pixels {
+        px(self.title_px)
+    }
+
+    pub const fn heading(&self) -> Pixels {
+        px(self.heading_px)
+    }
+
+    pub const fn hero(&self) -> Pixels {
+        px(self.hero_px)
+    }
+}
+
+/// Animation duration tokens in milliseconds and `std::time::Duration`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MotionTokens {
+    pub fast_ms: u64,
+    pub normal_ms: u64,
+    pub slow_ms: u64,
+}
+
+impl Default for MotionTokens {
+    fn default() -> Self {
+        Self {
+            fast_ms: RootPalette::ANIM_FAST_MS,
+            normal_ms: RootPalette::ANIM_NORMAL_MS,
+            slow_ms: RootPalette::ANIM_SLOW_MS,
+        }
+    }
+}
+
+impl MotionTokens {
+    pub const fn fast(&self) -> Duration {
+        Duration::from_millis(self.fast_ms)
+    }
+
+    pub const fn normal(&self) -> Duration {
+        Duration::from_millis(self.normal_ms)
+    }
+
+    pub const fn slow(&self) -> Duration {
+        Duration::from_millis(self.slow_ms)
+    }
+}
+
+/// Complete single-source design token bundle registered as a GPUI `Global`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct DesignTokens {
+    pub colors: ColorTokens,
+    pub scale: ScaleTokens,
+    pub radius: RadiusTokens,
+    pub typography: TypographyTokens,
+    pub motion: MotionTokens,
+}
+
+impl Global for DesignTokens {}
+
+impl DesignTokens {
+    /// Returns a copy of these tokens with a custom accent color propagated across
+    /// all accent-dependent semantic slots (`accent_primary`, `accent_hover`,
+    /// `accent_active`, `accent_soft`, `accent_glow`, `border_focus`, `action_play`,
+    /// `chart_disk_*`, and `ring_fill`).
+    pub const fn with_accent(mut self, accent: Hsla) -> Self {
+        let hover = derive_hover(accent);
+        self.colors.accent_primary = accent;
+        self.colors.accent_hover = hover;
+        self.colors.accent_active = derive_active(accent);
+        self.colors.accent_soft = with_alpha(accent, 0.16);
+        self.colors.accent_glow = with_alpha(accent, 0.35);
+        self.colors.selection_bg = with_alpha(accent, 0.28);
+        self.colors.border_focus = with_alpha(accent, 0.88);
+        self.colors.action_play = accent;
+        self.colors.action_play_hover = hover;
+        self.colors.chart_disk_stroke = accent;
+        self.colors.chart_disk_fill = with_alpha(accent, 0.18);
+        self.colors.ring_fill = accent;
+        self
+    }
+}
+
+/// Observable theme entity that keeps the active `DesignTokens` global synchronized.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ThemeEntity {
+    pub active: DesignTokens,
+}
+
+impl ThemeEntity {
+    pub const fn new(active: DesignTokens) -> Self {
+        Self { active }
+    }
+
+    /// Replaces the active design tokens, syncs the GPUI global, and notifies observers.
+    pub fn set_tokens(&mut self, tokens: DesignTokens, cx: &mut Context<Self>) {
+        self.active = tokens;
+        cx.set_global(tokens);
+        cx.notify();
+    }
+
+    /// Convenience helper to update only the brand accent while preserving scale/typography.
+    pub fn set_accent(&mut self, accent: Hsla, cx: &mut Context<Self>) {
+        self.set_tokens(self.active.with_accent(accent), cx);
+    }
+}
+
+/// Uniform hook trait for reading active design tokens via `cx.tokens()`.
+pub trait ThemeExt {
+    fn tokens(&self) -> &DesignTokens;
+}
+
+impl ThemeExt for App {
+    fn tokens(&self) -> &DesignTokens {
+        self.global::<DesignTokens>()
+    }
+}
+
+/// Registers default `DesignTokens` in GPUI global state during app startup.
+pub fn init_design_system(cx: &mut App) {
+    if !cx.has_global::<DesignTokens>() {
+        cx.set_global(DesignTokens::default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_tokens_derive_from_root_palette_without_zero_dimensions() {
+        let t = DesignTokens::default();
+        assert_eq!(t.colors.accent_primary, RootPalette::ACCENT_PRIMARY);
+        assert_eq!(t.colors.bg_canvas, RootPalette::SURFACE_950);
+        assert_eq!(t.scale.sidebar_width_px, 64.0);
+        assert!(t.typography.body_px > 0.0);
+        assert!(t.motion.fast_ms < t.motion.normal_ms);
+    }
+
+    #[test]
+    fn custom_accent_override_updates_all_dependent_accent_tokens() {
+        let base = DesignTokens::default();
+        let red_accent = gpui::hsla(0.98, 0.85, 0.55, 1.0);
+        let themed = base.with_accent(red_accent);
+        assert_eq!(themed.colors.accent_primary, red_accent);
+        assert_ne!(themed.colors.accent_hover, base.colors.accent_hover);
+        assert_eq!(themed.colors.action_play, red_accent);
+    }
+
+    #[test]
+    fn derived_scales_radii_and_motion_durations_are_consistent() {
+        let t = DesignTokens::default();
+        assert!(t.radius.xs < t.radius.sm);
+        assert!(t.radius.sm < t.radius.md);
+        assert!(t.radius.md < t.radius.lg);
+        assert!(t.radius.lg < t.radius.xl);
+        assert!(t.radius.xl < t.radius.full);
+        assert!(t.typography.xs_px < t.typography.body_px);
+        assert!(t.typography.body_px < t.typography.hero_px);
+        assert_eq!(t.motion.fast(), Duration::from_millis(t.motion.fast_ms));
+        assert_eq!(t.scale.sidebar_width(), px(64.0));
+        assert_eq!(t.scale.window_min_width_px, 1280.0);
+        assert_eq!(t.scale.window_min_height_px, 720.0);
+    }
+}
