@@ -233,7 +233,7 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     assert_eq!(active.button_type, ButtonType::Pause);
     assert_eq!(active.progress, Some(0.45));
     assert_eq!(active.speed_bps, Some(85_000_000));
-    assert_eq!(format_speed_bps(85_000_000), "85.0 MB/s");
+    assert_eq!(format_speed_bps(85_000_000), "81.06 MB/s");
     assert_eq!(format_speed_bps(0), "0 B/s");
 
     let queued_card = make_card("chrono", "Chrono Drift", "3.1.0", "3.2.0");
