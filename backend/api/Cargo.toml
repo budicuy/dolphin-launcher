@@ -9,5 +9,5 @@ name = "hyperx_backend_api"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { path = "../domain" }
+hyperx-domain = { workspace = true }
 async-channel = { workspace = true }

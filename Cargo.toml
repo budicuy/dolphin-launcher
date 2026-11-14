@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/domain",
-    "crates/ui_kit",
-    "crates/backend_api",
-    "crates/backend_mock",
-    "crates/ui_shell",
-    "crates/app",
+    "shared/domain",
+    "backend/api",
+    "backend/mock",
+    "frontend/ui_kit",
+    "frontend/ui_shell",
+    "frontend/app",
 ]
 
 [workspace.package]
@@ -15,6 +15,11 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
+hyperx-domain = { path = "shared/domain" }
+hyperx-backend-api = { path = "backend/api" }
+hyperx-backend-mock = { path = "backend/mock" }
+hyperx-ui-kit = { path = "frontend/ui_kit" }
+hyperx-ui-shell = { path = "frontend/ui_shell" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
 gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["wayland", "x11"] }
 async-channel = "2.5.0"

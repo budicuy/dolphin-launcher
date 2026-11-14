@@ -9,8 +9,8 @@ name = "hyperx_backend_mock"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { path = "../domain" }
-hyperx-backend-api = { path = "../backend_api" }
+hyperx-domain = { workspace = true }
+hyperx-backend-api = { workspace = true }
 async-channel = { workspace = true }
 
 [dev-dependencies]
