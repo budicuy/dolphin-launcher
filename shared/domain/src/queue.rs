@@ -32,6 +32,8 @@ pub enum QueueCommand {
     Cancel(JobId),
     Prioritize(JobId),
     Reorder(Vec<JobId>),
+    RemoveCompleted(JobId),
+    ClearCompleted,
 }
 
 /// Progress telemetry sample emitted for an active job.

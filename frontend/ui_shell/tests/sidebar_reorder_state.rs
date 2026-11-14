@@ -1,6 +1,7 @@
 use gpui::{Pixels, px};
-use hyperx_domain::{GameEntry, InstallId};
+use hyperx_domain::{GameEntry, InstallCard, InstallDetails, InstallId};
 use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_ui_shell::state::library::LibraryState;
 use hyperx_ui_shell::views::{
     clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries, inner_corner_radius,
     pick_game_icon_path, resolve_background_asset_path,
@@ -202,4 +203,81 @@ fn inner_corner_radius_matches_concentric_border_and_clamps_to_zero() {
         inner_corner_radius(px(2.0), px(4.0)),
         Pixels::ZERO
     );
+}
+
+#[test]
+fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
+    let lib = LibraryState {
+        installs: vec![
+            InstallCard {
+                id: "inst-card".into(),
+                game_id: "g1".into(),
+                display_name: "Game 1".into(),
+                icon_path: Some(" game_icons/genshin.png ".into()),
+                background_path: None,
+                installed_version: "1.0".into(),
+                latest_version: "1.0".into(),
+                sort_order: 0,
+            },
+            InstallCard {
+                id: "inst-details".into(),
+                game_id: "g2".into(),
+                display_name: "Game 2".into(),
+                icon_path: Some("  ".into()),
+                background_path: None,
+                installed_version: "1.0".into(),
+                latest_version: "1.0".into(),
+                sort_order: 1,
+            },
+            InstallCard {
+                id: "inst-catalog".into(),
+                game_id: "g3".into(),
+                display_name: "Game 3".into(),
+                icon_path: None,
+                background_path: None,
+                installed_version: "1.0".into(),
+                latest_version: "1.0".into(),
+                sort_order: 2,
+            },
+        ],
+        details: std::collections::HashMap::from([(
+            "inst-details".into(),
+            InstallDetails {
+                id: "inst-details".into(),
+                game_id: "g2".into(),
+                display_name: "Game 2".into(),
+                version: "1.0".into(),
+                latest_version: None,
+                banner_url: None,
+                icon_url: Some("game_icons/hsr.png".into()),
+                preload_available: false,
+                ignore_updates: false,
+                install_path: "/games/g2".into(),
+            },
+        )]),
+        catalog: vec![GameEntry {
+            id: "g3".into(),
+            title: "Game 3".into(),
+            description: "Desc".into(),
+            icon_url: Some("game_icons/zzz.png".into()),
+            banner_url: None,
+            latest_version: "1.0".into(),
+            installed: true,
+        }],
+        ..Default::default()
+    };
+
+    assert_eq!(
+        lib.icon_for_install("inst-card"),
+        Some("game_icons/genshin.png")
+    );
+    assert_eq!(
+        lib.icon_for_install("inst-details"),
+        Some("game_icons/hsr.png")
+    );
+    assert_eq!(
+        lib.icon_for_install("inst-catalog"),
+        Some("game_icons/zzz.png")
+    );
+    assert_eq!(lib.icon_for_install("missing"), None);
 }

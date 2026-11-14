@@ -23,7 +23,7 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::{QueueState, QueueUiEntity};
 use crate::state::session::SessionEntity;
-use crate::views::{inner_corner_radius, pick_game_icon_path, render_game_icon};
+use crate::views::{pick_game_icon_path, render_game_icon_badge};
 
 fn clamped_percent(fraction: f32) -> u32 {
     if fraction.is_nan() {
@@ -231,13 +231,7 @@ pub fn resolve_active_action_state(
 
     let (active_job_id, active_job_title, progress, bytes_downloaded, total_bytes, speed_bps) =
         if let Some(job) = running_job {
-            let live = queue.progress_by_job_id.get(&job.id);
-            let prog = queue.live_progress_for(&job.id, job.progress);
-            let dl = live
-                .map(|s| s.bytes_downloaded)
-                .unwrap_or(job.bytes_downloaded);
-            let total = live.map(|s| s.total_bytes).unwrap_or(job.total_bytes);
-            let speed = live.map(|s| s.speed_bps).unwrap_or(job.speed_bps);
+            let (prog, dl, total, speed) = queue.live_stats_for(job);
             (
                 Some(job.id.clone()),
                 Some(job.title.clone()),
@@ -667,24 +661,14 @@ impl HomeOverlaysView {
                     .flex()
                     .items_center()
                     .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .size(t.scale.hud_game_icon_size())
-                            .rounded(t.radius.lg)
-                            .bg(t.colors.bg_hud_pill)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .overflow_hidden()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(render_game_icon(
-                                icon_path,
-                                t.scale.icon_lg(),
-                                inner_corner_radius(t.radius.lg, t.scale.border_thin()),
-                                &t,
-                            )),
-                    )
+                    .child(render_game_icon_badge(
+                        icon_path,
+                        t.scale.hud_game_icon_size(),
+                        t.radius.lg,
+                        t.scale.icon_lg(),
+                        t.colors.bg_hud_pill,
+                        &t,
+                    ))
                     .child(
                         div()
                             .flex()

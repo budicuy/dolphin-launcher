@@ -13,12 +13,78 @@ use hyperx_ui_kit::charts::SpeedChartCanvas;
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{format_bytes, format_eta, format_speed, move_job_down, move_job_up};
+use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
+use crate::views::render_game_icon_badge;
+
+fn render_job_identity(
+    icon_path: Option<&str>,
+    title: String,
+    subtitle: String,
+    subtitle_color: gpui::Hsla,
+    is_featured: bool,
+    t: &DesignTokens,
+) -> gpui::Div {
+    let (box_size, outer_radius, fallback_icon, gap, title_size) = if is_featured {
+        (
+            t.scale.sidebar_item_size(),
+            t.radius.md,
+            t.scale.icon_lg(),
+            t.scale.space_md(),
+            t.typography.title(),
+        )
+    } else {
+        (
+            t.scale.control_height_md(),
+            t.radius.sm,
+            t.scale.icon_md(),
+            t.scale.space_sm(),
+            t.typography.sm(),
+        )
+    };
+
+    div()
+        .flex()
+        .items_center()
+        .gap(gap)
+        .child(render_game_icon_badge(
+            icon_path,
+            box_size,
+            outer_radius,
+            fallback_icon,
+            t.colors.bg_surface,
+            t,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs())
+                .child(
+                    div()
+                        .text_size(title_size)
+                        .font_weight(if is_featured {
+                            gpui::FontWeight::BOLD
+                        } else {
+                            gpui::FontWeight::SEMIBOLD
+                        })
+                        .text_color(t.colors.text_primary)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(subtitle_color)
+                        .child(subtitle),
+                ),
+        )
+}
 
 /// Downloads & Queue page view.
 pub struct DownloadsPage {
     backend: Arc<dyn LauncherBackend>,
+    library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
     navigation: Entity<NavigationEntity>,
     hovered_sample: Option<usize>,
@@ -26,13 +92,19 @@ pub struct DownloadsPage {
 }
 
 impl DownloadsPage {
-    /// Creates a new DownloadsPage view and subscribes to queue telemetry updates.
+    /// Creates a new DownloadsPage view and subscribes to library and queue updates.
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
+        library: Entity<LibraryEntity>,
         queue: Entity<QueueUiEntity>,
         navigation: Entity<NavigationEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.observe(&library, |_this, _, cx| {
+            cx.notify();
+        })
+        .detach();
+
         cx.observe(&queue, |_this, _, cx| {
             cx.notify();
         })
@@ -43,6 +115,7 @@ impl DownloadsPage {
 
         Self {
             backend,
+            library,
             queue,
             navigation,
             hovered_sample: None,
@@ -85,6 +158,7 @@ impl Focusable for DownloadsPage {
 impl Render for DownloadsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
+        let library_read = self.library.read(cx);
         let queue_read = self.queue.read(cx);
         let snapshot = &queue_read.snapshot;
         let samples: Vec<TelemetrySample> = queue_read.telemetry_samples().iter().copied().collect();
@@ -261,9 +335,12 @@ impl Render for DownloadsPage {
         if let Some(job) = &snapshot.running {
             let job_id = job.id.clone();
             let job_id_cancel = job.id.clone();
-            let remaining = job.total_bytes.saturating_sub(job.bytes_downloaded);
-            let eta_str = format_eta(remaining, job.speed_bps);
-            let pct = (job.progress * 100.0).clamp(0.0, 100.0);
+            let (progress, bytes_downloaded, total_bytes, speed_bps) =
+                queue_read.live_stats_for(job);
+            let remaining = total_bytes.saturating_sub(bytes_downloaded);
+            let eta_str = format_eta(remaining, speed_bps);
+            let pct = (progress * 100.0).clamp(0.0, 100.0);
+            let icon_path = library_read.icon_for_install(&job.install_id);
 
             let running_card = div()
                 .id("downloads_running_card")
@@ -280,30 +357,20 @@ impl Render for DownloadsPage {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(t.scale.space_xxs())
-                                .child(
-                                    div()
-                                        .text_size(t.typography.title())
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(t.colors.text_primary)
-                                        .child(job.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .text_color(t.colors.text_secondary)
-                                        .child(format!(
-                                            "Downloading • {} / {} • ETA: {}",
-                                            format_bytes(job.bytes_downloaded),
-                                            format_bytes(job.total_bytes),
-                                            eta_str
-                                        )),
-                                ),
-                        )
+                        .gap(t.scale.space_md())
+                        .child(render_job_identity(
+                            icon_path,
+                            job.title.clone(),
+                            format!(
+                                "Downloading • {} / {} • ETA: {}",
+                                format_bytes(bytes_downloaded),
+                                format_bytes(total_bytes),
+                                eta_str
+                            ),
+                            t.colors.text_secondary,
+                            true,
+                            &t,
+                        ))
                         .child(
                             div()
                                 .flex()
@@ -342,7 +409,7 @@ impl Render for DownloadsPage {
                         .child(
                             div()
                                 .h_full()
-                                .w(relative(job.progress.clamp(0.0, 1.0)))
+                                .w(relative(progress.clamp(0.0, 1.0)))
                                 .bg(t.colors.accent_primary),
                         ),
                 )
@@ -354,7 +421,7 @@ impl Render for DownloadsPage {
                         .text_size(t.typography.xs())
                         .text_color(t.colors.text_muted)
                         .child(format!("{:.1}% completed", pct))
-                        .child(format!("Speed: {}", format_speed(job.speed_bps))),
+                        .child(format!("Speed: {}", format_speed(speed_bps))),
                 );
 
             page = page.child(running_card);
@@ -382,6 +449,7 @@ impl Render for DownloadsPage {
                 let job_id_cancel = job.id.clone();
                 let is_first = idx == 0;
                 let is_last = idx + 1 == queued.len();
+                let icon_path = library_read.icon_for_install(&job.install_id);
 
                 let queued_clone_up = queued.clone();
                 let queued_clone_down = queued.clone();
@@ -396,28 +464,15 @@ impl Render for DownloadsPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(job.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_secondary)
-                                    .child(format!(
-                                        "Queued • Size: {}",
-                                        format_bytes(job.total_bytes)
-                                    )),
-                            ),
-                    );
+                    .gap(t.scale.space_md())
+                    .child(render_job_identity(
+                        icon_path,
+                        job.title.clone(),
+                        format!("Queued • Size: {}", format_bytes(job.total_bytes)),
+                        t.colors.text_secondary,
+                        false,
+                        &t,
+                    ));
 
                 let controls = div()
                     .flex()
@@ -498,6 +553,7 @@ impl Render for DownloadsPage {
             for (idx, job) in paused.iter().enumerate() {
                 let job_id_resume = job.id.clone();
                 let job_id_cancel = job.id.clone();
+                let icon_path = library_read.icon_for_install(&job.install_id);
 
                 let row = div()
                     .id(ElementId::NamedInteger("paused_row".into(), idx as u64))
@@ -509,28 +565,15 @@ impl Render for DownloadsPage {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(job.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.action_pause)
-                                    .child(format!(
-                                        "Paused • Progress: {:.0}%",
-                                        job.progress * 100.0
-                                    )),
-                            ),
-                    )
+                    .gap(t.scale.space_md())
+                    .child(render_job_identity(
+                        icon_path,
+                        job.title.clone(),
+                        format!("Paused • Progress: {:.0}%", job.progress * 100.0),
+                        t.colors.action_pause,
+                        false,
+                        &t,
+                    ))
                     .child(
                         div()
                             .flex()
@@ -574,13 +617,29 @@ impl Render for DownloadsPage {
                 .gap(t.scale.space_sm())
                 .child(
                     div()
-                        .text_size(t.typography.body())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(format!("Completed ({})", completed.len())),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(t.typography.body())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(format!("Completed ({})", completed.len())),
+                        )
+                        .child(
+                            Button::new("Clear History")
+                                .tone(ButtonTone::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.dispatch_command(QueueCommand::ClearCompleted, cx);
+                                })),
+                        ),
                 );
 
             for (idx, job) in completed.iter().enumerate() {
+                let job_id_remove = job.id.clone();
+                let icon_path = library_read.icon_for_install(&job.install_id);
+
                 let row = div()
                     .id(ElementId::NamedInteger("completed_row".into(), idx as u64))
                     .p(t.scale.space_sm())
@@ -591,34 +650,37 @@ impl Render for DownloadsPage {
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap(t.scale.space_md())
+                    .child(render_job_identity(
+                        icon_path,
+                        job.title.clone(),
+                        format!("Completed • Size: {}", format_bytes(job.total_bytes)),
+                        t.colors.text_secondary,
+                        false,
+                        &t,
+                    ))
                     .child(
                         div()
                             .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(job.title.clone()),
-                            )
+                            .items_center()
+                            .gap(t.scale.space_sm())
                             .child(
                                 div()
                                     .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_secondary)
-                                    .child(format!(
-                                        "Completed • Size: {}",
-                                        format_bytes(job.total_bytes)
-                                    )),
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.success)
+                                    .child("Finished ✓"),
+                            )
+                            .child(
+                                Button::new("Remove")
+                                    .tone(ButtonTone::Ghost)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dispatch_command(
+                                            QueueCommand::RemoveCompleted(job_id_remove.clone()),
+                                            cx,
+                                        );
+                                    })),
                             ),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.success)
-                            .child("Finished ✓"),
                     );
 
                 completed_section = completed_section.child(row);

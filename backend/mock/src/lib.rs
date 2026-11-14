@@ -1147,6 +1147,20 @@ fn apply_queue_command(queue: &mut QueueSnapshot, cmd: QueueCommand) -> Result<(
             queue.queued = reorder_by_ids(&queue.queued, &ordered_ids, |j| j.id.as_str())?;
             Ok(())
         }
+        QueueCommand::RemoveCompleted(job_id) => {
+            let before = queue.completed.len();
+            queue.completed.retain(|j| j.id != job_id);
+            if queue.completed.len() == before {
+                return Err(BackendError::NotFound(format!(
+                    "Completed job '{job_id}' not found"
+                )));
+            }
+            Ok(())
+        }
+        QueueCommand::ClearCompleted => {
+            queue.completed.clear();
+            Ok(())
+        }
     }
 }
 

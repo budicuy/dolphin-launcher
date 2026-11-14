@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
-use hyperx_domain::{JobId, JobProgressSample, QueueSnapshot, TelemetrySample};
+use hyperx_domain::{JobId, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample};
 
 /// Maximum number of bandwidth telemetry points retained for speed charts.
 pub const MAX_TELEMETRY_SAMPLES: usize = 120;
@@ -78,6 +78,25 @@ impl QueueState {
             .get(job_id)
             .map(|sample| sample.progress)
             .unwrap_or(fallback)
+    }
+
+    /// Returns live `(progress, bytes_downloaded, total_bytes, speed_bps)` for `job`.
+    pub fn live_stats_for(&self, job: &QueueJob) -> (f32, u64, u64, u64) {
+        if let Some(sample) = self.progress_by_job_id.get(&job.id) {
+            (
+                sample.progress,
+                sample.bytes_downloaded,
+                sample.total_bytes,
+                sample.speed_bps,
+            )
+        } else {
+            (
+                job.progress,
+                job.bytes_downloaded,
+                job.total_bytes,
+                job.speed_bps,
+            )
+        }
     }
 }
 

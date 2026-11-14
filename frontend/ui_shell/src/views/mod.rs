@@ -16,7 +16,10 @@ pub use manifests_drawer::ManifestsDrawer;
 pub use root_shell::RootShell;
 pub use sidebar::Sidebar;
 
-use gpui::{AnyElement, IntoElement, ObjectFit, Pixels, Styled, StyledImage, img, svg};
+use gpui::{
+    AnyElement, Div, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled, StyledImage, div,
+    img, svg,
+};
 use hyperx_domain::{GameEntry, InstallId};
 use hyperx_ui_kit::tokens::DesignTokens;
 
@@ -60,6 +63,34 @@ pub fn render_game_icon(
             .object_fit(ObjectFit::Cover)
             .into_any_element()
     }
+}
+
+/// Renders a bordered rounded icon frame containing a game's artwork or SVG fallback.
+pub fn render_game_icon_badge(
+    icon_path: Option<&str>,
+    box_size: Pixels,
+    outer_radius: Pixels,
+    fallback_size: Pixels,
+    bg_color: Hsla,
+    t: &DesignTokens,
+) -> Div {
+    div()
+        .size(box_size)
+        .flex_shrink_0()
+        .rounded(outer_radius)
+        .bg(bg_color)
+        .border_1()
+        .border_color(t.colors.border_subtle)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(render_game_icon(
+            icon_path,
+            fallback_size,
+            inner_corner_radius(outer_radius, t.scale.border_thin()),
+            t,
+        ))
 }
 
 /// Reorders an array of installation IDs by moving an element from `from_idx` to `to_idx`.
