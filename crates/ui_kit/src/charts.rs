@@ -5,7 +5,7 @@ use std::rc::Rc;
 use gpui::{
     App, Bounds, ElementId, Hsla, InteractiveElement, IntoElement, MouseExitEvent, MouseMoveEvent,
     PaintQuad, ParentElement, PathBuilder, Pixels, Point, RenderOnce, StatefulInteractiveElement,
-    Styled, Window, canvas, div, point, px, size,
+    Styled, Window, canvas, div, point, size,
 };
 use hyperx_domain::TelemetrySample;
 
@@ -221,8 +221,8 @@ impl RenderOnce for CircularProgressRing {
                 // Draw background track ring
                 let mut track_builder = PathBuilder::stroke(stroke_width);
                 track_builder.move_to(top);
-                track_builder.arc_to(point(radius, radius), px(0.0), false, true, bottom);
-                track_builder.arc_to(point(radius, radius), px(0.0), false, true, top);
+                track_builder.arc_to(point(radius, radius), Pixels::ZERO, false, true, bottom);
+                track_builder.arc_to(point(radius, radius), Pixels::ZERO, false, true, top);
                 if let Ok(track_path) = track_builder.build() {
                     window.paint_path(track_path, track_color);
                 }
@@ -231,8 +231,8 @@ impl RenderOnce for CircularProgressRing {
                 if fraction >= 0.999 {
                     let mut fill_builder = PathBuilder::stroke(stroke_width);
                     fill_builder.move_to(top);
-                    fill_builder.arc_to(point(radius, radius), px(0.0), false, true, bottom);
-                    fill_builder.arc_to(point(radius, radius), px(0.0), false, true, top);
+                    fill_builder.arc_to(point(radius, radius), Pixels::ZERO, false, true, bottom);
+                    fill_builder.arc_to(point(radius, radius), Pixels::ZERO, false, true, top);
                     if let Ok(fill_path) = fill_builder.build() {
                         window.paint_path(fill_path, fill_color);
                     }
@@ -245,7 +245,7 @@ impl RenderOnce for CircularProgressRing {
                     fill_builder.move_to(top);
                     fill_builder.arc_to(
                         point(radius, radius),
-                        px(0.0),
+                        Pixels::ZERO,
                         large_arc,
                         true,
                         point(end_x, end_y),
@@ -356,6 +356,7 @@ impl SpeedChartCanvas {
 impl RenderOnce for SpeedChartCanvas {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = *cx.tokens();
+        let scale = t.scale;
         let samples = self.samples;
         let hover_index = self.hover_index;
         let show_grid = self.show_grid;
@@ -407,15 +408,17 @@ impl RenderOnce for SpeedChartCanvas {
                 // 2. Area fills under curves
                 if show_fill && geom.net_points.len() >= 2 {
                     let bottom_y = bounds.origin.y + h;
-                    let first_x = bounds.origin.x + px(geom.net_points[0].0);
-                    let last_x = bounds.origin.x + px(geom.net_points.last().unwrap().0);
+                    let first_x = bounds.origin.x + scale.pixels(geom.net_points[0].0);
+                    let last_x = bounds.origin.x + scale.pixels(geom.net_points.last().unwrap().0);
 
                     // Network fill
                     let mut net_fill_builder = PathBuilder::fill();
                     net_fill_builder.move_to(point(first_x, bottom_y));
                     for &(x, y) in &geom.net_points {
-                        net_fill_builder
-                            .line_to(point(bounds.origin.x + px(x), bounds.origin.y + px(y)));
+                        net_fill_builder.line_to(point(
+                            bounds.origin.x + scale.pixels(x),
+                            bounds.origin.y + scale.pixels(y),
+                        ));
                     }
                     net_fill_builder.line_to(point(last_x, bottom_y));
                     net_fill_builder.close();
@@ -427,8 +430,10 @@ impl RenderOnce for SpeedChartCanvas {
                     let mut disk_fill_builder = PathBuilder::fill();
                     disk_fill_builder.move_to(point(first_x, bottom_y));
                     for &(x, y) in &geom.disk_points {
-                        disk_fill_builder
-                            .line_to(point(bounds.origin.x + px(x), bounds.origin.y + px(y)));
+                        disk_fill_builder.line_to(point(
+                            bounds.origin.x + scale.pixels(x),
+                            bounds.origin.y + scale.pixels(y),
+                        ));
                     }
                     disk_fill_builder.line_to(point(last_x, bottom_y));
                     disk_fill_builder.close();
@@ -441,11 +446,14 @@ impl RenderOnce for SpeedChartCanvas {
                 if geom.net_points.len() >= 2 {
                     let mut net_line = PathBuilder::stroke(stroke_width);
                     net_line.move_to(point(
-                        bounds.origin.x + px(geom.net_points[0].0),
-                        bounds.origin.y + px(geom.net_points[0].1),
+                        bounds.origin.x + scale.pixels(geom.net_points[0].0),
+                        bounds.origin.y + scale.pixels(geom.net_points[0].1),
                     ));
                     for &(x, y) in &geom.net_points[1..] {
-                        net_line.line_to(point(bounds.origin.x + px(x), bounds.origin.y + px(y)));
+                        net_line.line_to(point(
+                            bounds.origin.x + scale.pixels(x),
+                            bounds.origin.y + scale.pixels(y),
+                        ));
                     }
                     if let Ok(path) = net_line.build() {
                         window.paint_path(path, net_stroke);
@@ -453,19 +461,22 @@ impl RenderOnce for SpeedChartCanvas {
 
                     let mut disk_line = PathBuilder::stroke(stroke_width);
                     disk_line.move_to(point(
-                        bounds.origin.x + px(geom.disk_points[0].0),
-                        bounds.origin.y + px(geom.disk_points[0].1),
+                        bounds.origin.x + scale.pixels(geom.disk_points[0].0),
+                        bounds.origin.y + scale.pixels(geom.disk_points[0].1),
                     ));
                     for &(x, y) in &geom.disk_points[1..] {
-                        disk_line.line_to(point(bounds.origin.x + px(x), bounds.origin.y + px(y)));
+                        disk_line.line_to(point(
+                            bounds.origin.x + scale.pixels(x),
+                            bounds.origin.y + scale.pixels(y),
+                        ));
                     }
                     if let Ok(path) = disk_line.build() {
                         window.paint_path(path, disk_stroke);
                     }
                 } else if geom.net_points.len() == 1 {
-                    let x = bounds.origin.x + px(geom.net_points[0].0);
-                    let net_y = bounds.origin.y + px(geom.net_points[0].1);
-                    let disk_y = bounds.origin.y + px(geom.disk_points[0].1);
+                    let x = bounds.origin.x + scale.pixels(geom.net_points[0].0);
+                    let net_y = bounds.origin.y + scale.pixels(geom.net_points[0].1);
+                    let disk_y = bounds.origin.y + scale.pixels(geom.disk_points[0].1);
 
                     let dot_net = Bounds {
                         origin: point(x - half_dot, net_y - half_dot),
@@ -492,15 +503,15 @@ impl RenderOnce for SpeedChartCanvas {
                 if let Some(hover_idx) =
                     hover_index.filter(|&idx| idx < geom.net_points.len())
                 {
-                    let hx = bounds.origin.x + px(geom.net_points[hover_idx].0);
+                    let hx = bounds.origin.x + scale.pixels(geom.net_points[hover_idx].0);
                     let vline_bounds = Bounds {
                         origin: point(hx, bounds.origin.y),
                         size: size(border_thin, h),
                     };
                     window.paint_quad(PaintQuad::new(vline_bounds).background(marker_color));
 
-                    let net_y = bounds.origin.y + px(geom.net_points[hover_idx].1);
-                    let disk_y = bounds.origin.y + px(geom.disk_points[hover_idx].1);
+                    let net_y = bounds.origin.y + scale.pixels(geom.net_points[hover_idx].1);
+                    let disk_y = bounds.origin.y + scale.pixels(geom.disk_points[hover_idx].1);
 
                     let dot_net = Bounds {
                         origin: point(hx - half_dot, net_y - half_dot),

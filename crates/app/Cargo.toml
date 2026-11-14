@@ -1,0 +1,29 @@
+[package]
+name = "hyperx-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hyperx-launcher"
+path = "src/main.rs"
+
+[features]
+default = ["dev-mock"]
+dev-mock = []
+
+[dependencies]
+hyperx-domain = { path = "../domain" }
+hyperx-backend-api = { path = "../backend_api" }
+hyperx-backend-mock = { path = "../backend_mock" }
+hyperx-ui-kit = { path = "../ui_kit" }
+hyperx-ui-shell = { path = "../ui_shell" }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
+
+[dev-dependencies]
+hyperx-domain = { path = "../domain", features = ["test-helpers"] }
