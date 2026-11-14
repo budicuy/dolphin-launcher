@@ -2,6 +2,7 @@
 
 pub mod background_controls;
 pub mod background_stage;
+pub mod home_overlays;
 pub mod install_context_menu;
 pub mod manifests_drawer;
 pub mod root_shell;
@@ -9,6 +10,7 @@ pub mod sidebar;
 
 pub use background_controls::BackgroundControls;
 pub use background_stage::BackgroundStage;
+pub use home_overlays::HomeOverlaysView;
 pub use install_context_menu::InstallContextMenu;
 pub use manifests_drawer::ManifestsDrawer;
 pub use root_shell::RootShell;

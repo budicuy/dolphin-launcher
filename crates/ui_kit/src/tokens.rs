@@ -274,6 +274,15 @@ pub struct ScaleTokens {
     pub badge_size_px: f32,
     pub pulsing_dot_size_px: f32,
     pub toast_width_px: f32,
+    pub hud_top_clearance_px: f32,
+    pub hud_info_max_width_px: f32,
+    pub hud_banner_max_width_px: f32,
+    pub hud_stats_min_width_px: f32,
+    pub hud_action_btn_min_width_px: f32,
+    pub hud_telemetry_min_width_px: f32,
+    pub hud_progress_bar_height_px: f32,
+    pub hud_game_icon_size_px: f32,
+    pub hud_toast_bottom_offset_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
 }
@@ -315,6 +324,15 @@ impl Default for ScaleTokens {
             badge_size_px: 18.0,
             pulsing_dot_size_px: 8.0,
             toast_width_px: 340.0,
+            hud_top_clearance_px: 56.0,
+            hud_info_max_width_px: 540.0,
+            hud_banner_max_width_px: 520.0,
+            hud_stats_min_width_px: 220.0,
+            hud_action_btn_min_width_px: 168.0,
+            hud_telemetry_min_width_px: 290.0,
+            hud_progress_bar_height_px: 6.0,
+            hud_game_icon_size_px: 48.0,
+            hud_toast_bottom_offset_px: 104.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
         }
@@ -456,6 +474,42 @@ impl ScaleTokens {
 
     pub const fn toast_width(&self) -> Pixels {
         px(self.toast_width_px)
+    }
+
+    pub const fn hud_top_clearance(&self) -> Pixels {
+        px(self.hud_top_clearance_px)
+    }
+
+    pub const fn hud_info_max_width(&self) -> Pixels {
+        px(self.hud_info_max_width_px)
+    }
+
+    pub const fn hud_banner_max_width(&self) -> Pixels {
+        px(self.hud_banner_max_width_px)
+    }
+
+    pub const fn hud_stats_min_width(&self) -> Pixels {
+        px(self.hud_stats_min_width_px)
+    }
+
+    pub const fn hud_action_btn_min_width(&self) -> Pixels {
+        px(self.hud_action_btn_min_width_px)
+    }
+
+    pub const fn hud_telemetry_min_width(&self) -> Pixels {
+        px(self.hud_telemetry_min_width_px)
+    }
+
+    pub const fn hud_progress_bar_height(&self) -> Pixels {
+        px(self.hud_progress_bar_height_px)
+    }
+
+    pub const fn hud_game_icon_size(&self) -> Pixels {
+        px(self.hud_game_icon_size_px)
+    }
+
+    pub const fn hud_toast_bottom_offset(&self) -> Pixels {
+        px(self.hud_toast_bottom_offset_px)
     }
 
     /// Converts raw pixel values dynamically derived from animation interpolations
@@ -696,5 +750,9 @@ mod tests {
         assert_eq!(t.scale.sidebar_width(), px(64.0));
         assert_eq!(t.scale.window_min_width_px, 1280.0);
         assert_eq!(t.scale.window_min_height_px, 720.0);
+        assert!(t.scale.hud_top_clearance_px > 0.0);
+        assert!(t.scale.hud_info_max_width_px > 0.0);
+        assert!(t.scale.hud_action_btn_min_width_px > 0.0);
+        assert!(t.scale.hud_toast_bottom_offset_px > 0.0);
     }
 }

@@ -9,7 +9,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, Route};
-use hyperx_ui_kit::button::{Button, ButtonTone};
+use hyperx_ui_kit::button::Button;
 use hyperx_ui_kit::tokens::ThemeExt;
 
 use crate::assets::BackgroundCache;
@@ -20,6 +20,7 @@ use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 use crate::views::background_controls::BackgroundControls;
 use crate::views::background_stage::BackgroundStage;
+use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
 use crate::views::manifests_drawer::ManifestsDrawer;
 use crate::views::resolve_background_asset_path;
@@ -29,7 +30,7 @@ use crate::views::sidebar::Sidebar;
 pub struct RootShell {
     _backend: Arc<dyn LauncherBackend>,
     navigation: Entity<NavigationEntity>,
-    library: Entity<LibraryEntity>,
+    _library: Entity<LibraryEntity>,
     _queue: Entity<QueueUiEntity>,
     _runners: Entity<RunnersEntity>,
     session: Entity<SessionEntity>,
@@ -37,6 +38,7 @@ pub struct RootShell {
     focus_handle: FocusHandle,
     background_stage: Entity<BackgroundStage>,
     background_controls: Entity<BackgroundControls>,
+    home_overlays: Entity<HomeOverlaysView>,
     sidebar: Entity<Sidebar>,
     manifests_drawer: Entity<ManifestsDrawer>,
     install_context_menu: Entity<InstallContextMenu>,
@@ -99,6 +101,18 @@ impl RootShell {
             )
         });
 
+        // Layer 1: HomeStage HUD Overlays
+        let home_overlays = cx.new(|cx| {
+            HomeOverlaysView::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                library.clone(),
+                queue.clone(),
+                session.clone(),
+                cx,
+            )
+        });
+
         // Layer 3: Manifests Drawer
         let manifests_drawer = cx.new(|cx| {
             ManifestsDrawer::new(
@@ -151,7 +165,7 @@ impl RootShell {
         Self {
             _backend: backend,
             navigation,
-            library,
+            _library: library,
             _queue: queue,
             _runners: runners,
             session,
@@ -159,6 +173,7 @@ impl RootShell {
             focus_handle,
             background_stage,
             background_controls,
+            home_overlays,
             sidebar,
             manifests_drawer,
             install_context_menu,
@@ -168,6 +183,11 @@ impl RootShell {
     /// Accessor for the active background stage entity.
     pub fn background_stage(&self) -> &Entity<BackgroundStage> {
         &self.background_stage
+    }
+
+    /// Accessor for the HomeStage HUD overlays entity.
+    pub fn home_overlays(&self) -> &Entity<HomeOverlaysView> {
+        &self.home_overlays
     }
 
     /// Accessor for the persistent sidebar entity.
@@ -202,10 +222,6 @@ impl Render for RootShell {
         let context_menu_open = nav_read.context_menu_open;
         let active_popup = nav_read.popup.clone();
 
-        let library_read = self.library.read(cx);
-        let has_no_installs = library_read.installs.is_empty();
-        let active_card_opt = library_read.active_install().cloned();
-
         let mut root = div()
             .id("hyperx_root_shell")
             .track_focus(&self.focus_handle)
@@ -229,73 +245,6 @@ impl Render for RootShell {
         // Layer 1: HomeStage or PageHost
         match active_route {
             Route::Home => {
-                let mut home_stage = div()
-                    .id("home_stage_layer")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .pl(t.scale.sidebar_width());
-
-                if has_no_installs {
-                    // Welcome Cue for clean / empty launcher state
-                    let welcome_card = div()
-                        .id("welcome_empty_state")
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap(t.scale.space_md())
-                        .p(t.scale.space_xxl())
-                        .child(
-                            div()
-                                .text_size(t.typography.hero())
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.colors.text_primary)
-                                .child("Welcome to HyperX"),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.body())
-                                .text_color(t.colors.text_secondary)
-                                .child("No games installed yet. Click the + icon on the sidebar to browse available game manifests."),
-                        )
-                        .child(
-                            Button::primary("Browse Available Games")
-                                .tone(ButtonTone::Primary)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.navigation.update(cx, |nav, _| {
-                                        nav.set_manifests_drawer(true);
-                                    });
-                                })),
-                        );
-                    home_stage = home_stage.child(welcome_card);
-                } else if let Some(card) = active_card_opt {
-                    // Active game overlay slot (Task 8 plugs GameInfoOverlay, ActionBar, PlayStatsOverlay here)
-                    let active_slot = div()
-                        .id("active_game_info_slot")
-                        .absolute()
-                        .left(t.scale.space_xl())
-                        .bottom(t.scale.space_xl())
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            div()
-                                .text_size(t.typography.heading())
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(card.display_name),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.sm())
-                                .text_color(t.colors.text_muted)
-                                .child(format!("Version: {}", card.installed_version)),
-                        );
-                    home_stage = home_stage.child(active_slot);
-                }
-
                 // Floating Background Controls at top-right
                 let controls_anchor = div()
                     .id("background_controls_anchor")
@@ -303,7 +252,15 @@ impl Render for RootShell {
                     .top(t.scale.space_md())
                     .right(t.scale.space_md())
                     .child(self.background_controls.clone());
-                home_stage = home_stage.child(controls_anchor);
+
+                let home_stage = div()
+                    .id("home_stage_layer")
+                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .pl(t.scale.sidebar_width())
+                    .child(self.home_overlays.clone())
+                    .child(controls_anchor);
 
                 root = root.child(home_stage);
             }
@@ -373,7 +330,7 @@ impl Render for RootShell {
             let mut toast_container = div()
                 .id("toast_notifications_stack")
                 .absolute()
-                .bottom(t.scale.space_lg())
+                .bottom(t.scale.hud_toast_bottom_offset())
                 .right(t.scale.space_lg())
                 .flex()
                 .flex_col()
