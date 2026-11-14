@@ -5,6 +5,7 @@ members = [
     "crates/ui_kit",
     "crates/backend_api",
     "crates/backend_mock",
+    "crates/ui_shell",
 ]
 
 [workspace.package]

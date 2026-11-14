@@ -1,0 +1,145 @@
+//! Asynchronous backend event subscription dispatcher.
+
+use async_channel::Receiver;
+use gpui::{App, Entity, Task};
+use hyperx_domain::BackendEvent;
+
+use crate::state::library::{LibraryEntity, LibraryState};
+use crate::state::queue::{QueueState, QueueUiEntity};
+use crate::state::runners::{RunnersEntity, RunnersState};
+use crate::state::session::{SessionEntity, SessionState};
+
+/// Target store identified for notification by an incoming event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DispatchTarget {
+    Library,
+    Queue,
+    Runners,
+    Session,
+    None,
+}
+
+/// Pure synchronous state transition handler for unit testing and deterministic dispatch.
+///
+/// Updates only the state affected by the incoming [`BackendEvent`] and returns the
+/// target category if a UI re-render notification is required.
+pub fn dispatch_backend_event_sync(
+    event: BackendEvent,
+    library: &mut LibraryState,
+    queue: &mut QueueState,
+    runners: &mut RunnersState,
+    session: &mut SessionState,
+) -> DispatchTarget {
+    match event {
+        BackendEvent::LibrarySynced(installs) => {
+            library.update_installs(installs);
+            DispatchTarget::Library
+        }
+        BackendEvent::InstallSelected(details) => {
+            library.select_install(details.id.clone());
+            library.set_details(details);
+            DispatchTarget::Library
+        }
+        BackendEvent::QueueUpdated(snapshot) => {
+            queue.update_snapshot(snapshot);
+            DispatchTarget::Queue
+        }
+        BackendEvent::JobProgress(sample) => {
+            if queue.record_progress(sample) {
+                DispatchTarget::Queue
+            } else {
+                DispatchTarget::None
+            }
+        }
+        BackendEvent::RunnerProgress {
+            version,
+            progress,
+            installed,
+        } => {
+            runners.update_progress(&version, progress, installed);
+            DispatchTarget::Runners
+        }
+        BackendEvent::SessionChanged {
+            connectivity,
+            running,
+        } => {
+            session.update_connectivity(connectivity);
+            session.update_running(running);
+            DispatchTarget::Session
+        }
+        BackendEvent::Toast { message, is_error } => {
+            session.push_toast(message, is_error);
+            DispatchTarget::Session
+        }
+    }
+}
+
+/// Spawns a background task consuming events from the backend channel and forwarding
+/// updates strictly to affected GPUI entities.
+pub fn spawn_event_dispatcher(
+    receiver: Receiver<BackendEvent>,
+    library: Entity<LibraryEntity>,
+    queue: Entity<QueueUiEntity>,
+    runners: Entity<RunnersEntity>,
+    session: Entity<SessionEntity>,
+    cx: &App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        while let Ok(event) = receiver.recv().await {
+            match event {
+                BackendEvent::LibrarySynced(installs) => {
+                    library.update(cx, |lib, cx| {
+                        lib.update_installs(installs);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::InstallSelected(details) => {
+                    library.update(cx, |lib, cx| {
+                        lib.select_install(details.id.clone());
+                        lib.set_details(details);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::QueueUpdated(snapshot) => {
+                    queue.update(cx, |q, cx| {
+                        q.update_snapshot(snapshot);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::JobProgress(sample) => {
+                    queue.update(cx, |q, cx| {
+                        if q.record_progress(sample) {
+                            cx.notify();
+                        }
+                    });
+                }
+                BackendEvent::RunnerProgress {
+                    version,
+                    progress,
+                    installed,
+                } => {
+                    runners.update(cx, |r, cx| {
+                        r.update_progress(&version, progress, installed);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::SessionChanged {
+                    connectivity,
+                    running,
+                } => {
+                    session.update(cx, |s, cx| {
+                        s.update_connectivity(connectivity);
+                        s.update_running(running);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::Toast { message, is_error } => {
+                    session.update(cx, |s, cx| {
+                        s.push_toast(message, is_error);
+                        cx.notify();
+                    });
+                }
+            }
+        }
+    })
+}
