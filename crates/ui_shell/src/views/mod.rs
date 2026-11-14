@@ -1,0 +1,66 @@
+//! View components: Root shell, background stage, persistent sidebar, and manifests drawer.
+
+pub mod background_controls;
+pub mod background_stage;
+pub mod install_context_menu;
+pub mod manifests_drawer;
+pub mod root_shell;
+pub mod sidebar;
+
+pub use background_controls::BackgroundControls;
+pub use background_stage::BackgroundStage;
+pub use install_context_menu::InstallContextMenu;
+pub use manifests_drawer::ManifestsDrawer;
+pub use root_shell::RootShell;
+pub use sidebar::Sidebar;
+
+use hyperx_domain::{GameEntry, InstallId};
+
+/// Reorders an array of installation IDs by moving an element from `from_idx` to `to_idx`.
+///
+/// If either index is out of bounds, if the list is empty, or if `from_idx == to_idx`,
+/// a clone of the original slice is returned untouched.
+pub fn compute_reordered_ids(ids: &[InstallId], from_idx: usize, to_idx: usize) -> Vec<InstallId> {
+    if ids.is_empty() || from_idx >= ids.len() || to_idx >= ids.len() || from_idx == to_idx {
+        return ids.to_vec();
+    }
+    let mut result = ids.to_vec();
+    let item = result.remove(from_idx);
+    result.insert(to_idx, item);
+    result
+}
+
+/// Filters game catalog entries by matching query text against title and description.
+///
+/// Query is trimmed and compared case-insensitively. An empty query matches all entries.
+pub fn filter_catalog_entries<'a>(entries: &'a [GameEntry], query: &str) -> Vec<&'a GameEntry> {
+    let clean = query.trim().to_lowercase();
+    if clean.is_empty() {
+        return entries.iter().collect();
+    }
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.title.to_lowercase().contains(&clean)
+                || entry.description.to_lowercase().contains(&clean)
+        })
+        .collect()
+}
+
+/// Resolves the background asset path for a game, falling back to bundled dev backgrounds.
+pub fn resolve_background_asset_path(
+    custom_path: Option<&str>,
+    preset_index: Option<usize>,
+) -> String {
+    if let Some(path) = custom_path {
+        let trimmed = path.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Some(idx) = preset_index {
+        let clamped = idx.clamp(1, 5);
+        return format!("dev_bg/preview_{:02}.webp", clamped);
+    }
+    "dev_bg/preview_01.webp".to_string()
+}

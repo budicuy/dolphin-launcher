@@ -267,6 +267,12 @@ pub struct ScaleTokens {
     pub chart_dot_size_px: f32,
     pub ring_stroke_px: f32,
     pub ring_size_px: f32,
+    pub drawer_width_px: f32,
+    pub context_menu_width_px: f32,
+    pub sidebar_item_size_px: f32,
+    pub badge_size_px: f32,
+    pub pulsing_dot_size_px: f32,
+    pub toast_width_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
 }
@@ -301,6 +307,12 @@ impl Default for ScaleTokens {
             chart_dot_size_px: 6.0,
             ring_stroke_px: 2.5,
             ring_size_px: 24.0,
+            drawer_width_px: 360.0,
+            context_menu_width_px: 190.0,
+            sidebar_item_size_px: 44.0,
+            badge_size_px: 18.0,
+            pulsing_dot_size_px: 8.0,
+            toast_width_px: 340.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
         }
@@ -414,6 +426,30 @@ impl ScaleTokens {
 
     pub const fn ring_size(&self) -> Pixels {
         px(self.ring_size_px)
+    }
+
+    pub const fn drawer_width(&self) -> Pixels {
+        px(self.drawer_width_px)
+    }
+
+    pub const fn context_menu_width(&self) -> Pixels {
+        px(self.context_menu_width_px)
+    }
+
+    pub const fn sidebar_item_size(&self) -> Pixels {
+        px(self.sidebar_item_size_px)
+    }
+
+    pub const fn badge_size(&self) -> Pixels {
+        px(self.badge_size_px)
+    }
+
+    pub const fn pulsing_dot_size(&self) -> Pixels {
+        px(self.pulsing_dot_size_px)
+    }
+
+    pub const fn toast_width(&self) -> Pixels {
+        px(self.toast_width_px)
     }
 
     /// Converts raw pixel values dynamically derived from animation interpolations
