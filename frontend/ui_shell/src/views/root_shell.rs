@@ -3,9 +3,8 @@
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    AppContext, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    div,
+    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Styled, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, Route};
@@ -43,7 +42,7 @@ pub struct RootShell {
     _library: Entity<LibraryEntity>,
     _queue: Entity<QueueUiEntity>,
     _runners: Entity<RunnersEntity>,
-    session: Entity<SessionEntity>,
+    _session: Entity<SessionEntity>,
     _background_cache: Arc<Mutex<BackgroundCache>>,
     focus_handle: FocusHandle,
     last_active_overlay: ActiveOverlay,
@@ -148,6 +147,7 @@ impl RootShell {
         let downloads_page = cx.new(|cx| {
             DownloadsPage::new(
                 Arc::clone(&backend),
+                library.clone(),
                 queue.clone(),
                 navigation.clone(),
                 cx,
@@ -295,13 +295,7 @@ impl RootShell {
         })
         .detach();
 
-        // 4. Observe session for reactive toast notifications and connectivity banners
-        cx.observe(&session, |_this, _, cx| {
-            cx.notify();
-        })
-        .detach();
-
-        // 5. Observe runners for reactive runner installation progress
+        // 4. Observe runners for reactive runner installation progress
         cx.observe(&runners, |_this, _, cx| {
             cx.notify();
         })
@@ -313,7 +307,7 @@ impl RootShell {
             _library: library,
             _queue: queue,
             _runners: runners,
-            session,
+            _session: session,
             _background_cache: background_cache,
             focus_handle,
             last_active_overlay: ActiveOverlay::None,
@@ -544,67 +538,6 @@ impl Render for RootShell {
         // Layer 4: Context Menu
         if context_menu_open {
             root = root.child(self.install_context_menu.clone());
-        }
-
-        // Layer 5 / Toast Notifications Banner
-        let session_read = self.session.read(cx);
-        if !session_read.toasts.is_empty() {
-            let mut toast_container = div()
-                .id("toast_notifications_stack")
-                .absolute()
-                .bottom(t.scale.hud_toast_bottom_offset())
-                .right(t.scale.space_lg())
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xs())
-                .w(t.scale.toast_width());
-
-            for toast in &session_read.toasts {
-                let toast_id = toast.id;
-                let is_error = toast.is_error;
-                let toast_item = div()
-                    .id(ElementId::Name(format!("toast_{}", toast_id).into()))
-                    .p(t.scale.space_sm())
-                    .rounded(t.radius.md)
-                    .bg(t.colors.bg_modal)
-                    .border_1()
-                    .border_color(if is_error {
-                        t.colors.danger
-                    } else {
-                        t.colors.border_subtle
-                    })
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(if is_error {
-                                t.colors.danger
-                            } else {
-                                t.colors.text_primary
-                            })
-                            .child(toast.message.clone()),
-                    )
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("toast_dismiss_{}", toast_id).into()))
-                            .px(t.scale.space_xs())
-                            .py(t.scale.space_xxs())
-                            .rounded(t.radius.xs)
-                            .hover(|s| s.bg(t.colors.bg_surface_hover))
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                SessionEntity::update_and_notify(&this.session, cx, |sess| {
-                                    sess.dismiss_toast(toast_id);
-                                });
-                            }))
-                            .child("×"),
-                    );
-                toast_container = toast_container.child(toast_item);
-            }
-            root = root.child(toast_container);
         }
 
         // Layer 5: Popup Modal Host

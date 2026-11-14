@@ -28,6 +28,19 @@ fn mock_presets_validate_repos_and_isolate_job_cancellation() {
     let dl_snap = block_on(dl.bootstrap()).unwrap();
     assert!(dl_snap.queue.running.is_some());
     assert!(!dl_snap.queue.queued.is_empty());
+    assert!(!dl_snap.queue.completed.is_empty());
+
+    let completed_id = dl_snap.queue.completed[0].id.clone();
+    block_on(dl.queue_command(QueueCommand::RemoveCompleted(completed_id.clone()))).unwrap();
+    assert!(dl.current_queue_snapshot().completed.is_empty());
+    let missing_completed =
+        block_on(dl.queue_command(QueueCommand::RemoveCompleted(completed_id))).unwrap_err();
+    assert!(matches!(missing_completed, BackendError::NotFound(_)));
+
+    let dl2 = MockBackend::new(MockScenarioPreset::DownloadingAndQueued);
+    assert!(!dl2.current_queue_snapshot().completed.is_empty());
+    block_on(dl2.queue_command(QueueCommand::ClearCompleted)).unwrap();
+    assert!(dl2.current_queue_snapshot().completed.is_empty());
 
     let running_id = dl_snap.queue.running.unwrap().id;
     let queued_id = dl_snap.queue.queued[0].id.clone();

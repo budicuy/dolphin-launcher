@@ -193,6 +193,14 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     assert_eq!(active.button_type, ButtonType::Pause);
     assert_eq!(active.progress, Some(0.45));
     assert_eq!(active.speed_bps, Some(85_000_000));
+    assert_eq!(
+        live_queue.live_stats_for(live_queue.snapshot.running.as_ref().unwrap()),
+        (0.45, 4_500_000_000, 10_000_000_000, 85_000_000)
+    );
+    assert_eq!(
+        live_queue.live_stats_for(&live_queue.snapshot.queued[0]),
+        (0.0, 0, 5_000_000_000, 0)
+    );
     assert_eq!(format_speed_bps(85_000_000), "81.06 MB/s");
     assert_eq!(format_speed_bps(0), "0 B/s");
 

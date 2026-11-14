@@ -15,7 +15,7 @@ use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
-use crate::views::{filter_catalog_entries, inner_corner_radius, render_game_icon};
+use crate::views::{filter_catalog_entries, render_game_icon_badge};
 
 /// Sliding drawer displaying installable game manifests and search filtering.
 pub struct ManifestsDrawer {
@@ -232,23 +232,14 @@ impl Render for ManifestsDrawer {
                     .gap(t.scale.space_xs());
 
                 // Top: Icon, Title, and Version
-                let icon_badge = div()
-                    .size(t.scale.control_height_sm())
-                    .flex_shrink_0()
-                    .rounded(t.radius.sm)
-                    .bg(t.colors.bg_surface_elevated)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(render_game_icon(
-                        entry.icon_url.as_deref(),
-                        t.scale.icon_md(),
-                        inner_corner_radius(t.radius.sm, t.scale.border_thin()),
-                        &t,
-                    ));
+                let icon_badge = render_game_icon_badge(
+                    entry.icon_url.as_deref(),
+                    t.scale.control_height_sm(),
+                    t.radius.sm,
+                    t.scale.icon_md(),
+                    t.colors.bg_surface_elevated,
+                    &t,
+                );
 
                 let title_row = div()
                     .flex()

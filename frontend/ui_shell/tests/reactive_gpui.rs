@@ -882,6 +882,76 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     });
                 cx.update(|cx| draw_window(icon_win, cx));
 
+                // Render DownloadsPage with active/queued/paused/completed jobs + icons + history actions
+                let dp_lib_before = downloads_page_hits.get();
+                cx.update(|cx| {
+                    queue.update(cx, |q, cx| {
+                        q.update_snapshot(QueueSnapshot {
+                            running: Some(QueueJob {
+                                id: "job-dl-1".to_string(),
+                                install_id: first_install_id.clone(),
+                                title: "Downloading Genshin Impact".to_string(),
+                                progress: 0.25,
+                                bytes_downloaded: 250,
+                                total_bytes: 1000,
+                                speed_bps: 100,
+                            }),
+                            queued: vec![QueueJob {
+                                id: "job-dl-2".to_string(),
+                                install_id: alt_install_id.clone(),
+                                title: "Queued Honkai: Star Rail".to_string(),
+                                progress: 0.0,
+                                bytes_downloaded: 0,
+                                total_bytes: 500,
+                                speed_bps: 0,
+                            }],
+                            paused_jobs: vec![QueueJob {
+                                id: "job-dl-3".to_string(),
+                                install_id: first_install_id.clone(),
+                                title: "Paused Job".to_string(),
+                                progress: 0.4,
+                                bytes_downloaded: 400,
+                                total_bytes: 1000,
+                                speed_bps: 0,
+                            }],
+                            pausing_installs: Vec::new(),
+                            completed: vec![QueueJob {
+                                id: "job-dl-4".to_string(),
+                                install_id: alt_install_id.clone(),
+                                title: "Completed Zenless Zone Zero".to_string(),
+                                progress: 1.0,
+                                bytes_downloaded: 1000,
+                                total_bytes: 1000,
+                                speed_bps: 0,
+                            }],
+                        });
+                        q.record_progress(JobProgressSample {
+                            job_id: "job-dl-1".to_string(),
+                            progress: 0.72,
+                            bytes_downloaded: 720,
+                            total_bytes: 1000,
+                            speed_bps: 256,
+                        });
+                        cx.notify();
+                    });
+                    navigation.update(cx, |nav, cx| {
+                        nav.navigate_to(Route::Downloads);
+                        cx.notify();
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast("Completed test job", false);
+                        cx.notify();
+                    });
+                    library.update(cx, |_, cx| {
+                        cx.notify();
+                    });
+                });
+                cx.update(|cx| draw_window(any_root, cx));
+                assert!(
+                    downloads_page_hits.get() > dp_lib_before,
+                    "DownloadsPage must observe QueueUiEntity and LibraryEntity"
+                );
+
                 cx.update(|cx| cx.quit());
             })
             .detach();

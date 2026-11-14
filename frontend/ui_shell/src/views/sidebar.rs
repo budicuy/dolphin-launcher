@@ -19,9 +19,7 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
 use crate::views::install_context_menu::InstallContextMenu;
-use crate::views::{
-    compute_reordered_ids, inner_corner_radius, pick_game_icon_path, render_game_icon,
-};
+use crate::views::{compute_reordered_ids, inner_corner_radius, render_game_icon};
 
 /// Payload attached to dragged game cards during sidebar reordering.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -453,17 +451,7 @@ impl Sidebar {
                         .unwrap_or_else(|| card_id.clone());
                     let is_active = lib_read.active_install_id.as_ref() == Some(&card_id);
                     let drag_idx = card_pos.unwrap_or(0);
-                    let catalog_icon = card_opt.and_then(|card| {
-                        lib_read
-                            .catalog
-                            .iter()
-                            .find(|entry| entry.id == card.game_id)
-                            .and_then(|entry| entry.icon_url.as_deref())
-                    });
-                    let icon_path = pick_game_icon_path([
-                        card_opt.and_then(|c| c.icon_path.as_deref()),
-                        catalog_icon,
-                    ]);
+                    let icon_path = lib_read.icon_for_install(&card_id);
 
                     let mut card_item = div()
                         .id(ElementId::Name(format!("sidebar_game_{card_id}").into()))

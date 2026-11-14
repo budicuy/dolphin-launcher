@@ -47,6 +47,23 @@ impl LibraryState {
         self.details.get(active_id)
     }
 
+    /// Resolves the best available icon asset path for an installation (card -> details -> catalog).
+    pub fn icon_for_install(&self, install_id: &str) -> Option<&str> {
+        let card = self.installs.iter().find(|card| card.id == install_id);
+        let details = self.details.get(install_id);
+        let catalog_icon = card.and_then(|c| {
+            self.catalog
+                .iter()
+                .find(|entry| entry.id == c.game_id)
+                .and_then(|entry| entry.icon_url.as_deref())
+        });
+        crate::views::pick_game_icon_path([
+            card.and_then(|c| c.icon_path.as_deref()),
+            details.and_then(|d| d.icon_url.as_deref()),
+            catalog_icon,
+        ])
+    }
+
     /// Selects an installation by ID.
     pub fn select_install(&mut self, id: InstallId) {
         self.active_install_id = Some(id);

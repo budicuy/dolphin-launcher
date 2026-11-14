@@ -42,6 +42,9 @@ impl Default for SessionState {
     }
 }
 
+/// Maximum number of recent toast records retained in session state.
+const MAX_SESSION_TOASTS: usize = 32;
+
 impl SessionState {
     /// Applies initial session state from a bootstrap snapshot.
     pub fn apply_bootstrap(&mut self, snapshot: &BootstrapSnapshot) {
@@ -52,6 +55,10 @@ impl SessionState {
 
     /// Queues a new transient toast message.
     pub fn push_toast(&mut self, message: impl Into<String>, is_error: bool) {
+        if self.toasts.len() >= MAX_SESSION_TOASTS {
+            let excess = self.toasts.len() - (MAX_SESSION_TOASTS - 1);
+            self.toasts.drain(..excess);
+        }
         let toast = ToastNotification {
             id: self.next_toast_id,
             message: message.into(),
