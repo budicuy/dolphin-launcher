@@ -269,6 +269,7 @@ pub struct ScaleTokens {
     pub ring_size_px: f32,
     pub drawer_width_px: f32,
     pub context_menu_width_px: f32,
+    pub context_menu_height_px: f32,
     pub sidebar_item_size_px: f32,
     pub badge_size_px: f32,
     pub pulsing_dot_size_px: f32,
@@ -309,6 +310,7 @@ impl Default for ScaleTokens {
             ring_size_px: 24.0,
             drawer_width_px: 360.0,
             context_menu_width_px: 190.0,
+            context_menu_height_px: 260.0,
             sidebar_item_size_px: 44.0,
             badge_size_px: 18.0,
             pulsing_dot_size_px: 8.0,
@@ -434,6 +436,10 @@ impl ScaleTokens {
 
     pub const fn context_menu_width(&self) -> Pixels {
         px(self.context_menu_width_px)
+    }
+
+    pub const fn context_menu_height(&self) -> Pixels {
+        px(self.context_menu_height_px)
     }
 
     pub const fn sidebar_item_size(&self) -> Pixels {

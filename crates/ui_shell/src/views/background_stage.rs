@@ -1,10 +1,10 @@
-//! Full-bleed background viewport stage with GPU texture caching and hero scrim overlays.
+//! Full-bleed background viewport stage with GPU texture caching, crossfade animations, and hero scrim overlays.
 
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    Context, ImageSource, InteractiveElement, IntoElement, ParentElement, Render, Styled, Window,
-    div, img, linear_color_stop, linear_gradient,
+    Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
+    ParentElement, Render, Styled, Window, div, img, linear_color_stop, linear_gradient,
 };
 use hyperx_ui_kit::ThemeExt;
 
@@ -15,6 +15,8 @@ use crate::views::resolve_background_asset_path;
 pub struct BackgroundStage {
     current_path: String,
     cached_image: Option<CachedImageHandle>,
+    previous_image: Option<CachedImageHandle>,
+    transition_id: u64,
     cache: Arc<Mutex<BackgroundCache>>,
 }
 
@@ -29,6 +31,8 @@ impl BackgroundStage {
         let mut this = Self {
             current_path: path.clone(),
             cached_image: None,
+            previous_image: None,
+            transition_id: 1,
             cache,
         };
         this.load_texture(&path, cx);
@@ -48,14 +52,28 @@ impl BackgroundStage {
         &self.current_path
     }
 
+    /// Monotonic generation counter tracking background crossfade transitions.
+    pub fn transition_id(&self) -> u64 {
+        self.transition_id
+    }
+
+    /// Returns whether a previous image is retained underneath during a crossfade.
+    pub fn has_previous_image(&self) -> bool {
+        self.previous_image.is_some()
+    }
+
     /// Loads image bytes from cache or embedded assets asynchronously without blocking the UI thread.
     fn load_texture(&mut self, path: &str, cx: &mut Context<Self>) {
         // Fast path: check in-memory LRU cache
         if let Ok(mut cache_lock) = self.cache.lock()
             && let Some(handle) = cache_lock.get(path)
         {
-            self.cached_image = Some(handle);
-            cx.notify();
+            if self.cached_image.as_ref() != Some(&handle) {
+                self.previous_image = self.cached_image.take();
+                self.cached_image = Some(handle);
+                self.transition_id = self.transition_id.wrapping_add(1);
+                cx.notify();
+            }
             return;
         }
 
@@ -82,8 +100,12 @@ impl BackgroundStage {
 
                 if let Ok(handle) = handle_res {
                     let _ = entity.update(cx, |this, cx| {
-                        if this.current_path == path_owned {
+                        if this.current_path == path_owned
+                            && this.cached_image.as_ref() != Some(&handle)
+                        {
+                            this.previous_image = this.cached_image.take();
                             this.cached_image = Some(handle);
+                            this.transition_id = this.transition_id.wrapping_add(1);
                             cx.notify();
                         }
                     });
@@ -110,15 +132,36 @@ impl Render for BackgroundStage {
                 linear_color_stop(t.colors.bg_fallback_end, 1.0),
             ));
 
-        if let Some(image_handle) = self.cached_image.clone() {
+        // Layer underneath: previous image (if any) during crossfade
+        if let Some(prev_handle) = self.previous_image.clone() {
             root = root.child(
                 div()
-                    .id("background_image_layer")
+                    .id("background_previous_image_layer")
                     .size_full()
                     .absolute()
                     .inset_0()
-                    .child(img(ImageSource::Render(image_handle)).size_full()),
+                    .child(img(ImageSource::Render(prev_handle)).size_full()),
             );
+        }
+
+        // Foreground: active image with animated crossfade opacity
+        if let Some(image_handle) = self.cached_image.clone() {
+            let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.transition_id);
+            let duration = t.motion.normal();
+
+            let foreground_layer = div()
+                .id("background_image_layer")
+                .size_full()
+                .absolute()
+                .inset_0()
+                .child(img(ImageSource::Render(image_handle)).size_full())
+                .with_animation(
+                    anim_id,
+                    Animation::new(duration),
+                    move |el, delta| el.opacity(delta),
+                );
+
+            root = root.child(foreground_layer);
         }
 
         // Hero scrim overlays for depth, contrast, and readability

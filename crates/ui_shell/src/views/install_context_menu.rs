@@ -12,7 +12,7 @@ use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
-use crate::views::compute_reordered_ids;
+use crate::views::{clamp_context_menu_y, compute_reordered_ids};
 
 /// Anchored context menu for game management and reordering.
 pub struct InstallContextMenu {
@@ -62,7 +62,7 @@ impl InstallContextMenu {
 }
 
 impl Render for InstallContextMenu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
         let target_id = match self.target_install_id.clone() {
@@ -99,11 +99,22 @@ impl Render for InstallContextMenu {
                 this.close_menu(cx);
             }));
 
+        let viewport_height = window.viewport_size().height.as_f32();
+        let menu_height = t.scale.context_menu_height_px;
+        let margin = t.scale.space_md_px;
+        let clamped_y_f32 = clamp_context_menu_y(
+            self.anchor_y.as_f32(),
+            menu_height,
+            viewport_height,
+            margin,
+        );
+        let clamped_y = t.scale.pixels(clamped_y_f32);
+
         let mut menu_card = div()
             .id("context_menu_card")
             .absolute()
             .left(t.scale.sidebar_width())
-            .top(self.anchor_y)
+            .top(clamped_y)
             .w(t.scale.context_menu_width())
             .bg(t.colors.bg_modal)
             .border_1()

@@ -109,7 +109,7 @@ impl RootShell {
             )
         });
 
-        // Observe library active installation changes to update background stage
+        // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
             let lib = lib_entity.read(cx);
@@ -120,11 +120,30 @@ impl RootShell {
                     stage.set_background(resolved, cx);
                 });
             }
+            cx.notify();
         })
         .detach();
 
-        // Observe navigation state for reactive layer dismissals and route switching
+        // 2. Observe navigation state for reactive layer dismissals and route switching
         cx.observe(&navigation, |_this, _, cx| {
+            cx.notify();
+        })
+        .detach();
+
+        // 3. Observe queue for reactive download progress ring, counters, and telemetry
+        cx.observe(&queue, |_this, _, cx| {
+            cx.notify();
+        })
+        .detach();
+
+        // 4. Observe session for reactive toast notifications and connectivity banners
+        cx.observe(&session, |_this, _, cx| {
+            cx.notify();
+        })
+        .detach();
+
+        // 5. Observe runners for reactive runner installation progress
+        cx.observe(&runners, |_this, _, cx| {
             cx.notify();
         })
         .detach();
