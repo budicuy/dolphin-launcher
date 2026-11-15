@@ -13,13 +13,14 @@ name = "hyperx-launcher"
 path = "src/main.rs"
 
 [features]
-default = ["dev-mock"]
-dev-mock = []
+default = []
+dev-mock = ["dep:hyperx-backend-mock"]
 
 [dependencies]
 hyperx-domain = { workspace = true }
 hyperx-backend-api = { workspace = true }
-hyperx-backend-mock = { workspace = true }
+hyperx-backend-linux = { workspace = true }
+hyperx-backend-mock = { workspace = true, optional = true }
 hyperx-ui-kit = { workspace = true }
 hyperx-ui-shell = { workspace = true }
 gpui = { workspace = true }

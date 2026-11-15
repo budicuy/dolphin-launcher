@@ -11,6 +11,8 @@ use hyperx_app::cli::next_mock_preset;
 use hyperx_app::cli::{parse_cli_command, usage_text, CliArgs, CliCommand};
 use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
 use hyperx_backend_api::LauncherBackend;
+use hyperx_backend_linux::LinuxBackend;
+#[cfg(feature = "dev-mock")]
 use hyperx_backend_mock::MockBackend;
 use hyperx_ui_kit::tokens::{init_design_system, ThemeExt};
 use hyperx_ui_shell::assets::{BackgroundCache, HyperxAssetSource};
@@ -21,7 +23,21 @@ use hyperx_ui_shell::state::{
 use hyperx_ui_shell::views::RootShell;
 
 fn main() {
-    let args = match parse_cli_command(std::env::args()) {
+    let raw_args: Vec<String> = std::env::args().collect();
+
+    let mode = match parse_cli_mode(&raw_args) {
+        Ok(LaunchBackendMode::Help) => {
+            println!("{}", usage_text());
+            return;
+        }
+        Ok(mode) => mode,
+        Err(err) => {
+            eprintln!("Error: {err}\n\n{}", usage_text());
+            std::process::exit(2);
+        }
+    };
+
+    let cli = match parse_cli_command(raw_args) {
         Ok(CliCommand::Help) => {
             println!("{}", usage_text());
             return;
@@ -36,15 +52,45 @@ fn main() {
     gpui_platform::application()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| launch_application(args, cx));
+        .run(move |cx| launch_application(mode, cli, cx));
 }
 
-fn launch_application(args: CliArgs, cx: &mut App) {
+fn launch_application(mode: LaunchBackendMode, args: CliArgs, cx: &mut App) {
     register_embedded_fonts(cx);
     init_design_system(cx);
 
-    let mock_backend = Arc::new(MockBackend::new(args.mock_preset));
-    let backend: Arc<dyn LauncherBackend> = Arc::clone(&mock_backend) as Arc<dyn LauncherBackend>;
+    #[cfg(feature = "dev-mock")]
+    let mut dev_mock_backend: Option<Arc<MockBackend>> = None;
+
+    let (backend, backend_label): (Arc<dyn LauncherBackend>, &str) = match &mode {
+        LaunchBackendMode::LinuxReal => {
+            let linux = match LinuxBackend::new() {
+                Ok(b) => b,
+                Err(err) => {
+                    eprintln!("Failed to initialize LinuxBackend: {err}");
+                    std::process::exit(1);
+                }
+            };
+            (Arc::new(linux), "LinuxBackend")
+        }
+        #[cfg(feature = "dev-mock")]
+        LaunchBackendMode::Mock(preset) => {
+            let mock = Arc::new(MockBackend::new(*preset));
+            dev_mock_backend = Some(Arc::clone(&mock));
+            (mock, "MockBackend")
+        }
+        #[cfg(not(feature = "dev-mock"))]
+        LaunchBackendMode::Mock(_) => {
+            eprintln!("Error: Mock mode requires compiling with --features dev-mock");
+            std::process::exit(2);
+        }
+        LaunchBackendMode::Help => {
+            println!("{}", usage_text());
+            cx.quit();
+            return;
+        }
+    };
+
     let background_cache = Arc::new(Mutex::new(BackgroundCache::new(4)));
 
     let event_rx = backend.subscribe_events();
@@ -55,9 +101,11 @@ fn launch_application(args: CliArgs, cx: &mut App) {
     let mut configured_session = hyperx_app::create_configured_session_state(
         hyperx_ui_shell::state::resolve_log_dir(),
         hyperx_ui_shell::state::resolve_profile_dir(),
-        "MockBackend",
+        backend_label,
     );
-    configured_session.set_preset(args.mock_preset);
+    if let LaunchBackendMode::Mock(preset) = mode {
+        configured_session.set_preset(preset);
+    }
     let session = cx.new(|_| SessionEntity(configured_session));
 
     spawn_event_dispatcher(
@@ -99,7 +147,7 @@ fn launch_application(args: CliArgs, cx: &mut App) {
         navigation,
         backend,
         #[cfg(feature = "dev-mock")]
-        mock_backend,
+        dev_mock_backend,
         library,
         queue,
         runners,
@@ -176,7 +224,7 @@ fn open_launcher_window(
 fn register_global_shortcuts(
     navigation: Entity<NavigationEntity>,
     backend: Arc<dyn LauncherBackend>,
-    #[cfg(feature = "dev-mock")] mock_backend: Arc<MockBackend>,
+    #[cfg(feature = "dev-mock")] mock_backend: Option<Arc<MockBackend>>,
     library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
     runners: Entity<RunnersEntity>,
@@ -203,7 +251,7 @@ fn register_global_shortcuts(
     .detach();
 
     #[cfg(feature = "dev-mock")]
-    {
+    if let Some(mock_backend) = mock_backend {
         cx.intercept_keystrokes(move |event, _window, cx| {
             let m = event.keystroke.modifiers;
             let is_ctrl_shift_b = m.control
@@ -245,3 +293,114 @@ fn register_global_shortcuts(
         .detach();
     }
 }
+
+/// Mode backend yang akan dijalankan aplikasi HyperX Launcher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchBackendMode {
+    /// Backend Proton native Linux riil (default produksi).
+    LinuxReal,
+    /// Backend mock in-memory untuk pengembangan UI.
+    Mock(hyperx_domain::MockScenarioPreset),
+    /// Permintaan bantuan pemakaian CLI (--help / -h).
+    Help,
+}
+
+/// Menentukan mode backend berdasarkan argumen baris perintah.
+pub fn parse_cli_mode<I, T>(args: I) -> Result<LaunchBackendMode, String>
+where
+    I: IntoIterator<Item = T>,
+    T: AsRef<str>,
+{
+    let mut iter = args.into_iter();
+    let _program_name = iter.next();
+
+    let mut mock_preset_str = None;
+    let mut is_help = false;
+
+    while let Some(arg) = iter.next() {
+        let s = arg.as_ref();
+        match s {
+            "-h" | "--help" => is_help = true,
+            "--mock-preset" => {
+                let val = iter
+                    .next()
+                    .ok_or_else(|| "Missing value for --mock-preset".to_string())?;
+                mock_preset_str = Some(val.as_ref().to_string());
+            }
+            "--real" => {}
+            "--install" => {
+                let _ = iter.next();
+            }
+            _ => {
+                if let Some(val) = s.strip_prefix("--mock-preset=") {
+                    mock_preset_str = Some(val.to_string());
+                } else if s.starts_with("--install=") {
+                    // Allowed flag with equals syntax
+                } else if s.starts_with('-') {
+                    return Err(format!("Unknown flag '{s}'"));
+                } else {
+                    return Err(format!("Unexpected positional argument '{s}'"));
+                }
+            }
+        }
+    }
+
+    if is_help {
+        return Ok(LaunchBackendMode::Help);
+    }
+
+    if let Some(preset_raw) = mock_preset_str {
+        #[cfg(feature = "dev-mock")]
+        {
+            let preset = hyperx_app::cli::parse_mock_preset(&preset_raw)?;
+            Ok(LaunchBackendMode::Mock(preset))
+        }
+        #[cfg(not(feature = "dev-mock"))]
+        {
+            let _ = preset_raw;
+            Err("The --mock-preset flag requires compiling with --features dev-mock".to_string())
+        }
+    } else {
+        Ok(LaunchBackendMode::LinuxReal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(feature = "dev-mock")]
+    use hyperx_domain::MockScenarioPreset;
+
+    #[test]
+    fn parse_cli_mode_no_args_selects_linux_real() {
+        let mode = parse_cli_mode(["hyperx-launcher"]).expect("parse without args");
+        assert_eq!(mode, LaunchBackendMode::LinuxReal);
+    }
+
+    #[cfg(feature = "dev-mock")]
+    #[test]
+    fn parse_cli_mode_mock_preset_selects_mock() {
+        let mode = parse_cli_mode(["hyperx-launcher", "--mock-preset", "populated"])
+            .expect("parse mock-preset");
+        assert_eq!(
+            mode,
+            LaunchBackendMode::Mock(MockScenarioPreset::PopulatedIdle)
+        );
+    }
+
+    #[cfg(not(feature = "dev-mock"))]
+    #[test]
+    fn parse_cli_mode_mock_preset_without_dev_mock_fails() {
+        let err = parse_cli_mode(["hyperx-launcher", "--mock-preset", "populated"]).unwrap_err();
+        assert!(err.contains("dev-mock"));
+    }
+
+    #[test]
+    fn parse_cli_mode_help_flag_selects_help() {
+        let mode = parse_cli_mode(["hyperx-launcher", "--help"]).expect("parse help");
+        assert_eq!(mode, LaunchBackendMode::Help);
+        let mode_short = parse_cli_mode(["hyperx-launcher", "-h"]).expect("parse short help");
+        assert_eq!(mode_short, LaunchBackendMode::Help);
+    }
+}
+

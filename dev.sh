@@ -6,53 +6,86 @@ cd "$ROOT_DIR"
 
 usage() {
   cat <<'EOF'
-Usage: ./dev.sh [watch] [hyperx-launcher args...]
+Usage: ./dev.sh [watch] [--real] [hyperx-launcher args...]
 
 Modes:
-  ./dev.sh [args...]          Jalankan mode debug sekali (default: --mock-preset populated)
+  ./dev.sh [args...]          Jalankan mode mock debug (default: --mock-preset populated, --features dev-mock)
+  ./dev.sh --real [args...]   Jalankan backend Linux nyata tanpa mock (tanpa --features dev-mock)
   ./dev.sh watch [args...]    Auto-rebuild & auto-restart saat file berubah
                               (watchexec -> cargo-watch -> fallback watcher bawaan)
   ./dev.sh --help             Tampilkan bantuan ini
 
 Contoh:
   ./dev.sh
+  ./dev.sh --real
   ./dev.sh --mock-preset downloading
+  ./dev.sh watch
+  ./dev.sh watch --real
   ./dev.sh watch --mock-preset populated
 EOF
 }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  usage
-  exit 0
-fi
-
 WATCH_MODE=0
-if [[ "${1:-}" == "watch" || "${1:-}" == "--watch" ]]; then
-  WATCH_MODE=1
-  shift
-fi
+REAL_MODE=0
+APP_ARGS=()
 
-if [[ $# -eq 0 ]]; then
-  APP_ARGS=(--mock-preset populated)
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    watch|--watch)
+      WATCH_MODE=1
+      ;;
+    --real|real)
+      REAL_MODE=1
+      ;;
+    *)
+      APP_ARGS+=("$arg")
+      ;;
+  esac
+done
+
+if [[ "$REAL_MODE" -eq 1 ]]; then
+  CARGO_FEATURE_FLAGS=()
+  FEATURE_STR=""
 else
-  APP_ARGS=("$@")
+  CARGO_FEATURE_FLAGS=(--features dev-mock)
+  FEATURE_STR="--features dev-mock"
+  HAS_PRESET=0
+  for a in "${APP_ARGS[@]}"; do
+    if [[ "$a" == "--mock-preset" || "$a" == --mock-preset=* ]]; then
+      HAS_PRESET=1
+      break
+    fi
+  done
+  if [[ "$HAS_PRESET" -eq 0 ]]; then
+    APP_ARGS=(--mock-preset populated "${APP_ARGS[@]}")
+  fi
 fi
 
 if [[ "$WATCH_MODE" -eq 0 ]]; then
-  exec cargo run -p hyperx-launcher -- "${APP_ARGS[@]}"
+  exec cargo run -p hyperx-launcher "${CARGO_FEATURE_FLAGS[@]}" -- "${APP_ARGS[@]}"
 fi
 
 if command -v watchexec >/dev/null 2>&1; then
   exec watchexec -r \
     -w frontend -w backend -w shared -w assets -w Cargo.toml \
-    -- cargo run -p hyperx-launcher -- "${APP_ARGS[@]}"
+    -- cargo run -p hyperx-launcher "${CARGO_FEATURE_FLAGS[@]}" -- "${APP_ARGS[@]}"
 fi
 
 if command -v cargo-watch >/dev/null 2>&1; then
   printf -v ESCAPED_ARGS '%q ' "${APP_ARGS[@]}"
-  exec cargo watch \
-    -w frontend -w backend -w shared -w assets -w Cargo.toml \
-    -x "run -p hyperx-launcher -- ${ESCAPED_ARGS}"
+  if [[ -n "$FEATURE_STR" ]]; then
+    exec cargo watch \
+      -w frontend -w backend -w shared -w assets -w Cargo.toml \
+      -x "run -p hyperx-launcher ${FEATURE_STR} -- ${ESCAPED_ARGS}"
+  else
+    exec cargo watch \
+      -w frontend -w backend -w shared -w assets -w Cargo.toml \
+      -x "run -p hyperx-launcher -- ${ESCAPED_ARGS}"
+  fi
 fi
 
 echo "[dev.sh] watchexec / cargo-watch tidak ditemukan; memakai watcher bawaan (interval 1s)."
@@ -85,7 +118,7 @@ snapshot_mtimes() {
 LAST_SNAP="$(snapshot_mtimes)"
 launch_app() {
   cleanup
-  cargo build -p hyperx-launcher &
+  cargo build -p hyperx-launcher "${CARGO_FEATURE_FLAGS[@]}" &
   BUILD_PID=$!
   if wait "$BUILD_PID"; then
     BUILD_PID=""
