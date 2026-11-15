@@ -291,15 +291,16 @@ impl RuntimeManager {
                     }
                 }
 
-                // Check symlink targets
-                if entry.header().entry_type().is_symlink()
+                // Check symlink and hardlink targets
+                let entry_type = entry.header().entry_type();
+                if (entry_type.is_symlink() || entry_type.is_hard_link())
                     && let Some(target) =
                         entry.link_name().map_err(|e| BackendError::Io(e.to_string()))?
                     && (target.is_absolute()
                         || target.components().any(|c| c == Component::ParentDir))
                 {
                     return Err(BackendError::Validation(format!(
-                        "Archive symlink traversal rejected: {}",
+                        "Archive link traversal rejected: {}",
                         target.display()
                     )));
                 }

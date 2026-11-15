@@ -9,6 +9,13 @@ use hyperx_domain::{BackendError, BackendEvent};
 use hyperx_backend_linux::{LinuxDirs, RuntimeManager, RuntimeStatus};
 
 fn create_test_tarball(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
+    create_test_tarball_with_hardlink(files, &[])
+}
+
+fn create_test_tarball_with_hardlink(
+    files: &[(&str, &[u8], u32)],
+    hardlinks: &[(&str, &str)],
+) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
     for &(name, content, mode) in files {
         let mut header = tar::Header::new_gnu();
@@ -22,6 +29,25 @@ fn create_test_tarball(files: &[(&str, &[u8], u32)]) -> Vec<u8> {
         header.set_mode(mode);
         header.set_cksum();
         builder.append(&header, content).expect("append header and content");
+    }
+    for &(link_path, target) in hardlinks {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(tar::EntryType::Link);
+        if header.set_path(link_path).is_err() {
+            let raw = header.as_mut_bytes();
+            let name_bytes = link_path.as_bytes();
+            raw[..name_bytes.len()].copy_from_slice(name_bytes);
+        }
+        if header.set_link_name(target).is_err() {
+            let raw = header.as_mut_bytes();
+            let target_bytes = target.as_bytes();
+            raw[157..157 + target_bytes.len()].copy_from_slice(target_bytes);
+        }
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_cksum();
+        let empty: &[u8] = &[];
+        builder.append(&header, empty).expect("append hardlink entry");
     }
     builder.into_inner().expect("into inner")
 }
@@ -273,6 +299,43 @@ async fn test_bootstrap_rejects_path_traversal() {
     assert!(
         !dirs.umu_run_binary().exists(),
         "umu-run binary must not be placed when archive contains path traversal"
+    );
+}
+
+#[tokio::test]
+async fn test_bootstrap_rejects_hardlink_traversal() {
+    let tmp = tempdir().expect("tempdir");
+    let dirs = setup_dirs(tmp.path());
+
+    // Tarball contains a hard link pointing to ../escape.txt
+    let tar_bytes = create_test_tarball_with_hardlink(
+        &[("umu-run", STUB_UMU_RUN_SCRIPT.as_bytes(), 0o755)],
+        &[("evil_hardlink", "../escape.txt")],
+    );
+    let server = start_mock_server(RELEASE_JSON_TEMPLATE, tar_bytes).await;
+    let releases_url = format!("{}/releases/latest", server.addr);
+
+    let http = reqwest::Client::builder()
+        .user_agent("hyperx-launcher/0.1")
+        .build()
+        .expect("reqwest client");
+
+    let manager = RuntimeManager::new(dirs.clone(), releases_url, http);
+
+    let res = manager.ensure_ready(|_| {}).await;
+    match res {
+        Err(BackendError::Validation(msg)) => {
+            assert!(
+                msg.contains("traversal") || msg.contains(".."),
+                "Expected link traversal validation error, got: {msg}"
+            );
+        }
+        other => panic!("Expected BackendError::Validation for hardlink traversal, got: {other:?}"),
+    }
+
+    assert!(
+        !dirs.umu_run_binary().exists(),
+        "umu-run binary must not be placed when archive contains hardlink traversal"
     );
 }
 
