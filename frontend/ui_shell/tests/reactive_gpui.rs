@@ -1099,6 +1099,113 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     "Expected OpenDir event for version dir '{expected_version_dir}', got {opened_messages:?}"
                 );
 
+                // Verify Layer 7 Dynamic Island mount, error detail propagation, and Esc priority over open modal
+                let island = cx.update(|cx| root_entity.read(cx).notification_island().clone());
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        sess.clear_active_toasts();
+                        sess.mark_all_read();
+                        cx.notify();
+                    });
+                    draw_window(any_root, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        hyperx_ui_shell::views::IslandMode::IdlePill
+                    );
+                });
+
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        let (mut lib, mut q, mut r) = Default::default();
+                        hyperx_ui_shell::state::dispatcher::dispatch_backend_event_sync(
+                            BackendEvent::Toast {
+                                message: "Backend launch error".to_string(),
+                                is_error: true,
+                                detail_log: Some("stacktrace: wine exit code 1".to_string()),
+                            },
+                            &mut lib,
+                            &mut q,
+                            &mut r,
+                            sess,
+                        );
+                        cx.notify();
+                    });
+                    draw_window(any_root, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        hyperx_ui_shell::views::IslandMode::ActiveToasts
+                    );
+                    let sess = session.read(cx);
+                    assert_eq!(
+                        sess.active_toasts[0].detail_log.as_deref(),
+                        Some("stacktrace: wine exit code 1")
+                    );
+                    assert!(sess.unread_has_error());
+                });
+
+                cx.update(|cx| {
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.open_popup(ActivePopup::GameSettings {
+                            install_id: first_install_id.clone(),
+                            initial_tab: GameSettingTab::Launch,
+                        });
+                    });
+                    draw_window(any_root, cx);
+                    island.update(cx, |island, cx| island.open_history(cx));
+                    draw_window(any_root, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        hyperx_ui_shell::views::IslandMode::HistoryExpanded
+                    );
+                    assert!(matches!(
+                        navigation.read(cx).popup,
+                        ActivePopup::GameSettings { .. }
+                    ));
+
+                    cx.update_window(any_root, |_, win, app| {
+                        assert!(
+                            win.focused(app).is_some(),
+                            "Window must keep focus inside RootShell while modal + island are open"
+                        );
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .unwrap();
+                    draw_window(any_root, cx);
+                    assert_ne!(
+                        island.read(cx).mode(cx),
+                        hyperx_ui_shell::views::IslandMode::HistoryExpanded,
+                        "First Esc must collapse expanded Dynamic Island panel"
+                    );
+                    assert!(
+                        matches!(
+                            navigation.read(cx).popup,
+                            ActivePopup::GameSettings { .. }
+                        ),
+                        "First Esc must NOT dismiss underlying GameSettings modal"
+                    );
+
+                    cx.update_window(any_root, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .unwrap();
+                    draw_window(any_root, cx);
+                    assert_eq!(
+                        navigation.read(cx).popup,
+                        ActivePopup::None,
+                        "Second Esc must dismiss underlying GameSettings modal"
+                    );
+
+                    session.update(cx, |sess, cx| {
+                        sess.clear_active_toasts();
+                        cx.notify();
+                    });
+                    draw_window(any_root, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        hyperx_ui_shell::views::IslandMode::IdlePill
+                    );
+                });
+
                 // Verify full-width stretching and inter-row gap in uniform_list layout
                 let pane_bounds = Rc::new(Cell::new(None));
                 let row0_bounds = Rc::new(Cell::new(None));

@@ -19,6 +19,19 @@ use hyperx_ui_shell::state::{
 
 use crate::cli::{resolve_initial_install_focus, CliArgs};
 
+/// Initializes runtime session state with a disk file logger and persisted user profile store.
+pub fn create_configured_session_state(
+    log_dir: std::path::PathBuf,
+    profile_dir: std::path::PathBuf,
+    backend_label: &str,
+) -> SessionState {
+    let logger = hyperx_ui_shell::state::SessionFileLogger::init(log_dir, backend_label);
+    let profile = hyperx_ui_shell::state::UserProfileStore::new(profile_dir).load();
+    SessionState::default()
+        .with_file_logger(logger)
+        .with_user_profile(profile)
+}
+
 /// Loads all embedded `.ttf` fonts under `fonts/` for registration in GPUI's text system.
 pub fn collect_embedded_fonts() -> Vec<Cow<'static, [u8]>> {
     let source = HyperxAssetSource;
@@ -158,7 +171,12 @@ pub fn spawn_bootstrap_sync(
                     Ok(None) => snapshot.active_install_id.clone(),
                     Err(warning_msg) => {
                         session.update(cx, |sess, cx| {
-                            sess.push_toast(warning_msg, true);
+                            sess.push_notification(
+                                warning_msg.clone(),
+                                true,
+                                Some(warning_msg),
+                                "app::bootstrap",
+                            );
                             cx.notify();
                         });
                         snapshot.active_install_id.clone()
@@ -199,8 +217,14 @@ pub fn spawn_bootstrap_sync(
                         });
                     }
                     Err(err) => {
+                        let detail = format!("Failed to fetch initial install details: {err:?}");
                         session.update(cx, |sess, cx| {
-                            sess.push_toast(err.to_string(), true);
+                            sess.push_notification(
+                                err.to_string(),
+                                true,
+                                Some(detail),
+                                "app::bootstrap",
+                            );
                             cx.notify();
                         });
                     }
@@ -208,8 +232,10 @@ pub fn spawn_bootstrap_sync(
             }
         }
         Err(err) => {
+            let summary = format!("Failed to bootstrap launcher: {err}");
+            let detail = format!("bootstrap error: {err:?}");
             session.update(cx, |sess, cx| {
-                sess.push_toast(format!("Failed to bootstrap launcher: {err}"), true);
+                sess.push_notification(summary, true, Some(detail), "app::bootstrap");
                 cx.notify();
             });
         }

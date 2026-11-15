@@ -20,7 +20,8 @@ use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
-use crate::views::background_controls::BackgroundControls;
+use crate::state::profile::{UserProfileStore, resolve_profile_dir};
+use crate::views::notification_island::NotificationIsland;
 use crate::views::background_stage::BackgroundStage;
 use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
@@ -47,7 +48,7 @@ pub struct RootShell {
     focus_handle: FocusHandle,
     last_active_overlay: ActiveOverlay,
     background_stage: Entity<BackgroundStage>,
-    background_controls: Entity<BackgroundControls>,
+    notification_island: Entity<NotificationIsland>,
     home_overlays: Entity<HomeOverlaysView>,
     sidebar: Entity<Sidebar>,
     manifests_drawer: Entity<ManifestsDrawer>,
@@ -75,26 +76,45 @@ impl RootShell {
         background_cache: Arc<Mutex<BackgroundCache>>,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_with_profile_store(
+            backend,
+            navigation,
+            library,
+            queue,
+            runners,
+            session,
+            background_cache,
+            UserProfileStore::new(resolve_profile_dir()),
+            cx,
+        )
+    }
+
+    /// Creates and wires the complete root shell hierarchy using an explicit profile store.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_profile_store(
+        backend: Arc<dyn LauncherBackend>,
+        navigation: Entity<NavigationEntity>,
+        library: Entity<LibraryEntity>,
+        queue: Entity<QueueUiEntity>,
+        runners: Entity<RunnersEntity>,
+        session: Entity<SessionEntity>,
+        background_cache: Arc<Mutex<BackgroundCache>>,
+        profile_store: UserProfileStore,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
-        let initial_preset = 1;
 
         // Layer 0: Background Stage
         let bg_cache_clone = Arc::clone(&background_cache);
-        let initial_bg_path = resolve_background_asset_path(None, Some(initial_preset));
+        let initial_bg_path = resolve_background_asset_path(None, None);
         let background_stage = cx.new(|cx| {
             BackgroundStage::new(bg_cache_clone, Some(initial_bg_path), cx)
         });
 
-        // Layer 1 Floating Controls: Background variation switcher
-        let bg_stage_for_controls = background_stage.clone();
-        let background_controls = cx.new(|cx| {
-            BackgroundControls::new(initial_preset, cx).on_select(move |preset, _window, cx| {
-                let path = resolve_background_asset_path(None, Some(preset));
-                bg_stage_for_controls.update(cx, |stage, cx| {
-                    stage.set_background(path, cx);
-                });
-            })
-        });
+        // Layer 7: Top-Center Dynamic Island (Notifications, Live Clock, Profile)
+        let island_session = session.clone();
+        let notification_island =
+            cx.new(|cx| NotificationIsland::new(island_session, profile_store, cx));
 
         // Layer 4: Floating Install Context Menu
         let initial_anchor = cx.tokens().scale.pixels(0.0);
@@ -222,7 +242,6 @@ impl RootShell {
 
         // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
-        let bg_controls_for_lib = background_controls.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
             let active_custom_bg = lib_entity
                 .read(cx)
@@ -232,10 +251,7 @@ impl RootShell {
                 Some(custom_path) => {
                     resolve_background_asset_path(custom_path.as_deref(), None)
                 }
-                None => {
-                    let preset = bg_controls_for_lib.read(cx).active_preset();
-                    resolve_background_asset_path(None, Some(preset))
-                }
+                None => resolve_background_asset_path(None, None),
             };
             bg_stage_for_lib.update(cx, |stage, cx| {
                 stage.set_background(resolved, cx);
@@ -312,7 +328,7 @@ impl RootShell {
             focus_handle,
             last_active_overlay: ActiveOverlay::None,
             background_stage,
-            background_controls,
+            notification_island,
             home_overlays,
             sidebar,
             manifests_drawer,
@@ -392,6 +408,11 @@ impl RootShell {
     pub fn dialog_overlay(&self) -> &Entity<DialogOverlay> {
         &self.dialog_overlay
     }
+
+    /// Accessor for the Layer 7 Dynamic Island HUD entity.
+    pub fn notification_island(&self) -> &Entity<NotificationIsland> {
+        &self.notification_island
+    }
 }
 
 impl Focusable for RootShell {
@@ -460,6 +481,17 @@ impl Render for RootShell {
             .relative()
             .overflow_hidden()
             .bg(t.colors.bg_canvas)
+            // Layer 7 Dynamic Island Esc priority (runs before open modal bubble handlers)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    let collapsed = this
+                        .notification_island
+                        .update(cx, |island, cx| island.collapse_if_expanded(cx));
+                    if collapsed {
+                        cx.stop_propagation();
+                    }
+                }
+            }))
             // Global keyboard dismiss dispatcher
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
@@ -476,22 +508,13 @@ impl Render for RootShell {
         // Layer 1: HomeStage or PageHost
         match active_route {
             Route::Home => {
-                // Floating Background Controls at top-right
-                let controls_anchor = div()
-                    .id("background_controls_anchor")
-                    .absolute()
-                    .top(t.scale.space_md())
-                    .right(t.scale.space_md())
-                    .child(self.background_controls.clone());
-
                 let home_stage = div()
                     .id("home_stage_layer")
                     .size_full()
                     .absolute()
                     .inset_0()
                     .pl(t.scale.sidebar_width())
-                    .child(self.home_overlays.clone())
-                    .child(controls_anchor);
+                    .child(self.home_overlays.clone());
 
                 root = root.child(home_stage);
             }
@@ -557,10 +580,24 @@ impl Render for RootShell {
             ActivePopup::None => {}
         }
 
-        // Layer 6: Dialog Overlay (Topmost Layer)
+        // Layer 6: Dialog Overlay
         if has_dialog {
             root = root.child(self.dialog_overlay.clone());
         }
+
+        // Layer 7: Top-Center Dynamic Island (Highest interactive HUD, transparent pass-through)
+        root = root.child(
+            div()
+                .id("layer_7_notification_island")
+                .absolute()
+                .top(t.scale.space_md())
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(self.notification_island.clone()),
+        );
 
         root
     }

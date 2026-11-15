@@ -374,3 +374,70 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
         MockScenarioPreset::DownloadingAndQueued
     );
 }
+
+#[test]
+fn configured_session_state_initializes_log_file_and_loads_user_profile() {
+    struct TempCleanup(Vec<PathBuf>);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let base = std::env::temp_dir().join(format!(
+        "hyperx_startup_test_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let log_dir = base.join("logs");
+    let profile_dir = base.join("profile");
+    let _cleanup = TempCleanup(vec![base]);
+
+    let store = hyperx_ui_shell::state::UserProfileStore::new(profile_dir.clone());
+    let custom_profile = hyperx_ui_shell::state::UserProfile {
+        display_name: "Budi".to_string(),
+        avatar: hyperx_ui_shell::state::ProfileAvatar::EmbeddedPreset(
+            hyperx_ui_shell::state::PRESET_AVATAR_PATHS[0].to_string(),
+        ),
+    };
+    store.save(&custom_profile).expect("save custom user profile");
+
+    let mut session = hyperx_app::create_configured_session_state(
+        log_dir.clone(),
+        profile_dir.clone(),
+        "MockBackend",
+    );
+
+    assert_eq!(session.user_profile.display_name, "Budi");
+    assert_eq!(session.user_profile.avatar, custom_profile.avatar);
+    assert_eq!(session.log_dir_path, log_dir);
+
+    let logger = session.file_logger().expect("session file logger attached");
+    logger.flush();
+    let log_file = session
+        .current_log_file()
+        .expect("session log file initialized");
+    assert!(log_file.exists(), "log file should be created on disk");
+    let header_text = std::fs::read_to_string(&log_file).expect("read session log header");
+    assert!(header_text.contains("MockBackend"));
+
+    session.push_notification(
+        "Bootstrap error check",
+        true,
+        Some("detail line".to_string()),
+        "app::bootstrap",
+    );
+    session
+        .file_logger()
+        .expect("session file logger attached")
+        .flush();
+    let updated_text = std::fs::read_to_string(&log_file).expect("read appended session log");
+    assert!(updated_text.contains("Bootstrap error check"));
+    assert!(updated_text.contains("detail line"));
+}

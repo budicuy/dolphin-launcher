@@ -1038,7 +1038,7 @@ impl Render for HomeOverlaysView {
             .flex_col()
             .justify_between();
 
-        // Top HUD row: LimitedBanner (left) & active SessionStatusOverlay (right, cleared below BackgroundControls)
+        // Top HUD row: LimitedBanner (left) & active SessionStatusOverlay (right)
         let mut top_row = div()
             .id("home_overlays_top_row")
             .w_full()

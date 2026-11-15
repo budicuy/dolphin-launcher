@@ -52,11 +52,13 @@ fn launch_application(args: CliArgs, cx: &mut App) {
     let library = cx.new(|_| LibraryEntity::new());
     let queue = cx.new(|_| QueueUiEntity::new());
     let runners = cx.new(|_| RunnersEntity::new());
-    let session = cx.new(|_| SessionEntity::new());
-    session.update(cx, |sess, cx| {
-        sess.set_preset(args.mock_preset);
-        cx.notify();
-    });
+    let mut configured_session = hyperx_app::create_configured_session_state(
+        hyperx_ui_shell::state::resolve_log_dir(),
+        hyperx_ui_shell::state::resolve_profile_dir(),
+        "MockBackend",
+    );
+    configured_session.set_preset(args.mock_preset);
+    let session = cx.new(|_| SessionEntity(configured_session));
 
     spawn_event_dispatcher(
         event_rx,
