@@ -161,8 +161,14 @@ fn user_profile_store_roundtrip_import_downscale_reset_and_missing_fallback() {
         .expect("import 600x400 png succeeds");
     assert!(first_imported.exists());
     let dim = image::image_dimensions(&first_imported).expect("read imported dimensions");
-    assert!(dim.0 <= 256 && dim.1 <= 256, "Expected <= 256x256, got {dim:?}");
-    assert_eq!(profile.avatar, ProfileAvatar::CustomFile(first_imported.clone()));
+    assert!(
+        dim.0 <= 256 && dim.1 <= 256,
+        "Expected <= 256x256, got {dim:?}"
+    );
+    assert_eq!(
+        profile.avatar,
+        ProfileAvatar::CustomFile(first_imported.clone())
+    );
 
     // 3. Reject corrupt non-image without altering active profile
     let bad_file = src_dir.join("not-an-image.txt");
@@ -262,7 +268,10 @@ fn session_state_separates_active_and_history_preserves_across_bootstrap_and_for
     assert_eq!(session.active_toasts.len(), 2);
     assert_eq!(session.notification_history.len(), 2);
     assert_eq!(session.user_profile.display_name, "Rina");
-    assert_eq!(session.current_log_file().as_deref(), Some(log_file.as_path()));
+    assert_eq!(
+        session.current_log_file().as_deref(),
+        Some(log_file.as_path())
+    );
 
     // Dismissing active keeps history
     let top_id = session.active_toasts[0].id;

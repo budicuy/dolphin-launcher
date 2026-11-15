@@ -41,10 +41,7 @@ struct IslandHarness {
 
 impl Render for IslandHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .relative()
-            .child(self.island.clone())
+        div().size_full().relative().child(self.island.clone())
     }
 }
 
@@ -103,7 +100,11 @@ fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
                                 ))),
                                 ..Default::default()
                             },
-                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                            move |_, cx| {
+                                cx.new(|_| IslandHarness {
+                                    island: island_clone,
+                                })
+                            },
                         )
                         .expect("headless window opens")
                         .into();
@@ -114,7 +115,9 @@ fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
                     draw_window(window, cx);
                     assert_eq!(island.read(cx).mode(cx), IslandMode::IdlePill);
                     let bounds_map = island.read(cx).debug_idle_bounds();
-                    if let (Some(av), Some(clk), Some(bell)) = (bounds_map.0, bounds_map.1, bounds_map.2) {
+                    if let (Some(av), Some(clk), Some(bell)) =
+                        (bounds_map.0, bounds_map.1, bounds_map.2)
+                    {
                         assert!(
                             av.right() <= clk.left() + px(1.0),
                             "Avatar {av:?} must sit strictly left of clock {clk:?}"
@@ -182,7 +185,11 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                                 ))),
                                 ..Default::default()
                             },
-                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                            move |_, cx| {
+                                cx.new(|_| IslandHarness {
+                                    island: island_clone,
+                                })
+                            },
                         )
                         .expect("headless window opens")
                         .into();
@@ -226,7 +233,8 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                 });
 
                 // Copy error log via clickable Copy button in window (using prepaint bounds when rendered)
-                let copy_bounds = cx.update(|cx| island.read(cx).debug_copy_button_bounds(top_error_id));
+                let copy_bounds =
+                    cx.update(|cx| island.read(cx).debug_copy_button_bounds(top_error_id));
                 if let Some(btn_bounds) = copy_bounds {
                     cx.update(|cx| {
                         let center = btn_bounds.center();
@@ -352,7 +360,11 @@ fn history_expanded_opens_log_dir_clears_active_and_clears_history() {
                                 ))),
                                 ..Default::default()
                             },
-                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                            move |_, cx| {
+                                cx.new(|_| IslandHarness {
+                                    island: island_clone,
+                                })
+                            },
                         )
                         .expect("headless window opens")
                         .into();
@@ -423,7 +435,8 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
     let corrupt_txt = fixtures_dir.join("corrupt.txt");
     fs::write(&corrupt_txt, b"not an image").expect("write corrupt fixture");
 
-    let next_prompt_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(Some(valid_png.clone())));
+    let next_prompt_path: Arc<Mutex<Option<PathBuf>>> =
+        Arc::new(Mutex::new(Some(valid_png.clone())));
     let prompt_state = Arc::clone(&next_prompt_path);
     let completed = Rc::new(Cell::new(false));
     let completed_ref = Rc::clone(&completed);
@@ -466,7 +479,11 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
                                 ))),
                                 ..Default::default()
                             },
-                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                            move |_, cx| {
+                                cx.new(|_| IslandHarness {
+                                    island: island_clone,
+                                })
+                            },
                         )
                         .expect("headless window opens")
                         .into();
@@ -482,7 +499,9 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
                     island.update(cx, |i, cx| i.choose_custom_avatar(cx));
                 });
 
-                cx.background_executor().timer(Duration::from_millis(60)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
 
                 let imported_avatar = cx.update(|cx| session.read(cx).user_profile.avatar.clone());
                 assert!(
@@ -495,7 +514,9 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
                 cx.update(|cx| {
                     island.update(cx, |i, cx| i.choose_custom_avatar(cx));
                 });
-                cx.background_executor().timer(Duration::from_millis(60)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(60))
+                    .await;
 
                 cx.update(|cx| {
                     let s = session.read(cx);
@@ -510,7 +531,9 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
                         "Corrupt avatar import must produce error notification with detail_log"
                     );
                     // Clear active toast so island returns to ProfileExpanded or explicit preset/reset test
-                    island.update(cx, |i, cx| i.select_preset_avatar("game_icons/genshin.png", cx));
+                    island.update(cx, |i, cx| {
+                        i.select_preset_avatar("game_icons/genshin.png", cx)
+                    });
                     assert_eq!(
                         session.read(cx).user_profile.avatar,
                         ProfileAvatar::EmbeddedPreset("game_icons/genshin.png".to_string())
