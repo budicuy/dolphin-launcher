@@ -1054,7 +1054,7 @@ impl Render for HomeOverlaysView {
         }
 
         if let Some(session_status) = self.render_session_status_overlay(running_state, cx) {
-            top_row = top_row.child(div().pt(t.scale.hud_top_clearance()).child(session_status));
+            top_row = top_row.child(session_status);
         }
 
         // Bottom HUD row: GameInfoOverlay (left) & ActionBar (right)
