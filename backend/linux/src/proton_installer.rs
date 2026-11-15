@@ -9,6 +9,34 @@ use hyperx_domain::{BackendError, BackendEvent};
 use crate::paths::LinuxDirs;
 use crate::proton_catalog::{ArchiveKind, RunnerArtifactMeta};
 
+/// Validates that a runner path segment (such as `group` or `version`) is a single, safe
+/// path component containing no directory separators, traversal segments (`.`, `..`), or non-normal path components.
+pub(crate) fn validate_runner_segment(segment: &str, field_name: &str) -> Result<(), BackendError> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return Err(BackendError::Validation(format!(
+            "Runner {field_name} cannot be empty"
+        )));
+    }
+    if segment.contains('/')
+        || segment.contains('\\')
+        || segment == "."
+        || segment == ".."
+        || segment.contains("..")
+    {
+        return Err(BackendError::Validation(format!(
+            "Runner {field_name} '{segment}' contains invalid path characters or traversal"
+        )));
+    }
+    let mut components = std::path::Path::new(segment).components();
+    match components.next() {
+        Some(std::path::Component::Normal(c)) if components.next().is_none() && c == segment => Ok(()),
+        _ => Err(BackendError::Validation(format!(
+            "Runner {field_name} '{segment}' is not a valid single path component"
+        ))),
+    }
+}
+
 /// RAII guard ensuring active download registration is cleared on function exit or error.
 struct ActiveDownloadGuard {
     active: Arc<Mutex<HashSet<String>>>,
@@ -71,6 +99,10 @@ impl RunnerInstallManager {
         speed_limit_kbps: u64,
         on_progress: impl Fn(BackendEvent) + Send + Sync,
     ) -> Result<PathBuf, BackendError> {
+        // 0. Validate runner group and version path components
+        validate_runner_segment(&meta.group, "group")?;
+        validate_runner_segment(&meta.version, "version")?;
+
         // 1. Prevent concurrent downloads of the same version
         {
             let mut set = self.active_downloads.lock().map_err(|_| {
@@ -207,23 +239,39 @@ impl RunnerInstallManager {
             ActiveHasher::None => None,
         };
 
-        if let (Some(expected), Some(actual)) = (expected_hash, calculated_hash)
-            && !expected.eq_ignore_ascii_case(&actual)
-        {
-            let _ = tokio::fs::remove_file(&part_path).await;
-            on_progress(BackendEvent::RunnerProgress {
-                version: meta.version.clone(),
-                progress: 0.0,
-                installed: false,
-            });
-            on_progress(BackendEvent::error_toast(
-                "Checksum verification failed",
-                format!("Expected {expected}, got {actual}"),
-            ));
-            return Err(BackendError::Validation(format!(
-                "Checksum mismatch for runner '{}': expected {}, calculated {}",
-                meta.version, expected, actual
-            )));
+        if let Some(ref expected) = expected_hash {
+            match calculated_hash {
+                Some(ref actual) => {
+                    if !expected.eq_ignore_ascii_case(actual) {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        on_progress(BackendEvent::RunnerProgress {
+                            version: meta.version.clone(),
+                            progress: 0.0,
+                            installed: false,
+                        });
+                        on_progress(BackendEvent::error_toast(
+                            "Checksum verification failed",
+                            format!("Expected {expected}, got {actual}"),
+                        ));
+                        return Err(BackendError::Validation(format!(
+                            "Checksum mismatch for runner '{}': expected {}, calculated {}",
+                            meta.version, expected, actual
+                        )));
+                    }
+                }
+                None => {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    on_progress(BackendEvent::RunnerProgress {
+                        version: meta.version.clone(),
+                        progress: 0.0,
+                        installed: false,
+                    });
+                    return Err(BackendError::Validation(format!(
+                        "Checksum verification failed for runner '{}': expected checksum is present but no hasher was active",
+                        meta.version
+                    )));
+                }
+            }
         }
 
         on_progress(BackendEvent::RunnerProgress {
@@ -307,8 +355,15 @@ impl RunnerInstallManager {
 
             // Destination directory: <runners_dir>/<group>/<version>
             let target_dir = runners_dir.join(&group).join(&version);
+            if !crate::fs_ops::is_safe_user_subdir_for_removal(&target_dir) {
+                return Err(BackendError::Validation(format!(
+                    "Unsafe target directory for runner removal: {}",
+                    target_dir.display()
+                )));
+            }
             if target_dir.exists() {
-                let _ = std::fs::remove_dir_all(&target_dir);
+                std::fs::remove_dir_all(&target_dir)
+                    .map_err(|e| BackendError::Io(format!("Failed to clean existing runner directory: {e}")))?;
             }
             std::fs::create_dir_all(&target_dir)
                 .map_err(|e| BackendError::Io(format!("Failed to create runner dir: {e}")))?;
@@ -393,23 +448,12 @@ impl RunnerInstallManager {
 
     /// Removes an installed runner `<data_dir>/runners/<group_dir_name>/<version>/`.
     pub fn remove(&self, group_dir_name: &str, version: &str) -> Result<(), BackendError> {
+        validate_runner_segment(group_dir_name, "group")?;
+        validate_runner_segment(version, "version")?;
+
         if self.is_active(version) {
             return Err(BackendError::Validation(format!(
                 "Cannot remove runner '{version}' while installation is in progress"
-            )));
-        }
-
-        if group_dir_name.trim().is_empty()
-            || version.trim().is_empty()
-            || group_dir_name.contains('/')
-            || group_dir_name.contains('\\')
-            || group_dir_name.contains("..")
-            || version.contains('/')
-            || version.contains('\\')
-            || version.contains("..")
-        {
-            return Err(BackendError::Validation(format!(
-                "Invalid runner group or version path component: group='{group_dir_name}', version='{version}'"
             )));
         }
 
@@ -434,7 +478,15 @@ impl RunnerInstallManager {
         meta: &RunnerArtifactMeta,
     ) -> Result<Option<String>, BackendError> {
         if let Some(ref sha) = meta.sha256_hex {
-            return Ok(Some(sha.trim().to_lowercase()));
+            let trimmed = sha.trim().to_lowercase();
+            if (trimmed.len() != 64 && trimmed.len() != 128)
+                || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Err(BackendError::Validation(format!(
+                    "Malformed runner sha256_hex checksum: '{sha}' (expected 64 or 128 hex digits)"
+                )));
+            }
+            return Ok(Some(trimmed));
         }
 
         if let Some(ref checksum_url) = meta.checksum_url {
@@ -482,20 +534,44 @@ impl RunnerInstallManager {
                 }
             }
 
-            if let Some(ref hash) = extracted_hash
-                && hash.len() != 64
-                && hash.len() != 128
-            {
-                return Err(BackendError::Validation(format!(
-                    "Unsupported checksum format or length {} in {}",
-                    hash.len(),
-                    checksum_url
-                )));
+            if let Some(ref hash) = extracted_hash {
+                let trimmed = hash.trim().to_lowercase();
+                if (trimmed.len() != 64 && trimmed.len() != 128)
+                    || !trimmed.chars().all(|c| c.is_ascii_hexdigit())
+                {
+                    return Err(BackendError::Validation(format!(
+                        "Unsupported checksum format or length {} in {}",
+                        hash.len(),
+                        checksum_url
+                    )));
+                }
+                return Ok(Some(trimmed));
             }
 
-            return Ok(extracted_hash);
+            return Ok(None);
         }
 
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_runner_segment() {
+        assert!(validate_runner_segment("Proton-GE", "group").is_ok());
+        assert!(validate_runner_segment("GE-Proton9-20", "version").is_ok());
+        assert!(validate_runner_segment("proton-cachyos-10.0-1", "version").is_ok());
+
+        assert!(validate_runner_segment("", "group").is_err());
+        assert!(validate_runner_segment("   ", "group").is_err());
+        assert!(validate_runner_segment(".", "group").is_err());
+        assert!(validate_runner_segment("..", "group").is_err());
+        assert!(validate_runner_segment("../outside", "group").is_err());
+        assert!(validate_runner_segment("foo/bar", "group").is_err());
+        assert!(validate_runner_segment("foo\\bar", "group").is_err());
+        assert!(validate_runner_segment("/etc", "group").is_err());
     }
 }

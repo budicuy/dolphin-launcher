@@ -695,3 +695,95 @@ async fn test_speed_limit_throttles_download() {
         elapsed
     );
 }
+
+#[tokio::test]
+async fn test_install_rejects_path_traversal_in_group_or_version() {
+    let temp = tempdir().expect("tempdir");
+    let dirs = make_test_dirs(&temp);
+    let client = reqwest::Client::new();
+    let manager = RunnerInstallManager::new(dirs.clone(), client);
+
+    // 1. Path traversal in meta.group (e.g. "../outside")
+    let meta_bad_group = RunnerArtifactMeta {
+        group: "../outside".to_string(),
+        version: "proton-test-1".to_string(),
+        download_url: "http://127.0.0.1:9999/dummy.tar.gz".to_string(),
+        checksum_url: None,
+        sha256_hex: None,
+        archive_ext: ArchiveKind::TarGz,
+    };
+    let res = manager.install(&meta_bad_group, 0, |_| {}).await;
+    assert!(res.is_err(), "must reject traversal in meta.group");
+    match res.unwrap_err() {
+        BackendError::Validation(msg) => {
+            assert!(msg.to_lowercase().contains("group"));
+        }
+        other => panic!("expected BackendError::Validation, got {:?}", other),
+    }
+    assert!(!manager.is_active("proton-test-1"));
+
+    // 2. Path traversal in meta.version (e.g. "../outside")
+    let meta_bad_version = RunnerArtifactMeta {
+        group: "Proton-GE".to_string(),
+        version: "../outside".to_string(),
+        download_url: "http://127.0.0.1:9999/dummy.tar.gz".to_string(),
+        checksum_url: None,
+        sha256_hex: None,
+        archive_ext: ArchiveKind::TarGz,
+    };
+    let res = manager.install(&meta_bad_version, 0, |_| {}).await;
+    assert!(res.is_err(), "must reject traversal in meta.version");
+    match res.unwrap_err() {
+        BackendError::Validation(msg) => {
+            assert!(msg.to_lowercase().contains("version"));
+        }
+        other => panic!("expected BackendError::Validation, got {:?}", other),
+    }
+    assert!(!manager.is_active("../outside"));
+}
+
+#[tokio::test]
+async fn test_install_rejects_malformed_sha256_hex() {
+    let temp = tempdir().expect("tempdir");
+    let dirs = make_test_dirs(&temp);
+    let client = reqwest::Client::new();
+    let manager = RunnerInstallManager::new(dirs.clone(), client);
+
+    // 1. Checksum too short ("abc123")
+    let meta_short_hex = RunnerArtifactMeta {
+        group: "Proton-GE".to_string(),
+        version: "proton-hex-test-1".to_string(),
+        download_url: "http://127.0.0.1:9999/dummy.tar.gz".to_string(),
+        checksum_url: None,
+        sha256_hex: Some("abc123".to_string()),
+        archive_ext: ArchiveKind::TarGz,
+    };
+    let res = manager.install(&meta_short_hex, 0, |_| {}).await;
+    assert!(res.is_err(), "must reject malformed short sha256_hex");
+    match res.unwrap_err() {
+        BackendError::Validation(msg) => {
+            assert!(msg.to_lowercase().contains("sha256_hex") || msg.to_lowercase().contains("checksum"));
+        }
+        other => panic!("expected BackendError::Validation, got {:?}", other),
+    }
+    assert!(!manager.is_active("proton-hex-test-1"));
+
+    // 2. Checksum with non-hex characters (64 chars, but contains 'z')
+    let meta_invalid_hex = RunnerArtifactMeta {
+        group: "Proton-GE".to_string(),
+        version: "proton-hex-test-2".to_string(),
+        download_url: "http://127.0.0.1:9999/dummy.tar.gz".to_string(),
+        checksum_url: None,
+        sha256_hex: Some("z".repeat(64)),
+        archive_ext: ArchiveKind::TarGz,
+    };
+    let res = manager.install(&meta_invalid_hex, 0, |_| {}).await;
+    assert!(res.is_err(), "must reject non-hex sha256_hex");
+    match res.unwrap_err() {
+        BackendError::Validation(msg) => {
+            assert!(msg.to_lowercase().contains("sha256_hex") || msg.to_lowercase().contains("checksum"));
+        }
+        other => panic!("expected BackendError::Validation, got {:?}", other),
+    }
+    assert!(!manager.is_active("proton-hex-test-2"));
+}
