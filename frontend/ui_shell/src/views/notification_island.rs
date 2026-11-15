@@ -362,6 +362,7 @@ fn render_avatar_inner(profile: &UserProfile, avatar_size_px: f32, t: &DesignTok
         | ProfileAvatar::DefaultInitial
         | ProfileAvatar::EmbeddedPreset(_) => div()
             .size_full()
+            .rounded(inner_radius)
             .bg(t.colors.accent_soft)
             .flex()
             .items_center()
