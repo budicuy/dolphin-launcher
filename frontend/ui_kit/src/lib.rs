@@ -1,5 +1,6 @@
 pub mod button;
 pub mod charts;
+pub mod grab_scroll;
 pub mod modal;
 pub mod select_dropdown;
 pub mod text_buffer;
@@ -12,6 +13,9 @@ pub use button::{Button, ButtonSize, ButtonTone};
 pub use charts::{
     ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction,
     dispatch_chart_hover, hover_sample_index, MAX_CHART_SAMPLES,
+};
+pub use grab_scroll::{
+    GrabDragState, GrabScrollContainer, clamp_scroll_y, exceeds_drag_threshold,
 };
 pub use modal::{ModalBackdrop, PopupFrame};
 pub use select_dropdown::SelectDropdown;
