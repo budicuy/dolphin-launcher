@@ -3,6 +3,7 @@
 pub mod background_stage;
 pub mod home_overlays;
 pub mod install_context_menu;
+pub mod island_panels;
 pub mod manifests_drawer;
 pub mod notification_island;
 pub mod root_shell;
