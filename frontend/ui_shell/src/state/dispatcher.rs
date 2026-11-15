@@ -16,6 +16,7 @@ pub enum DispatchTarget {
     Queue,
     Runners,
     Session,
+    Exit,
     None,
 }
 
@@ -90,6 +91,15 @@ pub fn dispatch_backend_event_sync(
             session.push_notification(message, is_error, detail_log, "backend");
             DispatchTarget::Session
         }
+        BackendEvent::RunnersSynced(groups) => {
+            runners.set_groups(groups);
+            DispatchTarget::Runners
+        }
+        BackendEvent::GlobalSettingsUpdated(settings) => {
+            session.set_global_settings(settings);
+            DispatchTarget::Session
+        }
+        BackendEvent::ExitRequested => DispatchTarget::Exit,
     }
 }
 
@@ -181,6 +191,23 @@ pub fn spawn_event_dispatcher(
                     session.update(cx, |s, cx| {
                         s.push_notification(message, is_error, detail_log, "backend");
                         cx.notify();
+                    });
+                }
+                BackendEvent::RunnersSynced(groups) => {
+                    runners.update(cx, |r, cx| {
+                        r.set_groups(groups);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::GlobalSettingsUpdated(settings) => {
+                    session.update(cx, |s, cx| {
+                        s.set_global_settings(settings);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::ExitRequested => {
+                    cx.update(|cx| {
+                        cx.quit();
                     });
                 }
             }

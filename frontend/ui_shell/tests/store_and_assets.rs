@@ -305,4 +305,58 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     assert!(!library.details.contains_key("game-1"));
     assert!(!library.settings.contains_key("game-1"));
     assert_eq!(library.active_install_id.as_deref(), Some("game-2"));
+
+    // 10. RunnersSynced
+    let runner_groups = vec![RunnerGroup {
+        name: "Proton-GE".into(),
+        description: "GloriousEggroll Proton builds".into(),
+        versions: vec![RunnerVersion {
+            version: "Proton-GE-9-20".into(),
+            installed: true,
+            downloading: false,
+            progress: 1.0,
+        }],
+    }];
+    let target = dispatch_backend_event_sync(
+        BackendEvent::RunnersSynced(runner_groups.clone()),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Runners);
+    assert_eq!(runners.runner_groups, runner_groups);
+    assert_eq!(runners.active_category.as_deref(), Some("Proton-GE"));
+
+    // 11. GlobalSettingsUpdated
+    let updated_global = hyperx_domain::GlobalSettings {
+        locale: "id_ID".into(),
+        exit_after_launch: true,
+        max_concurrent_downloads: 4,
+        max_download_speed_kbps: 15_000,
+        default_install_dir: "/data/games".into(),
+        default_prefix_dir: "/data/prefixes".into(),
+        default_runner: "Proton-GE-9-20".into(),
+        use_shared_prefix: true,
+        runners_dir: "/data/runners".into(),
+    };
+    let target = dispatch_backend_event_sync(
+        BackendEvent::GlobalSettingsUpdated(updated_global.clone()),
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Session);
+    assert_eq!(session.global_settings, updated_global);
+
+    // 12. ExitRequested
+    let target = dispatch_backend_event_sync(
+        BackendEvent::ExitRequested,
+        &mut library,
+        &mut queue,
+        &mut runners,
+        &mut session,
+    );
+    assert_eq!(target, DispatchTarget::Exit);
 }

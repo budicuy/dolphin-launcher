@@ -71,9 +71,11 @@ pub fn validate_repo_form(url: &str, branch: &str, name: &str) -> Result<AddRepo
 }
 
 /// Builds a structured installation creation request.
+#[allow(clippy::too_many_arguments)]
 pub fn build_download_request(
     game_id: &str,
     install_dir: &str,
+    executable_path: &str,
     prefix_dir: &str,
     existing_install: bool,
     skip_hash: bool,
@@ -83,6 +85,7 @@ pub fn build_download_request(
     CreateInstallRequest {
         game_id: game_id.trim().to_string(),
         install_dir: install_dir.trim().to_string(),
+        executable_path: executable_path.trim().to_string(),
         prefix_dir: prefix_dir.trim().to_string(),
         existing_install,
         skip_hash,

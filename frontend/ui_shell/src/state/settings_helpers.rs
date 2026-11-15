@@ -34,6 +34,7 @@ pub struct SettingsSyncDiff {
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
     pub default_runner: Option<String>,
+    pub use_shared_prefix: Option<bool>,
 }
 
 /// Returns a field-level diff from `prev` to `next` so unchanged inputs are not overwritten.
@@ -54,6 +55,8 @@ pub fn compute_settings_sync_diff(
             .then(|| next.default_prefix_dir.clone()),
         default_runner: (prev.default_runner != next.default_runner)
             .then(|| next.default_runner.clone()),
+        use_shared_prefix: (prev.use_shared_prefix != next.use_shared_prefix)
+            .then_some(next.use_shared_prefix),
     }
 }
 

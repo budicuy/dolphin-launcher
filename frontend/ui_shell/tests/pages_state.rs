@@ -3,9 +3,9 @@ use hyperx_ui_shell::formatting::{format_bytes, format_eta, format_speed};
 use hyperx_ui_shell::state::{
     RunnerSyncUpdate, SettingsSyncDiff, collect_runner_names, compute_runner_sync,
     compute_settings_sync_diff, move_job_down, move_job_up, reorder_queue_jobs,
-    runner_family_directory, runner_filter_matches, runner_version_directory,
-    runners_base_directory, settings_runner_options, validate_concurrent_downloads,
-    validate_speed_limit_kbps,
+    resolve_runner_family_directory, runner_family_directory, runner_filter_matches,
+    runner_version_directory, runners_base_directory, settings_runner_options,
+    validate_concurrent_downloads, validate_speed_limit_kbps,
 };
 
 #[test]
@@ -139,6 +139,8 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
         default_install_dir: "/games/hyperx".into(),
         default_prefix_dir: "/prefixes/hyperx".into(),
         default_runner: "Proton-GE-9-20".into(),
+        use_shared_prefix: true,
+        runners_dir: String::new(),
     };
 
     // Bootstrap arrives after IslandSettingsPanel::new -> every changed field must sync.
@@ -152,6 +154,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
             default_install_dir: Some("/games/hyperx".into()),
             default_prefix_dir: Some("/prefixes/hyperx".into()),
             default_runner: Some("Proton-GE-9-20".into()),
+            use_shared_prefix: Some(true),
         }
     );
 
@@ -263,6 +266,34 @@ fn runner_directory_helpers_derive_clean_linux_paths() {
     assert_eq!(
         runners_base_directory(""),
         "/home/user/.local/share/hyperx-launcher/runners"
+    );
+}
+
+#[test]
+fn resolve_runner_family_directory_prefers_runners_dir_over_install_dir() {
+    let runners_dir = "/home/user/.local/share/hyperx-launcher/runners";
+    let default_install_dir = "/mnt/nvme/Games";
+
+    // When runners_dir is populated, it takes precedence over default_install_dir
+    assert_eq!(
+        resolve_runner_family_directory(runners_dir, default_install_dir, "Proton-GE"),
+        "/home/user/.local/share/hyperx-launcher/runners/Proton-GE"
+    );
+
+    // Empty group returns runners_dir directly
+    assert_eq!(
+        resolve_runner_family_directory(runners_dir, default_install_dir, ""),
+        "/home/user/.local/share/hyperx-launcher/runners"
+    );
+
+    // When runners_dir is empty, it falls back to runner_family_directory(default_install_dir, group)
+    assert_eq!(
+        resolve_runner_family_directory("", default_install_dir, "Proton-GE"),
+        runner_family_directory(default_install_dir, "Proton-GE")
+    );
+    assert_eq!(
+        resolve_runner_family_directory("", default_install_dir, "Proton-GE"),
+        "/mnt/nvme/runners/Proton-GE"
     );
 }
 

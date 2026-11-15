@@ -1,3 +1,4 @@
+use gpui::AppContext;
 use hyperx_domain::GameSettingTab;
 use hyperx_ui_shell::popups::{
     build_download_request, can_confirm_uninstall, extract_runner_options, next_focus_index,
@@ -35,6 +36,7 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
     let dl = build_download_request(
         "game_a",
         "/games/game_a",
+        "/games/game_a/game.exe",
         "/prefixes/game_a",
         true,
         false,
@@ -43,6 +45,7 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
     );
     assert_eq!(dl.game_id, "game_a");
     assert_eq!(dl.install_dir, "/games/game_a");
+    assert_eq!(dl.executable_path, "/games/game_a/game.exe");
     assert_eq!(dl.prefix_dir, "/prefixes/game_a");
     assert!(dl.existing_install);
     assert!(!dl.skip_hash);
@@ -52,6 +55,7 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
     let dl_blank_runner = build_download_request(
         "game_b",
         "/games/game_b",
+        "",
         "/prefixes/game_b",
         false,
         false,
@@ -59,6 +63,7 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
         Some("   "),
     );
     assert_eq!(dl_blank_runner.runner_version, None);
+    assert_eq!(dl_blank_runner.executable_path, "");
 }
 
 #[test]
@@ -167,4 +172,124 @@ fn runner_selection_index_sync_test() {
 
     // Empty options returns None
     assert_eq!(sync_runner_selection_index(&[], "Wine-GE-8-26"), None);
+}
+
+#[test]
+fn download_game_modal_shared_prefix_and_exe_path_sync() {
+    let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let completed_ref = std::rc::Rc::clone(&completed);
+
+    gpui_platform::headless()
+        .with_assets(hyperx_ui_shell::assets::HyperxAssetSource)
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(hyperx_ui_kit::DesignTokens::default());
+            let completed_inner = std::rc::Rc::clone(&completed_ref);
+
+            cx.spawn(async move |cx| {
+                let backend: std::sync::Arc<dyn hyperx_backend_api::LauncherBackend> =
+                    std::sync::Arc::new(hyperx_backend_mock::MockBackend::new(
+                        hyperx_domain::MockScenarioPreset::PopulatedIdle,
+                    ));
+
+                cx.update(|cx| {
+                    let nav = cx.new(|_| hyperx_ui_shell::state::NavigationEntity::default());
+                    let session = cx.new(|_| hyperx_ui_shell::state::SessionEntity::default());
+                    let runners = cx.new(|_| hyperx_ui_shell::state::RunnersEntity::default());
+
+                    let modal = cx.new(|cx| {
+                        hyperx_ui_shell::popups::DownloadGameModal::new(
+                            backend, nav, session, runners, cx,
+                        )
+                    });
+
+                    // 1. Shared prefix = true -> prefix ends with /SHARED
+                    modal.update(cx, |m, cx| {
+                        m.set_game("hsr".into(), "/games", "/prefixes", true, cx);
+                        assert_eq!(
+                            m.install_dir_input().read(cx).path(cx),
+                            "/games/hsr"
+                        );
+                        assert_eq!(
+                            m.prefix_dir_input().read(cx).path(cx),
+                            "/prefixes/SHARED"
+                        );
+                    });
+
+                    // 2. Shared prefix = false -> prefix ends with HSR<10DIGITS>
+                    modal.update(cx, |m, cx| {
+                        m.set_game("hsr".into(), "/games", "/prefixes", false, cx);
+                        let p = m.prefix_dir_input().read(cx).path(cx);
+                        assert!(p.starts_with("/prefixes/HSR"));
+                        assert_eq!(p.len(), "/prefixes/HSR".len() + 10);
+                    });
+
+                    // 3. Setting .exe auto-updates install_dir when install_dir was default
+                    modal.update(cx, |m, cx| {
+                        m.set_executable_path("/mnt/external/StarRail/Games/StarRail.exe", cx);
+                        assert_eq!(
+                            m.install_dir_input().read(cx).path(cx),
+                            "/mnt/external/StarRail/Games"
+                        );
+                    });
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+}
+
+#[test]
+fn game_settings_modal_disables_delete_prefix_on_shared_prefix() {
+    let completed = std::rc::Rc::new(std::cell::Cell::new(false));
+    let completed_ref = std::rc::Rc::clone(&completed);
+
+    gpui_platform::headless()
+        .with_assets(hyperx_ui_shell::assets::HyperxAssetSource)
+        .with_quit_mode(gpui::QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(hyperx_ui_kit::DesignTokens::default());
+            let completed_inner = std::rc::Rc::clone(&completed_ref);
+
+            cx.spawn(async move |cx| {
+                let backend: std::sync::Arc<dyn hyperx_backend_api::LauncherBackend> =
+                    std::sync::Arc::new(hyperx_backend_mock::MockBackend::new(
+                        hyperx_domain::MockScenarioPreset::PopulatedIdle,
+                    ));
+
+                cx.update(|cx| {
+                    let nav = cx.new(|_| hyperx_ui_shell::state::NavigationEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = hyperx_ui_shell::state::SessionEntity::default();
+                        s.global_settings.use_shared_prefix = true;
+                        s
+                    });
+                    let library = cx.new(|_| hyperx_ui_shell::state::LibraryEntity::default());
+                    let runners = cx.new(|_| hyperx_ui_shell::state::RunnersEntity::default());
+
+                    let modal = cx.new(|cx| {
+                        hyperx_ui_shell::popups::GameSettingsModal::new(
+                            backend, nav, session, library, runners, cx,
+                        )
+                    });
+
+                    modal.update(cx, |m, cx| {
+                        m.sync_for_install("game-1", hyperx_domain::GameSettingTab::Uninstall, cx);
+                        let del_prefix = m.delete_prefix_toggle().read(cx);
+                        assert!(!del_prefix.checked, "delete_prefix must be false on shared prefix");
+                        assert!(del_prefix.disabled, "delete_prefix must be disabled on shared prefix");
+                    });
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
 }

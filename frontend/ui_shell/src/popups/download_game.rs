@@ -1,13 +1,15 @@
 //! Download / Import Existing game installation modal dialog for Linux.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, Styled, Window, div, relative,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::DiskSpaceEstimate;
+use hyperx_domain::{format_prefix_folder_name, DiskSpaceEstimate};
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
@@ -24,6 +26,31 @@ use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 
+static SUFFIX_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn generate_10_digit_suffix() -> u64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(123456789);
+    let counter = SUFFIX_COUNTER.fetch_add(0x9e3779b97f4a7c15, Ordering::Relaxed);
+    let mut x = nanos ^ counter;
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58476d1ce4e5b9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94d049bb133111eb);
+    x ^= x >> 31;
+    (x % 9_000_000_000) + 1_000_000_000
+}
+
+fn parent_dir_of_path(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    let (parent, _) = trimmed
+        .rsplit_once('/')
+        .or_else(|| trimmed.rsplit_once('\\'))?;
+    (!parent.is_empty()).then(|| parent.to_string())
+}
+
 /// Modal view for installing or importing an existing game on Linux.
 pub struct DownloadGameModal {
     backend: Arc<dyn LauncherBackend>,
@@ -32,7 +59,9 @@ pub struct DownloadGameModal {
     runners: Entity<RunnersEntity>,
     game_id: String,
     install_dir_input: Entity<PathInput>,
+    executable_path_input: Entity<PathInput>,
     prefix_dir_input: Entity<PathInput>,
+    auto_default_install_dir: String,
     runner_dropdown: Entity<SelectDropdown<String>>,
     existing_install_toggle: Entity<ToggleSwitch>,
     skip_hash_toggle: Entity<ToggleSwitch>,
@@ -63,6 +92,7 @@ impl DownloadGameModal {
         let focus_handle = cx.focus_handle();
 
         let install_dir_input = cx.new(|cx| PathInput::new(true, cx));
+        let executable_path_input = cx.new(|cx| PathInput::new(false, cx));
         let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
 
         let runner_options = extract_runner_options(&runners.read(cx).runner_groups);
@@ -84,6 +114,19 @@ impl DownloadGameModal {
         for toggle in [&existing_install_toggle, &skip_hash_toggle, &ignore_updates_toggle] {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
+
+        let exec_ti = executable_path_input.read(cx).input.clone();
+        cx.observe(&exec_ti, |this, _, cx| {
+            this.sync_install_dir_from_executable(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&executable_path_input, |this, _, cx| {
+            this.sync_install_dir_from_executable(cx);
+            cx.notify();
+        })
+        .detach();
+
         cx.observe(&runners, |this, _, cx| {
             this.sync_runner_options(cx);
             cx.notify();
@@ -110,7 +153,9 @@ impl DownloadGameModal {
             runners,
             game_id: String::new(),
             install_dir_input,
+            executable_path_input,
             prefix_dir_input,
+            auto_default_install_dir: String::new(),
             runner_dropdown,
             existing_install_toggle,
             skip_hash_toggle,
@@ -125,6 +170,44 @@ impl DownloadGameModal {
             submit_button_focus,
             focused_control_idx: None,
         }
+    }
+
+    fn sync_install_dir_from_executable(&mut self, cx: &mut Context<Self>) {
+        let exe = self.executable_path_input.read(cx).path(cx).trim().to_string();
+        if !(exe.ends_with(".exe") || exe.ends_with(".EXE")) {
+            return;
+        }
+        let current_install = self.install_dir_input.read(cx).path(cx).trim().to_string();
+        let is_default = current_install.is_empty() || current_install == self.auto_default_install_dir;
+        if let Some(parent) = parent_dir_of_path(&exe).filter(|_| is_default) {
+            self.install_dir_input.update(cx, |pi, cx| {
+                pi.set_path(parent, cx);
+            });
+        }
+    }
+
+    /// Sets the executable path and synchronizes the installation directory if applicable.
+    pub fn set_executable_path(&mut self, path: impl Into<String>, cx: &mut Context<Self>) {
+        self.executable_path_input.update(cx, |pi, cx| {
+            pi.set_path(path, cx);
+        });
+        self.sync_install_dir_from_executable(cx);
+        cx.notify();
+    }
+
+    /// Returns the executable path input entity (for reactive testing).
+    pub fn executable_path_input(&self) -> &Entity<PathInput> {
+        &self.executable_path_input
+    }
+
+    /// Returns the install directory input entity.
+    pub fn install_dir_input(&self) -> &Entity<PathInput> {
+        &self.install_dir_input
+    }
+
+    /// Returns the prefix directory input entity.
+    pub fn prefix_dir_input(&self) -> &Entity<PathInput> {
+        &self.prefix_dir_input
     }
 
     /// Synchronizes available compatibility runner choices from `RunnersEntity`.
@@ -159,6 +242,7 @@ impl DownloadGameModal {
         game_id: String,
         default_install_dir: &str,
         default_prefix_dir: &str,
+        use_shared_prefix: bool,
         cx: &mut Context<Self>,
     ) {
         self.game_id = game_id.clone();
@@ -172,11 +256,22 @@ impl DownloadGameModal {
         } else {
             format!("{}/{}", default_install_dir.trim_end_matches('/'), game_id)
         };
+        self.auto_default_install_dir = install_path.clone();
 
-        let prefix_path = if default_prefix_dir.is_empty() {
-            format!("/home/prefixes/{}", game_id)
+        let prefix_path = if use_shared_prefix {
+            if default_prefix_dir.is_empty() {
+                "/home/prefixes/SHARED".to_string()
+            } else {
+                format!("{}/SHARED", default_prefix_dir.trim_end_matches('/'))
+            }
         } else {
-            format!("{}/{}", default_prefix_dir.trim_end_matches('/'), game_id)
+            let digits = generate_10_digit_suffix();
+            let folder_name = format_prefix_folder_name(&game_id, digits);
+            if default_prefix_dir.is_empty() {
+                format!("/home/prefixes/{}", folder_name)
+            } else {
+                format!("{}/{}", default_prefix_dir.trim_end_matches('/'), folder_name)
+            }
         };
 
         self.install_dir_input.update(cx, |pi, cx| {
@@ -185,6 +280,10 @@ impl DownloadGameModal {
 
         self.prefix_dir_input.update(cx, |pi, cx| {
             pi.set_path(prefix_path, cx);
+        });
+
+        self.executable_path_input.update(cx, |pi, cx| {
+            pi.set_path("", cx);
         });
 
         self.existing_install_toggle.update(cx, |t, cx| {
@@ -210,6 +309,7 @@ impl DownloadGameModal {
         }
 
         let install_dir = self.install_dir_input.read(cx).path(cx).to_string();
+        let executable_path = self.executable_path_input.read(cx).path(cx).to_string();
         let prefix_dir = self.prefix_dir_input.read(cx).path(cx).to_string();
         let existing = self.existing_install_toggle.read(cx).checked;
         let skip_hash = self.skip_hash_toggle.read(cx).checked;
@@ -223,6 +323,7 @@ impl DownloadGameModal {
         let req = build_download_request(
             &self.game_id,
             &install_dir,
+            &executable_path,
             &prefix_dir,
             existing,
             skip_hash,
@@ -295,8 +396,14 @@ impl DownloadGameModal {
 
     /// Cycles focus through inputs, toggles, dropdown, and buttons with Tab / Shift+Tab.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let handles = vec![
+        let existing = self.existing_install_toggle.read(cx).checked;
+        let mut handles = vec![
             self.existing_install_toggle_focus.clone(),
+        ];
+        if existing {
+            handles.push(self.executable_path_input.read(cx).focus_handle(cx));
+        }
+        handles.extend(vec![
             self.install_dir_input.read(cx).focus_handle(cx),
             self.prefix_dir_input.read(cx).focus_handle(cx),
             self.runner_dropdown.read(cx).focus_handle(cx),
@@ -304,7 +411,7 @@ impl DownloadGameModal {
             self.ignore_updates_toggle_focus.clone(),
             self.cancel_button_focus.clone(),
             self.submit_button_focus.clone(),
-        ];
+        ]);
         cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
         cx.notify();
     }
@@ -367,6 +474,24 @@ impl Render for DownloadGameModal {
             ));
 
         body = body.child(existing_card);
+
+        // 1.5 Executable Path (.exe) - visible when existing_install is true
+        if existing_install {
+            let exe_path_row = div()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs())
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_secondary)
+                        .child("Game Executable Path (.exe) *"),
+                )
+                .child(self.executable_path_input.clone());
+
+            body = body.child(exe_path_row);
+        }
 
         // 2. Installation Path
         let install_path_row = div()

@@ -34,6 +34,21 @@ fn clamped_percent(fraction: f32) -> u32 {
     (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
 }
 
+/// Formats the installation version badge string, omitting the 'v' prefix for non-numeric labels such as "Imported".
+pub fn format_install_version_badge(ver: &str) -> String {
+    let trimmed = ver.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.eq_ignore_ascii_case("imported") {
+        "Imported".to_string()
+    } else if trimmed.starts_with('v') || trimmed.starts_with('V') {
+        trimmed.to_string()
+    } else {
+        format!("v{trimmed}")
+    }
+}
+
 /// Maps domain [`ButtonType`] to its semantic [`ButtonTone`] from `DesignTokens`.
 pub fn map_button_tone(button_type: ButtonType) -> ButtonTone {
     match button_type {
@@ -589,7 +604,7 @@ impl HomeOverlaysView {
             .text_size(t.typography.xs())
             .font_family(t.typography.font_mono)
             .text_color(t.colors.text_primary)
-            .child(format!("v{installed_ver}"));
+            .child(format_install_version_badge(&installed_ver));
 
         let mut header_meta = div()
             .flex()

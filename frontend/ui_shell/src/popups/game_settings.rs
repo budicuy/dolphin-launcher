@@ -58,6 +58,7 @@ pub struct GameSettingsModal {
     focused_control_idx: Option<usize>,
 
     // Inputs & toggles allocated once in `new()`
+    executable_path_input: Entity<PathInput>,
     launch_args_input: Entity<TextInput>,
     env_vars_input: Entity<TextInput>,
     gamescope_args_input: Entity<TextInput>,
@@ -118,6 +119,8 @@ impl GameSettingsModal {
         let confirm_uninstall_focus = cx.focus_handle();
         let close_button_focus = cx.focus_handle();
         let save_button_focus = cx.focus_handle();
+
+        let executable_path_input = cx.new(|cx| PathInput::new(false, cx));
 
         let launch_args_input = cx.new(|cx| {
             let mut ti = TextInput::new(cx);
@@ -185,6 +188,19 @@ impl GameSettingsModal {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
 
+        let del_prefix = delete_prefix_toggle.clone();
+        cx.observe(&session, move |_, sess, cx| {
+            let use_shared = sess.read(cx).global_settings.use_shared_prefix;
+            del_prefix.update(cx, |t, cx| {
+                if use_shared {
+                    t.checked = false;
+                }
+                t.set_disabled(use_shared, cx);
+            });
+            cx.notify();
+        })
+        .detach();
+
         Self {
             backend,
             navigation,
@@ -214,6 +230,7 @@ impl GameSettingsModal {
             save_button_focus,
             focused_control_idx: None,
 
+            executable_path_input,
             launch_args_input,
             env_vars_input,
             gamescope_args_input,
@@ -269,9 +286,19 @@ impl GameSettingsModal {
         &self.ack_toggle
     }
 
+    /// Returns the delete prefix toggle entity (for reactive testing).
+    pub fn delete_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.delete_prefix_toggle
+    }
+
     /// Returns the target FPS text input entity (for validation & save testing).
     pub fn target_fps_input(&self) -> &Entity<TextInput> {
         &self.target_fps_input
+    }
+
+    /// Returns the executable path text input entity (for reactive testing).
+    pub fn executable_path_input(&self) -> &Entity<PathInput> {
+        &self.executable_path_input
     }
 
     /// Returns the launch args text input entity (for discard-on-close testing).
@@ -304,6 +331,7 @@ impl GameSettingsModal {
             .cloned()
             .unwrap_or_else(|| InstallSettings {
                 install_id: install_id.to_string(),
+                executable_path: String::new(),
                 launch_args: String::new(),
                 env_vars: String::new(),
                 runner_version: "Proton-GE-9-20".into(),
@@ -320,6 +348,9 @@ impl GameSettingsModal {
             });
 
         // 1. Text inputs
+        self.executable_path_input.update(cx, |pi, cx| {
+            pi.set_path(current_settings.executable_path, cx);
+        });
         self.launch_args_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.launch_args, cx);
         });
@@ -366,12 +397,14 @@ impl GameSettingsModal {
         });
 
         // 3. Uninstall toggles reset
+        let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
         self.delete_game_files_toggle.update(cx, |t, cx| {
             t.checked = true;
             cx.notify();
         });
         self.delete_prefix_toggle.update(cx, |t, cx| {
             t.checked = false;
+            t.set_disabled(use_shared_prefix, cx);
             cx.notify();
         });
         self.ack_toggle.update(cx, |t, cx| {
@@ -400,6 +433,7 @@ impl GameSettingsModal {
                 self.ignore_updates_toggle_focus.clone(),
             ],
             GameSettingTab::Launch => vec![
+                self.executable_path_input.read(cx).focus_handle(cx),
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
             ],
@@ -461,6 +495,7 @@ impl GameSettingsModal {
             .ok();
 
         let patch = InstallSettingPatch {
+            executable_path: Some(self.executable_path_input.read(cx).path(cx).to_string()),
             launch_args: Some(self.launch_args_input.read(cx).text().to_string()),
             env_vars: Some(self.env_vars_input.read(cx).text().to_string()),
             runner_version: self
@@ -496,6 +531,7 @@ impl GameSettingsModal {
                 Ok(()) => {
                     library.update(cx, |lib, cx| {
                         if let Some(s) = lib.settings.get_mut(&id_for_update) {
+                            if let Some(ref ep) = patch.executable_path { s.executable_path = ep.clone(); }
                             if let Some(ref la) = patch.launch_args { s.launch_args = la.clone(); }
                             if let Some(ref ev) = patch.env_vars { s.env_vars = ev.clone(); }
                             if let Some(ref rv) = patch.runner_version { s.runner_version = rv.clone(); }
@@ -588,9 +624,14 @@ impl GameSettingsModal {
         self.is_uninstalling = true;
         cx.notify();
 
+        let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
         let opts = UninstallOptions {
             delete_game_files: self.delete_game_files_toggle.read(cx).checked,
-            delete_prefix: self.delete_prefix_toggle.read(cx).checked,
+            delete_prefix: if use_shared_prefix {
+                false
+            } else {
+                self.delete_prefix_toggle.read(cx).checked
+            },
             acknowledged: true,
         };
 
@@ -881,6 +922,20 @@ impl Render for GameSettingsModal {
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_secondary)
+                                    .child("Game Executable Path (.exe)"),
+                            )
+                            .child(self.executable_path_input.clone()),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1309,6 +1364,7 @@ impl Render for GameSettingsModal {
                 let ack_checked = self.ack_toggle.read(cx).checked;
                 let can_uninstall = can_confirm_uninstall(ack_checked);
                 let is_busy = self.is_uninstalling;
+                let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
 
                 div()
                     .flex()
@@ -1364,31 +1420,46 @@ impl Render for GameSettingsModal {
                                 cx,
                             )),
                     )
-                    .child(
-                        // Delete Prefix
-                        div()
+                    .child({
+                        let mut prefix_card = div()
                             .p(t.scale.space_md())
                             .bg(t.colors.bg_surface)
                             .border_1()
                             .border_color(t.colors.border_subtle)
                             .rounded(t.radius.md)
                             .flex()
-                            .items_center()
-                            .justify_between()
+                            .flex_col()
+                            .gap(t.scale.space_xs())
                             .child(
                                 div()
-                                    .text_size(t.typography.body())
-                                    .text_color(t.colors.text_primary)
-                                    .child("Delete Wine / Proton Prefix"),
-                            )
-                            .child(focusable_toggle(
-                                "gs_delete_prefix_toggle",
-                                &self.delete_prefix_toggle_focus,
-                                self.delete_prefix_toggle.clone(),
-                                window,
-                                cx,
-                            )),
-                    )
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.body())
+                                            .text_color(t.colors.text_primary)
+                                            .child("Delete Wine / Proton Prefix"),
+                                    )
+                                    .child(focusable_toggle(
+                                        "gs_delete_prefix_toggle",
+                                        &self.delete_prefix_toggle_focus,
+                                        self.delete_prefix_toggle.clone(),
+                                        window,
+                                        cx,
+                                    )),
+                            );
+
+                        if use_shared_prefix {
+                            prefix_card = prefix_card.child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.warning)
+                                    .child("Shared prefix is enabled globally. Deleting the shared prefix will break other installed games, so this option is disabled."),
+                            );
+                        }
+                        prefix_card
+                    })
                     .child(
                         // Ack toggle
                         div()

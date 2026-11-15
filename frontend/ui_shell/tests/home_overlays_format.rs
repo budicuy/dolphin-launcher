@@ -5,8 +5,8 @@ use hyperx_domain::{
 use hyperx_ui_kit::button::ButtonTone;
 use hyperx_ui_shell::state::QueueState;
 use hyperx_ui_shell::views::home_overlays::{
-    connectivity_banner_info, format_speed_bps, map_button_tone, primary_button_presentation,
-    resolve_active_action_state,
+    connectivity_banner_info, format_install_version_badge, format_speed_bps, map_button_tone,
+    primary_button_presentation, resolve_active_action_state,
 };
 
 #[test]
@@ -224,4 +224,13 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     let pausing_state = resolve_active_action_state(&card, Some(&details), None, &pausing_queue);
     assert_eq!(pausing_state.button_type, ButtonType::Pause);
     assert!(pausing_state.is_pausing);
+}
+
+#[test]
+fn format_install_version_badge_handles_imported_and_semver() {
+    assert_eq!(format_install_version_badge("Imported"), "Imported");
+    assert_eq!(format_install_version_badge("imported"), "Imported");
+    assert_eq!(format_install_version_badge("7.2.0"), "v7.2.0");
+    assert_eq!(format_install_version_badge("v1.0.0"), "v1.0.0");
+    assert_eq!(format_install_version_badge(""), "");
 }
