@@ -559,6 +559,11 @@ impl NotificationIsland {
         self.debug_copy_bounds.borrow().get(&toast_id).copied()
     }
 
+    /// Accessor for the profile display name input entity inside `ProfileExpanded`.
+    pub fn profile_name_input(&self) -> &Entity<TextInput> {
+        &self.profile_name_input
+    }
+
     fn sync_clock_if_minute_changed(&mut self, cx: &mut Context<Self>) {
         let now = Local::now();
         let current_hm = (now.hour(), now.minute());
@@ -1091,6 +1096,7 @@ impl NotificationIsland {
                         .bg(t.colors.bg_surface)
                         .border(t.scale.border_thin())
                         .border_color(t.colors.border_subtle)
+                        .max_h(t.scale.toast_card_max_height())
                         .blur(t.scale.toast_stack_blur())
                         .opacity(layer_opacity)
                         .overflow_hidden()
@@ -1115,6 +1121,15 @@ impl NotificationIsland {
                             .bg(t.colors.bg_surface_elevated)
                             .border(t.scale.border_thin())
                             .border_color(t.colors.border_strong)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.colors.bg_surface_hover))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_history(cx);
+                            }))
                             .text_size(t.typography.xs())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)

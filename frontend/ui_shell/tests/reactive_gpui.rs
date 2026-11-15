@@ -1195,6 +1195,44 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         "Second Esc must dismiss underlying GameSettings modal"
                     );
 
+                    // Even when ProfileExpanded's TextInput owns focus, closing via Esc must restore focus cleanly
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.open_popup(ActivePopup::GameSettings {
+                            install_id: first_install_id.clone(),
+                            initial_tab: GameSettingTab::Launch,
+                        });
+                    });
+                    draw_window(any_root, cx);
+                    island.update(cx, |island, cx| island.open_profile(cx));
+                    draw_window(any_root, cx);
+                    let name_input = island.read(cx).profile_name_input().clone();
+                    cx.update_window(any_root, |_, win, app| {
+                        name_input.focus_handle(app).focus(win, app);
+                        assert!(name_input.focus_handle(app).is_focused(win));
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .unwrap();
+                    draw_window(any_root, cx);
+                    assert_ne!(
+                        island.read(cx).mode(cx),
+                        hyperx_ui_shell::views::IslandMode::ProfileExpanded,
+                        "Esc inside ProfileExpanded input must collapse ProfileExpanded first"
+                    );
+                    cx.update_window(any_root, |_, win, app| {
+                        assert!(
+                            win.focused(app).is_some(),
+                            "Collapsing ProfileExpanded must restore window focus rather than dropping to None"
+                        );
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .unwrap();
+                    draw_window(any_root, cx);
+                    assert_eq!(
+                        navigation.read(cx).popup,
+                        ActivePopup::None,
+                        "Subsequent Esc after ProfileExpanded collapse must dismiss GameSettings modal"
+                    );
+
                     session.update(cx, |sess, cx| {
                         sess.clear_active_toasts();
                         cx.notify();
