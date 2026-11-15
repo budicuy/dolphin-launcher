@@ -1,30 +1,45 @@
-//! Application session, connectivity, toast notifications, and global settings.
+//! Application session, persistent toast notifications, history, audit logger, and profile state.
 
 use std::ops::{Deref, DerefMut};
-use std::time::Instant;
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, GlobalSettings, MockScenarioPreset, RunningState,
 };
 
-/// Individual transient toast notification.
+use crate::state::logger::{SessionFileLogger, SessionLogRecord, resolve_log_dir};
+use crate::state::profile::UserProfile;
+
+/// Maximum number of notifications retained in memory for the History panel.
+const MAX_NOTIFICATION_HISTORY: usize = 200;
+
+/// Individual persistent notification shared between active toasts and history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToastNotification {
     pub id: u64,
     pub message: String,
+    pub detail_log: Option<String>,
+    pub source: String,
     pub is_error: bool,
     pub created_at: Instant,
+    pub created_at_epoch_secs: u64,
 }
 
-/// Session-wide operational status and transient notifications.
-#[derive(Debug, Clone, PartialEq)]
+/// Session-wide operational status, notifications, audit log wiring, and user profile.
+#[derive(Debug, Clone)]
 pub struct SessionState {
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
     pub global_settings: GlobalSettings,
-    pub toasts: Vec<ToastNotification>,
+    pub active_toasts: Vec<ToastNotification>,
+    pub notification_history: Vec<ToastNotification>,
+    pub unread_count: usize,
+    pub user_profile: UserProfile,
+    pub log_dir_path: PathBuf,
     pub startup_warning: Option<String>,
     pub active_preset: MockScenarioPreset,
+    file_logger: Option<SessionFileLogger>,
     next_toast_id: u64,
 }
 
@@ -34,44 +49,146 @@ impl Default for SessionState {
             connectivity: ConnectivityStatus::default(),
             running_state: RunningState::default(),
             global_settings: GlobalSettings::default(),
-            toasts: Vec::new(),
+            active_toasts: Vec::new(),
+            notification_history: Vec::new(),
+            unread_count: 0,
+            user_profile: UserProfile::default(),
+            log_dir_path: resolve_log_dir(),
             startup_warning: None,
             active_preset: MockScenarioPreset::default(),
+            file_logger: None,
             next_toast_id: 1,
         }
     }
 }
 
-/// Maximum number of recent toast records retained in session state.
-const MAX_SESSION_TOASTS: usize = 32;
-
 impl SessionState {
-    /// Applies initial session state from a bootstrap snapshot.
+    /// Attaches a background session file logger and synchronizes [`Self::log_dir_path`].
+    pub fn with_file_logger(mut self, logger: SessionFileLogger) -> Self {
+        self.log_dir_path = logger.log_dir().to_path_buf();
+        self.file_logger = Some(logger);
+        self
+    }
+
+    /// Sets the initial persisted user profile before startup.
+    pub fn with_user_profile(mut self, profile: UserProfile) -> Self {
+        self.user_profile = profile;
+        self
+    }
+
+    /// Returns a reference to the attached file logger when configured.
+    pub fn file_logger(&self) -> Option<&SessionFileLogger> {
+        self.file_logger.as_ref()
+    }
+
+    /// Returns the path of the active daily log file (`hyperx-YYYY-MM-DD.log`), if initialized.
+    pub fn current_log_file(&self) -> Option<PathBuf> {
+        self.file_logger
+            .as_ref()
+            .map(|logger| logger.current_log_file().to_path_buf())
+    }
+
+    /// Applies initial session state from a bootstrap snapshot without clearing
+    /// active notifications, notification history, profile preferences, or logger wiring.
     pub fn apply_bootstrap(&mut self, snapshot: &BootstrapSnapshot) {
         self.connectivity = snapshot.connectivity;
         self.running_state = snapshot.running_state;
         self.global_settings = snapshot.global_settings.clone();
     }
 
-    /// Queues a new transient toast message.
-    pub fn push_toast(&mut self, message: impl Into<String>, is_error: bool) {
-        if self.toasts.len() >= MAX_SESSION_TOASTS {
-            let excess = self.toasts.len() - (MAX_SESSION_TOASTS - 1);
-            self.toasts.drain(..excess);
-        }
+    /// Records a new persistent notification (newest first), updates unread count,
+    /// and forwards the event asynchronously to [`SessionFileLogger`].
+    pub fn push_notification(
+        &mut self,
+        message: impl Into<String>,
+        is_error: bool,
+        detail_log: Option<String>,
+        source: impl Into<String>,
+    ) {
+        let message = message.into();
+        let source = source.into();
+        let detail_log = detail_log.and_then(|d| {
+            let trimmed = d.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(d)
+            }
+        });
+        let epoch_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+
         let toast = ToastNotification {
             id: self.next_toast_id,
-            message: message.into(),
+            message: message.clone(),
+            detail_log: detail_log.clone(),
+            source: source.clone(),
             is_error,
             created_at: Instant::now(),
+            created_at_epoch_secs: epoch_secs,
         };
         self.next_toast_id = self.next_toast_id.wrapping_add(1);
-        self.toasts.push(toast);
+
+        // Newest item sits at index 0 for top-of-stack visibility and latest-first history.
+        self.active_toasts.insert(0, toast.clone());
+        self.notification_history.insert(0, toast);
+        if self.notification_history.len() > MAX_NOTIFICATION_HISTORY {
+            self.notification_history.truncate(MAX_NOTIFICATION_HISTORY);
+        }
+        self.unread_count = self.unread_count.saturating_add(1);
+
+        if let Some(logger) = &self.file_logger {
+            logger.record(SessionLogRecord {
+                timestamp_epoch_secs: epoch_secs,
+                is_error,
+                source,
+                summary: message,
+                detail_log,
+            });
+        }
     }
 
-    /// Dismisses a toast by its unique ID.
-    pub fn dismiss_toast(&mut self, id: u64) {
-        self.toasts.retain(|toast| toast.id != id);
+    /// Convenience helper for UI-initiated toasts without structured backend detail.
+    pub fn push_toast(&mut self, message: impl Into<String>, is_error: bool) {
+        self.push_notification(message, is_error, None, "ui");
+    }
+
+    /// Dismisses a single active toast by ID while keeping history intact.
+    pub fn dismiss_active_toast(&mut self, id: u64) {
+        self.active_toasts.retain(|toast| toast.id != id);
+    }
+
+    /// Dismisses all active on-screen toasts while keeping notification history intact.
+    pub fn clear_active_toasts(&mut self) {
+        self.active_toasts.clear();
+    }
+
+    /// Clears all in-session notification history entries and resets unread badge state.
+    pub fn clear_history(&mut self) {
+        self.notification_history.clear();
+        self.unread_count = 0;
+    }
+
+    /// Resets unread badge count (e.g. when opening the History panel).
+    pub fn mark_all_read(&mut self) {
+        self.unread_count = 0;
+    }
+
+    /// Returns `true` when at least one unread notification is an error.
+    pub fn unread_has_error(&self) -> bool {
+        self.unread_count > 0
+            && self
+                .notification_history
+                .iter()
+                .take(self.unread_count)
+                .any(|item| item.is_error)
+    }
+
+    /// Replaces the active user profile state in memory.
+    pub fn set_user_profile(&mut self, profile: UserProfile) {
+        self.user_profile = profile;
     }
 
     /// Updates active network connectivity state.
@@ -96,7 +213,7 @@ impl SessionState {
 }
 
 /// GPUI entity wrapper for [`SessionState`].
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone)]
 pub struct SessionEntity(pub SessionState);
 
 impl Deref for SessionEntity {
