@@ -39,6 +39,11 @@ pub fn format_bytes_compact(bytes: u64) -> String {
     }
 }
 
+/// Formats byte quantities strictly in GB with 1 decimal place (e.g. "62.0 GB").
+pub fn format_gb(bytes: u64) -> String {
+    format!("{:.1} GB", bytes as f64 / GB_BYTES)
+}
+
 /// Formats bandwidth or disk throughput into human-readable rate string (e.g. "12.00 MB/s").
 pub fn format_speed(bytes_per_sec: u64) -> String {
     format!("{}/s", format_bytes(bytes_per_sec))

@@ -62,6 +62,8 @@ fn catalog_filter_matches_title_and_description_case_insensitively() {
             banner_url: None,
             latest_version: "1.0.0".into(),
             installed: false,
+            download_size_bytes: 0,
+            installed_size_bytes: 0,
         },
         GameEntry {
             id: "game-2".into(),
@@ -71,6 +73,8 @@ fn catalog_filter_matches_title_and_description_case_insensitively() {
             banner_url: None,
             latest_version: "0.9.1".into(),
             installed: true,
+            download_size_bytes: 0,
+            installed_size_bytes: 0,
         },
     ];
 
@@ -253,6 +257,7 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 preload_available: false,
                 ignore_updates: false,
                 install_path: "/games/g2".into(),
+                installed_size_bytes: 0,
             },
         )]),
         catalog: vec![GameEntry {
@@ -263,6 +268,8 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
             banner_url: None,
             latest_version: "1.0".into(),
             installed: true,
+            download_size_bytes: 0,
+            installed_size_bytes: 0,
         }],
         ..Default::default()
     };

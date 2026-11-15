@@ -247,23 +247,28 @@ impl LauncherBackend for MockBackend {
 
             let install_id = allocate_install_id(state, game_id);
             let catalog_entry = state.catalog.iter_mut().find(|entry| entry.id == game_id);
-            let (title, latest_version, banner_url, icon_url) = match catalog_entry {
-                Some(entry) => {
-                    entry.installed = true;
-                    (
-                        entry.title.clone(),
-                        entry.latest_version.clone(),
-                        entry.banner_url.clone(),
-                        entry.icon_url.clone(),
-                    )
-                }
-                None => (
-                    title_from_id(game_id),
-                    "1.0.0".to_string(),
-                    Some("dev_bg/preview_01.webp".to_string()),
-                    Some("icons/hyperx-logo.svg".to_string()),
-                ),
-            };
+            let (title, latest_version, banner_url, icon_url, download_size_bytes, installed_size_bytes) =
+                match catalog_entry {
+                    Some(entry) => {
+                        entry.installed = true;
+                        (
+                            entry.title.clone(),
+                            entry.latest_version.clone(),
+                            entry.banner_url.clone(),
+                            entry.icon_url.clone(),
+                            entry.download_size_bytes,
+                            entry.installed_size_bytes,
+                        )
+                    }
+                    None => (
+                        title_from_id(game_id),
+                        "1.0.0".to_string(),
+                        Some("dev_bg/preview_01.webp".to_string()),
+                        Some("icons/hyperx-logo.svg".to_string()),
+                        45 * 1024 * 1024 * 1024,
+                        62 * 1024 * 1024 * 1024,
+                    ),
+                };
 
             let installed_version = if req.existing_install {
                 latest_version.clone()
@@ -292,6 +297,7 @@ impl LauncherBackend for MockBackend {
                 preload_available: false,
                 ignore_updates: req.ignore_updates,
                 install_path: install_dir.to_string(),
+                installed_size_bytes,
             };
             let runner_version = req
                 .runner_version
@@ -340,7 +346,7 @@ impl LauncherBackend for MockBackend {
                     title: format!("{title} {latest_version} Install"),
                     progress: 0.0,
                     bytes_downloaded: 0,
-                    total_bytes: 12_000_000_000,
+                    total_bytes: download_size_bytes,
                     speed_bps: 0,
                 };
                 enqueue_job(&mut state.queue, job);

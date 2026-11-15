@@ -12,6 +12,8 @@ pub struct GameEntry {
     pub banner_url: Option<String>,
     pub latest_version: String,
     pub installed: bool,
+    pub download_size_bytes: u64,
+    pub installed_size_bytes: u64,
 }
 
 /// Installation card displayed in the persistent sidebar.
@@ -58,6 +60,7 @@ pub struct InstallDetails {
     pub preload_available: bool,
     pub ignore_updates: bool,
     pub install_path: String,
+    pub installed_size_bytes: u64,
 }
 
 /// Action button state variants.

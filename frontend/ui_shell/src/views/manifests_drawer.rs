@@ -14,6 +14,7 @@ use hyperx_ui_kit::text_input::TextInput;
 use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
+use crate::formatting::format_gb;
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::views::{filter_catalog_entries, render_game_icon_badge};
@@ -333,8 +334,43 @@ impl Render for ManifestsDrawer {
                     .child(entry.description.clone());
                 card = card.child(desc);
 
-                // Bottom: Action / Status Button
+                // Bottom: Action / Status Button + Dynamic Size in GB
                 let action_row = div().flex().items_center().justify_between().pt(t.scale.space_xs());
+                let installed_card = library_read
+                    .installs
+                    .iter()
+                    .find(|c| c.game_id == entry_id);
+                let genuinely_installed = is_installed
+                    && installed_card.is_none_or(|c| c.installed_version != "0.0.0");
+                let size_bytes = if genuinely_installed {
+                    library_read
+                        .details
+                        .values()
+                        .find(|d| d.game_id == entry_id)
+                        .map(|d| d.installed_size_bytes)
+                        .filter(|&b| b > 0)
+                        .unwrap_or(entry.installed_size_bytes)
+                } else {
+                    entry.download_size_bytes
+                };
+                let size_pill = div()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xxs())
+                    .text_size(t.typography.xs())
+                    .font_family(t.typography.font_mono)
+                    .text_color(t.colors.text_muted)
+                    .child(
+                        svg()
+                            .path(if genuinely_installed {
+                                "icons/folder.svg"
+                            } else {
+                                "icons/download.svg"
+                            })
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_muted),
+                    )
+                    .child(format_gb(size_bytes));
 
                 if is_installed {
                     let installed_badge = div()
@@ -350,6 +386,13 @@ impl Render for ManifestsDrawer {
                                 .text_color(t.colors.success),
                         )
                         .child("Installed");
+
+                    let left_meta = div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_sm())
+                        .child(installed_badge)
+                        .child(size_pill);
 
                     let select_btn = Button::secondary("Select")
                         .size(ButtonSize::Sm)
@@ -369,7 +412,7 @@ impl Render for ManifestsDrawer {
                             }
                         }));
 
-                    card = card.child(action_row.child(installed_badge).child(select_btn));
+                    card = card.child(action_row.child(left_meta).child(select_btn));
                 } else {
                     let id_for_download = entry_id.clone();
                     let install_btn = Button::primary("Install")
@@ -388,7 +431,14 @@ impl Render for ManifestsDrawer {
                         .text_color(t.colors.text_muted)
                         .child("Ready to configure");
 
-                    card = card.child(action_row.child(manifest_label).child(install_btn));
+                    let left_meta = div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_sm())
+                        .child(manifest_label)
+                        .child(size_pill);
+
+                    card = card.child(action_row.child(left_meta).child(install_btn));
                 }
 
                 list_container = list_container.child(card);
