@@ -51,6 +51,7 @@ pub fn parse_cli_command<I: IntoIterator<Item = String>>(args: I) -> Result<CliC
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
+            "--real" => {}
             "--install" => {
                 let value = iter
                     .next()
@@ -101,7 +102,7 @@ fn validate_install_id(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
-fn parse_mock_preset(raw: &str) -> Result<MockScenarioPreset, String> {
+pub fn parse_mock_preset(raw: &str) -> Result<MockScenarioPreset, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "populated" | "populated-idle" | "populated_idle" => Ok(MockScenarioPreset::PopulatedIdle),
         "empty" | "empty-library" | "empty_library" => Ok(MockScenarioPreset::EmptyLibrary),

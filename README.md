@@ -2,16 +2,17 @@
 
 A Linux desktop game launcher built in Rust with [GPUI](https://www.gpui.rs/). It manages game installations, compatibility runners (Wine / Proton), download queues, and per-game launch settings through a layered GPU-accelerated interface.
 
-> **Status:** The frontend UI shell and design token system are in place and currently driven by an in-memory mock backend (`hyperx-backend-mock`). Real Linux backend integration is the next milestone.
+> **Status:** Native Linux Proton backend (`hyperx-backend-linux`) is integrated and acts as the default production backend. The in-memory mock backend (`hyperx-backend-mock`) remains available for UI rapid prototyping via `--features dev-mock` and `./dev.sh`.
 
 ## Architecture
 
-The workspace is split into six crates with strict boundaries between domain models, backend traits, UI primitives, and application wiring:
+The workspace is split into seven crates with strict boundaries between domain models, backend traits, Linux subsystem implementations, UI primitives, and application wiring:
 
 | Crate | Path | Responsibility |
 | --- | --- | --- |
 | `hyperx-domain` | `shared/domain` | Shared types for library entries, installs, download queues, runners, repositories, settings, and button state machine |
 | `hyperx-backend-api` | `backend/api` | Async `LauncherBackend` trait and `BackendEvent` stream contract |
+| `hyperx-backend-linux` | `backend/linux` | Native Linux backend: Proton catalog, runner downloader/tar unpacker, prefix manager, UMU-launcher bridge, atomic persistence |
 | `hyperx-backend-mock` | `backend/mock` | In-memory mock backend with five scenario presets and simulated download/launch ticks |
 | `hyperx-ui-kit` | `frontend/ui_kit` | Single-source `DesignTokens` (`RootPalette`, colors, scales, radii, typography, motion, opacity) and reusable primitives |
 | `hyperx-ui-shell` | `frontend/ui_shell` | Layered GPUI views, Dynamic Island hub, modals, asset/image caches, and reactive store bindings |
@@ -32,15 +33,19 @@ The workspace is split into six crates with strict boundaries between domain mod
 
 ## Running Locally
 
-Run the launcher directly with Cargo (defaults to the `populated` mock preset):
+Run the launcher with the real Linux backend:
 
 ```bash
-cargo run -p hyperx-launcher -- --mock-preset populated
+cargo run -p hyperx-launcher
+# or using dev script:
+./dev.sh --real
 ```
 
-Or use the included development script:
+Run in mock UI development mode:
 
 ```bash
+cargo run -p hyperx-launcher --features dev-mock -- --mock-preset populated
+# or using dev script:
 ./dev.sh
 ./dev.sh --mock-preset downloading
 ./dev.sh watch --mock-preset populated
@@ -52,8 +57,9 @@ Or use the included development script:
 hyperx-launcher [OPTIONS]
 
 OPTIONS:
+    --real                  Use native Linux backend (default)
     --install <ID>          Focus an installation card on startup
-    --mock-preset <NAME>    Select initial mock scenario preset:
+    --mock-preset <NAME>    Select initial mock scenario preset (requires dev-mock feature):
                             populated | empty | downloading | runner | limited
     -h, --help              Print help message and exit
 ```
