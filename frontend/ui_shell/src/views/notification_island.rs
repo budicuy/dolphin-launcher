@@ -272,22 +272,22 @@ fn morph_progress(prev_mode: IslandMode, mode: IslandMode, delta: f32) -> Island
             body_fade: phase_progress_ease_out(delta, 0.48, 0.96),
         }
     } else if prev_mode != IslandMode::IdlePill && mode == IslandMode::IdlePill {
-        // Pull vertical/avatar upward first, then draw horizontal edges back to center pill.
+        // Pull vertical/avatar upward smoothly first, then draw horizontal edges back to center pill.
         IslandMorphProgress {
-            width: phase_progress_ease_in_out(delta, 0.20, 1.00),
-            height: phase_progress_ease_out(delta, 0.00, 0.42),
-            radius: phase_progress_ease_in_out(delta, 0.25, 0.92),
-            avatar: phase_progress_ease_out(delta, 0.00, 0.42),
+            width: phase_progress_ease_in_out(delta, 0.40, 1.00),
+            height: phase_progress_ease_in_out(delta, 0.00, 0.56),
+            radius: phase_progress_ease_in_out(delta, 0.35, 0.95),
+            avatar: phase_progress_ease_in_out(delta, 0.00, 0.48),
             body_fade: 1.0,
         }
     } else {
         // Glide calmly between expanded panels without collapsing through idle pill height.
         IslandMorphProgress {
-            width: phase_progress_ease_in_out(delta, 0.00, 0.55),
-            height: phase_progress_ease_in_out(delta, 0.12, 0.94),
+            width: phase_progress_ease_in_out(delta, 0.00, 0.72),
+            height: phase_progress_ease_in_out(delta, 0.04, 0.92),
             radius: 1.0,
-            avatar: phase_progress_ease_in_out(delta, 0.10, 0.90),
-            body_fade: phase_progress_ease_out(delta, 0.18, 0.90),
+            avatar: phase_progress_ease_in_out(delta, 0.05, 0.85),
+            body_fade: phase_progress_ease_out(delta, 0.00, 0.75),
         }
     }
 }
@@ -430,6 +430,7 @@ pub struct NotificationIsland {
     prev_shell_height_px: f32,
     last_mode: IslandMode,
     mode_epoch: u64,
+    menu_tab_epoch: u64,
     promotion_epoch: u64,
 
     // Debug geometry bounds captured during prepaint for layout & click verification in tests.
@@ -553,6 +554,7 @@ impl NotificationIsland {
             prev_shell_height_px: cx.tokens().scale.island_pill_height_px,
             last_mode: IslandMode::IdlePill,
             mode_epoch: 0,
+            menu_tab_epoch: 0,
             promotion_epoch: 0,
             debug_shell_bounds: Rc::new(Cell::new(None)),
             debug_active_avatar_count: Rc::new(Cell::new(0)),
@@ -766,6 +768,9 @@ impl NotificationIsland {
     /// Switches the active tab inside [`IslandMode::MenuExpanded`] without replaying the morph epoch.
     pub fn select_menu_tab(&mut self, tab: IslandMenuTab, cx: &mut Context<Self>) {
         self.close_open_child_popups(cx);
+        if self.last_menu_tab != tab {
+            self.menu_tab_epoch = self.menu_tab_epoch.wrapping_add(1);
+        }
         self.last_menu_tab = tab;
         self.expanded_panel = Some(ExpandedPanel::Menu(tab));
         self.sync_stack_and_mode_transitions(cx);
@@ -1177,8 +1182,9 @@ impl NotificationIsland {
         let mut btn = div()
             .id("island_bell_btn")
             .relative()
-            .h(t.scale.control_height_sm())
+            .size(t.scale.control_height_sm())
             .rounded(t.radius.full)
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -1201,15 +1207,6 @@ impl NotificationIsland {
                     .text_color(icon_color),
             );
 
-        if unread_count > 0 {
-            btn = btn
-                .min_w(t.scale.control_height_sm())
-                .px(t.scale.space_xs())
-                .gap(t.scale.space_xxs());
-        } else {
-            btn = btn.w(t.scale.control_height_sm());
-        }
-
         if is_open {
             btn = btn.bg(t.colors.bg_surface_elevated);
         }
@@ -1222,6 +1219,9 @@ impl NotificationIsland {
             };
             btn = btn.child(
                 div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
                     .px(t.scale.space_xxs())
                     .min_w(t.scale.badge_size())
                     .h(t.scale.badge_size())
@@ -1303,16 +1303,13 @@ impl NotificationIsland {
 
         div()
             .id(spec.id)
-            .h(t.scale.control_height_sm())
-            .px(t.scale.space_xxs())
+            .relative()
+            .size(t.scale.control_height_sm())
             .rounded(t.radius.full)
-            .bg(t.colors.bg_surface)
-            .border(t.scale.border_thin())
-            .border_color(t.colors.border_subtle)
             .flex_shrink_0()
             .flex()
             .items_center()
-            .gap(t.scale.space_xxs())
+            .justify_center()
             .cursor_pointer()
             .hover(|s| s.bg(t.colors.bg_surface_hover))
             .on_prepaint(move |info, _, _| {
@@ -1353,6 +1350,9 @@ impl NotificationIsland {
             )
             .child(
                 div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
                     .px(t.scale.space_xxs())
                     .min_w(t.scale.badge_size())
                     .h(t.scale.badge_size())
@@ -2181,6 +2181,23 @@ impl NotificationIsland {
         .max_height(scroll_max_h)
         .child(panel_content);
 
+        let scale = t.scale;
+        let slide_px = t.scale.space_xs_px;
+        let animated_panel = div()
+            .id("island_menu_tab_panel_wrap")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(scroll_area)
+            .with_animation(
+                ("island_menu_tab_fade", self.menu_tab_epoch),
+                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    el.opacity(0.15 + 0.85 * delta)
+                        .mt(scale.pixels((1.0 - delta) * slide_px))
+                },
+            );
+
         let body = div()
             .id("island_expanded_body")
             .w_full()
@@ -2190,7 +2207,7 @@ impl NotificationIsland {
             .flex_col()
             .gap(t.scale.space_sm())
             .child(tab_bar)
-            .child(scroll_area);
+            .child(animated_panel);
 
         wrap_expanded_body_reveal(
             body,
@@ -2458,11 +2475,6 @@ impl Render for NotificationIsland {
         } else {
             to_py
         };
-        let idle_collapse_from_h = if prev_mode == IslandMode::ProfileExpanded {
-            t.scale.avatar_lg_px + t.scale.space_md_px
-        } else {
-            t.scale.island_pill_height_px
-        };
         let is_menu_mode = matches!(mode, IslandMode::MenuExpanded(_));
         let scale = t.scale;
 
@@ -2482,7 +2494,7 @@ impl Render for NotificationIsland {
                     let el = el.w(scale.pixels(cur_w)).rounded(scale.pixels(cur_r));
 
                     if mode == IslandMode::IdlePill {
-                        let cur_idle_h = to_h + (idle_collapse_from_h - to_h) * (1.0 - p.height);
+                        let cur_idle_h = to_h + (from_h - to_h).max(0.0) * (1.0 - p.height);
                         el.h(scale.pixels(cur_idle_h))
                     } else {
                         let cur_py = from_py + (to_py - from_py) * p.height;
