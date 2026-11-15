@@ -120,9 +120,59 @@ pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
     component_count > 2
 }
 
+fn validate_archive_link(
+    entry_path: &Path,
+    target: &Path,
+    is_symlink: bool,
+) -> Result<(), hyperx_domain::BackendError> {
+    if target.is_absolute() {
+        return Err(hyperx_domain::BackendError::Validation(format!(
+            "Archive link traversal rejected: absolute path: {}",
+            target.display()
+        )));
+    }
+
+    let mut depth: usize = if is_symlink {
+        entry_path
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .components()
+            .filter(|c| matches!(c, Component::Normal(_)))
+            .count()
+    } else {
+        0
+    };
+
+    for comp in target.components() {
+        match comp {
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(hyperx_domain::BackendError::Validation(format!(
+                    "Archive link traversal rejected: absolute path: {}",
+                    target.display()
+                )));
+            }
+            Component::ParentDir => {
+                if depth == 0 {
+                    return Err(hyperx_domain::BackendError::Validation(format!(
+                        "Archive link traversal rejected: target escapes archive root: {}",
+                        target.display()
+                    )));
+                }
+                depth -= 1;
+            }
+            Component::Normal(_) => {
+                depth += 1;
+            }
+            Component::CurDir => {}
+        }
+    }
+
+    Ok(())
+}
+
 /// Safely unpacks a tar archive into `destination`, validating that no entry
 /// performs path traversal (e.g. `..`, absolute paths) or creates symlinks/hardlinks
-/// pointing outside `destination` or containing parent-dir traversals.
+/// pointing outside `destination` or escaping the archive root.
 pub fn unpack_tar_safely<R: std::io::Read>(
     reader: R,
     destination: &Path,
@@ -162,13 +212,8 @@ pub fn unpack_tar_safely<R: std::io::Read>(
         if (entry_type.is_symlink() || entry_type.is_hard_link())
             && let Some(target) =
                 entry.link_name().map_err(|e| hyperx_domain::BackendError::Io(e.to_string()))?
-            && (target.is_absolute()
-                || target.components().any(|c| c == Component::ParentDir))
         {
-            return Err(hyperx_domain::BackendError::Validation(format!(
-                "Archive link traversal rejected: {}",
-                target.display()
-            )));
+            validate_archive_link(&entry_path, &target, entry_type.is_symlink())?;
         }
 
         entry
@@ -199,5 +244,158 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn build_tar_with_entries(
+        entries: &[(&str, &[u8], u32)],
+        symlinks: &[(&str, &str)],
+        hardlinks: &[(&str, &str)],
+    ) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for &(path, content, mode) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_path(path).unwrap();
+            header.set_size(content.len() as u64);
+            header.set_mode(mode);
+            header.set_cksum();
+            builder.append(&header, content).unwrap();
+        }
+        for &(link_path, target) in symlinks {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_path(link_path).unwrap();
+            header.set_link_name(target).unwrap();
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_cksum();
+            let empty: &[u8] = &[];
+            builder.append(&header, empty).unwrap();
+        }
+        for &(link_path, target) in hardlinks {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Link);
+            header.set_path(link_path).unwrap();
+            header.set_link_name(target).unwrap();
+            header.set_size(0);
+            header.set_mode(0o644);
+            header.set_cksum();
+            let empty: &[u8] = &[];
+            builder.append(&header, empty).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn test_unpack_tar_safely_intra_archive_relative_symlink() {
+        let temp = tempdir().unwrap();
+        let tar_data = build_tar_with_entries(
+            &[
+                ("sub/target.txt", b"hello world", 0o644),
+                ("lib64/x86_64-unix/foo.so", b"wine so", 0o755),
+            ],
+            &[
+                ("sub/link", "../sub/target.txt"),
+                ("bin/wine", "../sub/target.txt"),
+                (
+                    "lib64/wine/x86_64-windows/foo.dll",
+                    "../../x86_64-unix/foo.so",
+                ),
+            ],
+            &[],
+        );
+        unpack_tar_safely(&tar_data[..], temp.path())
+            .expect("unpack should succeed for intra-archive relative symlinks");
+        let content = std::fs::read_to_string(temp.path().join("sub/link")).unwrap();
+        assert_eq!(content, "hello world");
+        let bin_content = std::fs::read_to_string(temp.path().join("bin/wine")).unwrap();
+        assert_eq!(bin_content, "hello world");
+        let dll_content =
+            std::fs::read_to_string(temp.path().join("lib64/wine/x86_64-windows/foo.dll")).unwrap();
+        assert_eq!(dll_content, "wine so");
+    }
+
+    #[test]
+    fn test_unpack_tar_safely_valid_intra_archive_hardlink() {
+        let temp = tempdir().unwrap();
+        let tar_data = build_tar_with_entries(
+            &[("data/file.txt", b"original data", 0o644)],
+            &[],
+            &[("data/hardlink.txt", "data/file.txt")],
+        );
+        unpack_tar_safely(&tar_data[..], temp.path())
+            .expect("unpack should succeed for intra-archive hardlink");
+        let link_content = std::fs::read_to_string(temp.path().join("data/hardlink.txt")).unwrap();
+        assert_eq!(link_content, "original data");
+    }
+
+    #[test]
+    fn test_unpack_tar_safely_rejects_escaping_symlink() {
+        let temp = tempdir().unwrap();
+        let tar_data = build_tar_with_entries(
+            &[("sub/file.txt", b"safe", 0o644)],
+            &[("sub/escape", "../../outside.txt")],
+            &[],
+        );
+        let res = unpack_tar_safely(&tar_data[..], temp.path());
+        assert!(res.is_err(), "must reject symlink escaping root");
+        match res.unwrap_err() {
+            hyperx_domain::BackendError::Validation(msg) => {
+                assert!(msg.contains("traversal"));
+            }
+            other => panic!("expected Validation error, got: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_unpack_tar_safely_rejects_escaping_hardlink() {
+        let temp = tempdir().unwrap();
+        let tar_data = build_tar_with_entries(
+            &[("file.txt", b"safe", 0o644)],
+            &[],
+            &[("escape_link", "../escape.txt")],
+        );
+        let res = unpack_tar_safely(&tar_data[..], temp.path());
+        assert!(res.is_err(), "must reject hardlink escaping root");
+        match res.unwrap_err() {
+            hyperx_domain::BackendError::Validation(msg) => {
+                assert!(msg.contains("traversal"));
+            }
+            other => panic!("expected Validation error, got: {:?}", other),
+        }
+
+        // Also test traversal inside path that still escapes root: foo/../../escape.txt
+        let tar_data2 = build_tar_with_entries(
+            &[("file.txt", b"safe", 0o644)],
+            &[],
+            &[("escape_link2", "foo/../../escape.txt")],
+        );
+        let res2 = unpack_tar_safely(&tar_data2[..], temp.path());
+        assert!(res2.is_err(), "must reject hardlink with escaping traversal");
+    }
+
+    #[test]
+    fn test_unpack_tar_safely_rejects_absolute_links() {
+        let temp = tempdir().unwrap();
+        let tar_symlink = build_tar_with_entries(
+            &[("file.txt", b"safe", 0o644)],
+            &[("abs_symlink", "/etc/passwd")],
+            &[],
+        );
+        let res1 = unpack_tar_safely(&tar_symlink[..], temp.path());
+        assert!(res1.is_err(), "must reject absolute symlink");
+
+        let tar_hardlink = build_tar_with_entries(
+            &[("file.txt", b"safe", 0o644)],
+            &[],
+            &[("abs_hardlink", "/etc/passwd")],
+        );
+        let res2 = unpack_tar_safely(&tar_hardlink[..], temp.path());
+        assert!(res2.is_err(), "must reject absolute hardlink");
+    }
 }
 

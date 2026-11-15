@@ -483,6 +483,108 @@ async fn test_install_rejects_symlink_escape() {
 }
 
 #[tokio::test]
+async fn test_install_allows_intra_archive_relative_symlinks() {
+    let temp = tempdir().expect("tempdir");
+    let dirs = make_test_dirs(&temp);
+
+    let version = "GE-Proton10-symlink-ok";
+    let fake_proton = b"#!/usr/bin/env sh\necho 'proton'\n";
+    let fake_wine = b"/* wine binary */";
+
+    let tar_bytes = create_tar_gz_with_symlink(
+        &[
+            (&format!("{version}/proton"), fake_proton, 0o755),
+            (&format!("{version}/files/lib/wine"), fake_wine, 0o755),
+        ],
+        &[
+            // files/bin/wine -> ../lib/wine (intra-archive relative symlink)
+            (&format!("{version}/files/bin/wine"), "../lib/wine"),
+        ],
+    );
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        format!("/download/{version}.tar.gz"),
+        ("application/gzip".into(), tar_bytes),
+    );
+
+    let server = start_mock_server(routes).await;
+    let client = reqwest::Client::new();
+    let manager = RunnerInstallManager::new(dirs.clone(), client);
+
+    let meta = RunnerArtifactMeta {
+        group: "Proton-GE".to_string(),
+        version: version.to_string(),
+        download_url: format!("{}/download/{version}.tar.gz", server.base_url),
+        checksum_url: None,
+        sha256_hex: None,
+        archive_ext: ArchiveKind::TarGz,
+    };
+
+    let res = manager.install(&meta, 0, |_| {}).await;
+    assert!(
+        res.is_ok(),
+        "install with intra-archive relative symlink should succeed: {:?}",
+        res.err()
+    );
+
+    let runner_dir = dirs.runners_dir().join("Proton-GE").join(version);
+    let symlink_path = runner_dir.join("files/bin/wine");
+    assert!(symlink_path.exists(), "relative symlink must exist on disk");
+    let target = std::fs::read_link(&symlink_path).expect("read symlink");
+    assert_eq!(target, std::path::Path::new("../lib/wine"));
+}
+
+#[tokio::test]
+async fn test_install_rejects_relative_symlink_escape() {
+    let temp = tempdir().expect("tempdir");
+    let dirs = make_test_dirs(&temp);
+
+    let version = "GE-Proton10-symlink-escape";
+    let fake_proton = b"#!/usr/bin/env sh\n";
+
+    // Symlink at <version>/sub/escape -> ../../../outside.txt (escapes archive root)
+    let tar_bytes = create_tar_gz_with_symlink(
+        &[(&format!("{version}/proton"), fake_proton, 0o755)],
+        &[(&format!("{version}/sub/escape"), "../../../outside.txt")],
+    );
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        format!("/download/{version}.tar.gz"),
+        ("application/gzip".into(), tar_bytes),
+    );
+
+    let server = start_mock_server(routes).await;
+    let client = reqwest::Client::new();
+    let manager = RunnerInstallManager::new(dirs.clone(), client);
+
+    let meta = RunnerArtifactMeta {
+        group: "Proton-GE".to_string(),
+        version: version.to_string(),
+        download_url: format!("{}/download/{version}.tar.gz", server.base_url),
+        checksum_url: None,
+        sha256_hex: None,
+        archive_ext: ArchiveKind::TarGz,
+    };
+
+    let res = manager.install(&meta, 0, |_| {}).await;
+    assert!(res.is_err(), "must reject escaping relative symlink");
+    match res.unwrap_err() {
+        BackendError::Validation(msg) => {
+            assert!(msg.to_lowercase().contains("link") || msg.to_lowercase().contains("traversal"));
+        }
+        other => panic!("expected BackendError::Validation, got: {:?}", other),
+    }
+
+    let runner_dir = dirs.runners_dir().join("Proton-GE").join(version);
+    assert!(
+        !runner_dir.exists(),
+        "runner dir must not exist on symlink escape rejection"
+    );
+}
+
+#[tokio::test]
 async fn test_install_flat_root_layout_without_wrapper_dir() {
     let temp = tempdir().expect("tempdir");
     let dirs = make_test_dirs(&temp);
