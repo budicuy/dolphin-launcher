@@ -85,9 +85,9 @@ pub fn dispatch_backend_event_sync(
         BackendEvent::Toast {
             message,
             is_error,
-            detail_log: _detail_log,
+            detail_log,
         } => {
-            session.push_toast(message, is_error);
+            session.push_notification(message, is_error, detail_log, "backend");
             DispatchTarget::Session
         }
     }
@@ -176,10 +176,10 @@ pub fn spawn_event_dispatcher(
                 BackendEvent::Toast {
                     message,
                     is_error,
-                    detail_log: _detail_log,
+                    detail_log,
                 } => {
                     session.update(cx, |s, cx| {
-                        s.push_toast(message, is_error);
+                        s.push_notification(message, is_error, detail_log, "backend");
                         cx.notify();
                     });
                 }

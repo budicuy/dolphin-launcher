@@ -206,7 +206,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::Toast {
             message: "Test Toast".into(),
             is_error: false,
-            detail_log: None,
+            detail_log: Some("diag=test".into()),
         },
         &mut library,
         &mut queue,
@@ -214,8 +214,15 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Session);
-    assert_eq!(session.toasts.len(), 1);
-    assert_eq!(session.toasts[0].message, "Test Toast");
+    assert_eq!(session.active_toasts.len(), 1);
+    assert_eq!(session.active_toasts[0].message, "Test Toast");
+    assert_eq!(
+        session.active_toasts[0].detail_log.as_deref(),
+        Some("diag=test")
+    );
+    assert_eq!(session.active_toasts[0].source, "backend");
+    assert_eq!(session.notification_history.len(), 1);
+    assert_eq!(session.unread_count, 1);
 
     // 8. CatalogSynced, RepositoriesSynced, InstallSettingsUpdated
     let target = dispatch_backend_event_sync(
