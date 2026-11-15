@@ -147,11 +147,47 @@ fn is_cachyos_target_asset(name: &str) -> bool {
     let has_slr = lower.contains("slr");
     let has_x86_64 = lower.contains("x86_64");
     let is_arm = lower.contains("arm64") || lower.contains("aarch64");
-    let is_v3_or_higher = lower.contains("_v3")
-        || lower.contains("v3")
-        || lower.contains("_v4")
-        || lower.contains("v4");
+
+    let is_microarch = |token: &str| {
+        if let Some(pos) = lower.find(token) {
+            let after = &lower[pos + token.len()..];
+            let is_version = after.starts_with(|c: char| c.is_ascii_digit())
+                || (after.starts_with('.') && after[1..].starts_with(|c: char| c.is_ascii_digit()));
+            !is_version
+        } else {
+            false
+        }
+    };
+
+    let is_v3_or_higher = is_microarch("_v3")
+        || is_microarch("-v3")
+        || is_microarch("x86_64_v3")
+        || is_microarch("_v4")
+        || is_microarch("-v4")
+        || is_microarch("x86_64_v4");
     has_slr && has_x86_64 && !is_arm && !is_v3_or_higher
+}
+
+fn select_checksum_asset<'a>(
+    assets: &'a [RawAsset],
+    archive_name: &str,
+) -> Option<&'a RawAsset> {
+    let archive_stem = archive_name
+        .strip_suffix(".tar.gz")
+        .or_else(|| archive_name.strip_suffix(".tar.xz"))
+        .unwrap_or(archive_name);
+
+    assets
+        .iter()
+        .find(|a| {
+            (a.name.contains(archive_name) || a.name.starts_with(archive_stem))
+                && is_checksum_or_meta_file(&a.name)
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                a.name.ends_with(".sha512sum") || a.name.ends_with(".sha256sum")
+            })
+        })
 }
 
 fn parse_release_meta(source: ProtonSourceKind, release: &RawRelease) -> Option<RunnerArtifactMeta> {
@@ -175,9 +211,7 @@ fn parse_release_meta(source: ProtonSourceKind, release: &RawRelease) -> Option<
                 .filter(|a| !a.name.contains("arm64") && !a.name.contains("aarch64"))
                 .filter(|a| a.name.ends_with(".tar.gz") || a.name.ends_with(".tar.xz"))
                 .max_by_key(|a| if a.name.contains("x86_64") { 2 } else { 1 })?;
-            let checksum = release.assets.iter().find(|a| {
-                a.name.ends_with(".sha256sum") || a.name.ends_with(".sha512sum")
-            });
+            let checksum = select_checksum_asset(&release.assets, &archive.name);
             (archive, checksum)
         }
         ProtonSourceKind::ProtonGe => {
@@ -195,9 +229,7 @@ fn parse_release_meta(source: ProtonSourceKind, release: &RawRelease) -> Option<
                         1
                     }
                 })?;
-            let checksum = release.assets.iter().find(|a| {
-                a.name.ends_with(".sha512sum") || a.name.ends_with(".sha256sum")
-            });
+            let checksum = select_checksum_asset(&release.assets, &archive.name);
             (archive, checksum)
         }
         ProtonSourceKind::ProtonCachyOs => {
@@ -205,11 +237,7 @@ fn parse_release_meta(source: ProtonSourceKind, release: &RawRelease) -> Option<
                 .assets
                 .iter()
                 .find(|a| is_cachyos_target_asset(&a.name))?;
-            let checksum = release.assets.iter().find(|a| {
-                (a.name.contains(&archive.name) && is_checksum_or_meta_file(&a.name))
-                    || a.name.ends_with(".sha512sum")
-                    || a.name.ends_with(".sha256sum")
-            });
+            let checksum = select_checksum_asset(&release.assets, &archive.name);
             (archive, checksum)
         }
         ProtonSourceKind::DwProton => {
@@ -220,11 +248,7 @@ fn parse_release_meta(source: ProtonSourceKind, release: &RawRelease) -> Option<
                 .filter(|a| !a.name.contains("arm64") && !a.name.contains("aarch64"))
                 .filter(|a| a.name.ends_with(".tar.xz") || a.name.ends_with(".tar.gz"))
                 .max_by_key(|a| if a.name.contains("x86_64") { 2 } else { 1 })?;
-            let checksum = release.assets.iter().find(|a| {
-                (a.name.contains(&archive.name) && is_checksum_or_meta_file(&a.name))
-                    || a.name.ends_with(".sha256sum")
-                    || a.name.ends_with(".sha512sum")
-            });
+            let checksum = select_checksum_asset(&release.assets, &archive.name);
             (archive, checksum)
         }
     };

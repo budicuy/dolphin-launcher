@@ -167,12 +167,16 @@ async fn test_proton_catalog_four_sources_order_and_filtering() {
             ]"#;
             (200, vec![("Content-Type", "application/json".into())], json.as_bytes().to_vec())
         } else if path.contains("proton-cachyos") {
-            // Includes arm64, _v3, non-slr, and *-slr-x86_64.tar.xz -> Must pick *-slr-x86_64.tar.xz
+            // Includes arm64 checksum first, arm64 archive, _v3, non-slr, and *-slr-x86_64.tar.xz -> Must pick *-slr-x86_64.tar.xz and its checksum
             let json = r#"[
               {
                 "tag_name": "cachyos-proton-10.0-1",
                 "name": "cachyos-proton-10.0-1",
                 "assets": [
+                  {
+                    "name": "proton-cachyos-10.0-slr-arm64.tar.xz.sha512sum",
+                    "browser_download_url": "http://mock/cachyos-arm64.tar.xz.sha512sum"
+                  },
                   {
                     "name": "proton-cachyos-10.0-slr-arm64.tar.xz",
                     "browser_download_url": "http://mock/cachyos-arm64.tar.xz"
@@ -251,10 +255,15 @@ async fn test_proton_catalog_four_sources_order_and_filtering() {
     assert!(!ge_version.installed);
     assert_eq!(ge_version.progress, 0.0);
 
-    // Verify Proton-CachyOS selected *-slr-x86_64.tar.xz specifically
+    // Verify Proton-CachyOS selected *-slr-x86_64.tar.xz specifically and matched its specific checksum
     let cachy_meta = meta_map.get("cachyos-proton-10.0-1").expect("cachyos meta");
     assert_eq!(cachy_meta.download_url, "http://mock/cachyos-slr-x86_64.tar.xz");
     assert_eq!(cachy_meta.archive_ext, ArchiveKind::TarXz);
+    assert_eq!(
+        cachy_meta.checksum_url.as_deref(),
+        Some("http://mock/cachyos-slr-x86_64.tar.xz.sha512sum"),
+        "Must select matching x86_64 checksum instead of earlier arm64 checksum"
+    );
 
     // Verify UMU-Proton digest sha256_hex was parsed
     let umu_meta = meta_map.get("UMU-Proton-9.0-beta").expect("umu meta");
@@ -519,4 +528,81 @@ async fn test_proton_catalog_offline_fallback() {
     assert!(matches!(status, ConnectivityStatus::Offline | ConnectivityStatus::Limited));
     let ge = groups.iter().find(|g| g.name == "Proton-GE").expect("Proton-GE");
     assert!(ge.versions.iter().any(|v| v.version == "GE-Offline-Local" && v.installed));
+}
+
+#[tokio::test]
+async fn test_proton_catalog_cachyos_v3_version_tag_and_checksum_priority() {
+    let temp = tempdir().expect("tempdir");
+    let dirs = LinuxDirs {
+        config_dir: temp.path().join("config"),
+        data_dir: temp.path().join("data"),
+        cache_dir: temp.path().join("cache"),
+        umu_data_dir: temp.path().join("umu_data"),
+    };
+    dirs.ensure_base_directories().expect("ensure base dirs");
+
+    let server = MockHttpServer::start(|_method, path| {
+        if path.contains("cachyos") {
+            // Version tag is v3.0.0 — must not be filtered out by v3 microarchitecture check
+            let json = r#"[
+              {
+                "tag_name": "v3.0.0",
+                "name": "CachyOS Proton v3.0.0",
+                "assets": [
+                  {
+                    "name": "proton-cachyos-v3.0.0-slr-arm64.tar.xz.sha512sum",
+                    "browser_download_url": "http://mock/cachyos-arm64.sha512sum"
+                  },
+                  {
+                    "name": "proton-cachyos-v3.0.0-slr-arm64.tar.xz",
+                    "browser_download_url": "http://mock/cachyos-arm64.tar.xz"
+                  },
+                  {
+                    "name": "proton-cachyos-v3.0.0-slr-x86_64_v3.tar.xz",
+                    "browser_download_url": "http://mock/cachyos-v3.tar.xz"
+                  },
+                  {
+                    "name": "proton-cachyos-v3.0.0-slr-x86_64.tar.xz",
+                    "browser_download_url": "http://mock/cachyos-x86_64.tar.xz"
+                  },
+                  {
+                    "name": "proton-cachyos-v3.0.0-slr-x86_64.tar.xz.sha512sum",
+                    "browser_download_url": "http://mock/cachyos-x86_64.sha512sum"
+                  }
+                ]
+              }
+            ]"#;
+            (200, vec![("Content-Type", "application/json".into())], json.as_bytes().to_vec())
+        } else {
+            (200, vec![("Content-Type", "application/json".into())], b"[]".to_vec())
+        }
+    }).await;
+
+    let config = LinuxBackendConfig {
+        dirs: dirs.clone(),
+        umu_proton_releases_url: format!("{}/umu", server.addr),
+        proton_ge_releases_url: format!("{}/ge", server.addr),
+        proton_cachyos_releases_url: format!("{}/cachyos", server.addr),
+        dwproton_releases_url: format!("{}/dwproton", server.addr),
+        dwproton_mirror_url: format!("{}/dwproton-mirror", server.addr),
+        runner_cache_ttl: Duration::from_secs(0),
+        ..Default::default()
+    };
+
+    let service = ProtonCatalogService::new(config, hyperx_backend_linux::default_http_client());
+    let (groups, meta_map, _) = service.refresh_remote(true).await.expect("refresh ok");
+
+    let cachy_group = groups.iter().find(|g| g.name == "Proton-CachyOS").expect("CachyOS group");
+    assert!(
+        cachy_group.versions.iter().any(|v| v.version == "v3.0.0"),
+        "v3.0.0 release tag must NOT be falsely filtered by microarchitecture filter"
+    );
+
+    let meta = meta_map.get("v3.0.0").expect("meta for v3.0.0");
+    assert_eq!(meta.download_url, "http://mock/cachyos-x86_64.tar.xz");
+    assert_eq!(
+        meta.checksum_url.as_deref(),
+        Some("http://mock/cachyos-x86_64.sha512sum"),
+        "Must select matching x86_64 checksum instead of earlier arm64 checksum"
+    );
 }
