@@ -225,7 +225,7 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                 });
 
                 // Push 5 notifications: 3 info + 2 error (newest ends up at index 0..4)
-                let (top_error_id, oldest_id) = cx.update(|cx| {
+                let top_error_id = cx.update(|cx| {
                     session.update(cx, |s, cx| {
                         s.push_notification("Info #1", false, None, "ui");
                         s.push_notification("Info #2", false, None, "ui");
@@ -247,17 +247,23 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                     let s = session.read(cx);
                     assert_eq!(s.active_toasts.len(), 5);
                     assert_eq!(island.read(cx).mode(cx), IslandMode::ActiveToasts);
-                    (s.active_toasts[0].id, s.active_toasts[4].id)
+                    s.active_toasts[0].id
                 });
 
                 cx.update(|cx| {
                     draw_window(window, cx);
-                    let snapshot = island.read(cx).debug_stack_snapshot(cx);
-                    assert_eq!(snapshot.sharp_ids.len(), 3);
-                    assert_eq!(snapshot.blurred_ids.len(), 2);
-                    assert_eq!(snapshot.older_hidden_count, 2);
-                    assert_eq!(snapshot.sharp_ids[0], top_error_id);
-                    assert!(snapshot.blurred_ids.contains(&oldest_id));
+                    let shell_b = island.read(cx).debug_shell_bounds().expect("shell bounds");
+                    assert!(
+                        shell_b.size.height
+                            <= DesignTokens::default().scale.island_pill_height() + px(1.0),
+                        "ActiveToasts must render as a compact single-row pill (got height {:?})",
+                        shell_b.size.height
+                    );
+
+                    // Open HistoryExpanded to access Copy button on the error log entry
+                    island.update(cx, |i, cx| i.open_history(cx));
+                    draw_window(window, cx);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::HistoryExpanded);
                 });
 
                 // Wait for relaxed 2-phase Dynamic Island reveal to complete before clicking Copy
@@ -269,7 +275,7 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                 // Copy error log via clickable Copy button in window
                 let btn_bounds = cx
                     .update(|cx| island.read(cx).debug_copy_button_bounds(top_error_id))
-                    .expect("Copy button must be visible once active toast stack opens");
+                    .expect("Copy button must be visible inside HistoryExpanded");
                 {
                     cx.update(|cx| {
                         let center = btn_bounds.center();
@@ -312,8 +318,11 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                     assert_eq!(session.read(cx).notification_history.len(), 5);
                 });
 
-                // Dismiss top toast -> 4th toast promotes into sharp indices 0..3; history stays 5
+                // Dismiss top toast -> history stays 5; clear remaining -> collapses back to IdlePill
                 cx.update(|cx| {
+                    island.update(cx, |i, cx| {
+                        i.collapse_if_expanded(cx);
+                    });
                     session.update(cx, |s, cx| {
                         s.dismiss_active_toast(top_error_id);
                         cx.notify();
@@ -322,10 +331,7 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                     let s = session.read(cx);
                     assert_eq!(s.active_toasts.len(), 4);
                     assert_eq!(s.notification_history.len(), 5);
-                    let snap = island.read(cx).debug_stack_snapshot(cx);
-                    assert_eq!(snap.sharp_ids.len(), 3);
-                    assert_eq!(snap.blurred_ids.len(), 1);
-                    assert_eq!(snap.older_hidden_count, 1);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::ActiveToasts);
                 });
                 cx.update(|cx| {
                     // Dismiss remaining -> collapses back to IdlePill automatically
