@@ -1,0 +1,153 @@
+//! Linux filesystem directory resolution and base structure initialization.
+
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Resolved base directories following XDG Base Directory specification and HyperX overrides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxDirs {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub umu_data_dir: PathBuf,
+}
+
+impl LinuxDirs {
+    /// Resolves directory locations from environment variables with fallbacks.
+    ///
+    /// Resolution order:
+    /// - `config_dir`: `HYPERX_CONFIG_DIR` -> `HYPERX_PROFILE_DIR` -> `$XDG_CONFIG_HOME/hyperx-launcher` -> `$HOME/.config/hyperx-launcher`
+    /// - `data_dir`: `HYPERX_DATA_DIR` -> `$XDG_DATA_HOME/hyperx-launcher` -> `$HOME/.local/share/hyperx-launcher`
+    /// - `cache_dir`: `HYPERX_CACHE_DIR` -> `$XDG_CACHE_HOME/hyperx-launcher` -> `$HOME/.cache/hyperx-launcher`
+    /// - `umu_data_dir`: `HYPERX_UMU_DATA_DIR` -> `$XDG_DATA_HOME/umu` -> `$HOME/.local/share/umu`
+    pub fn resolve_from_env() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+
+        let config_dir = std::env::var_os("HYPERX_CONFIG_DIR")
+            .or_else(|| std::env::var_os("HYPERX_PROFILE_DIR"))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .map(|p| p.join("hyperx-launcher"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".config").join("hyperx-launcher")))
+                    .unwrap_or_else(|| PathBuf::from(".config/hyperx-launcher"))
+            });
+
+        let data_dir = std::env::var_os("HYPERX_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .map(|p| p.join("hyperx-launcher"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".local").join("share").join("hyperx-launcher")))
+                    .unwrap_or_else(|| PathBuf::from(".local/share/hyperx-launcher"))
+            });
+
+        let cache_dir = std::env::var_os("HYPERX_CACHE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .map(PathBuf::from)
+                    .map(|p| p.join("hyperx-launcher"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".cache").join("hyperx-launcher")))
+                    .unwrap_or_else(|| PathBuf::from(".cache/hyperx-launcher"))
+            });
+
+        let umu_data_dir = std::env::var_os("HYPERX_UMU_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .map(|p| p.join("umu"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".local").join("share").join("umu")))
+                    .unwrap_or_else(|| PathBuf::from(".local/share/umu"))
+            });
+
+        Self {
+            config_dir,
+            data_dir,
+            cache_dir,
+            umu_data_dir,
+        }
+    }
+
+    /// Pre-creates the mandatory directory skeleton so runner open-folder, prefix storage,
+    /// and temporary download staging operate without runtime errors.
+    pub fn ensure_base_directories(&self) -> io::Result<()> {
+        fs::create_dir_all(&self.config_dir)?;
+        fs::create_dir_all(self.games_dir())?;
+        fs::create_dir_all(self.prefixes_dir())?;
+        fs::create_dir_all(self.runners_dir().join("UMU-Proton"))?;
+        fs::create_dir_all(self.runners_dir().join("Proton-GE"))?;
+        fs::create_dir_all(self.runners_dir().join("Proton-CachyOS"))?;
+        fs::create_dir_all(self.runners_dir().join("DW-Proton"))?;
+        fs::create_dir_all(self.umu_runtime_dir())?;
+        fs::create_dir_all(self.tmp_cache_dir())?;
+        fs::create_dir_all(&self.umu_data_dir)?;
+        Ok(())
+    }
+
+    pub fn runners_dir(&self) -> PathBuf {
+        self.data_dir.join("runners")
+    }
+
+    pub fn prefixes_dir(&self) -> PathBuf {
+        self.data_dir.join("prefixes")
+    }
+
+    pub fn games_dir(&self) -> PathBuf {
+        self.data_dir.join("games")
+    }
+
+    pub fn tmp_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("tmp")
+    }
+
+    pub fn umu_runtime_dir(&self) -> PathBuf {
+        self.data_dir.join("runtime").join("umu")
+    }
+
+    pub fn umu_run_binary(&self) -> PathBuf {
+        self.umu_runtime_dir().join("umu-run")
+    }
+}
+
+/// Linux backend runtime configuration including API endpoints, directory layout, and TTLs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxBackendConfig {
+    pub dirs: LinuxDirs,
+    pub umu_releases_url: String,
+    pub umu_proton_releases_url: String,
+    pub proton_ge_releases_url: String,
+    pub proton_cachyos_releases_url: String,
+    pub dwproton_releases_url: String,
+    pub dwproton_mirror_url: String,
+    pub runner_cache_ttl: Duration,
+}
+
+impl Default for LinuxBackendConfig {
+    fn default() -> Self {
+        Self {
+            dirs: LinuxDirs::resolve_from_env(),
+            umu_releases_url: "https://api.github.com/repos/Open-Wine-Components/umu-launcher/releases/latest".into(),
+            umu_proton_releases_url: "https://api.github.com/repos/Open-Wine-Components/umu-proton/releases?per_page=15".into(),
+            proton_ge_releases_url: "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=15".into(),
+            proton_cachyos_releases_url: "https://api.github.com/repos/CachyOS/proton-cachyos/releases?per_page=15".into(),
+            dwproton_releases_url: "https://dawn.wine/api/v1/repos/dawn-winery/dwproton/releases?limit=15".into(),
+            dwproton_mirror_url: "https://api.github.com/repos/dawn-winery/dwproton-mirror/releases?per_page=15".into(),
+            runner_cache_ttl: Duration::from_secs(30 * 60),
+        }
+    }
+}
+
+impl LinuxBackendConfig {
+    pub fn with_dirs(dirs: LinuxDirs) -> Self {
+        Self {
+            dirs,
+            ..Default::default()
+        }
+    }
+}
