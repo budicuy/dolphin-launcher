@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use chrono::TimeZone;
 use gpui::{
     AppContext, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     ParentElement, Pixels, PlatformInput, QuitMode, Render, Styled, Window, WindowBounds,
@@ -17,7 +18,7 @@ use hyperx_ui_shell::state::profile::{ProfileAvatar, UserProfileStore};
 use hyperx_ui_shell::state::session::{SessionEntity, SessionState};
 use hyperx_ui_shell::views::notification_island::{
     AvatarPathPrompt, ClipboardWriter, IslandMode, LogDirOpener, NotificationIsland,
-    format_local_clock_hm, format_local_date_tooltip,
+    format_local_clock_12h, format_local_date_short,
 };
 
 fn make_temp_dir(prefix: &str) -> PathBuf {
@@ -59,12 +60,24 @@ fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
     let completed = Rc::new(Cell::new(false));
     let completed_ref = Rc::clone(&completed);
 
-    let now = chrono::Local::now();
-    let hm = format_local_clock_hm(now);
-    assert_eq!(hm.len(), 5);
-    assert_eq!(hm.as_bytes()[2], b':');
-    let date_tip = format_local_date_tooltip(now);
-    assert!(!date_tip.trim().is_empty());
+    let morning = chrono::Local
+        .with_ymd_and_hms(2026, 11, 16, 9, 5, 3)
+        .single()
+        .expect("valid local datetime");
+    assert_eq!(format_local_clock_12h(morning, false), "9:05 AM");
+    assert_eq!(format_local_clock_12h(morning, true), "9:05:03 AM");
+    let afternoon = chrono::Local
+        .with_ymd_and_hms(2026, 11, 16, 14, 7, 9)
+        .single()
+        .expect("valid local datetime");
+    assert_eq!(format_local_clock_12h(afternoon, false), "2:07 PM");
+    assert_eq!(format_local_clock_12h(afternoon, true), "2:07:09 PM");
+    let midnight = chrono::Local
+        .with_ymd_and_hms(2026, 11, 16, 0, 5, 0)
+        .single()
+        .expect("valid local datetime");
+    assert_eq!(format_local_clock_12h(midnight, false), "12:05 AM");
+    assert_eq!(format_local_date_short(morning), "16 Nov 2026");
 
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
@@ -555,4 +568,188 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
     let _ = fs::remove_dir_all(&log_dir);
     let _ = fs::remove_dir_all(&profile_dir);
     let _ = fs::remove_dir_all(&fixtures_dir);
+}
+
+#[test]
+fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avatar() {
+    let log_dir = make_temp_dir("morph_log");
+    let profile_dir = make_temp_dir("morph_profile");
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+
+    let log_dir_w = log_dir.clone();
+    let profile_dir_w = profile_dir.clone();
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+
+            cx.spawn(async move |cx| {
+                let (island, session, window): (
+                    Entity<NotificationIsland>,
+                    Entity<SessionEntity>,
+                    gpui::AnyWindowHandle,
+                ) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_w);
+                    let session =
+                        cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
+                    let island =
+                        cx.new(|cx| NotificationIsland::new(session.clone(), profile_store, cx));
+                    let island_clone = island.clone();
+                    let win = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(1280.), px(720.)),
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| {
+                                cx.new(|_| IslandHarness {
+                                    island: island_clone,
+                                })
+                            },
+                        )
+                        .expect("headless window opens")
+                        .into();
+                    (island, session, win)
+                });
+
+                // 1. IdlePill: compact 12h clock (no seconds), no inline date, exactly 1 avatar
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    assert_eq!(view.mode(cx), IslandMode::IdlePill);
+                    assert_eq!(view.debug_active_avatar_count(), 1);
+                    let clock = view.debug_clock_text();
+                    assert!(
+                        clock.ends_with(" AM") || clock.ends_with(" PM"),
+                        "Idle clock must use 12h AM/PM format, got '{clock}'"
+                    );
+                    assert_eq!(
+                        clock.matches(':').count(),
+                        1,
+                        "Idle clock must omit seconds, got '{clock}'"
+                    );
+                    assert!(
+                        view.debug_inline_date_text().is_none(),
+                        "IdlePill must keep date hidden inline until expanded"
+                    );
+                });
+                let idle_shell_w = cx.update(|cx| {
+                    island
+                        .read(cx)
+                        .debug_shell_bounds()
+                        .expect("shell bounds recorded")
+                        .size
+                        .width
+                });
+
+                // 2. Open Profile (Option A): SAME shell morphs wider, single hero avatar enlarges,
+                //    clock immediately includes seconds (12h AM/PM) and short date without weekday
+                cx.update(|cx| {
+                    island.update(cx, |i, cx| i.open_profile(cx));
+                    draw_window(window, cx);
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(320))
+                    .await;
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    assert_eq!(view.mode(cx), IslandMode::ProfileExpanded);
+                    assert_eq!(
+                        view.debug_active_avatar_count(),
+                        1,
+                        "ProfileExpanded (Option A) must render ONLY ONE active profile avatar"
+                    );
+                    let av_bounds = view
+                        .debug_idle_bounds()
+                        .0
+                        .expect("single avatar bounds captured");
+                    assert!(
+                        av_bounds.size.width >= px(56.0),
+                        "Option A hero avatar must enlarge smoothly when ProfileExpanded opens, got {:?}",
+                        av_bounds.size
+                    );
+                    let shell_bounds = view
+                        .debug_shell_bounds()
+                        .expect("expanded shell bounds captured");
+                    assert!(
+                        shell_bounds.size.width > idle_shell_w + px(150.0),
+                        "Same dynamic island shell must widen from {idle_shell_w:?} to expanded width, got {:?}",
+                        shell_bounds.size.width
+                    );
+                    let clock = view.debug_clock_text();
+                    assert_eq!(
+                        clock.matches(':').count(),
+                        2,
+                        "Expanded clock must display seconds, got '{clock}'"
+                    );
+                    assert!(
+                        clock.ends_with(" AM") || clock.ends_with(" PM"),
+                        "Expanded clock must stay in 12h AM/PM format, got '{clock}'"
+                    );
+                    let date_text = view
+                        .debug_inline_date_text()
+                        .expect("Expanded island must display date inline");
+                    assert!(
+                        !date_text.contains(','),
+                        "Short date must omit weekday name/comma (like '16 Nov 2026'), got '{date_text}'"
+                    );
+                });
+
+                // 3. Switch to HistoryExpanded: same shell, single compact avatar, seconds + date kept
+                cx.update(|cx| {
+                    island.update(cx, |i, cx| i.open_history(cx));
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    assert_eq!(view.mode(cx), IslandMode::HistoryExpanded);
+                    assert_eq!(view.debug_active_avatar_count(), 1);
+                    assert_eq!(view.debug_clock_text().matches(':').count(), 2);
+                    assert!(view.debug_inline_date_text().is_some());
+                });
+
+                // 4. Push toast + collapse history -> ActiveToasts preserves seconds & inline date + 1 avatar
+                cx.update(|cx| {
+                    session.update(cx, |s, cx| {
+                        s.push_notification("Sync check", false, None, "ui");
+                        cx.notify();
+                    });
+                    island.update(cx, |i, cx| {
+                        assert!(i.collapse_if_expanded(cx));
+                    });
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    assert_eq!(view.mode(cx), IslandMode::ActiveToasts);
+                    assert_eq!(view.debug_active_avatar_count(), 1);
+                    assert_eq!(view.debug_clock_text().matches(':').count(), 2);
+                    assert!(view.debug_inline_date_text().is_some());
+
+                    // 5. Clear active toasts -> back to IdlePill (no seconds, no inline date)
+                    session.update(cx, |s, cx| {
+                        s.clear_active_toasts();
+                        cx.notify();
+                    });
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    assert_eq!(view.mode(cx), IslandMode::IdlePill);
+                    assert_eq!(view.debug_active_avatar_count(), 1);
+                    assert_eq!(view.debug_clock_text().matches(':').count(), 1);
+                    assert!(view.debug_inline_date_text().is_none());
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
 }
