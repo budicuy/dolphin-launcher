@@ -544,6 +544,7 @@ impl HomeOverlaysView {
         details: Option<&InstallDetails>,
         settings: Option<&InstallSettings>,
         catalog_entry: Option<&GameEntry>,
+        action_state: &ActiveActionState,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = *cx.tokens();
@@ -650,6 +651,39 @@ impl HomeOverlaysView {
             );
         }
 
+        const DEFAULT_GAME_DOWNLOAD_BYTES: u64 = 45 * 1024 * 1024 * 1024;
+        let download_bytes = if action_state.total_bytes > 0 {
+            action_state.total_bytes
+        } else {
+            DEFAULT_GAME_DOWNLOAD_BYTES
+        };
+        header_meta = header_meta.child(
+            div()
+                .id("game_info_download_size_pill")
+                .px(t.scale.space_sm())
+                .py(t.scale.space_xxs())
+                .bg(t.colors.bg_hud_pill)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .rounded(t.radius.full)
+                .flex()
+                .items_center()
+                .gap(t.scale.space_xxs())
+                .child(
+                    svg()
+                        .path("icons/download.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.accent_primary),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .font_family(t.typography.font_mono)
+                        .text_color(t.colors.text_secondary)
+                        .child(format_bytes_compact(download_bytes)),
+                ),
+        );
+
         let mut overlay = div()
             .id("game_info_overlay")
             .max_w(t.scale.hud_info_max_width())
@@ -725,14 +759,12 @@ impl HomeOverlaysView {
     fn render_action_bar(
         &self,
         card: &InstallCard,
-        details: Option<&InstallDetails>,
         action_state: &ActiveActionState,
         running_state: RunningState,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = *cx.tokens();
         let install_id = card.id.clone();
-        let preload_available = details.is_some_and(|d| d.preload_available);
 
         let presentation = primary_button_presentation(
             action_state.button_type,
@@ -845,41 +877,12 @@ impl HomeOverlaysView {
             container = container.child(telemetry_pill);
         }
 
-        // Action buttons row: [Preload?] [Settings Gear] [Primary Action Button]
+        // Action buttons row: [Settings Gear] [Primary Action Button]
         let mut buttons_row = div()
             .id("action_bar_buttons_row")
             .flex()
             .items_center()
             .gap(t.scale.space_sm());
-
-        if preload_available {
-            let preload_disabled = matches!(
-                action_state.button_type,
-                ButtonType::Pause | ButtonType::Queued
-            );
-            let id_preload = install_id.clone();
-            let preload_btn = Button::secondary("Preload")
-                .id("action_bar_preload_btn")
-                .size(ButtonSize::Lg)
-                .disabled(preload_disabled)
-                .icon(
-                    svg()
-                        .path("icons/download.svg")
-                        .size(t.scale.icon_sm())
-                        .text_color(if preload_disabled {
-                            t.colors.text_muted
-                        } else {
-                            t.colors.text_primary
-                        }),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let fut = this
-                        .backend
-                        .trigger_game_action(&id_preload, GameAction::Preload);
-                    this.dispatch_backend_future(cx, fut);
-                }));
-            buttons_row = buttons_row.child(preload_btn);
-        }
 
         let id_settings = install_id.clone();
         let settings_gear_btn = div()
@@ -1063,11 +1066,11 @@ impl Render for HomeOverlaysView {
             details_opt.as_ref(),
             settings_opt.as_ref(),
             catalog_entry_opt.as_ref(),
+            &action_state,
             cx,
         );
         let action_bar = self.render_action_bar(
             &card,
-            details_opt.as_ref(),
             &action_state,
             running_state,
             cx,
