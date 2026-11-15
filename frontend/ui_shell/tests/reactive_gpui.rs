@@ -8,22 +8,23 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, AppContext, Bounds, Context, Focusable, InteractiveElement, IntoElement,
-    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Pixels,
-    PlatformInput, QuitMode, Render, StatefulInteractiveElement, Styled, Window, WindowBounds,
-    WindowOptions, bounds, div, point, px, size,
+    AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Focusable, InteractiveElement,
+    IntoElement, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement,
+    Pixels, PlatformInput, QuitMode, Render, StatefulInteractiveElement, Styled, Window,
+    WindowBounds, WindowOptions, bounds, div, point, px, size, uniform_list,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{
-    ActivePopup, DialogRequest, GameSettingTab, JobProgressSample, MockScenarioPreset, QueueJob,
-    QueueSnapshot, Route,
+    ActivePopup, BackendEvent, DialogRequest, GameSettingTab, JobProgressSample, MockScenarioPreset,
+    QueueJob, QueueSnapshot, Route,
 };
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
-use hyperx_ui_kit::tokens::{DesignTokens, RootPalette};
+use hyperx_ui_kit::tokens::{DesignTokens, RootPalette, ThemeExt};
 use hyperx_ui_kit::tooltip::TooltipWrapper;
 use hyperx_ui_shell::assets::{BackgroundCache, HyperxAssetSource};
+use hyperx_ui_shell::pages::{runner_family_directory, runner_version_directory};
 use hyperx_ui_shell::popups::add_repo::AddRepoModal;
 use hyperx_ui_shell::state::library::LibraryEntity;
 use hyperx_ui_shell::state::navigation::NavigationEntity;
@@ -100,9 +101,72 @@ struct TooltipHarness {
 impl Render for TooltipHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
+            .id("h_pane")
             .size_full()
             .p(px(20.))
             .child(div().size(px(44.)).child(self.tooltip.clone()))
+    }
+}
+
+struct UniformListRowHarness {
+    pane_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    row0_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    row1_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+}
+
+impl Render for UniformListRowHarness {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.tokens();
+        let pane_bounds = Rc::clone(&self.pane_bounds);
+        let row0_bounds = Rc::clone(&self.row0_bounds);
+        let row1_bounds = Rc::clone(&self.row1_bounds);
+
+        div()
+            .id("h_pane")
+            .size_full()
+            .flex()
+            .flex_col()
+            .p(t.scale.space_xl())
+            .on_prepaint(move |info, _, _| pane_bounds.set(Some(info.bounds)))
+            .child(
+                uniform_list("harness_uniform_rows", 2, move |range, _window, cx| {
+                    let t = *cx.tokens();
+                    let row0_b = Rc::clone(&row0_bounds);
+                    let row1_b = Rc::clone(&row1_bounds);
+                    range
+                        .map(|i| {
+                            let b_slot = if i == 0 {
+                                Rc::clone(&row0_b)
+                            } else {
+                                Rc::clone(&row1_b)
+                            };
+                            let label = if i == 0 {
+                                "Proton-GE-9-20 (longer label)"
+                            } else {
+                                "Wine-8"
+                            };
+                            div()
+                                .w_full()
+                                .pb(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .id(ElementId::NamedInteger("h_row".into(), i as u64))
+                                        .w_full()
+                                        .px(t.scale.space_md())
+                                        .py(t.scale.space_sm())
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .on_prepaint(move |info, _, _| b_slot.set(Some(info.bounds)))
+                                        .child(label)
+                                        .child(div().h(t.scale.control_height_md()).child("Action")),
+                                )
+                        })
+                        .collect()
+                })
+                .w_full()
+                .flex_1(),
+            )
     }
 }
 
@@ -116,6 +180,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
             let backend_concrete = Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
             let backend: Arc<dyn LauncherBackend> = backend_concrete;
+            let events_rx = backend.subscribe_events();
 
             cx.spawn(async move |cx| {
                 let snapshot = backend
@@ -133,6 +198,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     navigation,
                     library,
                     queue,
+                    runners,
                     session,
                     root_window,
                     root_entity,
@@ -262,6 +328,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         navigation,
                         library,
                         queue,
+                        runners,
                         session,
                         root_window,
                         root_entity,
@@ -950,6 +1017,132 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 assert!(
                     downloads_page_hits.get() > dp_lib_before,
                     "DownloadsPage must observe QueueUiEntity and LibraryEntity"
+                );
+
+                // Render RunnersPage across runner groups, filtered states, and open directory actions
+                cx.update(|cx| {
+                    runners.update(cx, |r, cx| {
+                        r.apply_bootstrap(snapshot.runners.clone());
+                        cx.notify();
+                    });
+                    navigation.update(cx, |nav, cx| {
+                        nav.navigate_to(Route::Runners);
+                        cx.notify();
+                    });
+                });
+                cx.update(|cx| draw_window(any_root, cx));
+
+                // Filter to an installed runner version, draw, then test empty filter state and group switch
+                cx.update(|cx| {
+                    let filter_input = runners_page.read(cx).filter_input().clone();
+                    filter_input.update(cx, |ti, cx| ti.set_text("Proton-GE-9-20", cx));
+                });
+                cx.update(|cx| draw_window(any_root, cx));
+
+                cx.update(|cx| {
+                    let filter_input = runners_page.read(cx).filter_input().clone();
+                    filter_input.update(cx, |ti, cx| ti.set_text("no-such-runner", cx));
+                });
+                cx.update(|cx| draw_window(any_root, cx));
+
+                cx.update(|cx| {
+                    let filter_input = runners_page.read(cx).filter_input().clone();
+                    filter_input.update(cx, |ti, cx| ti.set_text("", cx));
+                    runners_page.update(cx, |p, cx| p.select_group(1, cx));
+                });
+                cx.update(|cx| draw_window(any_root, cx));
+
+                while events_rx.try_recv().is_ok() {}
+                let default_install_dir = cx.update(|cx| {
+                    session
+                        .read(cx)
+                        .global_settings
+                        .default_install_dir
+                        .clone()
+                });
+                let expected_family_dir = runner_family_directory(&default_install_dir, "Proton-GE");
+                let expected_version_dir = runner_version_directory(
+                    &default_install_dir,
+                    "Proton-GE",
+                    "Proton-GE-9-20",
+                );
+                cx.update(|cx| {
+                    runners_page.update(cx, |p, cx| {
+                        p.open_runner_directory(expected_family_dir.clone(), cx);
+                        p.open_runner_directory(expected_version_dir.clone(), cx);
+                    });
+                });
+                cx.background_executor().timer(Duration::from_millis(25)).await;
+
+                let mut opened_messages = Vec::new();
+                while let Ok(evt) = events_rx.try_recv() {
+                    if let BackendEvent::Toast { message, is_error } = evt {
+                        assert!(!is_error, "open_runner_directory should not error: {message}");
+                        opened_messages.push(message);
+                    }
+                }
+                assert!(
+                    opened_messages
+                        .iter()
+                        .any(|m| m.contains(&expected_family_dir)),
+                    "Expected OpenDir event for family dir '{expected_family_dir}', got {opened_messages:?}"
+                );
+                assert!(
+                    opened_messages
+                        .iter()
+                        .any(|m| m.contains(&expected_version_dir)),
+                    "Expected OpenDir event for version dir '{expected_version_dir}', got {opened_messages:?}"
+                );
+
+                // Verify full-width stretching and inter-row gap in uniform_list layout
+                let pane_bounds = Rc::new(Cell::new(None));
+                let row0_bounds = Rc::new(Cell::new(None));
+                let row1_bounds = Rc::new(Cell::new(None));
+                let ul_win: AnyWindowHandle = cx.update(|cx| {
+                    let pb = Rc::clone(&pane_bounds);
+                    let r0 = Rc::clone(&row0_bounds);
+                    let r1 = Rc::clone(&row1_bounds);
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds(
+                                point(px(0.), px(0.)),
+                                size(px(800.), px(400.)),
+                            ))),
+                            ..Default::default()
+                        },
+                        move |_, cx| {
+                            cx.new(|_| UniformListRowHarness {
+                                pane_bounds: pb,
+                                row0_bounds: r0,
+                                row1_bounds: r1,
+                            })
+                        },
+                    )
+                    .expect("headless uniform_list row harness opens")
+                    .into()
+                });
+                cx.update(|cx| draw_window(ul_win, cx));
+                let p_rect = pane_bounds.get().expect("pane bounds recorded");
+                let r0_rect = row0_bounds.get().expect("row0 bounds recorded");
+                let r1_rect = row1_bounds.get().expect("row1 bounds recorded");
+                let expected_inner_w = p_rect.size.width - DesignTokens::default().scale.space_xl() * 2.0;
+                assert!(
+                    (r0_rect.size.width - expected_inner_w).abs() < px(2.0),
+                    "Row 0 width {:?} should stretch to full pane inner width {:?}",
+                    r0_rect.size.width,
+                    expected_inner_w
+                );
+                assert!(
+                    (r1_rect.size.width - r0_rect.size.width).abs() < px(1.0),
+                    "Rows with different text lengths must share equal full width: r0={:?}, r1={:?}",
+                    r0_rect.size.width,
+                    r1_rect.size.width
+                );
+                let vertical_gap = r1_rect.origin.y - r0_rect.bottom();
+                assert!(
+                    vertical_gap >= DesignTokens::default().scale.space_sm() - px(1.0),
+                    "Vertical gap between rows {:?} must include pb(space_sm) padding",
+                    vertical_gap
                 );
 
                 cx.update(|cx| cx.quit());
