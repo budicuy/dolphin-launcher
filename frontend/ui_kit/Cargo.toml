@@ -11,3 +11,6 @@ path = "src/lib.rs"
 [dependencies]
 gpui = { workspace = true }
 hyperx-domain = { workspace = true }
+
+[dev-dependencies]
+gpui_platform = { workspace = true }
