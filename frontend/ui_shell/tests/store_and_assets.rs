@@ -206,6 +206,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::Toast {
             message: "Test Toast".into(),
             is_error: false,
+            detail_log: None,
         },
         &mut library,
         &mut queue,

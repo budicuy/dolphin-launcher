@@ -12,6 +12,7 @@ gpui = { workspace = true }
 async-channel = { workspace = true }
 rust-embed = { workspace = true }
 image = { workspace = true }
+chrono = { workspace = true }
 
 [dev-dependencies]
 gpui_platform = { workspace = true }
