@@ -9,15 +9,13 @@ use gpui::{
     Styled, Window, div, svg,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{InstallId, Route};
-use hyperx_ui_kit::charts::CircularProgressRing;
+use hyperx_domain::InstallId;
 use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::tooltip::{TooltipPlacement, TooltipWrapper};
 use hyperx_ui_kit::ThemeExt;
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
-use crate::state::queue::QueueUiEntity;
 use crate::views::install_context_menu::InstallContextMenu;
 use crate::views::{compute_reordered_ids, inner_corner_radius, render_game_icon};
 
@@ -54,14 +52,10 @@ pub struct Sidebar {
     backend: Arc<dyn LauncherBackend>,
     library: Entity<LibraryEntity>,
     navigation: Entity<NavigationEntity>,
-    queue: Entity<QueueUiEntity>,
     install_context_menu: Entity<InstallContextMenu>,
     brand_tooltip: Entity<TooltipWrapper>,
     add_tooltip: Entity<TooltipWrapper>,
     card_tooltips: HashMap<InstallId, Entity<TooltipWrapper>>,
-    downloads_tooltip: Entity<TooltipWrapper>,
-    runners_tooltip: Entity<TooltipWrapper>,
-    settings_tooltip: Entity<TooltipWrapper>,
 }
 
 impl Sidebar {
@@ -70,42 +64,20 @@ impl Sidebar {
         backend: Arc<dyn LauncherBackend>,
         library: Entity<LibraryEntity>,
         navigation: Entity<NavigationEntity>,
-        queue: Entity<QueueUiEntity>,
         install_context_menu: Entity<InstallContextMenu>,
         cx: &mut Context<Self>,
     ) -> Self {
         let brand_tooltip = Self::build_brand_tooltip(navigation.clone(), cx);
         let add_tooltip = Self::build_add_tooltip(library.clone(), navigation.clone(), cx);
-        let downloads_tooltip = Self::build_downloads_tooltip(navigation.clone(), queue.clone(), cx);
-        let runners_tooltip = Self::build_nav_icon_tooltip(
-            navigation.clone(),
-            Route::Runners,
-            "nav_runners_button",
-            "icons/cpu.svg",
-            "Runners & Compatibility",
-            cx,
-        );
-        let settings_tooltip = Self::build_nav_icon_tooltip(
-            navigation.clone(),
-            Route::Settings,
-            "nav_settings_button",
-            "icons/settings.svg",
-            "Settings",
-            cx,
-        );
 
         let mut sidebar = Self {
             backend,
             library: library.clone(),
             navigation: navigation.clone(),
-            queue: queue.clone(),
             install_context_menu,
             brand_tooltip,
             add_tooltip,
             card_tooltips: HashMap::new(),
-            downloads_tooltip,
-            runners_tooltip,
-            settings_tooltip,
         };
 
         sidebar.sync_card_tooltips(false, cx);
@@ -124,18 +96,9 @@ impl Sidebar {
         })
         .detach();
 
-        cx.observe(&queue, |this, _, cx| {
-            this.sync_nav_tooltips(cx);
-            cx.notify();
-        })
-        .detach();
-
         cx.observe_global::<DesignTokens>(|this, cx| {
             Self::notify_tooltip(&this.brand_tooltip, cx);
             Self::notify_tooltip(&this.add_tooltip, cx);
-            Self::notify_tooltip(&this.downloads_tooltip, cx);
-            Self::notify_tooltip(&this.runners_tooltip, cx);
-            Self::notify_tooltip(&this.settings_tooltip, cx);
             for tip in this.card_tooltips.values() {
                 Self::notify_tooltip(tip, cx);
             }
@@ -171,7 +134,7 @@ impl Sidebar {
                         .hover(|s| s.bg(t.colors.bg_surface_hover))
                         .on_click(move |_, _, cx| {
                             NavigationEntity::update_and_notify(&nav, cx, |nav| {
-                                nav.navigate_to(Route::Home);
+                                nav.close_popup();
                             });
                         })
                         .child(
@@ -268,166 +231,6 @@ impl Sidebar {
         })
     }
 
-    fn build_downloads_tooltip(
-        navigation: Entity<NavigationEntity>,
-        queue: Entity<QueueUiEntity>,
-        cx: &mut Context<Self>,
-    ) -> Entity<TooltipWrapper> {
-        cx.new(|_| {
-            TooltipWrapper::new(
-                move |_, cx| {
-                    let t = *cx.tokens();
-                    let is_downloads_active = navigation.read(cx).route == Route::Downloads;
-                    let queue_read = queue.read(cx);
-                    let running_job_count = usize::from(queue_read.snapshot.running.is_some());
-                    let active_jobs_count = running_job_count + queue_read.snapshot.queued.len();
-                    let total_progress = queue_read
-                        .snapshot
-                        .running
-                        .as_ref()
-                        .map(|job| queue_read.live_progress_for(&job.id, job.progress))
-                        .unwrap_or(0.0);
-
-                    let nav = navigation.clone();
-                    let mut btn = div()
-                        .id("nav_downloads_button")
-                        .relative()
-                        .size(t.scale.sidebar_item_size())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(t.radius.md)
-                        .on_click(move |_, _, cx| {
-                            NavigationEntity::update_and_notify(&nav, cx, |nav| {
-                                nav.navigate_to(Route::Downloads);
-                            });
-                        });
-
-                    if is_downloads_active {
-                        btn = btn
-                            .bg(t.colors.bg_surface_elevated)
-                            .border_1()
-                            .border_color(t.colors.accent_primary);
-                    } else {
-                        btn = btn.hover(|s| s.bg(t.colors.bg_surface_hover));
-                    }
-
-                    let icon_color = if is_downloads_active {
-                        t.colors.accent_primary
-                    } else if active_jobs_count > 0 {
-                        t.colors.text_primary
-                    } else {
-                        t.colors.text_secondary
-                    };
-
-                    if active_jobs_count > 0 {
-                        btn = btn
-                            .child(
-                                CircularProgressRing::new(total_progress)
-                                    .size(t.scale.ring_size())
-                                    .track_color(t.colors.ring_track)
-                                    .fill_color(t.colors.ring_fill),
-                            )
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(
-                                        svg()
-                                            .path("icons/download.svg")
-                                            .size(t.scale.icon_sm())
-                                            .text_color(icon_color),
-                                    ),
-                            );
-
-                        let badge = div()
-                            .id("downloads_badge")
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .size(t.scale.badge_size())
-                            .rounded(t.radius.full)
-                            .bg(t.colors.accent_primary)
-                            .text_color(t.colors.text_on_accent)
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(active_jobs_count.to_string());
-                        btn = btn.child(badge);
-                    } else {
-                        btn = btn.child(
-                            svg()
-                                .path("icons/download.svg")
-                                .size(t.scale.icon_md())
-                                .text_color(icon_color),
-                        );
-                    }
-                    btn
-                },
-                "Downloads",
-            )
-            .placement(TooltipPlacement::Right)
-        })
-    }
-
-    fn build_nav_icon_tooltip(
-        navigation: Entity<NavigationEntity>,
-        target_route: Route,
-        element_id: &'static str,
-        icon_path: &'static str,
-        tooltip_label: &'static str,
-        cx: &mut Context<Self>,
-    ) -> Entity<TooltipWrapper> {
-        cx.new(|_| {
-            TooltipWrapper::new(
-                move |_, cx| {
-                    let t = *cx.tokens();
-                    let is_active = navigation.read(cx).route == target_route;
-                    let nav = navigation.clone();
-                    let mut btn = div()
-                        .id(element_id)
-                        .size(t.scale.sidebar_item_size())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(t.radius.md)
-                        .on_click(move |_, _, cx| {
-                            NavigationEntity::update_and_notify(&nav, cx, |nav| {
-                                nav.navigate_to(target_route);
-                            });
-                        });
-
-                    if is_active {
-                        btn = btn
-                            .bg(t.colors.bg_surface_elevated)
-                            .border_1()
-                            .border_color(t.colors.accent_primary);
-                    } else {
-                        btn = btn.hover(|s| s.bg(t.colors.bg_surface_hover));
-                    }
-
-                    btn.child(
-                        svg()
-                            .path(icon_path)
-                            .size(t.scale.icon_md())
-                            .text_color(if is_active {
-                                t.colors.accent_primary
-                            } else {
-                                t.colors.text_secondary
-                            }),
-                    )
-                },
-                tooltip_label,
-            )
-            .placement(TooltipPlacement::Right)
-        })
-    }
-
     fn build_card_tooltip(
         &self,
         card_id: InstallId,
@@ -495,14 +298,10 @@ impl Sidebar {
                     ));
 
                     // Left Click -> Select game
-                    let nav_click = navigation.clone();
                     let backend_click = Arc::clone(&backend);
                     let id_click = card_id.clone();
                     card_item = card_item.on_click(move |_, _, cx| {
                         let id = id_click.clone();
-                        NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                            nav.navigate_to(Route::Home);
-                        });
                         let b = Arc::clone(&backend_click);
                         cx.spawn(async move |_cx| {
                             let _ = b.select_install(&id).await;
@@ -620,22 +419,6 @@ impl Sidebar {
             tip.set_text(add_label, cx);
             cx.notify();
         });
-
-        let queue_read = self.queue.read(cx);
-        let running_job_count = usize::from(queue_read.snapshot.running.is_some());
-        let active_jobs_count = running_job_count + queue_read.snapshot.queued.len();
-        let dl_label = if active_jobs_count > 0 {
-            format!("Downloads ({active_jobs_count} active)")
-        } else {
-            "Downloads".to_string()
-        };
-        self.downloads_tooltip.update(cx, |tip, cx| {
-            tip.set_text(dl_label, cx);
-            cx.notify();
-        });
-
-        Self::notify_tooltip(&self.runners_tooltip, cx);
-        Self::notify_tooltip(&self.settings_tooltip, cx);
     }
 }
 
@@ -650,7 +433,7 @@ impl Render for Sidebar {
             .map(|c| (c.id.clone(), c.display_name.clone()))
             .collect();
 
-        let mut rail = div()
+        let rail = div()
             .id("persistent_sidebar")
             .w(t.scale.sidebar_width())
             .top_0()
@@ -694,22 +477,6 @@ impl Render for Sidebar {
             }
         }
 
-        rail = rail.child(cards_container);
-
-        let bottom_nav = div()
-            .id("sidebar_bottom_nav")
-            .w_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(t.scale.space_xs())
-            .pt(t.scale.space_xs())
-            .border_t_1()
-            .border_color(t.colors.border_divider)
-            .child(self.downloads_tooltip.clone())
-            .child(self.runners_tooltip.clone())
-            .child(self.settings_tooltip.clone());
-
-        rail.child(bottom_nav)
+        rail.child(cards_container)
     }
 }

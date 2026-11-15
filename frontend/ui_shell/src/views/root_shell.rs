@@ -7,11 +7,10 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, Styled, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{ActivePopup, Route};
+use hyperx_domain::ActivePopup;
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use crate::assets::BackgroundCache;
-use crate::pages::{DownloadsPage, RunnersPage, SettingsPage};
 use crate::popups::{
     AddRepoModal, DialogOverlay, DownloadGameModal, GameSettingsModal, RepoManagerModal,
 };
@@ -21,7 +20,7 @@ use crate::state::queue::QueueUiEntity;
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 use crate::state::profile::{UserProfileStore, resolve_profile_dir};
-use crate::views::notification_island::{IslandMode, NotificationIsland};
+use crate::views::notification_island::{IslandHubDeps, NotificationIsland};
 use crate::views::background_stage::BackgroundStage;
 use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
@@ -53,9 +52,6 @@ pub struct RootShell {
     sidebar: Entity<Sidebar>,
     manifests_drawer: Entity<ManifestsDrawer>,
     install_context_menu: Entity<InstallContextMenu>,
-    downloads_page: Entity<DownloadsPage>,
-    runners_page: Entity<RunnersPage>,
-    settings_page: Entity<SettingsPage>,
     repo_manager_modal: Entity<RepoManagerModal>,
     add_repo_modal: Entity<AddRepoModal>,
     download_game_modal: Entity<DownloadGameModal>,
@@ -111,10 +107,17 @@ impl RootShell {
             BackgroundStage::new(bg_cache_clone, Some(initial_bg_path), cx)
         });
 
-        // Layer 7: Top-Center Dynamic Island (Notifications, Live Clock, Profile)
+        // Layer 7: Top-Center Dynamic Island (Notifications, Live Clock, Profile, Unified Menu Hub)
         let island_session = session.clone();
-        let notification_island =
-            cx.new(|cx| NotificationIsland::new(island_session, profile_store, cx));
+        let hub_deps = IslandHubDeps {
+            backend: Arc::clone(&backend),
+            library: library.clone(),
+            queue: queue.clone(),
+            runners: runners.clone(),
+        };
+        let notification_island = cx.new(|cx| {
+            NotificationIsland::new(island_session, profile_store, cx).with_hub_deps(hub_deps, cx)
+        });
 
         // Layer 4: Floating Install Context Menu
         let initial_anchor = cx.tokens().scale.pixels(0.0);
@@ -135,7 +138,6 @@ impl RootShell {
                 Arc::clone(&backend),
                 library.clone(),
                 navigation.clone(),
-                queue.clone(),
                 install_context_menu.clone(),
                 cx,
             )
@@ -159,36 +161,6 @@ impl RootShell {
                 library.clone(),
                 navigation.clone(),
                 Arc::clone(&backend),
-                cx,
-            )
-        });
-
-        // Layer 1 Full Pages: Downloads, Runners, Settings
-        let downloads_page = cx.new(|cx| {
-            DownloadsPage::new(
-                Arc::clone(&backend),
-                library.clone(),
-                queue.clone(),
-                navigation.clone(),
-                cx,
-            )
-        });
-
-        let runners_page = cx.new(|cx| {
-            RunnersPage::new(
-                Arc::clone(&backend),
-                runners.clone(),
-                session.clone(),
-                cx,
-            )
-        });
-
-        let settings_page = cx.new(|cx| {
-            SettingsPage::new(
-                Arc::clone(&backend),
-                session.clone(),
-                runners.clone(),
-                navigation.clone(),
                 cx,
             )
         });
@@ -333,9 +305,6 @@ impl RootShell {
             sidebar,
             manifests_drawer,
             install_context_menu,
-            downloads_page,
-            runners_page,
-            settings_page,
             repo_manager_modal,
             add_repo_modal,
             download_game_modal,
@@ -367,21 +336,6 @@ impl RootShell {
     /// Accessor for the install context menu entity.
     pub fn install_context_menu(&self) -> &Entity<InstallContextMenu> {
         &self.install_context_menu
-    }
-
-    /// Accessor for the downloads page entity.
-    pub fn downloads_page(&self) -> &Entity<DownloadsPage> {
-        &self.downloads_page
-    }
-
-    /// Accessor for the runners page entity.
-    pub fn runners_page(&self) -> &Entity<RunnersPage> {
-        &self.runners_page
-    }
-
-    /// Accessor for the settings page entity.
-    pub fn settings_page(&self) -> &Entity<SettingsPage> {
-        &self.settings_page
     }
 
     /// Accessor for the repo manager modal entity.
@@ -458,10 +412,9 @@ impl Render for RootShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
-        let (active_route, drawer_open, context_menu_open, active_popup, has_dialog) = {
+        let (drawer_open, context_menu_open, active_popup, has_dialog) = {
             let nav_read = self.navigation.read(cx);
             (
-                nav_read.route,
                 nav_read.manifests_drawer_open,
                 nav_read.context_menu_open,
                 nav_read.popup.clone(),
@@ -477,13 +430,14 @@ impl Render for RootShell {
             ActiveOverlay::None
         };
 
-        let stale_profile_focus = {
-            let island = self.notification_island.read(cx);
-            island.mode(cx) != IslandMode::ProfileExpanded
-                && island.profile_name_input().focus_handle(cx).is_focused(window)
-        };
+        let stale_input_focus = self
+            .notification_island
+            .read(cx)
+            .active_inactive_input_focus_handles(cx)
+            .into_iter()
+            .any(|h| h.is_focused(window));
         if current_overlay != self.last_active_overlay
-            || stale_profile_focus
+            || stale_input_focus
             || window.focused(cx).is_none()
         {
             self.last_active_overlay = current_overlay.clone();
@@ -498,9 +452,16 @@ impl Render for RootShell {
             .relative()
             .overflow_hidden()
             .bg(t.colors.bg_canvas)
-            // Layer 7 Dynamic Island Esc priority (runs before open modal bubble handlers)
+            // Layer 7 Dynamic Island Esc priority (dropdown -> expanded island -> underlying modals)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
+                    let dismissed_dropdown = this
+                        .notification_island
+                        .update(cx, |island, cx| island.dismiss_open_dropdown(cx));
+                    if dismissed_dropdown {
+                        cx.stop_propagation();
+                        return;
+                    }
                     let collapsed = this
                         .notification_island
                         .update(cx, |island, cx| island.collapse_if_expanded(cx));
@@ -524,50 +485,15 @@ impl Render for RootShell {
         // Layer 0: Background Stage
         root = root.child(self.background_stage.clone());
 
-        // Layer 1: HomeStage or PageHost
-        match active_route {
-            Route::Home => {
-                let home_stage = div()
-                    .id("home_stage_layer")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .pl(t.scale.sidebar_width())
-                    .child(self.home_overlays.clone());
-
-                root = root.child(home_stage);
-            }
-            Route::Downloads => {
-                let page_host = div()
-                    .id("page_host_downloads")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .pl(t.scale.sidebar_width())
-                    .child(self.downloads_page.clone());
-                root = root.child(page_host);
-            }
-            Route::Runners => {
-                let page_host = div()
-                    .id("page_host_runners")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .pl(t.scale.sidebar_width())
-                    .child(self.runners_page.clone());
-                root = root.child(page_host);
-            }
-            Route::Settings => {
-                let page_host = div()
-                    .id("page_host_settings")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .pl(t.scale.sidebar_width())
-                    .child(self.settings_page.clone());
-                root = root.child(page_host);
-            }
-        }
+        // Layer 1: HomeStage
+        let home_stage = div()
+            .id("home_stage_layer")
+            .size_full()
+            .absolute()
+            .inset_0()
+            .pl(t.scale.sidebar_width())
+            .child(self.home_overlays.clone());
+        root = root.child(home_stage);
 
         // Layer 2: Persistent Sidebar Rail
         root = root.child(self.sidebar.clone());
