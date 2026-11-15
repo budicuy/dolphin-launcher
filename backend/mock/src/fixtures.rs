@@ -36,6 +36,8 @@ pub(crate) struct MockState {
     pub next_seq: u64,
 }
 
+const GB: u64 = 1024 * 1024 * 1024;
+
 struct GameSeed {
     id: &'static str,
     title: &'static str,
@@ -45,6 +47,8 @@ struct GameSeed {
     installed_version: &'static str,
     latest_version: &'static str,
     preload_available: bool,
+    download_size_bytes: u64,
+    installed_size_bytes: u64,
 }
 
 const GAME_SEEDS: &[GameSeed] = &[
@@ -57,6 +61,8 @@ const GAME_SEEDS: &[GameSeed] = &[
         installed_version: "7.2.0",
         latest_version: "7.2.0",
         preload_available: false,
+        download_size_bytes: 68 * GB,
+        installed_size_bytes: 92 * GB,
     },
     GameSeed {
         id: "hsr",
@@ -67,6 +73,8 @@ const GAME_SEEDS: &[GameSeed] = &[
         installed_version: "4.6.0",
         latest_version: "4.7.0",
         preload_available: true,
+        download_size_bytes: 42 * GB,
+        installed_size_bytes: 58 * GB,
     },
     GameSeed {
         id: "zzz",
@@ -77,6 +85,8 @@ const GAME_SEEDS: &[GameSeed] = &[
         installed_version: "3.2.0",
         latest_version: "3.3.0",
         preload_available: true,
+        download_size_bytes: 56 * GB,
+        installed_size_bytes: 74 * GB,
     },
     GameSeed {
         id: "wuwa",
@@ -87,6 +97,8 @@ const GAME_SEEDS: &[GameSeed] = &[
         installed_version: "3.8.0",
         latest_version: "3.8.0",
         preload_available: false,
+        download_size_bytes: 38 * GB,
+        installed_size_bytes: 52 * GB,
     },
     GameSeed {
         id: "endfield",
@@ -97,6 +109,8 @@ const GAME_SEEDS: &[GameSeed] = &[
         installed_version: "1.6.4",
         latest_version: "1.6.4",
         preload_available: false,
+        download_size_bytes: 45 * GB,
+        installed_size_bytes: 62 * GB,
     },
 ];
 
@@ -146,6 +160,7 @@ impl MockState {
                     preload_available: seed.preload_available,
                     ignore_updates: false,
                     install_path,
+                    installed_size_bytes: seed.installed_size_bytes,
                 },
             );
 
@@ -180,6 +195,8 @@ impl MockState {
                 banner_url: Some(seed.banner.to_string()),
                 latest_version: seed.latest_version.to_string(),
                 installed: installed_ids.contains(&seed.id),
+                download_size_bytes: seed.download_size_bytes,
+                installed_size_bytes: seed.installed_size_bytes,
             })
             .collect();
 

@@ -285,6 +285,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             preload_available: false,
             ignore_updates: false,
             install_path: "/tmp/stale".into(),
+            installed_size_bytes: 0,
         },
     );
 

@@ -93,6 +93,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         preload_available: false,
         ignore_updates: false,
         install_path: "/games/g1".into(),
+        installed_size_bytes: 0,
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::InstallSelected(details.clone()),
@@ -234,6 +235,8 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
             banner_url: None,
             latest_version: "1.0.0".into(),
             installed: true,
+            download_size_bytes: 0,
+            installed_size_bytes: 0,
         }]),
         &mut library,
         &mut queue,

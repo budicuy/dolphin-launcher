@@ -187,6 +187,7 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         preload_available: true,
         ignore_updates: false,
         install_path: "/games/hsr".into(),
+        installed_size_bytes: 0,
     };
 
     let active = resolve_active_action_state(&card, Some(&details), None, &live_queue);

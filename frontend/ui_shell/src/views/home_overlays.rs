@@ -17,7 +17,9 @@ use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
-pub use crate::formatting::{format_bytes, format_bytes_compact, format_speed, format_speed_bps};
+pub use crate::formatting::{
+    format_bytes, format_bytes_compact, format_gb, format_speed, format_speed_bps,
+};
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
@@ -652,10 +654,22 @@ impl HomeOverlaysView {
         }
 
         const DEFAULT_GAME_DOWNLOAD_BYTES: u64 = 45 * 1024 * 1024 * 1024;
-        let download_bytes = if action_state.total_bytes > 0 {
-            action_state.total_bytes
+        let is_installed = installed_ver != "0.0.0";
+        let (size_bytes, size_icon) = if action_state.total_bytes > 0 {
+            (action_state.total_bytes, "icons/download.svg")
+        } else if is_installed {
+            let installed_bytes = details
+                .map(|d| d.installed_size_bytes)
+                .filter(|&b| b > 0)
+                .or_else(|| catalog_entry.map(|g| g.installed_size_bytes).filter(|&b| b > 0))
+                .unwrap_or(DEFAULT_GAME_DOWNLOAD_BYTES);
+            (installed_bytes, "icons/folder.svg")
         } else {
-            DEFAULT_GAME_DOWNLOAD_BYTES
+            let download_bytes = catalog_entry
+                .map(|g| g.download_size_bytes)
+                .filter(|&b| b > 0)
+                .unwrap_or(DEFAULT_GAME_DOWNLOAD_BYTES);
+            (download_bytes, "icons/download.svg")
         };
         header_meta = header_meta.child(
             div()
@@ -671,7 +685,7 @@ impl HomeOverlaysView {
                 .gap(t.scale.space_xxs())
                 .child(
                     svg()
-                        .path("icons/download.svg")
+                        .path(size_icon)
                         .size(t.scale.icon_sm())
                         .text_color(t.colors.accent_primary),
                 )
@@ -680,7 +694,7 @@ impl HomeOverlaysView {
                         .text_size(t.typography.xs())
                         .font_family(t.typography.font_mono)
                         .text_color(t.colors.text_secondary)
-                        .child(format_bytes_compact(download_bytes)),
+                        .child(format_gb(size_bytes)),
                 ),
         );
 
