@@ -312,7 +312,7 @@ impl Render for IslandSettingsPanel {
                         t.colors.border_strong
                     })
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.85))
+                    .hover(move |s| s.opacity(t.opacity.hover_muted))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let new_tokens = cx.tokens().with_accent(accent);
                         cx.set_global(new_tokens);

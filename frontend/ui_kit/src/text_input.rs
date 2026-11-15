@@ -1,5 +1,4 @@
 use std::ops::Range;
-use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
@@ -283,11 +282,10 @@ impl Render for TextInput {
         if is_focused {
             if self.blink_task.is_none() {
                 self.cursor_visible = true;
+                let blink_interval = cx.tokens().motion.caret_blink();
                 self.blink_task = Some(cx.spawn(async move |this, cx| {
                     loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(500))
-                            .await;
+                        cx.background_executor().timer(blink_interval).await;
                         let active = this.update(cx, |view, cx| {
                             view.cursor_visible = !view.cursor_visible;
                             cx.notify();

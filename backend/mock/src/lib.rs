@@ -294,7 +294,6 @@ impl LauncherBackend for MockBackend {
                 latest_version: Some(latest_version.clone()),
                 banner_url,
                 icon_url,
-                preload_available: false,
                 ignore_updates: req.ignore_updates,
                 install_path: install_dir.to_string(),
                 installed_size_bytes,
@@ -549,7 +548,7 @@ impl LauncherBackend for MockBackend {
                         ],
                     ))
                 }
-                GameAction::Download | GameAction::Update | GameAction::Preload => {
+                GameAction::Download | GameAction::Update => {
                     let already_active = state
                         .queue
                         .running
@@ -579,7 +578,6 @@ impl LauncherBackend for MockBackend {
                             .unwrap_or_else(|| details.version.clone());
                         let label = match action {
                             GameAction::Update => "Update",
-                            GameAction::Preload => "Preload",
                             _ => "Download",
                         };
                         let job = QueueJob {

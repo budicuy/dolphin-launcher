@@ -282,7 +282,6 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             latest_version: Some("1.0.0".into()),
             banner_url: None,
             icon_url: None,
-            preload_available: false,
             ignore_updates: false,
             install_path: "/tmp/stale".into(),
             installed_size_bytes: 0,
