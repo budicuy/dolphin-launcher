@@ -406,7 +406,7 @@ impl Render for ManifestsDrawer {
             move |el, delta| {
                 let progress = if is_closing { 1.0 - delta } else { delta };
                 el.opacity(progress)
-                    .ml(scale.pixels((1.0 - progress) * scale.drawer_width_px))
+                    .ml(scale.pixels(-((1.0 - progress) * scale.drawer_width_px)))
             },
         );
 
