@@ -412,10 +412,9 @@ impl Render for RootShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
-        let (drawer_open, context_menu_open, active_popup, has_dialog) = {
+        let (context_menu_open, active_popup, has_dialog) = {
             let nav_read = self.navigation.read(cx);
             (
-                nav_read.manifests_drawer_open,
                 nav_read.context_menu_open,
                 nav_read.popup.clone(),
                 !nav_read.dialog_queue.is_empty(),
@@ -499,7 +498,7 @@ impl Render for RootShell {
         root = root.child(self.sidebar.clone());
 
         // Layer 3: Manifests Drawer
-        if drawer_open {
+        if self.manifests_drawer.read(cx).is_visible() {
             root = root.child(self.manifests_drawer.clone());
         }
 

@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, svg,
+    Animation, AnimationExt, AppContext, Context, ElementId, Entity, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Task,
+    Window, div, ease_out_quint, svg,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, GameEntry, GameId};
@@ -17,6 +18,13 @@ use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::views::{filter_catalog_entries, render_game_icon_badge};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DrawerAnimPhase {
+    Closed,
+    Opening,
+    Closing,
+}
+
 /// Sliding drawer displaying installable game manifests and search filtering.
 pub struct ManifestsDrawer {
     search_query: String,
@@ -24,6 +32,9 @@ pub struct ManifestsDrawer {
     library: Entity<LibraryEntity>,
     navigation: Entity<NavigationEntity>,
     backend: Arc<dyn LauncherBackend>,
+    anim_phase: DrawerAnimPhase,
+    anim_epoch: u64,
+    _anim_task: Option<Task<()>>,
 }
 
 impl ManifestsDrawer {
@@ -50,9 +61,20 @@ impl ManifestsDrawer {
         .detach();
 
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
-        cx.observe(&navigation, |_, _, cx| cx.notify()).detach();
+        cx.observe(&navigation, |this, nav, cx| {
+            let open = nav.read(cx).manifests_drawer_open;
+            this.sync_drawer_phase(open, cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
+
+        let initial_phase = if navigation.read(cx).manifests_drawer_open {
+            DrawerAnimPhase::Opening
+        } else {
+            DrawerAnimPhase::Closed
+        };
 
         Self {
             search_query: String::new(),
@@ -60,6 +82,42 @@ impl ManifestsDrawer {
             library,
             navigation,
             backend,
+            anim_phase: initial_phase,
+            anim_epoch: 0,
+            _anim_task: None,
+        }
+    }
+
+    /// Returns whether the drawer should remain mounted (open or playing close animation).
+    pub fn is_visible(&self) -> bool {
+        self.anim_phase != DrawerAnimPhase::Closed
+    }
+
+    fn sync_drawer_phase(&mut self, open: bool, cx: &mut Context<Self>) {
+        if open {
+            if self.anim_phase != DrawerAnimPhase::Opening {
+                self.anim_phase = DrawerAnimPhase::Opening;
+                self.anim_epoch = self.anim_epoch.wrapping_add(1);
+                self._anim_task = None;
+            }
+            return;
+        }
+
+        if self.anim_phase == DrawerAnimPhase::Opening {
+            self.anim_phase = DrawerAnimPhase::Closing;
+            self.anim_epoch = self.anim_epoch.wrapping_add(1);
+            let epoch = self.anim_epoch;
+            let duration = cx.tokens().motion.normal();
+            self._anim_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(duration).await;
+                let _ = this.update(cx, |drawer, cx| {
+                    if drawer.anim_epoch == epoch && drawer.anim_phase == DrawerAnimPhase::Closing {
+                        drawer.anim_phase = DrawerAnimPhase::Closed;
+                        drawer._anim_task = None;
+                        cx.notify();
+                    }
+                });
+            }));
         }
     }
 
@@ -102,14 +160,11 @@ impl Render for ManifestsDrawer {
                 this.close_drawer(cx);
             }));
 
-        // Drawer Panel positioned flush with the sidebar
+        // Drawer Panel positioned inside the clipped viewport flush with the sidebar
         let mut panel = div()
             .id("manifests_drawer_panel")
-            .absolute()
-            .top_0()
-            .bottom_0()
-            .left(t.scale.sidebar_width())
             .w(t.scale.drawer_width())
+            .h_full()
             .bg(t.colors.bg_surface_elevated)
             .border_r_1()
             .border_color(t.colors.border_subtle)
@@ -341,6 +396,30 @@ impl Render for ManifestsDrawer {
         }
 
         panel = panel.child(list_container);
-        backdrop.child(panel).into_any_element()
+
+        let scale = t.scale;
+        let is_closing = self.anim_phase == DrawerAnimPhase::Closing;
+        let anim_id = ElementId::Name(format!("manifests_drawer_slide_{}", self.anim_epoch).into());
+        let animated_panel = panel.with_animation(
+            anim_id,
+            Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+            move |el, delta| {
+                let progress = if is_closing { 1.0 - delta } else { delta };
+                el.opacity(progress)
+                    .ml(scale.pixels((1.0 - progress) * scale.drawer_width_px))
+            },
+        );
+
+        let drawer_viewport = div()
+            .id("manifests_drawer_viewport")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(t.scale.sidebar_width())
+            .w(t.scale.drawer_width())
+            .overflow_hidden()
+            .child(animated_panel);
+
+        backdrop.child(drawer_viewport).into_any_element()
     }
 }

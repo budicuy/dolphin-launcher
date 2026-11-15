@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
-    Pixels, RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    Animation, AnimationExt, AnyElement, App, ElementId, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, ease_out_quint,
 };
 
 use crate::button::{Button, ButtonSize, ButtonTone};
@@ -44,7 +45,8 @@ impl ModalBackdrop {
 
 impl RenderOnce for ModalBackdrop {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = cx.tokens();
+        let t = *cx.tokens();
+        let scale = t.scale;
 
         let backdrop_id = self.id.unwrap_or_else(|| ElementId::Name("modal_backdrop".into()));
         let mut backdrop = div()
@@ -94,9 +96,21 @@ impl RenderOnce for ModalBackdrop {
             .on_click(|_, _, cx| {
                 cx.stop_propagation();
             })
-            .child(self.child);
+            .child(self.child)
+            .with_animation(
+                "modal_card_enter",
+                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    el.opacity(delta)
+                        .mt(scale.pixels((1.0 - delta) * scale.space_lg_px))
+                },
+            );
 
-        backdrop.child(inner_shield)
+        backdrop.child(inner_shield).with_animation(
+            "modal_backdrop_enter",
+            Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(delta),
+        )
     }
 }
 
