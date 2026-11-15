@@ -895,6 +895,8 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                         cx.notify();
                     });
                     draw_window(window, cx);
+                    island.update(cx, |i, cx| i.dismiss_download_peek(cx));
+                    draw_window(window, cx);
 
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::IdlePill);
@@ -1190,6 +1192,121 @@ fn notification_popup_toggle_and_auto_hide_expiration() {
                         session.read(cx).notification_history.len(),
                         2,
                         "Auto-hide must preserve notification_history"
+                    );
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
+}
+
+#[test]
+fn game_download_widens_island_for_two_seconds_then_minimizes() {
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+    let log_dir = make_temp_dir("download_peek_log");
+    let profile_dir = make_temp_dir("download_peek_profile");
+    let log_dir_clone = log_dir.clone();
+    let profile_dir_clone = profile_dir.clone();
+
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+            let log_dir_inner = log_dir_clone.clone();
+            let profile_dir_inner = profile_dir_clone.clone();
+
+            cx.spawn(async move |cx| {
+                let backend: Arc<dyn LauncherBackend> =
+                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+                let (queue, island, window) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_inner.clone(), "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_inner.clone());
+                    let session = cx.new(|_| {
+                        SessionEntity(
+                            SessionState::default()
+                                .with_file_logger(logger)
+                                .with_user_profile(profile_store.load()),
+                        )
+                    });
+                    let library = cx.new(|_| {
+                        let mut lib = LibraryEntity::default();
+                        lib.apply_bootstrap(&snapshot);
+                        lib
+                    });
+                    let queue = cx.new(|_| QueueUiEntity::default());
+                    let runners = cx.new(|_| {
+                        let mut r = RunnersEntity::default();
+                        r.apply_bootstrap(snapshot.runners.clone());
+                        r
+                    });
+                    let deps = IslandHubDeps {
+                        backend: Arc::clone(&backend),
+                        library,
+                        queue: queue.clone(),
+                        runners,
+                    };
+                    let island = cx.new(|cx| {
+                        NotificationIsland::new(session, profile_store, cx).with_hub_deps(deps, cx)
+                    });
+                    let island_w = island.clone();
+                    let win = cx
+                        .open_window(WindowOptions::default(), move |_, cx| {
+                            cx.new(|_| IslandHarness { island: island_w })
+                        })
+                        .expect("headless window opens")
+                        .into();
+                    (queue, island, win)
+                });
+
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::IdlePill);
+
+                    // Simulate starting a new game download job in queue.
+                    queue.update(cx, |q, cx| {
+                        let mut snap = q.snapshot.clone();
+                        snap.running = Some(hyperx_domain::QueueJob {
+                            id: "job-peek-1".to_string(),
+                            install_id: "game-1".to_string(),
+                            title: "Stellar Odyssey 1.0 Download".to_string(),
+                            progress: 0.15,
+                            bytes_downloaded: 150,
+                            total_bytes: 1000,
+                            speed_bps: 10_000,
+                        });
+                        q.update_snapshot(snap);
+                        cx.notify();
+                    });
+                    draw_window(window, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        IslandMode::DownloadPeek,
+                        "Starting a game download must widen the island into DownloadPeek"
+                    );
+                });
+
+                // Wait slightly over 2 seconds for DownloadPeek to return to minimized IdlePill.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2150))
+                    .await;
+
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        IslandMode::IdlePill,
+                        "DownloadPeek must automatically minimize back to IdlePill after 2s"
                     );
                 });
 

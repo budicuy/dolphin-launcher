@@ -50,6 +50,7 @@ pub struct IslandHubDeps {
 pub enum IslandMode {
     #[default]
     IdlePill,
+    DownloadPeek,
     ActiveToasts,
     HistoryExpanded,
     ProfileExpanded,
@@ -112,6 +113,9 @@ const MAX_BLURRED_DECK_LAYERS: usize = 2;
 
 /// Duration before an active popup toast automatically hides back to the idle pill.
 const TOAST_AUTO_HIDE_DURATION: Duration = Duration::from_secs(2);
+
+/// Duration before a newly started game download peek automatically returns to the idle pill.
+const DOWNLOAD_PEEK_DURATION: Duration = Duration::from_secs(2);
 
 /// Default desktop implementation for opening `dir` via `xdg-open` without backend mock events.
 pub fn default_open_log_dir(dir: &Path) -> Result<(), String> {
@@ -177,6 +181,7 @@ fn target_shell_width_px(mode: IslandMode, active_badge_slots: usize, t: &Design
             t.scale.island_idle_width_px
                 + (active_badge_slots as f32 * t.scale.island_idle_badge_slot_px)
         }
+        IslandMode::DownloadPeek => t.scale.island_expanded_width_px,
         IslandMode::ActiveToasts => t.scale.island_toast_width_px,
         IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => {
             t.scale.island_expanded_width_px
@@ -187,7 +192,7 @@ fn target_shell_width_px(mode: IslandMode, active_badge_slots: usize, t: &Design
 
 fn target_shell_radius_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     match mode {
-        IslandMode::IdlePill => f32::from(t.radius.xl),
+        IslandMode::IdlePill | IslandMode::DownloadPeek => f32::from(t.radius.xl),
         IslandMode::ActiveToasts
         | IslandMode::HistoryExpanded
         | IslandMode::ProfileExpanded
@@ -202,7 +207,7 @@ fn target_shell_height_px(
     t: &DesignTokens,
 ) -> f32 {
     match mode {
-        IslandMode::IdlePill => t.scale.island_pill_height_px,
+        IslandMode::IdlePill | IslandMode::DownloadPeek => t.scale.island_pill_height_px,
         IslandMode::ProfileExpanded => {
             t.scale.avatar_lg_px * 3.0 + t.scale.island_pill_height_px + t.scale.space_md_px
         }
@@ -318,6 +323,7 @@ fn target_avatar_size_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     match mode {
         IslandMode::ProfileExpanded => t.scale.avatar_lg_px,
         IslandMode::IdlePill
+        | IslandMode::DownloadPeek
         | IslandMode::ActiveToasts
         | IslandMode::HistoryExpanded
         | IslandMode::MenuExpanded(_) => t.scale.avatar_sm_px,
@@ -436,6 +442,9 @@ pub struct NotificationIsland {
     menu_tab_epoch: u64,
     promotion_epoch: u64,
     toast_auto_hide_task: Option<Task<()>>,
+    known_download_job_ids: HashSet<String>,
+    download_peek_job_id: Option<String>,
+    download_peek_task: Option<Task<()>>,
 
     // Debug geometry bounds captured during prepaint for layout & click verification in tests.
     debug_shell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -561,6 +570,9 @@ impl NotificationIsland {
             menu_tab_epoch: 0,
             promotion_epoch: 0,
             toast_auto_hide_task: None,
+            known_download_job_ids: HashSet::new(),
+            download_peek_job_id: None,
+            download_peek_task: None,
             debug_shell_bounds: Rc::new(Cell::new(None)),
             debug_active_avatar_count: Rc::new(Cell::new(0)),
             debug_idle_avatar_bounds: Rc::new(Cell::new(None)),
@@ -578,7 +590,20 @@ impl NotificationIsland {
     /// Attaches hub dependencies (`backend`, `library`, `queue`, `runners`) and initializes
     /// the modular Downloads, Runners, and Settings Menu panels once.
     pub fn with_hub_deps(mut self, deps: IslandHubDeps, cx: &mut Context<Self>) -> Self {
-        let queue_sub = cx.observe(&deps.queue, |_, _, cx| cx.notify());
+        {
+            let q = deps.queue.read(cx);
+            self.known_download_job_ids = q
+                .snapshot
+                .running
+                .iter()
+                .chain(q.snapshot.queued.iter())
+                .map(|job| job.id.clone())
+                .collect();
+        }
+        let queue_sub = cx.observe(&deps.queue, |this, queue, cx| {
+            this.handle_queue_change(&queue, cx);
+            cx.notify();
+        });
         let runners_sub = cx.observe(&deps.runners, |_, _, cx| cx.notify());
 
         let downloads_panel = cx.new(|cx| {
@@ -637,10 +662,12 @@ impl NotificationIsland {
             Some(ExpandedPanel::Profile) => IslandMode::ProfileExpanded,
             Some(ExpandedPanel::Menu(tab)) => IslandMode::MenuExpanded(tab),
             None => {
-                if self.session.read(cx).active_toasts.is_empty() {
-                    IslandMode::IdlePill
-                } else {
+                if !self.session.read(cx).active_toasts.is_empty() {
                     IslandMode::ActiveToasts
+                } else if self.download_peek_job_id.is_some() {
+                    IslandMode::DownloadPeek
+                } else {
+                    IslandMode::IdlePill
                 }
             }
         }
@@ -720,6 +747,7 @@ impl NotificationIsland {
 
     /// Opens or toggles the full session notification history panel and clears unread badge count.
     pub fn open_history(&mut self, cx: &mut Context<Self>) {
+        self.clear_download_peek();
         self.close_open_child_popups(cx);
         if self.expanded_panel == Some(ExpandedPanel::History) {
             self.expanded_panel = None;
@@ -736,6 +764,7 @@ impl NotificationIsland {
 
     /// Opens or toggles the circular user avatar & display name editor popover.
     pub fn open_profile(&mut self, cx: &mut Context<Self>) {
+        self.clear_download_peek();
         self.close_open_child_popups(cx);
         if self.expanded_panel == Some(ExpandedPanel::Profile) {
             self.expanded_panel = None;
@@ -752,6 +781,7 @@ impl NotificationIsland {
 
     /// Opens or toggles the unified Menu hub (Downloads, Runners, Settings).
     pub fn open_menu(&mut self, tab: Option<IslandMenuTab>, cx: &mut Context<Self>) {
+        self.clear_download_peek();
         self.close_open_child_popups(cx);
         match (self.expanded_panel, tab) {
             (Some(ExpandedPanel::Menu(_)), None) => {
@@ -772,6 +802,7 @@ impl NotificationIsland {
 
     /// Switches the active tab inside [`IslandMode::MenuExpanded`] without replaying the morph epoch.
     pub fn select_menu_tab(&mut self, tab: IslandMenuTab, cx: &mut Context<Self>) {
+        self.clear_download_peek();
         self.close_open_child_popups(cx);
         if self.last_menu_tab != tab {
             self.menu_tab_epoch = self.menu_tab_epoch.wrapping_add(1);
@@ -786,6 +817,7 @@ impl NotificationIsland {
     ///
     /// Persistent active toasts remain visible cleanly (never auto-cleared by Escape or outside clicks).
     pub fn collapse_if_expanded(&mut self, cx: &mut Context<Self>) -> bool {
+        self.clear_download_peek();
         self.close_open_child_popups(cx);
         if self.expanded_panel.take().is_some() {
             self.sync_stack_and_mode_transitions(cx);
@@ -1047,6 +1079,89 @@ impl NotificationIsland {
         cx.notify();
     }
 
+    /// Dismisses any active 2-second download peek immediately, returning to `IdlePill`.
+    pub fn dismiss_download_peek(&mut self, cx: &mut Context<Self>) {
+        if self.download_peek_job_id.is_some() {
+            self.clear_download_peek();
+            self.sync_stack_and_mode_transitions(cx);
+            cx.notify();
+        }
+    }
+
+    fn clear_download_peek(&mut self) {
+        self.download_peek_job_id = None;
+        self.download_peek_task = None;
+    }
+
+    fn trigger_download_peek(&mut self, job_id: String, cx: &mut Context<Self>) {
+        self.download_peek_job_id = Some(job_id.clone());
+        self.download_peek_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DOWNLOAD_PEEK_DURATION).await;
+            let _ = this.update(cx, |island, cx| {
+                if island.download_peek_job_id.as_deref() == Some(job_id.as_str()) {
+                    island.clear_download_peek();
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    fn handle_queue_change(&mut self, _queue: &Entity<QueueUiEntity>, cx: &mut Context<Self>) {
+        self.sync_download_peek(cx);
+    }
+
+    fn sync_download_peek(&mut self, cx: &mut Context<Self>) {
+        let Some(queue) = self.hub_queue.as_ref() else {
+            return;
+        };
+        let q = queue.read(cx);
+        let current_ids: HashSet<String> = q
+            .snapshot
+            .running
+            .iter()
+            .chain(q.snapshot.queued.iter())
+            .map(|job| job.id.clone())
+            .collect();
+
+        let new_job_id = q
+            .snapshot
+            .running
+            .iter()
+            .chain(q.snapshot.queued.iter())
+            .find(|job| !self.known_download_job_ids.contains(&job.id))
+            .map(|job| job.id.clone());
+
+        self.known_download_job_ids = current_ids;
+
+        if let Some(peek_id) = self.download_peek_job_id.as_deref()
+            && !self.known_download_job_ids.contains(peek_id)
+        {
+            self.clear_download_peek();
+        }
+
+        if let Some(job_id) = new_job_id
+            && self.expanded_panel.is_none()
+            && self.session.read(cx).active_toasts.is_empty()
+        {
+            self.trigger_download_peek(job_id, cx);
+        }
+    }
+
+    fn download_peek_info(&self, cx: &App) -> Option<(String, f32)> {
+        let target_id = self.download_peek_job_id.as_deref()?;
+        let queue_ent = self.hub_queue.as_ref()?;
+        let q = queue_ent.read(cx);
+        let job = q
+            .snapshot
+            .running
+            .iter()
+            .chain(q.snapshot.queued.iter())
+            .find(|j| j.id == target_id)
+            .or(q.snapshot.running.as_ref())?;
+        let progress = q.live_progress_for(&job.id, job.progress).clamp(0.0, 1.0);
+        Some((job.title.clone(), progress))
+    }
+
     fn active_game_download_stats(&self, cx: &App) -> Option<(usize, f32)> {
         let queue_ent = self.hub_queue.as_ref()?;
         let q = queue_ent.read(cx);
@@ -1084,6 +1199,7 @@ impl NotificationIsland {
     }
 
     fn sync_stack_and_mode_transitions(&mut self, cx: &mut Context<Self>) {
+        self.sync_download_peek(cx);
         let next_mode = self.mode(cx);
         let same_menu_family = matches!(
             (self.last_mode, next_mode),
@@ -2406,6 +2522,85 @@ impl Render for NotificationIsland {
                     )
                     .child(right_cluster)
             }
+            IslandMode::DownloadPeek => {
+                let (job_title, progress) = self
+                    .download_peek_info(cx)
+                    .unwrap_or_else(|| ("Starting download...".to_string(), 0.0));
+                let pct = (progress * 100.0).round() as u32;
+                let peek_body = div()
+                    .id("island_download_peek_btn")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_menu(Some(IslandMenuTab::Downloads), cx);
+                    }))
+                    .child(
+                        div()
+                            .relative()
+                            .w(t.scale.island_idle_ring_size())
+                            .h(t.scale.island_idle_ring_size())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                CircularProgressRing::new(progress)
+                                    .size(t.scale.island_idle_ring_size())
+                                    .stroke_width(t.scale.border_focus())
+                                    .track_color(t.colors.border_strong)
+                                    .fill_color(t.colors.accent_primary),
+                            )
+                            .child(
+                                svg()
+                                    .path("icons/download.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_primary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.colors.text_primary)
+                            .truncate()
+                            .child(format!("Downloading {job_title}")),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.accent_primary)
+                            .child(format!("{pct}%")),
+                    );
+
+                let right_cluster = div()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .child(self.render_menu_button(false, &t, cx))
+                    .child(self.render_bell_button(
+                        unread_count,
+                        unread_has_error,
+                        false,
+                        &t,
+                        cx,
+                    ));
+
+                shell
+                    .px(t.scale.space_xs())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(self.render_avatar_trigger(&profile, mode, &t, cx))
+                    .child(peek_body)
+                    .child(right_cluster)
+            }
             IslandMode::ActiveToasts => shell
                 .px(t.scale.space_sm())
                 .flex()
@@ -2518,13 +2713,15 @@ impl Render for NotificationIsland {
         let from_h = self.prev_shell_height_px;
         let to_h = target_shell_height_px(mode, active_toasts.len(), history.len(), &t);
         let to_py = match mode {
-            IslandMode::IdlePill => 0.0,
+            IslandMode::IdlePill | IslandMode::DownloadPeek => 0.0,
             IslandMode::ActiveToasts => t.scale.space_sm_px,
             IslandMode::HistoryExpanded
             | IslandMode::ProfileExpanded
             | IslandMode::MenuExpanded(_) => t.scale.space_md_px,
         };
-        let from_py = if prev_mode == IslandMode::IdlePill && mode != IslandMode::IdlePill {
+        let from_py = if matches!(prev_mode, IslandMode::IdlePill | IslandMode::DownloadPeek)
+            && !matches!(mode, IslandMode::IdlePill | IslandMode::DownloadPeek)
+        {
             t.scale.border_focus_px
         } else {
             to_py
@@ -2547,7 +2744,7 @@ impl Render for NotificationIsland {
                     let cur_r = from_r + (to_r - from_r) * p.radius;
                     let el = el.w(scale.pixels(cur_w)).rounded(scale.pixels(cur_r));
 
-                    if mode == IslandMode::IdlePill {
+                    if matches!(mode, IslandMode::IdlePill | IslandMode::DownloadPeek) {
                         let cur_idle_h = to_h + (from_h - to_h).max(0.0) * (1.0 - p.height);
                         el.h(scale.pixels(cur_idle_h))
                     } else {
