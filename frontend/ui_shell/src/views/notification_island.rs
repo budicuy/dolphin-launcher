@@ -14,19 +14,36 @@ use std::time::Duration;
 use chrono::{DateTime, Datelike, Local, Timelike};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity,
-    Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
-    PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
-    Styled, StyledImage, Task, Window, div, ease_out_quint, img, svg,
+    FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, MouseButton, MouseDownEvent,
+    ObjectFit, ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Task, Window, div, ease_out_quint, img,
+    prelude::FluentBuilder, svg,
 };
+use hyperx_backend_api::LauncherBackend;
 use hyperx_ui_kit::{
-    Button, ButtonSize, ButtonTone, DesignTokens, GrabDragState, GrabScrollContainer, TextInput,
-    ThemeExt, TooltipPlacement, TooltipWrapper,
+    Button, ButtonSize, ButtonTone, CircularProgressRing, DesignTokens, GrabDragState,
+    GrabScrollContainer, TextInput, ThemeExt, TooltipPlacement, TooltipWrapper,
 };
 
+use crate::state::library::LibraryEntity;
 use crate::state::logger::format_copyable_log;
 use crate::state::profile::{PRESET_AVATAR_PATHS, ProfileAvatar, UserProfile, UserProfileStore};
+use crate::state::queue::QueueUiEntity;
+use crate::state::runners::RunnersEntity;
 use crate::state::session::{SessionEntity, ToastNotification};
 use crate::views::inner_corner_radius;
+use crate::views::island_panels::{
+    IslandDownloadsPanel, IslandMenuTab, IslandRunnersPanel, IslandSettingsPanel,
+};
+
+/// Optional hub dependencies wired into [`NotificationIsland`] for Downloads, Runners, and Settings.
+#[derive(Clone)]
+pub struct IslandHubDeps {
+    pub backend: Arc<dyn LauncherBackend>,
+    pub library: Entity<LibraryEntity>,
+    pub queue: Entity<QueueUiEntity>,
+    pub runners: Entity<RunnersEntity>,
+}
 
 /// Active visual state of [`NotificationIsland`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -36,12 +53,14 @@ pub enum IslandMode {
     ActiveToasts,
     HistoryExpanded,
     ProfileExpanded,
+    MenuExpanded(IslandMenuTab),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ExpandedPanel {
     History,
     Profile,
+    Menu(IslandMenuTab),
 }
 
 /// Snapshot describing visible sharp vs blurred older stack items (also used by tests).
@@ -140,22 +159,27 @@ pub fn format_local_date_short(now: DateTime<Local>) -> String {
     now.format("%-d %b %Y").to_string()
 }
 
-fn target_shell_width_px(mode: IslandMode, t: &DesignTokens) -> f32 {
+fn target_shell_width_px(mode: IslandMode, active_badge_slots: usize, t: &DesignTokens) -> f32 {
     match mode {
-        IslandMode::IdlePill => t.scale.island_idle_width_px,
+        IslandMode::IdlePill => {
+            t.scale.island_idle_width_px
+                + (active_badge_slots as f32 * t.scale.island_idle_badge_slot_px)
+        }
         IslandMode::ActiveToasts => t.scale.island_toast_width_px,
         IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => {
             t.scale.island_expanded_width_px
         }
+        IslandMode::MenuExpanded(_) => t.scale.island_menu_width_px,
     }
 }
 
 fn target_shell_radius_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     match mode {
         IslandMode::IdlePill => f32::from(t.radius.xl),
-        IslandMode::ActiveToasts | IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => {
-            f32::from(t.radius.lg)
-        }
+        IslandMode::ActiveToasts
+        | IslandMode::HistoryExpanded
+        | IslandMode::ProfileExpanded
+        | IslandMode::MenuExpanded(_) => f32::from(t.radius.lg),
     }
 }
 
@@ -170,6 +194,7 @@ fn target_shell_height_px(
         IslandMode::ProfileExpanded => {
             t.scale.avatar_lg_px * 3.0 + t.scale.island_pill_height_px + t.scale.space_md_px
         }
+        IslandMode::MenuExpanded(_) => t.scale.island_menu_max_height_px,
         IslandMode::ActiveToasts => {
             let sharp_cards = active_count.clamp(1, MAX_SHARP_TOASTS) as f32;
             let deck_extra = if active_count > MAX_SHARP_TOASTS {
@@ -280,9 +305,10 @@ fn wrap_expanded_body_reveal(
 fn target_avatar_size_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     match mode {
         IslandMode::ProfileExpanded => t.scale.avatar_lg_px,
-        IslandMode::IdlePill | IslandMode::ActiveToasts | IslandMode::HistoryExpanded => {
-            t.scale.avatar_sm_px
-        }
+        IslandMode::IdlePill
+        | IslandMode::ActiveToasts
+        | IslandMode::HistoryExpanded
+        | IslandMode::MenuExpanded(_) => t.scale.avatar_sm_px,
     }
 }
 
@@ -377,10 +403,21 @@ pub struct NotificationIsland {
     toast_scrolls: HashMap<u64, (ScrollHandle, Rc<RefCell<GrabDragState>>)>,
     history_scroll: ScrollHandle,
     history_drag_state: Rc<RefCell<GrabDragState>>,
+    menu_scroll: ScrollHandle,
+    menu_drag_state: Rc<RefCell<GrabDragState>>,
+
+    hub_queue: Option<Entity<QueueUiEntity>>,
+    hub_runners: Option<Entity<RunnersEntity>>,
+    downloads_panel: Option<Entity<IslandDownloadsPanel>>,
+    runners_panel: Option<Entity<IslandRunnersPanel>>,
+    settings_panel: Option<Entity<IslandSettingsPanel>>,
+    last_menu_tab: IslandMenuTab,
+    _hub_subs: Vec<gpui::Subscription>,
 
     previous_slot_by_id: HashMap<u64, usize>,
     promoted_ids: HashSet<u64>,
     prev_mode: IslandMode,
+    prev_shell_width_px: f32,
     prev_shell_height_px: f32,
     last_mode: IslandMode,
     mode_epoch: u64,
@@ -391,6 +428,9 @@ pub struct NotificationIsland {
     debug_active_avatar_count: Rc<Cell<usize>>,
     debug_idle_avatar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     debug_idle_clock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_idle_menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_idle_game_badge_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_idle_runner_badge_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     debug_idle_bell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     debug_copy_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
 }
@@ -451,6 +491,10 @@ impl NotificationIsland {
             this.sync_stack_and_mode_transitions(cx);
             cx.notify();
         });
+        let tokens_sub = cx.observe_global::<DesignTokens>(|this, cx| {
+            this.clock_tooltip.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
 
         let clock_task = cx.spawn(async move |this, cx| {
             loop {
@@ -484,9 +528,19 @@ impl NotificationIsland {
             toast_scrolls: HashMap::new(),
             history_scroll: ScrollHandle::new(),
             history_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
+            menu_scroll: ScrollHandle::new(),
+            menu_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
+            hub_queue: None,
+            hub_runners: None,
+            downloads_panel: None,
+            runners_panel: None,
+            settings_panel: None,
+            last_menu_tab: IslandMenuTab::Downloads,
+            _hub_subs: vec![tokens_sub],
             previous_slot_by_id: HashMap::new(),
             promoted_ids: HashSet::new(),
             prev_mode: IslandMode::IdlePill,
+            prev_shell_width_px: cx.tokens().scale.island_idle_width_px,
             prev_shell_height_px: cx.tokens().scale.island_pill_height_px,
             last_mode: IslandMode::IdlePill,
             mode_epoch: 0,
@@ -495,11 +549,62 @@ impl NotificationIsland {
             debug_active_avatar_count: Rc::new(Cell::new(0)),
             debug_idle_avatar_bounds: Rc::new(Cell::new(None)),
             debug_idle_clock_bounds: Rc::new(Cell::new(None)),
+            debug_idle_menu_bounds: Rc::new(Cell::new(None)),
+            debug_idle_game_badge_bounds: Rc::new(Cell::new(None)),
+            debug_idle_runner_badge_bounds: Rc::new(Cell::new(None)),
             debug_idle_bell_bounds: Rc::new(Cell::new(None)),
             debug_copy_bounds: Rc::new(RefCell::new(HashMap::new())),
         };
         island.sync_stack_and_mode_transitions(cx);
         island
+    }
+
+    /// Attaches hub dependencies (`backend`, `library`, `queue`, `runners`) and initializes
+    /// the modular Downloads, Runners, and Settings Menu panels once.
+    pub fn with_hub_deps(mut self, deps: IslandHubDeps, cx: &mut Context<Self>) -> Self {
+        let queue_sub = cx.observe(&deps.queue, |_, _, cx| cx.notify());
+        let runners_sub = cx.observe(&deps.runners, |_, _, cx| cx.notify());
+
+        let downloads_panel = cx.new(|cx| {
+            IslandDownloadsPanel::new(
+                Arc::clone(&deps.backend),
+                deps.queue.clone(),
+                deps.library.clone(),
+                self.session.clone(),
+                cx,
+            )
+        });
+        let runners_panel = cx.new(|cx| {
+            IslandRunnersPanel::new(
+                Arc::clone(&deps.backend),
+                deps.runners.clone(),
+                self.session.clone(),
+                cx,
+            )
+        });
+        let weak_island = cx.weak_entity();
+        let settings_panel = cx.new(|cx| {
+            IslandSettingsPanel::new(
+                Arc::clone(&deps.backend),
+                self.session.clone(),
+                deps.runners.clone(),
+                Rc::new(move |app_cx| {
+                    let _ = weak_island.update(app_cx, |island, cx| {
+                        island.select_menu_tab(IslandMenuTab::Runners, cx);
+                    });
+                }),
+                cx,
+            )
+        });
+
+        self.hub_queue = Some(deps.queue);
+        self.hub_runners = Some(deps.runners);
+        self.downloads_panel = Some(downloads_panel);
+        self.runners_panel = Some(runners_panel);
+        self.settings_panel = Some(settings_panel);
+        self._hub_subs.push(queue_sub);
+        self._hub_subs.push(runners_sub);
+        self
     }
 
     /// Overrides the desktop log directory opener callback (used by tests).
@@ -525,6 +630,7 @@ impl NotificationIsland {
         match self.expanded_panel {
             Some(ExpandedPanel::History) => IslandMode::HistoryExpanded,
             Some(ExpandedPanel::Profile) => IslandMode::ProfileExpanded,
+            Some(ExpandedPanel::Menu(tab)) => IslandMode::MenuExpanded(tab),
             None => {
                 if self.session.read(cx).active_toasts.is_empty() {
                     IslandMode::IdlePill
@@ -535,8 +641,81 @@ impl NotificationIsland {
         }
     }
 
+    /// Returns the currently selected menu tab (remembered across collapses).
+    pub fn active_menu_tab(&self) -> IslandMenuTab {
+        self.last_menu_tab
+    }
+
+    /// Returns the embedded Downloads panel entity when hub dependencies are wired.
+    pub fn downloads_panel(&self) -> Option<&Entity<IslandDownloadsPanel>> {
+        self.downloads_panel.as_ref()
+    }
+
+    /// Returns the embedded Runners/Proton panel entity when hub dependencies are wired.
+    pub fn runners_panel(&self) -> Option<&Entity<IslandRunnersPanel>> {
+        self.runners_panel.as_ref()
+    }
+
+    /// Returns the embedded Settings panel entity when hub dependencies are wired.
+    pub fn settings_panel(&self) -> Option<&Entity<IslandSettingsPanel>> {
+        self.settings_panel.as_ref()
+    }
+
+    /// Closes any open child dropdowns/popups inside Menu panels without collapsing the island.
+    pub fn dismiss_open_dropdown(&self, cx: &mut App) -> bool {
+        if matches!(self.expanded_panel, Some(ExpandedPanel::Menu(IslandMenuTab::Settings)))
+            && let Some(panel) = &self.settings_panel
+            && panel.read(cx).has_open_dropdown(cx)
+        {
+            panel.update(cx, |p, cx| p.close_open_popups(cx));
+            return true;
+        }
+        false
+    }
+
+    /// Returns screen bounds of any open dropdown menu inside the settings panel so outside-click
+    /// checks can avoid collapsing the island when clicking a deferred dropdown overlay item.
+    pub fn open_dropdown_menu_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        if matches!(self.expanded_panel, Some(ExpandedPanel::Menu(IslandMenuTab::Settings)))
+            && let Some(panel) = &self.settings_panel
+        {
+            return panel.read(cx).open_dropdown_menu_bounds(cx);
+        }
+        None
+    }
+
+    fn close_open_child_popups(&self, cx: &mut App) {
+        if let Some(panel) = &self.settings_panel {
+            panel.update(cx, |p, cx| p.close_open_popups(cx));
+        }
+    }
+
+    /// Returns focus handles of inputs inside inactive/collapsed panels for stale focus recovery.
+    pub fn active_inactive_input_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
+        let mut handles = Vec::new();
+        let active_tab = match self.expanded_panel {
+            Some(ExpandedPanel::Menu(tab)) => Some(tab),
+            _ => None,
+        };
+        if active_tab != Some(IslandMenuTab::Runners)
+            && let Some(panel) = &self.runners_panel
+        {
+            handles.extend(panel.read(cx).active_focus_handles(cx));
+        }
+        if active_tab != Some(IslandMenuTab::Settings)
+            && let Some(panel) = &self.settings_panel
+        {
+            handles.extend(panel.read(cx).active_focus_handles(cx));
+        }
+        if self.expanded_panel != Some(ExpandedPanel::Profile) {
+            handles.push(self.profile_name_input.focus_handle(cx));
+        }
+        handles
+    }
+
     /// Opens or toggles the full session notification history panel and clears unread badge count.
     pub fn open_history(&mut self, cx: &mut Context<Self>) {
+        self.close_open_child_popups(cx);
         if self.expanded_panel == Some(ExpandedPanel::History) {
             self.expanded_panel = None;
         } else {
@@ -552,6 +731,7 @@ impl NotificationIsland {
 
     /// Opens or toggles the circular user avatar & display name editor popover.
     pub fn open_profile(&mut self, cx: &mut Context<Self>) {
+        self.close_open_child_popups(cx);
         if self.expanded_panel == Some(ExpandedPanel::Profile) {
             self.expanded_panel = None;
         } else {
@@ -565,10 +745,40 @@ impl NotificationIsland {
         cx.notify();
     }
 
-    /// Collapses `HistoryExpanded` or `ProfileExpanded` if currently open; returns `true` when closed.
+    /// Opens or toggles the unified Menu hub (Downloads, Runners, Settings).
+    pub fn open_menu(&mut self, tab: Option<IslandMenuTab>, cx: &mut Context<Self>) {
+        self.close_open_child_popups(cx);
+        match (self.expanded_panel, tab) {
+            (Some(ExpandedPanel::Menu(_)), None) => {
+                self.expanded_panel = None;
+            }
+            (Some(ExpandedPanel::Menu(current)), Some(target)) if current == target => {
+                self.expanded_panel = None;
+            }
+            _ => {
+                let target = tab.unwrap_or(self.last_menu_tab);
+                self.last_menu_tab = target;
+                self.expanded_panel = Some(ExpandedPanel::Menu(target));
+            }
+        }
+        self.sync_stack_and_mode_transitions(cx);
+        cx.notify();
+    }
+
+    /// Switches the active tab inside [`IslandMode::MenuExpanded`] without replaying the morph epoch.
+    pub fn select_menu_tab(&mut self, tab: IslandMenuTab, cx: &mut Context<Self>) {
+        self.close_open_child_popups(cx);
+        self.last_menu_tab = tab;
+        self.expanded_panel = Some(ExpandedPanel::Menu(tab));
+        self.sync_stack_and_mode_transitions(cx);
+        cx.notify();
+    }
+
+    /// Collapses `HistoryExpanded`, `ProfileExpanded`, or `MenuExpanded` if open; returns `true` when closed.
     ///
     /// Persistent active toasts remain visible cleanly (never auto-cleared by Escape or outside clicks).
     pub fn collapse_if_expanded(&mut self, cx: &mut Context<Self>) -> bool {
+        self.close_open_child_popups(cx);
         if self.expanded_panel.take().is_some() {
             self.sync_stack_and_mode_transitions(cx);
             cx.notify();
@@ -718,6 +928,26 @@ impl NotificationIsland {
         )
     }
 
+    /// Returns captured prepaint bounds for the idle Menu trigger button.
+    pub fn debug_idle_menu_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.debug_idle_menu_bounds.get()
+    }
+
+    /// Returns captured prepaint bounds for the active game download progress badge in `IdlePill`.
+    pub fn debug_idle_game_badge_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.debug_idle_game_badge_bounds.get()
+    }
+
+    /// Returns captured prepaint bounds for the active runner download progress badge in `IdlePill`.
+    pub fn debug_idle_runner_badge_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.debug_idle_runner_badge_bounds.get()
+    }
+
+    /// Returns the current morph animation epoch counter.
+    pub fn debug_mode_epoch(&self) -> u64 {
+        self.mode_epoch
+    }
+
     /// Returns captured prepaint bounds of the unified Dynamic Island shell container.
     pub fn debug_shell_bounds(&self) -> Option<Bounds<Pixels>> {
         self.debug_shell_bounds.get()
@@ -809,26 +1039,78 @@ impl NotificationIsland {
         cx.notify();
     }
 
+    fn active_game_download_stats(&self, cx: &App) -> Option<(usize, f32)> {
+        let queue_ent = self.hub_queue.as_ref()?;
+        let q = queue_ent.read(cx);
+        let active_count = usize::from(q.snapshot.running.is_some()) + q.snapshot.queued.len();
+        if active_count == 0 {
+            return None;
+        }
+        let progress = q
+            .snapshot
+            .running
+            .as_ref()
+            .map(|j| j.progress)
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0);
+        Some((active_count, progress))
+    }
+
+    fn active_runner_download_stats(&self, cx: &App) -> Option<(usize, f32)> {
+        let runners_ent = self.hub_runners.as_ref()?;
+        let r = runners_ent.read(cx);
+        let mut active_count = 0usize;
+        let mut progress_sum = 0.0f32;
+        for group in &r.runner_groups {
+            for ver in &group.versions {
+                if ver.downloading && !ver.installed {
+                    active_count += 1;
+                    progress_sum += ver.progress.clamp(0.0, 1.0);
+                }
+            }
+        }
+        if active_count == 0 {
+            return None;
+        }
+        Some((active_count, (progress_sum / active_count as f32).clamp(0.0, 1.0)))
+    }
+
     fn sync_stack_and_mode_transitions(&mut self, cx: &mut Context<Self>) {
         let next_mode = self.mode(cx);
+        let same_menu_family = matches!(
+            (self.last_mode, next_mode),
+            (IslandMode::MenuExpanded(_), IslandMode::MenuExpanded(_))
+        );
         if next_mode != self.last_mode {
-            let t = *cx.tokens();
-            let sess = self.session.read(cx);
-            let fallback_h = target_shell_height_px(
-                self.last_mode,
-                sess.active_toasts.len(),
-                sess.notification_history.len(),
-                &t,
-            );
-            self.prev_mode = self.last_mode;
-            self.prev_shell_height_px = self
-                .debug_shell_bounds
-                .get()
-                .map(|b| f32::from(b.size.height))
-                .unwrap_or(fallback_h);
-            self.last_mode = next_mode;
-            self.mode_epoch = self.mode_epoch.wrapping_add(1);
-            self.apply_clock_now(Local::now(), next_mode != IslandMode::IdlePill, false, cx);
+            if same_menu_family {
+                self.last_mode = next_mode;
+            } else {
+                let t = *cx.tokens();
+                let sess = self.session.read(cx);
+                let active_badge_slots = usize::from(self.active_game_download_stats(cx).is_some())
+                    + usize::from(self.active_runner_download_stats(cx).is_some());
+                let fallback_w = target_shell_width_px(self.last_mode, active_badge_slots, &t);
+                let fallback_h = target_shell_height_px(
+                    self.last_mode,
+                    sess.active_toasts.len(),
+                    sess.notification_history.len(),
+                    &t,
+                );
+                self.prev_mode = self.last_mode;
+                self.prev_shell_width_px = self
+                    .debug_shell_bounds
+                    .get()
+                    .map(|b| f32::from(b.size.width))
+                    .unwrap_or(fallback_w);
+                self.prev_shell_height_px = self
+                    .debug_shell_bounds
+                    .get()
+                    .map(|b| f32::from(b.size.height))
+                    .unwrap_or(fallback_h);
+                self.last_mode = next_mode;
+                self.mode_epoch = self.mode_epoch.wrapping_add(1);
+                self.apply_clock_now(Local::now(), next_mode != IslandMode::IdlePill, false, cx);
+            }
         }
 
         let active_ids: Vec<u64> = self
@@ -960,6 +1242,130 @@ impl NotificationIsland {
         btn.into_any_element()
     }
 
+    fn render_menu_button(
+        &self,
+        is_open: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let menu_capture = Rc::clone(&self.debug_idle_menu_bounds);
+        let icon_color = if is_open {
+            t.colors.accent_primary
+        } else {
+            t.colors.text_primary
+        };
+
+        let mut btn = div()
+            .id("island_menu_trigger")
+            .h(t.scale.control_height_sm())
+            .w(t.scale.control_height_sm())
+            .rounded(t.radius.full)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(t.colors.bg_surface_hover))
+            .on_prepaint(move |info, _, _| {
+                menu_capture.set(Some(info.bounds));
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(None, cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/menu.svg")
+                    .size(t.scale.icon_sm())
+                    .text_color(icon_color),
+            );
+
+        if is_open {
+            btn = btn.bg(t.colors.bg_surface_elevated);
+        }
+
+        btn.into_any_element()
+    }
+
+    fn render_idle_progress_badge(
+        &self,
+        id: &'static str,
+        icon_path: &'static str,
+        count: usize,
+        progress: f32,
+        target_tab: IslandMenuTab,
+        bounds_slot: Rc<Cell<Option<Bounds<Pixels>>>>,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ring_size = t.scale.island_idle_ring_size();
+        let count_label = if count > 99 {
+            "99+".to_string()
+        } else {
+            count.to_string()
+        };
+
+        div()
+            .id(id)
+            .h(t.scale.control_height_sm())
+            .px(t.scale.space_xxs())
+            .rounded(t.radius.full)
+            .bg(t.colors.bg_surface)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_subtle)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xxs())
+            .cursor_pointer()
+            .hover(|s| s.bg(t.colors.bg_surface_hover))
+            .on_prepaint(move |info, _, _| {
+                bounds_slot.set(Some(info.bounds));
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_menu(Some(target_tab), cx);
+            }))
+            .child(
+                div()
+                    .relative()
+                    .size(ring_size)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(CircularProgressRing::new(progress).size(ring_size))
+                    .child(
+                        svg()
+                            .path(icon_path)
+                            .size(t.scale.badge_size())
+                            .text_color(t.colors.text_primary),
+                    ),
+            )
+            .child(
+                div()
+                    .px(t.scale.space_xxs())
+                    .min_w(t.scale.badge_size())
+                    .h(t.scale.badge_size())
+                    .rounded(t.radius.full)
+                    .bg(t.colors.accent_primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.colors.text_on_bright)
+                    .child(count_label),
+            )
+            .into_any_element()
+    }
+
     fn render_avatar_trigger(
         &self,
         profile: &UserProfile,
@@ -1061,18 +1467,19 @@ impl NotificationIsland {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut right_actions =
-            div()
-                .flex()
-                .items_center()
-                .gap(t.scale.space_xs())
-                .child(self.render_bell_button(
-                    header.unread_count,
-                    header.unread_has_error,
-                    is_history_open,
-                    t,
-                    cx,
-                ));
+        let is_menu_open = matches!(mode, IslandMode::MenuExpanded(_));
+        let mut right_actions = div()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .child(self.render_menu_button(is_menu_open, t, cx))
+            .child(self.render_bell_button(
+                header.unread_count,
+                header.unread_has_error,
+                is_history_open,
+                t,
+                cx,
+            ));
 
         if show_clear_all {
             right_actions = right_actions.child(
@@ -1640,6 +2047,156 @@ impl NotificationIsland {
             t,
         )
     }
+
+    fn render_menu_body(
+        &self,
+        active_tab: IslandMenuTab,
+        game_badge: Option<(usize, f32)>,
+        runner_badge: Option<(usize, f32)>,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tabs: [(IslandMenuTab, &'static str, Option<usize>); 3] = [
+            (IslandMenuTab::Downloads, "Unduhan", game_badge.map(|(c, _)| c)),
+            (IslandMenuTab::Runners, "Proton", runner_badge.map(|(c, _)| c)),
+            (IslandMenuTab::Settings, "Settingan", None),
+        ];
+
+        let mut tab_bar = div()
+            .w_full()
+            .p(t.scale.space_xxs())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xxs());
+
+        for (tab, label, count_opt) in tabs {
+            let selected = tab == active_tab;
+            let mut tab_btn = div()
+                .id(("island_menu_tab", tab as usize))
+                .flex_1()
+                .h(t.scale.control_height_sm())
+                .px(t.scale.space_xs())
+                .rounded(t.radius.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(t.scale.space_xxs())
+                .cursor_pointer()
+                .text_size(t.typography.xs())
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .when(selected, |s| {
+                    s.bg(t.colors.bg_surface_elevated)
+                        .text_color(t.colors.text_primary)
+                })
+                .when(!selected, |s| {
+                    s.text_color(t.colors.text_secondary)
+                        .hover(|h| h.bg(t.colors.bg_surface_hover))
+                })
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.select_menu_tab(tab, cx);
+                }))
+                .child(label);
+
+            if let Some(count) = count_opt {
+                tab_btn = tab_btn.child(
+                    div()
+                        .px(t.scale.space_xxs())
+                        .min_w(t.scale.badge_size())
+                        .h(t.scale.badge_size())
+                        .rounded(t.radius.full)
+                        .bg(t.colors.accent_primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_on_bright)
+                        .child(count.to_string()),
+                );
+            }
+
+            tab_bar = tab_bar.child(tab_btn);
+        }
+
+        let panel_content: AnyElement = match active_tab {
+            IslandMenuTab::Downloads => self
+                .downloads_panel
+                .as_ref()
+                .map(|p| p.clone().into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .text_size(t.typography.sm())
+                        .text_color(t.colors.text_muted)
+                        .child("Downloads unavailable")
+                        .into_any_element()
+                }),
+            IslandMenuTab::Runners => self
+                .runners_panel
+                .as_ref()
+                .map(|p| p.clone().into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .text_size(t.typography.sm())
+                        .text_color(t.colors.text_muted)
+                        .child("Proton manager unavailable")
+                        .into_any_element()
+                }),
+            IslandMenuTab::Settings => self
+                .settings_panel
+                .as_ref()
+                .map(|p| p.clone().into_any_element())
+                .unwrap_or_else(|| {
+                    div()
+                        .text_size(t.typography.sm())
+                        .text_color(t.colors.text_muted)
+                        .child("Settings unavailable")
+                        .into_any_element()
+                }),
+        };
+
+        let scroll_max_h = t.scale.pixels(
+            (t.scale.island_menu_max_height_px
+                - t.scale.island_pill_height_px
+                - t.scale.control_height_md_px
+                - t.scale.space_xl_px)
+                .max(t.scale.control_height_lg_px),
+        );
+
+        let scroll_area = GrabScrollContainer::new(
+            "island_menu_scroll",
+            self.menu_scroll.clone(),
+            Rc::clone(&self.menu_drag_state),
+        )
+        .max_height(scroll_max_h)
+        .child(panel_content);
+
+        let body = div()
+            .id("island_expanded_body")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(tab_bar)
+            .child(scroll_area);
+
+        wrap_expanded_body_reveal(
+            body,
+            ("island_body_reveal", self.mode_epoch),
+            self.prev_mode,
+            self.last_mode,
+            t,
+        )
+    }
 }
 
 fn render_clock_chip(label: &SharedString, cx: &App) -> AnyElement {
@@ -1668,8 +2225,14 @@ impl Render for NotificationIsland {
         let unread_count = sess.unread_count;
         let unread_has_error = sess.unread_has_error();
         let mode = self.mode(cx);
+        let game_badge = self.active_game_download_stats(cx);
+        let runner_badge = self.active_runner_download_stats(cx);
+        let active_badge_slots =
+            usize::from(game_badge.is_some()) + usize::from(runner_badge.is_some());
 
         self.debug_active_avatar_count.set(0);
+        self.debug_idle_game_badge_bounds.set(None);
+        self.debug_idle_runner_badge_bounds.set(None);
         self.debug_copy_bounds.borrow_mut().clear();
 
         let shell_capture = Rc::clone(&self.debug_shell_bounds);
@@ -1686,7 +2249,15 @@ impl Render for NotificationIsland {
             });
 
         if self.expanded_panel.is_some() {
-            shell = shell.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            shell = shell.on_mouse_down_out(cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                if let Some(menu_bounds) = this.open_dropdown_menu_bounds(cx)
+                    && menu_bounds.contains(&ev.position)
+                {
+                    return;
+                }
+                if this.dismiss_open_dropdown(cx) {
+                    return;
+                }
                 this.collapse_if_expanded(cx);
             }));
         }
@@ -1700,6 +2271,46 @@ impl Render for NotificationIsland {
         shell = match mode {
             IslandMode::IdlePill => {
                 let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
+                let mut right_cluster = div()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .child(self.render_menu_button(false, &t, cx));
+
+                if let Some((count, progress)) = game_badge {
+                    right_cluster = right_cluster.child(self.render_idle_progress_badge(
+                        "island_idle_game_badge",
+                        "icons/download.svg",
+                        count,
+                        progress,
+                        IslandMenuTab::Downloads,
+                        Rc::clone(&self.debug_idle_game_badge_bounds),
+                        &t,
+                        cx,
+                    ));
+                }
+
+                if let Some((count, progress)) = runner_badge {
+                    right_cluster = right_cluster.child(self.render_idle_progress_badge(
+                        "island_idle_runner_badge",
+                        "icons/cpu.svg",
+                        count,
+                        progress,
+                        IslandMenuTab::Runners,
+                        Rc::clone(&self.debug_idle_runner_badge_bounds),
+                        &t,
+                        cx,
+                    ));
+                }
+
+                right_cluster = right_cluster.child(self.render_bell_button(
+                    unread_count,
+                    unread_has_error,
+                    false,
+                    &t,
+                    cx,
+                ));
+
                 shell
                     .px(t.scale.space_xs())
                     .flex()
@@ -1715,7 +2326,7 @@ impl Render for NotificationIsland {
                             })
                             .child(self.clock_tooltip.clone()),
                     )
-                    .child(self.render_bell_button(unread_count, unread_has_error, false, &t, cx))
+                    .child(right_cluster)
             }
             IslandMode::ActiveToasts => shell
                 .px(t.scale.space_sm())
@@ -1738,6 +2349,20 @@ impl Render for NotificationIsland {
                     cx,
                 ))
                 .child(self.render_history_body(&active_toasts, &history, &t, cx)),
+            IslandMode::MenuExpanded(tab) => shell
+                .px(t.scale.space_md())
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
+                .child(self.render_expanded_top_bar(
+                    header,
+                    mode,
+                    !active_toasts.is_empty(),
+                    false,
+                    &t,
+                    cx,
+                ))
+                .child(self.render_menu_body(tab, game_badge, runner_badge, &t, cx)),
             IslandMode::ProfileExpanded => {
                 let display_name_block = wrap_expanded_body_reveal(
                     div()
@@ -1779,13 +2404,20 @@ impl Render for NotificationIsland {
                                     .justify_between()
                                     .gap(t.scale.space_xs())
                                     .child(self.render_expanded_clock_and_date(&t))
-                                    .child(self.render_bell_button(
-                                        unread_count,
-                                        unread_has_error,
-                                        false,
-                                        &t,
-                                        cx,
-                                    )),
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_xs())
+                                            .child(self.render_menu_button(false, &t, cx))
+                                            .child(self.render_bell_button(
+                                                unread_count,
+                                                unread_has_error,
+                                                false,
+                                                &t,
+                                                cx,
+                                            )),
+                                    ),
                             )
                             .child(display_name_block),
                     );
@@ -1801,8 +2433,8 @@ impl Render for NotificationIsland {
         };
 
         let prev_mode = self.prev_mode;
-        let from_w = target_shell_width_px(prev_mode, &t);
-        let to_w = target_shell_width_px(mode, &t);
+        let from_w = self.prev_shell_width_px;
+        let to_w = target_shell_width_px(mode, active_badge_slots, &t);
         let from_r = target_shell_radius_px(prev_mode, &t);
         let to_r = target_shell_radius_px(mode, &t);
         let from_h = self.prev_shell_height_px;
@@ -1810,7 +2442,9 @@ impl Render for NotificationIsland {
         let to_py = match mode {
             IslandMode::IdlePill => 0.0,
             IslandMode::ActiveToasts => t.scale.space_sm_px,
-            IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => t.scale.space_md_px,
+            IslandMode::HistoryExpanded
+            | IslandMode::ProfileExpanded
+            | IslandMode::MenuExpanded(_) => t.scale.space_md_px,
         };
         let from_py = if prev_mode == IslandMode::IdlePill && mode != IslandMode::IdlePill {
             t.scale.border_focus_px
@@ -1822,6 +2456,7 @@ impl Render for NotificationIsland {
         } else {
             t.scale.island_pill_height_px
         };
+        let is_menu_mode = matches!(mode, IslandMode::MenuExpanded(_));
         let scale = t.scale;
 
         div()
@@ -1848,6 +2483,8 @@ impl Render for NotificationIsland {
                         if delta < 0.995 {
                             let cur_h = from_h + (to_h - from_h) * p.height;
                             el.max_h(scale.pixels(cur_h))
+                        } else if is_menu_mode {
+                            el.max_h(scale.island_menu_max_height()).flex().flex_col()
                         } else {
                             el
                         }

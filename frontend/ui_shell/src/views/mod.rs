@@ -12,11 +12,12 @@ pub mod sidebar;
 pub use background_stage::BackgroundStage;
 pub use home_overlays::HomeOverlaysView;
 pub use install_context_menu::InstallContextMenu;
+pub use island_panels::IslandMenuTab;
 pub use manifests_drawer::ManifestsDrawer;
 pub use notification_island::{
-    AvatarPathPrompt, ClipboardWriter, IslandMode, IslandStackSnapshot, LogDirOpener,
-    NotificationIsland, default_open_log_dir, default_prompt_avatar_path, default_write_clipboard,
-    format_local_clock_12h, format_local_date_short, render_avatar_circle,
+    AvatarPathPrompt, ClipboardWriter, IslandHubDeps, IslandMode, IslandStackSnapshot,
+    LogDirOpener, NotificationIsland, default_open_log_dir, default_prompt_avatar_path,
+    default_write_clipboard, format_local_clock_12h, format_local_date_short, render_avatar_circle,
 };
 pub use root_shell::RootShell;
 pub use sidebar::Sidebar;
