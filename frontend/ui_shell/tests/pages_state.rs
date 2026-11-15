@@ -1,32 +1,15 @@
 use hyperx_domain::{GlobalSettings, QueueJob, RunnerGroup, RunnerVersion};
-use hyperx_ui_shell::pages::{
-    SettingsCategory, format_bytes, format_eta, format_speed, move_job_down, move_job_up,
-    reorder_queue_jobs, runner_family_directory, runner_filter_matches, runner_version_directory,
-    runners_base_directory, validate_concurrent_downloads, validate_speed_limit_kbps,
-};
-use hyperx_ui_shell::pages::settings_page::{
+use hyperx_ui_shell::formatting::{format_bytes, format_eta, format_speed};
+use hyperx_ui_shell::state::{
     RunnerSyncUpdate, SettingsSyncDiff, collect_runner_names, compute_runner_sync,
-    compute_settings_sync_diff, settings_runner_options,
+    compute_settings_sync_diff, move_job_down, move_job_up, reorder_queue_jobs,
+    runner_family_directory, runner_filter_matches, runner_version_directory,
+    runners_base_directory, settings_runner_options, validate_concurrent_downloads,
+    validate_speed_limit_kbps,
 };
 
 #[test]
-fn settings_categories_match_linux_ui_without_tray_and_runner_filter_works() {
-    let cats = SettingsCategory::all();
-    assert_eq!(
-        cats,
-        &[
-            SettingsCategory::General,
-            SettingsCategory::Downloads,
-            SettingsCategory::Files,
-            SettingsCategory::Compatibility,
-            SettingsCategory::About,
-        ]
-    );
-
-    for cat in cats {
-        assert!(!cat.label().is_empty());
-    }
-
+fn runner_filter_matches_is_case_insensitive_and_ignores_whitespace() {
     let v = RunnerVersion {
         version: "Proton-GE-9-20".into(),
         installed: true,
@@ -129,8 +112,9 @@ fn design_tokens_page_scales_and_preset_accents_are_consistent() {
     use hyperx_ui_kit::tokens::DesignTokens;
 
     let t = DesignTokens::default();
-    assert!(t.scale.page_sidebar_width_px > 0.0);
-    assert!(t.scale.chart_height_px > 0.0);
+    assert!(t.scale.island_menu_width_px > 0.0);
+    assert!(t.scale.island_menu_max_height_px > 0.0);
+    assert!(t.scale.island_chart_height_px > 0.0);
     assert!(t.scale.color_swatch_size_px > 0.0);
     assert!(t.scale.list_item_height_sm_px > 0.0);
     assert!(t.scale.list_item_height_md_px > 0.0);

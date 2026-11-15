@@ -134,3 +134,37 @@ impl QueueUiEntity {
         self.0.telemetry_samples()
     }
 }
+
+/// Reorders queue items from `from_index` to `to_index`, returning the updated job ID list.
+pub fn reorder_queue_jobs(jobs: &[QueueJob], from_index: usize, to_index: usize) -> Vec<JobId> {
+    if jobs.is_empty()
+        || from_index >= jobs.len()
+        || to_index >= jobs.len()
+        || from_index == to_index
+    {
+        return jobs.iter().map(|j| j.id.clone()).collect();
+    }
+
+    let mut ids: Vec<JobId> = jobs.iter().map(|j| j.id.clone()).collect();
+    let moved = ids.remove(from_index);
+    ids.insert(to_index, moved);
+    ids
+}
+
+/// Moves a job one slot up in the queue list.
+pub fn move_job_up(jobs: &[QueueJob], index: usize) -> Vec<JobId> {
+    if index == 0 || index >= jobs.len() {
+        jobs.iter().map(|j| j.id.clone()).collect()
+    } else {
+        reorder_queue_jobs(jobs, index, index - 1)
+    }
+}
+
+/// Moves a job one slot down in the queue list.
+pub fn move_job_down(jobs: &[QueueJob], index: usize) -> Vec<JobId> {
+    if index + 1 >= jobs.len() {
+        jobs.iter().map(|j| j.id.clone()).collect()
+    } else {
+        reorder_queue_jobs(jobs, index, index + 1)
+    }
+}

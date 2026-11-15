@@ -21,100 +21,10 @@ use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 
-const DEFAULT_FALLBACK_RUNNERS: &[&str] = &[
-    "Default Proton",
-    "Proton-GE-9-20",
-    "Proton-Experimental",
-    "Wine-GE-8-26",
-    "System Wine",
-];
-
-/// Collects all runner version names across runner groups in display order.
-pub fn collect_runner_names(runners: &[RunnerGroup]) -> Vec<String> {
-    runners
-        .iter()
-        .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-        .collect()
-}
-
-/// Resolves the global default runner dropdown items, falling back to Linux defaults
-/// before backend runner groups have been populated.
-pub fn settings_runner_options(runners: &[RunnerGroup]) -> Vec<String> {
-    let names = collect_runner_names(runners);
-    if names.is_empty() {
-        DEFAULT_FALLBACK_RUNNERS
-            .iter()
-            .map(|name| (*name).to_string())
-            .collect()
-    } else {
-        names
-    }
-}
-
-/// Field-level diff between previously synced [`GlobalSettings`] and new store state.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SettingsSyncDiff {
-    pub exit_after_launch: Option<bool>,
-    pub max_concurrent_downloads: Option<u32>,
-    pub max_download_speed_kbps: Option<u64>,
-    pub default_install_dir: Option<String>,
-    pub default_prefix_dir: Option<String>,
-    pub default_runner: Option<String>,
-}
-
-/// Computes which [`SettingsPage`] child inputs changed relative to the last synced baseline.
-pub fn compute_settings_sync_diff(
-    previous: &GlobalSettings,
-    current: &GlobalSettings,
-) -> SettingsSyncDiff {
-    SettingsSyncDiff {
-        exit_after_launch: (previous.exit_after_launch != current.exit_after_launch)
-            .then_some(current.exit_after_launch),
-        max_concurrent_downloads: (previous.max_concurrent_downloads
-            != current.max_concurrent_downloads)
-            .then_some(current.max_concurrent_downloads),
-        max_download_speed_kbps: (previous.max_download_speed_kbps
-            != current.max_download_speed_kbps)
-            .then_some(current.max_download_speed_kbps),
-        default_install_dir: (previous.default_install_dir != current.default_install_dir)
-            .then(|| current.default_install_dir.clone()),
-        default_prefix_dir: (previous.default_prefix_dir != current.default_prefix_dir)
-            .then(|| current.default_prefix_dir.clone()),
-        default_runner: (previous.default_runner != current.default_runner)
-            .then(|| current.default_runner.clone()),
-    }
-}
-
-/// Updated dropdown options and active index computed when backend runner groups change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunnerSyncUpdate {
-    pub names: Vec<String>,
-    pub options: Vec<String>,
-    pub selected_index: Option<usize>,
-}
-
-/// Returns updated runner dropdown options and selection when runner version names changed.
-pub fn compute_runner_sync(
-    previous_names: &[String],
-    current_groups: &[RunnerGroup],
-    target_runner: &str,
-) -> Option<RunnerSyncUpdate> {
-    let names = collect_runner_names(current_groups);
-    if names == previous_names {
-        return None;
-    }
-    let options = if names.is_empty() {
-        settings_runner_options(&[])
-    } else {
-        names.clone()
-    };
-    let selected_index = sync_runner_selection_index(&options, target_runner);
-    Some(RunnerSyncUpdate {
-        names,
-        options,
-        selected_index,
-    })
-}
+pub use crate::state::{
+    RunnerSyncUpdate, SettingsSyncDiff, collect_runner_names, compute_runner_sync,
+    compute_settings_sync_diff, settings_runner_options,
+};
 
 /// Application settings page view.
 pub struct SettingsPage {
