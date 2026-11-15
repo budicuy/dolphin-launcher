@@ -278,14 +278,27 @@ pub struct ScaleTokens {
     pub badge_size_px: f32,
     pub pulsing_dot_size_px: f32,
     pub toast_width_px: f32,
-    pub hud_top_clearance_px: f32,
+    pub island_idle_width_px: f32,
+    pub island_pill_height_px: f32,
+    pub island_toast_width_px: f32,
+    pub island_expanded_width_px: f32,
+    pub island_history_max_height_px: f32,
+    pub toast_card_max_height_px: f32,
+    pub toast_stack_blur_px: f32,
+    pub island_backdrop_blur_px: f32,
+    pub toast_stack_peek_offset_px: f32,
+    pub toast_stack_inset_step_px: f32,
+    pub toast_drag_threshold_px: f32,
+    pub island_enter_offset_px: f32,
+    pub avatar_sm_px: f32,
+    pub avatar_preset_px: f32,
+    pub avatar_lg_px: f32,
     pub hud_info_max_width_px: f32,
     pub hud_banner_max_width_px: f32,
     pub hud_action_btn_min_width_px: f32,
     pub hud_telemetry_min_width_px: f32,
     pub hud_progress_bar_height_px: f32,
     pub hud_game_icon_size_px: f32,
-    pub hud_toast_bottom_offset_px: f32,
     pub page_sidebar_width_px: f32,
     pub chart_height_px: f32,
     pub list_item_height_sm_px: f32,
@@ -337,14 +350,27 @@ impl Default for ScaleTokens {
             badge_size_px: 18.0,
             pulsing_dot_size_px: 8.0,
             toast_width_px: 340.0,
-            hud_top_clearance_px: 56.0,
+            island_idle_width_px: 260.0,
+            island_pill_height_px: 38.0,
+            island_toast_width_px: 420.0,
+            island_expanded_width_px: 480.0,
+            island_history_max_height_px: 420.0,
+            toast_card_max_height_px: 96.0,
+            toast_stack_blur_px: 6.0,
+            island_backdrop_blur_px: 16.0,
+            toast_stack_peek_offset_px: 8.0,
+            toast_stack_inset_step_px: 12.0,
+            toast_drag_threshold_px: 4.0,
+            island_enter_offset_px: 8.0,
+            avatar_sm_px: 26.0,
+            avatar_preset_px: 36.0,
+            avatar_lg_px: 64.0,
             hud_info_max_width_px: 540.0,
             hud_banner_max_width_px: 520.0,
             hud_action_btn_min_width_px: 168.0,
             hud_telemetry_min_width_px: 290.0,
             hud_progress_bar_height_px: 6.0,
             hud_game_icon_size_px: 48.0,
-            hud_toast_bottom_offset_px: 104.0,
             page_sidebar_width_px: 220.0,
             chart_height_px: 180.0,
             list_item_height_sm_px: 40.0,
@@ -510,8 +536,64 @@ impl ScaleTokens {
         px(self.toast_width_px)
     }
 
-    pub const fn hud_top_clearance(&self) -> Pixels {
-        px(self.hud_top_clearance_px)
+    pub const fn island_idle_width(&self) -> Pixels {
+        px(self.island_idle_width_px)
+    }
+
+    pub const fn island_pill_height(&self) -> Pixels {
+        px(self.island_pill_height_px)
+    }
+
+    pub const fn island_toast_width(&self) -> Pixels {
+        px(self.island_toast_width_px)
+    }
+
+    pub const fn island_expanded_width(&self) -> Pixels {
+        px(self.island_expanded_width_px)
+    }
+
+    pub const fn island_history_max_height(&self) -> Pixels {
+        px(self.island_history_max_height_px)
+    }
+
+    pub const fn toast_card_max_height(&self) -> Pixels {
+        px(self.toast_card_max_height_px)
+    }
+
+    pub const fn toast_stack_blur(&self) -> Pixels {
+        px(self.toast_stack_blur_px)
+    }
+
+    pub const fn island_backdrop_blur(&self) -> Pixels {
+        px(self.island_backdrop_blur_px)
+    }
+
+    pub const fn toast_stack_peek_offset(&self) -> Pixels {
+        px(self.toast_stack_peek_offset_px)
+    }
+
+    pub const fn toast_stack_inset_step(&self) -> Pixels {
+        px(self.toast_stack_inset_step_px)
+    }
+
+    pub const fn toast_drag_threshold(&self) -> Pixels {
+        px(self.toast_drag_threshold_px)
+    }
+
+    pub const fn island_enter_offset(&self) -> Pixels {
+        px(self.island_enter_offset_px)
+    }
+
+    pub const fn avatar_sm(&self) -> Pixels {
+        px(self.avatar_sm_px)
+    }
+
+    pub const fn avatar_preset(&self) -> Pixels {
+        px(self.avatar_preset_px)
+    }
+
+    pub const fn avatar_lg(&self) -> Pixels {
+        px(self.avatar_lg_px)
     }
 
     pub const fn hud_info_max_width(&self) -> Pixels {
@@ -536,10 +618,6 @@ impl ScaleTokens {
 
     pub const fn hud_game_icon_size(&self) -> Pixels {
         px(self.hud_game_icon_size_px)
-    }
-
-    pub const fn hud_toast_bottom_offset(&self) -> Pixels {
-        px(self.hud_toast_bottom_offset_px)
     }
 
     pub const fn page_sidebar_width(&self) -> Pixels {
@@ -813,9 +891,26 @@ mod tests {
         assert_eq!(t.scale.sidebar_width(), px(64.0));
         assert_eq!(t.scale.window_min_width_px, 1280.0);
         assert_eq!(t.scale.window_min_height_px, 720.0);
-        assert!(t.scale.hud_top_clearance_px > 0.0);
         assert!(t.scale.hud_info_max_width_px > 0.0);
         assert!(t.scale.hud_action_btn_min_width_px > 0.0);
-        assert!(t.scale.hud_toast_bottom_offset_px > 0.0);
+        assert_eq!(t.scale.island_idle_width_px, 260.0);
+        assert_eq!(t.scale.island_pill_height_px, 38.0);
+        assert!(t.scale.island_idle_width_px < t.scale.island_toast_width_px);
+        assert!(t.scale.island_toast_width_px < t.scale.island_expanded_width_px);
+        assert_eq!(t.scale.island_history_max_height_px, 420.0);
+        assert_eq!(t.scale.toast_card_max_height_px, 96.0);
+        assert_eq!(t.scale.toast_stack_blur_px, 6.0);
+        assert_eq!(t.scale.island_backdrop_blur_px, 16.0);
+        assert_eq!(t.scale.toast_drag_threshold_px, 4.0);
+        assert_eq!(t.scale.avatar_sm_px, 26.0);
+        assert_eq!(t.scale.avatar_preset_px, 36.0);
+        assert_eq!(t.scale.avatar_lg_px, 64.0);
+        assert_eq!(t.scale.island_idle_width(), px(260.0));
+        assert_eq!(t.scale.toast_stack_blur(), px(6.0));
+        assert_eq!(t.scale.island_backdrop_blur(), px(16.0));
+        assert_eq!(t.scale.toast_stack_peek_offset(), px(8.0));
+        assert_eq!(t.scale.toast_stack_inset_step(), px(12.0));
+        assert_eq!(t.scale.island_enter_offset(), px(8.0));
+        assert_eq!(t.scale.avatar_sm(), px(26.0));
     }
 }
