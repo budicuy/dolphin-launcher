@@ -305,8 +305,6 @@ pub struct ScaleTokens {
     pub hud_telemetry_min_width_px: f32,
     pub hud_progress_bar_height_px: f32,
     pub hud_game_icon_size_px: f32,
-    pub page_sidebar_width_px: f32,
-    pub chart_height_px: f32,
     pub list_item_height_sm_px: f32,
     pub list_item_height_md_px: f32,
     pub list_item_height_lg_px: f32,
@@ -382,8 +380,6 @@ impl Default for ScaleTokens {
             hud_telemetry_min_width_px: 290.0,
             hud_progress_bar_height_px: 6.0,
             hud_game_icon_size_px: 48.0,
-            page_sidebar_width_px: 220.0,
-            chart_height_px: 180.0,
             list_item_height_sm_px: 40.0,
             list_item_height_md_px: 56.0,
             list_item_height_lg_px: 72.0,
@@ -649,14 +645,6 @@ impl ScaleTokens {
 
     pub const fn hud_game_icon_size(&self) -> Pixels {
         px(self.hud_game_icon_size_px)
-    }
-
-    pub const fn page_sidebar_width(&self) -> Pixels {
-        px(self.page_sidebar_width_px)
-    }
-
-    pub const fn chart_height(&self) -> Pixels {
-        px(self.chart_height_px)
     }
 
     pub const fn list_item_height_sm(&self) -> Pixels {

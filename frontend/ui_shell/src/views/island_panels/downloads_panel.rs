@@ -53,7 +53,7 @@ impl IslandDownloadsPanel {
         let session = self.session.clone();
         cx.spawn(async move |cx| {
             if let Err(err) = backend.queue_command(cmd).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification("Queue action failed", true, Some(err.to_string()), "ui::queue");
                     cx.notify();
                 });

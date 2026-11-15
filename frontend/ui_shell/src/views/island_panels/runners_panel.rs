@@ -65,7 +65,7 @@ impl IslandRunnersPanel {
         let session = self.session.clone();
         cx.spawn(async move |cx| {
             if let Err(err) = backend.open_external(ExternalTarget::OpenDir(dir_path)).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Failed to open runner folder",
                         true,
@@ -89,7 +89,7 @@ impl IslandRunnersPanel {
         let session = self.session.clone();
         cx.spawn(async move |cx| {
             if let Err(err) = backend.install_runner(&version).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Runner install failed",
                         true,
@@ -108,7 +108,7 @@ impl IslandRunnersPanel {
         let session = self.session.clone();
         cx.spawn(async move |cx| {
             if let Err(err) = backend.remove_runner(&version).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Runner removal failed",
                         true,
