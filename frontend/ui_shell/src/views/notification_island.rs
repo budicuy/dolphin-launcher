@@ -51,6 +51,20 @@ pub struct IslandStackSnapshot {
     pub older_hidden_count: usize,
 }
 
+/// Captured bounding boxes `(avatar, clock, bell)` for [`IslandMode::IdlePill`].
+pub type IdleSlotBounds = (
+    Option<Bounds<Pixels>>,
+    Option<Bounds<Pixels>>,
+    Option<Bounds<Pixels>>,
+);
+
+#[derive(Clone, Copy)]
+struct IslandHeaderData<'a> {
+    profile: &'a UserProfile,
+    unread_count: usize,
+    unread_has_error: bool,
+}
+
 /// Strategy hook for opening the launcher's log directory in the desktop file manager.
 pub type LogDirOpener = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
 
@@ -512,13 +526,7 @@ impl NotificationIsland {
     }
 
     /// Returns captured prepaint bounds for `(avatar, clock, bell)` in `IdlePill`.
-    pub fn debug_idle_bounds(
-        &self,
-    ) -> (
-        Option<Bounds<Pixels>>,
-        Option<Bounds<Pixels>>,
-        Option<Bounds<Pixels>>,
-    ) {
+    pub fn debug_idle_bounds(&self) -> IdleSlotBounds {
         (
             self.debug_idle_avatar_bounds.get(),
             self.debug_idle_clock_bounds.get(),
@@ -735,9 +743,7 @@ impl NotificationIsland {
 
     fn render_expanded_header(
         &self,
-        profile: &UserProfile,
-        unread_count: usize,
-        unread_has_error: bool,
+        header: IslandHeaderData<'_>,
         show_clear_all: bool,
         is_history_open: bool,
         t: &DesignTokens,
@@ -747,7 +753,13 @@ impl NotificationIsland {
             .flex()
             .items_center()
             .gap(t.scale.space_xs())
-            .child(self.render_bell_button(unread_count, unread_has_error, is_history_open, t, cx));
+            .child(self.render_bell_button(
+                header.unread_count,
+                header.unread_has_error,
+                is_history_open,
+                t,
+                cx,
+            ));
 
         if show_clear_all {
             right_actions = right_actions.child(
@@ -782,7 +794,7 @@ impl NotificationIsland {
                     .flex()
                     .items_center()
                     .gap(t.scale.space_sm())
-                    .child(self.render_avatar_trigger(profile, t, cx))
+                    .child(self.render_avatar_trigger(header.profile, t, cx))
                     .child(self.clock_tooltip.clone()),
             )
             .child(right_actions)
@@ -999,9 +1011,11 @@ impl NotificationIsland {
             .flex_col()
             .gap(t.scale.space_xs())
             .child(self.render_expanded_header(
-                profile,
-                unread_count,
-                unread_has_error,
+                IslandHeaderData {
+                    profile,
+                    unread_count,
+                    unread_has_error,
+                },
                 true,
                 false,
                 t,
@@ -1076,11 +1090,9 @@ impl NotificationIsland {
 
     fn render_history_expanded(
         &self,
-        profile: &UserProfile,
+        header: IslandHeaderData<'_>,
         active_toasts: &[ToastNotification],
         history: &[ToastNotification],
-        unread_count: usize,
-        unread_has_error: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1189,9 +1201,7 @@ impl NotificationIsland {
             .flex_col()
             .gap(t.scale.space_sm())
             .child(self.render_expanded_header(
-                profile,
-                unread_count,
-                unread_has_error,
+                header,
                 !active_toasts.is_empty(),
                 true,
                 t,
@@ -1297,9 +1307,11 @@ impl NotificationIsland {
             .flex_col()
             .gap(t.scale.space_sm())
             .child(self.render_expanded_header(
-                profile,
-                unread_count,
-                unread_has_error,
+                IslandHeaderData {
+                    profile,
+                    unread_count,
+                    unread_has_error,
+                },
                 false,
                 false,
                 t,
@@ -1390,7 +1402,7 @@ fn render_clock_chip(label: &SharedString, cx: &App) -> AnyElement {
 
 impl Render for NotificationIsland {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = cx.tokens().clone();
+        let t = *cx.tokens();
         let sess = self.session.read(cx);
         let profile = sess.user_profile.clone();
         let active_toasts = sess.active_toasts.clone();
@@ -1414,11 +1426,13 @@ impl Render for NotificationIsland {
                 cx,
             ),
             IslandMode::HistoryExpanded => self.render_history_expanded(
-                &profile,
+                IslandHeaderData {
+                    profile: &profile,
+                    unread_count,
+                    unread_has_error,
+                },
                 &active_toasts,
                 &history,
-                unread_count,
-                unread_has_error,
                 &t,
                 cx,
             ),
@@ -1433,7 +1447,6 @@ impl Render for NotificationIsland {
         div()
             .id("notification_island_anchor")
             .w_full()
-            .pt(t.scale.space_md())
             .flex()
             .justify_center()
             .items_start()
