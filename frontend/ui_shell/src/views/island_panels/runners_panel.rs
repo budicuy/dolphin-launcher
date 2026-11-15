@@ -13,7 +13,9 @@ use hyperx_ui_kit::{
     Button, ButtonSize, ButtonTone, DesignTokens, SelectDropdown, TextInput, ThemeExt,
 };
 
-use crate::state::runners::{RunnersEntity, runner_family_directory, runner_filter_matches};
+use crate::state::runners::{
+    resolve_runner_family_directory, runner_filter_matches, RunnersEntity,
+};
 use crate::state::session::SessionEntity;
 use crate::state::settings_helpers::{compute_runner_sync, settings_runner_options};
 
@@ -240,12 +242,7 @@ impl Render for IslandRunnersPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
         let groups = self.runners.read(cx).runner_groups.clone();
-        let default_install_dir = self
-            .session
-            .read(cx)
-            .global_settings
-            .default_install_dir
-            .clone();
+        let global = self.session.read(cx).global_settings.clone();
         let filter_query = self.filter_input.read(cx).text().to_string();
 
         let safe_group_idx = if groups.is_empty() {
@@ -295,8 +292,8 @@ impl Render for IslandRunnersPanel {
         }
 
         let family_dir = active_group
-            .map(|g| runner_family_directory(&default_install_dir, &g.name))
-            .unwrap_or_else(|| runner_family_directory(&default_install_dir, ""));
+            .map(|g| resolve_runner_family_directory(&global.runners_dir, &global.default_install_dir, &g.name))
+            .unwrap_or_else(|| resolve_runner_family_directory(&global.runners_dir, &global.default_install_dir, ""));
 
         let default_proton_card = div()
             .p(t.scale.space_sm())

@@ -20,6 +20,18 @@ impl RunnersState {
         self.runner_groups = runners;
     }
 
+    /// Replaces runner groups from backend sync events while maintaining active category selection if valid.
+    pub fn set_groups(&mut self, groups: Vec<RunnerGroup>) {
+        if let Some(active) = &self.active_category {
+            if !groups.iter().any(|g| &g.name == active) {
+                self.active_category = groups.first().map(|g| g.name.clone());
+            }
+        } else {
+            self.active_category = groups.first().map(|g| g.name.clone());
+        }
+        self.runner_groups = groups;
+    }
+
     /// Updates download or installation status for a specific runner release.
     pub fn update_progress(&mut self, version: &str, progress: f32, installed: bool) {
         for group in &mut self.runner_groups {
@@ -94,6 +106,26 @@ pub fn runner_family_directory(default_install_dir: &str, group_name: &str) -> S
         base
     } else {
         format!("{base}/{clean_group}")
+    }
+}
+
+/// Resolves the directory for a runner family, preferring explicitly configured `runners_dir`
+/// over the derived path from `default_install_dir`.
+pub fn resolve_runner_family_directory(
+    runners_dir: &str,
+    default_install_dir: &str,
+    group_name: &str,
+) -> String {
+    let trimmed_runners = runners_dir.trim().trim_end_matches('/');
+    let clean_group = group_name.trim().trim_matches('/');
+    if !trimmed_runners.is_empty() {
+        if clean_group.is_empty() {
+            trimmed_runners.to_string()
+        } else {
+            format!("{trimmed_runners}/{clean_group}")
+        }
+    } else {
+        runner_family_directory(default_install_dir, group_name)
     }
 }
 

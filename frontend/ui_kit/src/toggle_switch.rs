@@ -65,6 +65,14 @@ impl ToggleSwitch {
             cx.notify();
         }
     }
+
+    /// Sets disabled state explicitly and notifies context.
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            cx.notify();
+        }
+    }
 }
 
 impl Render for ToggleSwitch {

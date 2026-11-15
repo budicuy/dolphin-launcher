@@ -246,9 +246,10 @@ impl RootShell {
                     let sess = sess_for_nav.read(cx);
                     let def_install = sess.global_settings.default_install_dir.clone();
                     let def_prefix = sess.global_settings.default_prefix_dir.clone();
+                    let use_shared_prefix = sess.global_settings.use_shared_prefix;
                     let gid = game_id.clone();
                     dl_modal_for_nav.update(cx, |modal, cx| {
-                        modal.set_game(gid, &def_install, &def_prefix, cx);
+                        modal.set_game(gid, &def_install, &def_prefix, use_shared_prefix, cx);
                     });
                 }
                 ActivePopup::GameSettings {

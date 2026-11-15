@@ -10,7 +10,7 @@ use gpui::{
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{GlobalSettings, GlobalSettingsPatch};
 use hyperx_ui_kit::{
-    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, TextInput, ThemeExt,
+    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, TextInput, ToggleSwitch, ThemeExt,
 };
 
 use crate::state::session::SessionEntity;
@@ -28,6 +28,7 @@ pub struct IslandSettingsPanel {
     speed_limit_input: Entity<TextInput>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
+    use_shared_prefix_toggle: Entity<ToggleSwitch>,
     downloads_error: Option<SharedString>,
 
     last_synced_settings: GlobalSettings,
@@ -64,6 +65,17 @@ impl IslandSettingsPanel {
             input
         });
 
+        let use_shared_prefix_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.use_shared_prefix));
+
+        cx.observe(&use_shared_prefix_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.last_synced_settings.use_shared_prefix {
+                this.set_use_shared_prefix(checked, cx);
+            }
+        })
+        .detach();
+
         cx.observe(&session, |this, sess, cx| {
             let next = sess.read(cx).global_settings.clone();
             this.sync_from_session(&next, cx);
@@ -80,6 +92,7 @@ impl IslandSettingsPanel {
             speed_limit_input,
             default_install_dir_input,
             default_prefix_dir_input,
+            use_shared_prefix_toggle,
             downloads_error: None,
             last_synced_settings: initial_settings,
         }
@@ -111,6 +124,13 @@ impl IslandSettingsPanel {
         if let Some(prefix_dir) = diff.default_prefix_dir {
             self.default_prefix_dir_input
                 .update(cx, |pi, cx| pi.set_path(prefix_dir, cx));
+            changed = true;
+        }
+        if let Some(shared_prefix) = diff.use_shared_prefix {
+            self.use_shared_prefix_toggle.update(cx, |t, cx| {
+                t.checked = shared_prefix;
+                cx.notify();
+            });
             changed = true;
         }
 
@@ -257,6 +277,44 @@ impl IslandSettingsPanel {
     /// Returns current inline download validation error, if any.
     pub fn downloads_error(&self) -> Option<&SharedString> {
         self.downloads_error.as_ref()
+    }
+
+    /// Updates and persists `use_shared_prefix` to the backend.
+    pub fn set_use_shared_prefix(&mut self, use_shared_prefix: bool, cx: &mut Context<Self>) {
+        if self.last_synced_settings.use_shared_prefix == use_shared_prefix {
+            return;
+        }
+        self.last_synced_settings.use_shared_prefix = use_shared_prefix;
+        self.use_shared_prefix_toggle.update(cx, |t, cx| {
+            t.checked = use_shared_prefix;
+            cx.notify();
+        });
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            let patch = GlobalSettingsPatch {
+                use_shared_prefix: Some(use_shared_prefix),
+                ..Default::default()
+            };
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update shared prefix setting",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Returns the shared prefix toggle entity (for reactive testing).
+    pub fn use_shared_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.use_shared_prefix_toggle
     }
 
     /// Accessor for the concurrent downloads input entity.
@@ -530,8 +588,9 @@ impl Render for IslandSettingsPanel {
             );
         }
 
-        // 3. Folders
-        let folders_card = div()
+        // 3. Folders / Paths & Storage
+        let is_shared_prefix = self.use_shared_prefix_toggle.read(cx).checked;
+        let mut folders_card = div()
             .p(t.scale.space_sm())
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface)
@@ -551,7 +610,7 @@ impl Render for IslandSettingsPanel {
                             .text_size(t.typography.xs())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
-                            .child("Folders"),
+                            .child("Paths & Storage"),
                     )
                     .child(
                         Button::new("Save Paths")
@@ -588,7 +647,63 @@ impl Render for IslandSettingsPanel {
                             .child("Default Prefix Directory"),
                     )
                     .child(self.default_prefix_dir_input.clone()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Shared Wine Prefix"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Use a single common prefix across all Windows games to save disk space."),
+                            ),
+                    )
+                    .child(self.use_shared_prefix_toggle.clone()),
             );
+
+        if is_shared_prefix {
+            folders_card = folders_card.child(
+                div()
+                    .id("island_settings_shared_prefix_warning")
+                    .p(t.scale.space_xs())
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.warning)
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.warning)
+                            .child("Shared Prefix Active"),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_secondary)
+                            .child("All games share a common prefix directory. Uninstalling individual games will not delete the shared prefix to protect other installations. Registry and DLL overrides will be shared."),
+                    ),
+            );
+        }
 
         div()
             .id("island_settings_panel")
