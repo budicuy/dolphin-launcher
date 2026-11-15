@@ -355,7 +355,7 @@ impl Default for ScaleTokens {
             pulsing_dot_size_px: 8.0,
             toast_width_px: 340.0,
             island_idle_width_px: 316.0,
-            island_idle_badge_slot_px: 60.0,
+            island_idle_badge_slot_px: 36.0,
             island_idle_ring_size_px: 24.0,
             island_pill_height_px: 38.0,
             island_toast_width_px: 460.0,
@@ -924,7 +924,7 @@ mod tests {
         assert!(t.scale.hud_info_max_width_px > 0.0);
         assert!(t.scale.hud_action_btn_min_width_px > 0.0);
         assert_eq!(t.scale.island_idle_width_px, 316.0);
-        assert_eq!(t.scale.island_idle_badge_slot_px, 60.0);
+        assert_eq!(t.scale.island_idle_badge_slot_px, 36.0);
         assert_eq!(t.scale.island_idle_ring_size_px, 24.0);
         assert_eq!(t.scale.island_pill_height_px, 38.0);
         assert_eq!(t.scale.island_toast_width_px, 460.0);
@@ -947,7 +947,7 @@ mod tests {
         assert_eq!(t.scale.avatar_preset_px, 36.0);
         assert_eq!(t.scale.avatar_lg_px, 64.0);
         assert_eq!(t.scale.island_idle_width(), px(316.0));
-        assert_eq!(t.scale.island_idle_badge_slot(), px(60.0));
+        assert_eq!(t.scale.island_idle_badge_slot(), px(36.0));
         assert_eq!(t.scale.island_idle_ring_size(), px(24.0));
         assert_eq!(t.scale.island_menu_width(), px(620.0));
         assert_eq!(t.scale.island_menu_max_height(), px(520.0));
