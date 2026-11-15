@@ -55,6 +55,17 @@ impl RootPalette {
     pub const ANIM_NORMAL_MS: u64 = 250;
     pub const ANIM_SLOW_MS: u64 = 350;
     pub const ANIM_ISLAND_MORPH_MS: u64 = 720;
+    pub const ANIM_TOAST_AUTO_HIDE_MS: u64 = 2000;
+    pub const ANIM_DOWNLOAD_PEEK_MS: u64 = 2000;
+    pub const ANIM_COPIED_FEEDBACK_MS: u64 = 1500;
+    pub const ANIM_CARET_BLINK_MS: u64 = 500;
+    pub const ANIM_PROGRESS_THROTTLE_MS: u64 = 80;
+
+    // Opacity Constants
+    pub const OPACITY_HOVER_SUBTLE: f32 = 0.90;
+    pub const OPACITY_HOVER_MUTED: f32 = 0.85;
+    pub const OPACITY_RING_PULSE_MIN: f32 = 0.15;
+    pub const OPACITY_RING_PULSE_RANGE: f32 = 0.85;
 }
 
 const fn shift_lightness(mut color: Hsla, delta: f32) -> Hsla {
@@ -278,24 +289,18 @@ pub struct ScaleTokens {
     pub sidebar_item_size_px: f32,
     pub badge_size_px: f32,
     pub pulsing_dot_size_px: f32,
-    pub toast_width_px: f32,
     pub island_idle_width_px: f32,
     pub island_idle_badge_slot_px: f32,
     pub island_idle_ring_size_px: f32,
     pub island_pill_height_px: f32,
-    pub island_toast_width_px: f32,
     pub island_expanded_width_px: f32,
     pub island_menu_width_px: f32,
     pub island_history_max_height_px: f32,
     pub island_menu_max_height_px: f32,
     pub island_chart_height_px: f32,
     pub toast_card_max_height_px: f32,
-    pub toast_stack_blur_px: f32,
     pub island_backdrop_blur_px: f32,
-    pub toast_stack_peek_offset_px: f32,
-    pub toast_stack_inset_step_px: f32,
     pub toast_drag_threshold_px: f32,
-    pub island_enter_offset_px: f32,
     pub avatar_sm_px: f32,
     pub avatar_preset_px: f32,
     pub avatar_lg_px: f32,
@@ -353,24 +358,18 @@ impl Default for ScaleTokens {
             sidebar_item_size_px: 44.0,
             badge_size_px: 18.0,
             pulsing_dot_size_px: 8.0,
-            toast_width_px: 340.0,
             island_idle_width_px: 316.0,
             island_idle_badge_slot_px: 36.0,
             island_idle_ring_size_px: 24.0,
             island_pill_height_px: 38.0,
-            island_toast_width_px: 460.0,
             island_expanded_width_px: 500.0,
             island_menu_width_px: 620.0,
             island_history_max_height_px: 420.0,
             island_menu_max_height_px: 520.0,
             island_chart_height_px: 112.0,
             toast_card_max_height_px: 96.0,
-            toast_stack_blur_px: 6.0,
             island_backdrop_blur_px: 16.0,
-            toast_stack_peek_offset_px: 8.0,
-            toast_stack_inset_step_px: 12.0,
             toast_drag_threshold_px: 4.0,
-            island_enter_offset_px: 8.0,
             avatar_sm_px: 26.0,
             avatar_preset_px: 36.0,
             avatar_lg_px: 88.0,
@@ -539,10 +538,6 @@ impl ScaleTokens {
         px(self.pulsing_dot_size_px)
     }
 
-    pub const fn toast_width(&self) -> Pixels {
-        px(self.toast_width_px)
-    }
-
     pub const fn island_idle_width(&self) -> Pixels {
         px(self.island_idle_width_px)
     }
@@ -557,10 +552,6 @@ impl ScaleTokens {
 
     pub const fn island_pill_height(&self) -> Pixels {
         px(self.island_pill_height_px)
-    }
-
-    pub const fn island_toast_width(&self) -> Pixels {
-        px(self.island_toast_width_px)
     }
 
     pub const fn island_expanded_width(&self) -> Pixels {
@@ -587,28 +578,12 @@ impl ScaleTokens {
         px(self.toast_card_max_height_px)
     }
 
-    pub const fn toast_stack_blur(&self) -> Pixels {
-        px(self.toast_stack_blur_px)
-    }
-
     pub const fn island_backdrop_blur(&self) -> Pixels {
         px(self.island_backdrop_blur_px)
     }
 
-    pub const fn toast_stack_peek_offset(&self) -> Pixels {
-        px(self.toast_stack_peek_offset_px)
-    }
-
-    pub const fn toast_stack_inset_step(&self) -> Pixels {
-        px(self.toast_stack_inset_step_px)
-    }
-
     pub const fn toast_drag_threshold(&self) -> Pixels {
         px(self.toast_drag_threshold_px)
-    }
-
-    pub const fn island_enter_offset(&self) -> Pixels {
-        px(self.island_enter_offset_px)
     }
 
     pub const fn avatar_sm(&self) -> Pixels {
@@ -761,6 +736,11 @@ pub struct MotionTokens {
     pub normal_ms: u64,
     pub slow_ms: u64,
     pub island_morph_ms: u64,
+    pub toast_auto_hide_ms: u64,
+    pub download_peek_ms: u64,
+    pub copied_feedback_ms: u64,
+    pub caret_blink_ms: u64,
+    pub progress_throttle_ms: u64,
 }
 
 impl Default for MotionTokens {
@@ -770,6 +750,11 @@ impl Default for MotionTokens {
             normal_ms: RootPalette::ANIM_NORMAL_MS,
             slow_ms: RootPalette::ANIM_SLOW_MS,
             island_morph_ms: RootPalette::ANIM_ISLAND_MORPH_MS,
+            toast_auto_hide_ms: RootPalette::ANIM_TOAST_AUTO_HIDE_MS,
+            download_peek_ms: RootPalette::ANIM_DOWNLOAD_PEEK_MS,
+            copied_feedback_ms: RootPalette::ANIM_COPIED_FEEDBACK_MS,
+            caret_blink_ms: RootPalette::ANIM_CARET_BLINK_MS,
+            progress_throttle_ms: RootPalette::ANIM_PROGRESS_THROTTLE_MS,
         }
     }
 }
@@ -790,6 +775,46 @@ impl MotionTokens {
     pub const fn island_morph(&self) -> Duration {
         Duration::from_millis(self.island_morph_ms)
     }
+
+    pub const fn toast_auto_hide(&self) -> Duration {
+        Duration::from_millis(self.toast_auto_hide_ms)
+    }
+
+    pub const fn download_peek(&self) -> Duration {
+        Duration::from_millis(self.download_peek_ms)
+    }
+
+    pub const fn copied_feedback(&self) -> Duration {
+        Duration::from_millis(self.copied_feedback_ms)
+    }
+
+    pub const fn caret_blink(&self) -> Duration {
+        Duration::from_millis(self.caret_blink_ms)
+    }
+
+    pub const fn progress_throttle(&self) -> Duration {
+        Duration::from_millis(self.progress_throttle_ms)
+    }
+}
+
+/// Interactive and animated opacity tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OpacityTokens {
+    pub hover_subtle: f32,
+    pub hover_muted: f32,
+    pub ring_pulse_min: f32,
+    pub ring_pulse_range: f32,
+}
+
+impl Default for OpacityTokens {
+    fn default() -> Self {
+        Self {
+            hover_subtle: RootPalette::OPACITY_HOVER_SUBTLE,
+            hover_muted: RootPalette::OPACITY_HOVER_MUTED,
+            ring_pulse_min: RootPalette::OPACITY_RING_PULSE_MIN,
+            ring_pulse_range: RootPalette::OPACITY_RING_PULSE_RANGE,
+        }
+    }
 }
 
 /// Complete single-source design token bundle registered as a GPUI `Global`.
@@ -800,6 +825,7 @@ pub struct DesignTokens {
     pub radius: RadiusTokens,
     pub typography: TypographyTokens,
     pub motion: MotionTokens,
+    pub opacity: OpacityTokens,
 }
 
 impl Global for DesignTokens {}
@@ -927,20 +953,17 @@ mod tests {
         assert_eq!(t.scale.island_idle_badge_slot_px, 36.0);
         assert_eq!(t.scale.island_idle_ring_size_px, 24.0);
         assert_eq!(t.scale.island_pill_height_px, 38.0);
-        assert_eq!(t.scale.island_toast_width_px, 460.0);
         assert_eq!(t.scale.island_expanded_width_px, 500.0);
         assert_eq!(t.scale.island_menu_width_px, 620.0);
         assert_eq!(t.scale.island_menu_max_height_px, 520.0);
         assert_eq!(t.scale.island_chart_height_px, 112.0);
         assert!(
             t.scale.island_idle_width_px + 2.0 * t.scale.island_idle_badge_slot_px
-                < t.scale.island_toast_width_px
+                < t.scale.island_expanded_width_px
         );
-        assert!(t.scale.island_toast_width_px < t.scale.island_expanded_width_px);
         assert!(t.scale.island_expanded_width_px < t.scale.island_menu_width_px);
         assert_eq!(t.scale.island_history_max_height_px, 420.0);
         assert_eq!(t.scale.toast_card_max_height_px, 96.0);
-        assert_eq!(t.scale.toast_stack_blur_px, 6.0);
         assert_eq!(t.scale.island_backdrop_blur_px, 16.0);
         assert_eq!(t.scale.toast_drag_threshold_px, 4.0);
         assert_eq!(t.scale.avatar_sm_px, 26.0);
@@ -952,11 +975,7 @@ mod tests {
         assert_eq!(t.scale.island_menu_width(), px(620.0));
         assert_eq!(t.scale.island_menu_max_height(), px(520.0));
         assert_eq!(t.scale.island_chart_height(), px(112.0));
-        assert_eq!(t.scale.toast_stack_blur(), px(6.0));
         assert_eq!(t.scale.island_backdrop_blur(), px(16.0));
-        assert_eq!(t.scale.toast_stack_peek_offset(), px(8.0));
-        assert_eq!(t.scale.toast_stack_inset_step(), px(12.0));
-        assert_eq!(t.scale.island_enter_offset(), px(8.0));
         assert_eq!(t.scale.avatar_sm(), px(26.0));
     }
 }

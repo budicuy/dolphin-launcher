@@ -291,7 +291,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
 
     // Queue Pause / Resume / Prioritize / Reorder
     block_on(backend.trigger_game_action("hsr", GameAction::Update)).unwrap();
-    block_on(backend.trigger_game_action("zzz", GameAction::Preload)).unwrap();
+    block_on(backend.trigger_game_action("zzz", GameAction::Update)).unwrap();
     block_on(backend.trigger_game_action("wuwa", GameAction::Download)).unwrap();
 
     let q1 = backend.current_queue_snapshot();

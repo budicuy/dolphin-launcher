@@ -57,7 +57,6 @@ pub struct InstallDetails {
     pub latest_version: Option<String>,
     pub banner_url: Option<String>,
     pub icon_url: Option<String>,
-    pub preload_available: bool,
     pub ignore_updates: bool,
     pub install_path: String,
     pub installed_size_bytes: u64,
@@ -84,7 +83,6 @@ pub enum GameAction {
     Resume,
     Pause,
     Cancel,
-    Preload,
 }
 
 /// Input parameters for determining primary action button state.

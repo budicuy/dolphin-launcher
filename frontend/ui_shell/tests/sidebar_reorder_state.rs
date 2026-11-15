@@ -254,7 +254,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 latest_version: None,
                 banner_url: None,
                 icon_url: Some("game_icons/hsr.png".into()),
-                preload_available: false,
                 ignore_updates: false,
                 install_path: "/games/g2".into(),
                 installed_size_bytes: 0,

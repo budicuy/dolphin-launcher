@@ -5,12 +5,14 @@ use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 use hyperx_domain::{JobId, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample};
+use hyperx_ui_kit::tokens::RootPalette;
 
 /// Maximum number of bandwidth telemetry points retained for speed charts.
 pub const MAX_TELEMETRY_SAMPLES: usize = 120;
 
 /// Default minimum interval between UI notifications for noisy progress events (~80ms).
-pub const PROGRESS_THROTTLE_INTERVAL: Duration = Duration::from_millis(80);
+pub const PROGRESS_THROTTLE_INTERVAL: Duration =
+    Duration::from_millis(RootPalette::ANIM_PROGRESS_THROTTLE_MS);
 
 /// Reactive queue state tracking active jobs, paused items, and historical throughput.
 #[derive(Debug, Clone, PartialEq)]

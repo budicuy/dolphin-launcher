@@ -103,12 +103,6 @@ pub type ClipboardWriter = Arc<dyn Fn(&str, &mut App) + Send + Sync>;
 pub type AvatarPathPrompt =
     Arc<dyn Fn(&mut App) -> async_channel::Receiver<Option<PathBuf>> + Send + Sync>;
 
-/// Duration before an active popup toast automatically hides back to the idle pill.
-const TOAST_AUTO_HIDE_DURATION: Duration = Duration::from_secs(2);
-
-/// Duration before a newly started game download peek automatically returns to the idle pill.
-const DOWNLOAD_PEEK_DURATION: Duration = Duration::from_secs(2);
-
 /// Default desktop implementation for opening `dir` via `xdg-open` without backend mock events.
 pub fn default_open_log_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir)
@@ -850,10 +844,9 @@ impl NotificationIsland {
 
         (self.clipboard_writer)(&text, cx);
         self.copied_toast_id = Some(id);
+        let copied_duration = cx.tokens().motion.copied_feedback();
         self.copied_reset_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(1500))
-                .await;
+            cx.background_executor().timer(copied_duration).await;
             let _ = this.update(cx, |island, cx| {
                 if island.copied_toast_id == Some(id) {
                     island.copied_toast_id = None;
@@ -1073,8 +1066,9 @@ impl NotificationIsland {
 
     fn trigger_download_peek(&mut self, target: DownloadPeekTarget, cx: &mut Context<Self>) {
         self.download_peek_target = Some(target.clone());
+        let peek_duration = cx.tokens().motion.download_peek();
         self.download_peek_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(DOWNLOAD_PEEK_DURATION).await;
+            cx.background_executor().timer(peek_duration).await;
             let _ = this.update(cx, |island, cx| {
                 if island.download_peek_target.as_ref() == Some(&target) {
                     island.clear_download_peek();
@@ -1278,12 +1272,13 @@ impl NotificationIsland {
                 loop {
                     let next_wait = this
                         .update(cx, |island, cx| {
+                            let auto_hide = cx.tokens().motion.toast_auto_hide();
                             island
                                 .session
                                 .read(cx)
                                 .active_toasts
                                 .iter()
-                                .map(|t| TOAST_AUTO_HIDE_DURATION.saturating_sub(t.created_at.elapsed()))
+                                .map(|t| auto_hide.saturating_sub(t.created_at.elapsed()))
                                 .min()
                         })
                         .ok()
@@ -1295,8 +1290,9 @@ impl NotificationIsland {
                         cx.background_executor().timer(wait).await;
                     }
                     let Ok(keep_running) = this.update(cx, |island, cx| {
+                        let auto_hide = cx.tokens().motion.toast_auto_hide();
                         let expired = island.session.update(cx, |sess, cx| {
-                            let changed = sess.expire_toasts_older_than(TOAST_AUTO_HIDE_DURATION);
+                            let changed = sess.expire_toasts_older_than(auto_hide);
                             if changed {
                                 cx.notify();
                             }
@@ -1564,7 +1560,7 @@ impl NotificationIsland {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(|s| s.opacity(0.9))
+            .hover(move |s| s.opacity(t.opacity.hover_subtle))
             .on_prepaint(move |info, _, _| {
                 av_capture.set(Some(info.bounds));
             })
@@ -2005,7 +2001,7 @@ impl NotificationIsland {
                     .id(("island_preset_btn", idx))
                     .rounded(t.radius.full)
                     .cursor_pointer()
-                    .hover(|s| s.opacity(0.9))
+                    .hover(move |s| s.opacity(t.opacity.hover_subtle))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.select_preset_avatar(&click_path, cx);
@@ -2208,6 +2204,7 @@ impl NotificationIsland {
         .child(panel_content);
 
         let scale = t.scale;
+        let opacity = t.opacity;
         let slide_px = t.scale.space_xs_px;
         let animated_panel = div()
             .id("island_menu_tab_panel_wrap")
@@ -2219,7 +2216,7 @@ impl NotificationIsland {
                 ("island_menu_tab_fade", self.menu_tab_epoch),
                 Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
                 move |el, delta| {
-                    el.opacity(0.15 + 0.85 * delta)
+                    el.opacity(opacity.ring_pulse_min + opacity.ring_pulse_range * delta)
                         .mt(scale.pixels((1.0 - delta) * slide_px))
                 },
             );
