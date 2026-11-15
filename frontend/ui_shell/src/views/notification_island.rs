@@ -64,6 +64,12 @@ enum ExpandedPanel {
     Menu(IslandMenuTab),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DownloadPeekTarget {
+    GameJob(String),
+    Runner(String),
+}
+
 /// Captured bounding boxes `(avatar, clock, bell)` for [`IslandMode::IdlePill`].
 pub type IdleSlotBounds = (
     Option<Bounds<Pixels>>,
@@ -416,7 +422,8 @@ pub struct NotificationIsland {
     menu_tab_epoch: u64,
     toast_auto_hide_task: Option<Task<()>>,
     known_download_job_ids: HashSet<String>,
-    download_peek_job_id: Option<String>,
+    known_runner_downloads: HashSet<String>,
+    download_peek_target: Option<DownloadPeekTarget>,
     download_peek_task: Option<Task<()>>,
 
     // Debug geometry bounds captured during prepaint for layout & click verification in tests.
@@ -540,7 +547,8 @@ impl NotificationIsland {
             menu_tab_epoch: 0,
             toast_auto_hide_task: None,
             known_download_job_ids: HashSet::new(),
-            download_peek_job_id: None,
+            known_runner_downloads: HashSet::new(),
+            download_peek_target: None,
             download_peek_task: None,
             debug_shell_bounds: Rc::new(Cell::new(None)),
             debug_active_avatar_count: Rc::new(Cell::new(0)),
@@ -568,12 +576,23 @@ impl NotificationIsland {
                 .chain(q.snapshot.queued.iter())
                 .map(|job| job.id.clone())
                 .collect();
+            let r = deps.runners.read(cx);
+            self.known_runner_downloads = r
+                .runner_groups
+                .iter()
+                .flat_map(|g| g.versions.iter())
+                .filter(|v| v.downloading && !v.installed)
+                .map(|v| v.version.clone())
+                .collect();
         }
         let queue_sub = cx.observe(&deps.queue, |this, queue, cx| {
             this.handle_queue_change(&queue, cx);
             cx.notify();
         });
-        let runners_sub = cx.observe(&deps.runners, |_, _, cx| cx.notify());
+        let runners_sub = cx.observe(&deps.runners, |this, _, cx| {
+            this.sync_download_peek(cx);
+            cx.notify();
+        });
 
         let downloads_panel = cx.new(|cx| {
             IslandDownloadsPanel::new(
@@ -633,7 +652,7 @@ impl NotificationIsland {
             None => {
                 if !self.session.read(cx).active_toasts.is_empty() {
                     IslandMode::ActiveToasts
-                } else if self.download_peek_job_id.is_some() {
+                } else if self.download_peek_target.is_some() {
                     IslandMode::DownloadPeek
                 } else {
                     IslandMode::IdlePill
@@ -1040,7 +1059,7 @@ impl NotificationIsland {
 
     /// Dismisses any active 2-second download peek immediately, returning to `IdlePill`.
     pub fn dismiss_download_peek(&mut self, cx: &mut Context<Self>) {
-        if self.download_peek_job_id.is_some() {
+        if self.download_peek_target.is_some() {
             self.clear_download_peek();
             self.sync_stack_and_mode_transitions(cx);
             cx.notify();
@@ -1048,16 +1067,16 @@ impl NotificationIsland {
     }
 
     fn clear_download_peek(&mut self) {
-        self.download_peek_job_id = None;
+        self.download_peek_target = None;
         self.download_peek_task = None;
     }
 
-    fn trigger_download_peek(&mut self, job_id: String, cx: &mut Context<Self>) {
-        self.download_peek_job_id = Some(job_id.clone());
+    fn trigger_download_peek(&mut self, target: DownloadPeekTarget, cx: &mut Context<Self>) {
+        self.download_peek_target = Some(target.clone());
         self.download_peek_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DOWNLOAD_PEEK_DURATION).await;
             let _ = this.update(cx, |island, cx| {
-                if island.download_peek_job_id.as_deref() == Some(job_id.as_str()) {
+                if island.download_peek_target.as_ref() == Some(&target) {
                     island.clear_download_peek();
                     cx.notify();
                 }
@@ -1070,55 +1089,110 @@ impl NotificationIsland {
     }
 
     fn sync_download_peek(&mut self, cx: &mut Context<Self>) {
-        let Some(queue) = self.hub_queue.as_ref() else {
-            return;
-        };
-        let q = queue.read(cx);
-        let current_ids: HashSet<String> = q
-            .snapshot
-            .running
-            .iter()
-            .chain(q.snapshot.queued.iter())
-            .map(|job| job.id.clone())
-            .collect();
+        let mut new_target: Option<DownloadPeekTarget> = None;
 
-        let new_job_id = q
-            .snapshot
-            .running
-            .iter()
-            .chain(q.snapshot.queued.iter())
-            .find(|job| !self.known_download_job_ids.contains(&job.id))
-            .map(|job| job.id.clone());
+        if let Some(queue) = self.hub_queue.as_ref() {
+            let q = queue.read(cx);
+            let current_ids: HashSet<String> = q
+                .snapshot
+                .running
+                .iter()
+                .chain(q.snapshot.queued.iter())
+                .map(|job| job.id.clone())
+                .collect();
 
-        self.known_download_job_ids = current_ids;
+            if let Some(new_job_id) = q
+                .snapshot
+                .running
+                .iter()
+                .chain(q.snapshot.queued.iter())
+                .find(|job| !self.known_download_job_ids.contains(&job.id))
+                .map(|job| job.id.clone())
+            {
+                new_target = Some(DownloadPeekTarget::GameJob(new_job_id));
+            }
 
-        if let Some(peek_id) = self.download_peek_job_id.as_deref()
-            && !self.known_download_job_ids.contains(peek_id)
-        {
-            self.clear_download_peek();
+            self.known_download_job_ids = current_ids;
+
+            if let Some(DownloadPeekTarget::GameJob(peek_id)) = self.download_peek_target.as_ref()
+                && !self.known_download_job_ids.contains(peek_id)
+            {
+                self.clear_download_peek();
+            }
         }
 
-        if let Some(job_id) = new_job_id
+        if let Some(runners) = self.hub_runners.as_ref() {
+            let r = runners.read(cx);
+            let current_runners: HashSet<String> = r
+                .runner_groups
+                .iter()
+                .flat_map(|g| g.versions.iter())
+                .filter(|v| v.downloading && !v.installed)
+                .map(|v| v.version.clone())
+                .collect();
+
+            if new_target.is_none()
+                && let Some(new_ver) = current_runners
+                    .iter()
+                    .find(|v| !self.known_runner_downloads.contains(*v))
+                    .cloned()
+            {
+                new_target = Some(DownloadPeekTarget::Runner(new_ver));
+            }
+
+            self.known_runner_downloads = current_runners;
+
+            if let Some(DownloadPeekTarget::Runner(peek_ver)) = self.download_peek_target.as_ref()
+                && !self.known_runner_downloads.contains(peek_ver)
+            {
+                self.clear_download_peek();
+            }
+        }
+
+        if let Some(target) = new_target
             && self.expanded_panel.is_none()
             && self.session.read(cx).active_toasts.is_empty()
         {
-            self.trigger_download_peek(job_id, cx);
+            self.trigger_download_peek(target, cx);
         }
     }
 
-    fn download_peek_info(&self, cx: &App) -> Option<(String, f32)> {
-        let target_id = self.download_peek_job_id.as_deref()?;
-        let queue_ent = self.hub_queue.as_ref()?;
-        let q = queue_ent.read(cx);
-        let job = q
-            .snapshot
-            .running
-            .iter()
-            .chain(q.snapshot.queued.iter())
-            .find(|j| j.id == target_id)
-            .or(q.snapshot.running.as_ref())?;
-        let progress = q.live_progress_for(&job.id, job.progress).clamp(0.0, 1.0);
-        Some((job.title.clone(), progress))
+    fn download_peek_info(&self, cx: &App) -> Option<(String, f32, &'static str, IslandMenuTab)> {
+        match self.download_peek_target.as_ref()? {
+            DownloadPeekTarget::GameJob(target_id) => {
+                let queue_ent = self.hub_queue.as_ref()?;
+                let q = queue_ent.read(cx);
+                let job = q
+                    .snapshot
+                    .running
+                    .iter()
+                    .chain(q.snapshot.queued.iter())
+                    .find(|j| &j.id == target_id)
+                    .or(q.snapshot.running.as_ref())?;
+                let progress = q.live_progress_for(&job.id, job.progress).clamp(0.0, 1.0);
+                Some((
+                    job.title.clone(),
+                    progress,
+                    "icons/download.svg",
+                    IslandMenuTab::Downloads,
+                ))
+            }
+            DownloadPeekTarget::Runner(version) => {
+                let runners_ent = self.hub_runners.as_ref()?;
+                let r = runners_ent.read(cx);
+                let ver = r
+                    .runner_groups
+                    .iter()
+                    .flat_map(|g| g.versions.iter())
+                    .find(|v| &v.version == version && v.downloading && !v.installed)?;
+                Some((
+                    ver.version.clone(),
+                    ver.progress.clamp(0.0, 1.0),
+                    "icons/cpu.svg",
+                    IslandMenuTab::Runners,
+                ))
+            }
+        }
     }
 
     fn active_game_download_stats(&self, cx: &App) -> Option<(usize, f32)> {
@@ -2305,9 +2379,16 @@ impl Render for NotificationIsland {
                     .child(right_cluster)
             }
             IslandMode::DownloadPeek => {
-                let (job_title, progress) = self
+                let (job_title, progress, icon_path, target_tab) = self
                     .download_peek_info(cx)
-                    .unwrap_or_else(|| ("Starting download...".to_string(), 0.0));
+                    .unwrap_or_else(|| {
+                        (
+                            "Starting download...".to_string(),
+                            0.0,
+                            "icons/download.svg",
+                            IslandMenuTab::Downloads,
+                        )
+                    });
                 let pct = (progress * 100.0).round() as u32;
                 let peek_body = div()
                     .id("island_download_peek_btn")
@@ -2317,8 +2398,8 @@ impl Render for NotificationIsland {
                     .items_center()
                     .gap(t.scale.space_xs())
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_menu(Some(IslandMenuTab::Downloads), cx);
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_menu(Some(target_tab), cx);
                     }))
                     .child(
                         div()
@@ -2341,7 +2422,7 @@ impl Render for NotificationIsland {
                                     .justify_center()
                                     .child(
                                         svg()
-                                            .path("icons/download.svg")
+                                            .path(icon_path)
                                             .size(t.scale.icon_sm())
                                             .text_color(t.colors.text_primary),
                                     ),
