@@ -1,0 +1,402 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use tempfile::TempDir;
+
+use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
+use hyperx_backend_linux::{
+    parse_env_vars, parse_launch_args, prepare_launch_plan, spawn_and_track_game, LaunchPlan,
+};
+
+/// Helper to set executable permission (0o755) on Unix.
+fn make_executable(path: &std::path::Path) {
+    let mut perms = fs::metadata(path).expect("metadata").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(path, perms).expect("set_permissions");
+}
+
+#[test]
+fn test_review_focus_1_parse_env_vars_and_launch_args() {
+    // 1. Multiline + comment '#' + quotes with spaces
+    let raw_env = "# debug\nWINEDLLOVERRIDES=\"d3d11=n,b\"\nFOO=\"bar baz\" PROTON_LOG=1\n";
+    let parsed_env = parse_env_vars(raw_env).expect("parse_env_vars should succeed");
+    assert_eq!(
+        parsed_env,
+        vec![
+            ("WINEDLLOVERRIDES".to_string(), "d3d11=n,b".to_string()),
+            ("FOO".to_string(), "bar baz".to_string()),
+            ("PROTON_LOG".to_string(), "1".to_string()),
+        ]
+    );
+
+    // 2. Broken token without '=' (INVALID_ENV_TOKEN)
+    let err_env = parse_env_vars("WINEDLLOVERRIDES=1\nINVALID_ENV_TOKEN\nBAR=2");
+    match err_env {
+        Err(BackendError::Validation(msg)) => {
+            assert!(msg.contains("INVALID_ENV_TOKEN"), "Error should mention invalid token: {msg}");
+        }
+        other => panic!("Expected BackendError::Validation, got: {:?}", other),
+    }
+
+    // 3. Empty key token '=value'
+    let err_empty_key = parse_env_vars("=invalid");
+    assert!(matches!(err_empty_key, Err(BackendError::Validation(_))));
+
+    // 4. Valid launch args
+    let valid_args = parse_launch_args("--windowed -fps 60 \"custom arg with space\"")
+        .expect("valid launch args");
+    assert_eq!(
+        valid_args,
+        vec![
+            "--windowed".to_string(),
+            "-fps".to_string(),
+            "60".to_string(),
+            "custom arg with space".to_string(),
+        ]
+    );
+
+    // 5. Unclosed quote in launch args
+    let err_args = parse_launch_args("--windowed \"unclosed");
+    match err_args {
+        Err(BackendError::Validation(msg)) => {
+            assert!(
+                msg.to_lowercase().contains("quote") || msg.to_lowercase().contains("syntax") || msg.to_lowercase().contains("launch"),
+                "Error should describe parse failure: {msg}"
+            );
+        }
+        other => panic!("Expected BackendError::Validation, got: {:?}", other),
+    }
+
+    // 6. Empty launch args and env vars
+    assert_eq!(parse_launch_args("").unwrap(), Vec::<String>::new());
+    assert_eq!(parse_launch_args("   ").unwrap(), Vec::<String>::new());
+    assert_eq!(parse_env_vars("").unwrap(), Vec::<(String, String)>::new());
+    assert_eq!(parse_env_vars("# comment only\n  # another comment\n").unwrap(), Vec::<(String, String)>::new());
+}
+
+#[test]
+fn test_prepare_launch_plan_validation_and_prefix_resolution() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let fake_umu = base.join("fake-umu-run");
+    fs::write(&fake_umu, "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("Game");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"MZ dummy binary").unwrap();
+
+    let prefix_dir = base.join("prefix");
+    // Create compatdata style pfx/drive_c
+    let pfx_drive_c = prefix_dir.join("pfx").join("drive_c");
+    fs::create_dir_all(&pfx_drive_c).unwrap();
+
+    let runner_dir = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
+    fs::create_dir_all(&runner_dir).unwrap();
+    let proton_bin = runner_dir.join("proton");
+    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&proton_bin);
+
+    // Missing umu-run
+    let bad_umu = base.join("non-existent-umu");
+    let err_umu = prepare_launch_plan(
+        &bad_umu,
+        &game_exe,
+        &prefix_dir,
+        &runner_dir,
+        "--windowed",
+        "FOO=bar",
+        false,
+    );
+    assert!(matches!(err_umu, Err(BackendError::NotFound(_))));
+
+    // Missing executable
+    let bad_exe = game_dir.join("missing.exe");
+    let err_exe = prepare_launch_plan(
+        &fake_umu,
+        &bad_exe,
+        &prefix_dir,
+        &runner_dir,
+        "--windowed",
+        "FOO=bar",
+        false,
+    );
+    assert!(matches!(err_exe, Err(BackendError::NotFound(_))));
+
+    // Missing proton runner binary
+    let empty_runner = base.join("runners").join("Empty");
+    fs::create_dir_all(&empty_runner).unwrap();
+    let err_runner = prepare_launch_plan(
+        &fake_umu,
+        &game_exe,
+        &prefix_dir,
+        &empty_runner,
+        "--windowed",
+        "FOO=bar",
+        false,
+    );
+    assert!(matches!(err_runner, Err(BackendError::NotFound(_))));
+
+    // Happy path: resolve_effective_wineprefix resolves prefix/pfx because pfx/drive_c exists
+    let plan = prepare_launch_plan(
+        &fake_umu,
+        &game_exe,
+        &prefix_dir,
+        &runner_dir,
+        "--windowed -fps 60",
+        "FOO=\"bar baz\"\nWINEDLLOVERRIDES=\"d3d11=n,b\"",
+        true,
+    ).expect("prepare_launch_plan should succeed");
+
+    assert_eq!(plan.umu_run, fake_umu);
+    assert_eq!(plan.executable, game_exe);
+    assert_eq!(plan.working_dir, game_dir);
+    assert_eq!(plan.wineprefix, prefix_dir.join("pfx"));
+    assert_eq!(plan.proton_path, runner_dir);
+    assert_eq!(plan.args, vec!["--windowed", "-fps", "60"]);
+    assert_eq!(
+        plan.env_pairs,
+        vec![
+            ("FOO".to_string(), "bar baz".to_string()),
+            ("WINEDLLOVERRIDES".to_string(), "d3d11=n,b".to_string()),
+        ]
+    );
+    assert!(plan.exit_after_launch);
+}
+
+#[tokio::test]
+async fn test_spawn_and_track_game_success_exit_after_launch_false() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let out_file = base.join("captured_env.txt");
+    let fake_umu = base.join("fake-umu-run");
+
+    // Stub script that writes environment, PWD, and args to out_file, then sleeps 50ms and exits 0
+    let script = format!(
+        r#"#!/bin/sh
+set -e
+cat <<EOF > "{out}"
+PWD=$PWD
+WINEPREFIX=$WINEPREFIX
+PROTONPATH=$PROTONPATH
+GAMEID=$GAMEID
+ARGS=$*
+CUSTOM_FOO=$FOO
+CUSTOM_WINEDLLOVERRIDES=$WINEDLLOVERRIDES
+EOF
+sleep 0.05
+exit 0
+"#,
+        out = out_file.display()
+    );
+    fs::write(&fake_umu, script).unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
+    fs::create_dir_all(&proton_path).unwrap();
+
+    let plan = LaunchPlan {
+        umu_run: fake_umu,
+        executable: game_exe.clone(),
+        working_dir: game_dir.clone(),
+        wineprefix: wineprefix.clone(),
+        proton_path: proton_path.clone(),
+        args: vec!["--windowed".to_string(), "--resolution".to_string(), "1920x1080".to_string()],
+        env_pairs: vec![
+            ("FOO".to_string(), "bar baz".to_string()),
+            ("WINEDLLOVERRIDES".to_string(), "d3d11=n,b".to_string()),
+        ],
+        exit_after_launch: false,
+    };
+
+    let (tx, rx) = async_channel::unbounded();
+    let handle = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
+        let _ = tx.send_blocking(ev);
+    }).expect("spawn_and_track_game should succeed");
+
+    handle.await.expect("join handle should finish");
+
+    // Collect all events
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+
+    // Verify state progression: Preparing -> Launching -> Running -> Idle
+    let session_states: Vec<RunningState> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            BackendEvent::SessionChanged { running, .. } => Some(*running),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        session_states,
+        vec![
+            RunningState::Preparing,
+            RunningState::Launching,
+            RunningState::Running,
+            RunningState::Idle,
+        ]
+    );
+
+    // Verify captured environment and arguments
+    let recorded = fs::read_to_string(&out_file).expect("read captured output");
+    assert!(recorded.contains(&format!("PWD={}", game_dir.display())));
+    assert!(recorded.contains(&format!("WINEPREFIX={}", wineprefix.display())));
+    assert!(recorded.contains(&format!("PROTONPATH={}", proton_path.display())));
+    assert!(recorded.contains("GAMEID=umu-default"));
+    assert!(recorded.contains(&format!("ARGS={} --windowed --resolution 1920x1080", game_exe.display())));
+    assert!(recorded.contains("CUSTOM_FOO=bar baz"));
+    assert!(recorded.contains("CUSTOM_WINEDLLOVERRIDES=d3d11=n,b"));
+}
+
+#[tokio::test]
+async fn test_spawn_and_track_game_failure_exit_after_launch_false() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let fake_umu = base.join("fake-umu-run");
+
+    // Stub script that exits with 1 and writes to stderr if --fail is passed
+    let script = r#"#!/bin/sh
+for arg in "$@"; do
+    if [ "$arg" = "--fail" ]; then
+        echo "CRITICAL: fake umu-run failed to initialize graphics device" >&2
+        exit 1
+    fi
+done
+exit 0
+"#;
+    fs::write(&fake_umu, script).unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let plan = LaunchPlan {
+        umu_run: fake_umu,
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix: base.join("prefix"),
+        proton_path: base.join("proton"),
+        args: vec!["--fail".to_string()],
+        env_pairs: vec![],
+        exit_after_launch: false,
+    };
+
+    let (tx, rx) = async_channel::unbounded();
+    let handle = spawn_and_track_game(plan, ConnectivityStatus::Slow, move |ev| {
+        let _ = tx.send_blocking(ev);
+    }).expect("spawn_and_track_game should succeed");
+
+    handle.await.expect("join handle should finish");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+
+    // Verify state ends with Idle
+    let session_states: Vec<RunningState> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            BackendEvent::SessionChanged { running, .. } => Some(*running),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(
+        session_states,
+        vec![
+            RunningState::Preparing,
+            RunningState::Launching,
+            RunningState::Running,
+            RunningState::Idle,
+        ]
+    );
+
+    // Verify error toast with stderr detail_log was emitted
+    let toast = events.iter().find(|ev| matches!(ev, BackendEvent::Toast { is_error: true, .. }));
+    match toast {
+        Some(BackendEvent::Toast { is_error, detail_log, .. }) => {
+            assert!(is_error);
+            let detail = detail_log.as_ref().expect("detail_log should be Some");
+            assert!(
+                detail.contains("CRITICAL: fake umu-run failed to initialize graphics device"),
+                "detail_log did not contain stderr: {detail}"
+            );
+        }
+        other => panic!("Expected error toast event, found: {:?}", other),
+    }
+}
+
+#[tokio::test]
+async fn test_spawn_and_track_game_exit_after_launch_true() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let fake_umu = base.join("fake-umu-run");
+    fs::write(&fake_umu, "#!/bin/sh\nsleep 1\nexit 0\n").unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let plan = LaunchPlan {
+        umu_run: fake_umu,
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix: base.join("prefix"),
+        proton_path: base.join("proton"),
+        args: vec![],
+        env_pairs: vec![],
+        exit_after_launch: true,
+    };
+
+    let (tx, rx) = async_channel::unbounded();
+    let handle = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
+        let _ = tx.send_blocking(ev);
+    }).expect("spawn_and_track_game should succeed");
+
+    handle.await.expect("join handle should finish");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+
+    // Verify Running is emitted, followed immediately by ExitRequested
+    let running_idx = events.iter().position(|ev| {
+        matches!(
+            ev,
+            BackendEvent::SessionChanged {
+                running: RunningState::Running,
+                ..
+            }
+        )
+    });
+    let exit_idx = events.iter().position(|ev| matches!(ev, BackendEvent::ExitRequested));
+
+    assert!(running_idx.is_some(), "Running state should be emitted");
+    assert!(exit_idx.is_some(), "ExitRequested event should be emitted");
+    assert!(
+        running_idx.unwrap() < exit_idx.unwrap(),
+        "Running should precede ExitRequested"
+    );
+}

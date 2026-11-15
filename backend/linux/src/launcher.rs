@@ -1,0 +1,367 @@
+//! Game execution engine using `umu-run`, env/args parsing, and process lifecycle monitoring.
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use tokio::io::AsyncBufReadExt;
+
+use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
+use crate::prefix::resolve_effective_wineprefix;
+
+/// Complete execution plan for launching a game through `umu-run` and Proton.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchPlan {
+    pub umu_run: PathBuf,
+    pub executable: PathBuf,
+    pub working_dir: PathBuf,
+    pub wineprefix: PathBuf,
+    pub proton_path: PathBuf,
+    pub args: Vec<String>,
+    pub env_pairs: Vec<(String, String)>,
+    pub exit_after_launch: bool,
+}
+
+/// Parses multiline environment variable declarations into `(KEY, VALUE)` tuples.
+///
+/// Skips blank lines and lines starting with `#` comments. Tokens on each line are parsed
+/// using `shell_words::split` so quoted values containing spaces are properly respected.
+/// Each token must be in `KEY=VALUE` format with a non-empty key; any malformed token returns
+/// `Err(BackendError::Validation)`.
+pub fn parse_env_vars(raw: &str) -> Result<Vec<(String, String)>, BackendError> {
+    let mut pairs = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+
+        let tokens = shell_words::split(trimmed).map_err(|e| {
+            BackendError::Validation(format!("Invalid quote syntax in env vars line '{trimmed}': {e}"))
+        })?;
+
+        for token in tokens {
+            if token.starts_with('#') {
+                break;
+            }
+
+            match token.split_once('=') {
+                Some((key, val)) => {
+                    let key = key.trim();
+                    if key.is_empty() {
+                        return Err(BackendError::Validation(format!(
+                            "Invalid environment variable token '{token}': key cannot be empty"
+                        )));
+                    }
+                    pairs.push((key.to_string(), val.to_string()));
+                }
+                None => {
+                    return Err(BackendError::Validation(format!(
+                        "Invalid environment variable token '{token}': missing '='"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+/// Parses raw launch argument strings into individual CLI arguments.
+///
+/// Splits using `shell_words::split` to preserve quoted arguments with whitespace.
+/// Returns `Err(BackendError::Validation)` if quotes are unclosed or syntax is invalid.
+pub fn parse_launch_args(raw: &str) -> Result<Vec<String>, BackendError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    shell_words::split(trimmed).map_err(|e| {
+        BackendError::Validation(format!("Invalid launch arguments syntax: {e}"))
+    })
+}
+
+/// Validates executable, prefix, runner, and umu-run paths, parses env/args,
+/// and constructs a fully resolved `LaunchPlan`.
+pub fn prepare_launch_plan(
+    umu_run: impl AsRef<Path>,
+    executable: impl AsRef<Path>,
+    prefix_dir: impl AsRef<Path>,
+    proton_path: impl AsRef<Path>,
+    launch_args: &str,
+    env_vars: &str,
+    exit_after_launch: bool,
+) -> Result<LaunchPlan, BackendError> {
+    let umu_run = umu_run.as_ref().to_path_buf();
+    if !umu_run.exists() {
+        return Err(BackendError::NotFound(format!(
+            "umu-run binary not found at {}",
+            umu_run.display()
+        )));
+    }
+
+    let executable = executable.as_ref().to_path_buf();
+    if executable.as_os_str().is_empty() {
+        return Err(BackendError::Validation(
+            "Executable path cannot be empty".to_string(),
+        ));
+    }
+    if !executable.exists() {
+        return Err(BackendError::NotFound(format!(
+            "Executable not found at {}",
+            executable.display()
+        )));
+    }
+
+    let working_dir = executable
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+
+    let prefix_dir = prefix_dir.as_ref();
+    if prefix_dir.as_os_str().is_empty() {
+        return Err(BackendError::Validation(
+            "Prefix directory path cannot be empty".to_string(),
+        ));
+    }
+    let wineprefix = resolve_effective_wineprefix(prefix_dir);
+
+    let proton_path = proton_path.as_ref().to_path_buf();
+    if proton_path.as_os_str().is_empty() {
+        return Err(BackendError::Validation(
+            "Proton runner path cannot be empty".to_string(),
+        ));
+    }
+    if !proton_path.exists() {
+        return Err(BackendError::NotFound(format!(
+            "Proton runner directory not found at {}",
+            proton_path.display()
+        )));
+    }
+    if !proton_path.join("proton").exists() {
+        return Err(BackendError::NotFound(format!(
+            "Proton binary not found in runner directory {}",
+            proton_path.display()
+        )));
+    }
+
+    let args = parse_launch_args(launch_args)?;
+    let env_pairs = parse_env_vars(env_vars)?;
+
+    Ok(LaunchPlan {
+        umu_run,
+        executable,
+        working_dir,
+        wineprefix,
+        proton_path,
+        args,
+        env_pairs,
+        exit_after_launch,
+    })
+}
+
+/// Ring buffer holding the most recent `max_lines` and at most `max_bytes` of logs.
+struct LogTailBuffer {
+    max_lines: usize,
+    max_bytes: usize,
+    lines: VecDeque<String>,
+    current_bytes: usize,
+}
+
+impl LogTailBuffer {
+    fn new(max_lines: usize, max_bytes: usize) -> Self {
+        Self {
+            max_lines,
+            max_bytes,
+            lines: VecDeque::new(),
+            current_bytes: 0,
+        }
+    }
+
+    fn push_line(&mut self, line: String) {
+        self.current_bytes += line.len() + 1;
+        self.lines.push_back(line);
+
+        while self.lines.len() > self.max_lines
+            || (self.current_bytes > self.max_bytes && self.lines.len() > 1)
+        {
+            if let Some(removed) = self.lines.pop_front() {
+                self.current_bytes = self.current_bytes.saturating_sub(removed.len() + 1);
+            }
+        }
+    }
+
+    fn into_string(self) -> String {
+        let mut s = String::new();
+        for (i, line) in self.lines.into_iter().enumerate() {
+            if i > 0 {
+                s.push('\n');
+            }
+            s.push_str(&line);
+        }
+        s
+    }
+}
+
+/// Spawns the game via `umu-run` and monitors its execution lifecycle.
+///
+/// Emits state transitions:
+/// - `RunningState::Preparing`
+/// - `RunningState::Launching`
+/// - `RunningState::Running`
+/// - When `exit_after_launch == true`: detaches in a separate process group with null stdio,
+///   emits `BackendEvent::ExitRequested`, and exits.
+/// - When `exit_after_launch == false`: pipes stdio, collects tail stdout/stderr (up to 64 KiB / 200 lines),
+///   awaits completion, returns to `RunningState::Idle`, and emits `BackendEvent::Toast` if exit code is non-zero.
+pub fn spawn_and_track_game(
+    plan: LaunchPlan,
+    connectivity: ConnectivityStatus,
+    on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
+) -> Result<tokio::task::JoinHandle<()>, BackendError> {
+    let on_event = Arc::new(on_event);
+
+    // 1. Preparing transition
+    on_event(BackendEvent::SessionChanged {
+        connectivity,
+        running: RunningState::Preparing,
+    });
+
+    // 2. Prepare command
+    let mut cmd = tokio::process::Command::new(&plan.umu_run);
+    cmd.arg(&plan.executable);
+    cmd.args(&plan.args);
+    cmd.current_dir(&plan.working_dir);
+
+    cmd.env("WINEPREFIX", &plan.wineprefix);
+    cmd.env("PROTONPATH", &plan.proton_path);
+    cmd.env("GAMEID", "umu-default");
+    for (k, v) in &plan.env_pairs {
+        cmd.env(k, v);
+    }
+
+    // 3. Launching transition
+    on_event(BackendEvent::SessionChanged {
+        connectivity,
+        running: RunningState::Launching,
+    });
+
+    if plan.exit_after_launch {
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::null());
+        cmd.stderr(Stdio::null());
+        cmd.process_group(0);
+
+        match cmd.spawn() {
+            Ok(_child) => {
+                on_event(BackendEvent::SessionChanged {
+                    connectivity,
+                    running: RunningState::Running,
+                });
+                on_event(BackendEvent::ExitRequested);
+                Ok(tokio::spawn(async {}))
+            }
+            Err(e) => {
+                on_event(BackendEvent::SessionChanged {
+                    connectivity,
+                    running: RunningState::Idle,
+                });
+                on_event(BackendEvent::error_toast(
+                    "Failed to spawn game process",
+                    e.to_string(),
+                ));
+                Err(BackendError::Runtime(format!(
+                    "Failed to spawn game process: {e}"
+                )))
+            }
+        }
+    } else {
+        cmd.stdin(Stdio::null());
+        cmd.stdout(Stdio::piped());
+        cmd.stderr(Stdio::piped());
+
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                on_event(BackendEvent::SessionChanged {
+                    connectivity,
+                    running: RunningState::Idle,
+                });
+                on_event(BackendEvent::error_toast(
+                    "Failed to spawn game process",
+                    e.to_string(),
+                ));
+                return Err(BackendError::Runtime(format!(
+                    "Failed to spawn game process: {e}"
+                )));
+            }
+        };
+
+        on_event(BackendEvent::SessionChanged {
+            connectivity,
+            running: RunningState::Running,
+        });
+
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        let handle = tokio::spawn(async move {
+            let stdout_task = tokio::spawn(async move {
+                let mut buf = LogTailBuffer::new(200, 64 * 1024);
+                if let Some(stdout) = stdout {
+                    let mut lines = tokio::io::BufReader::new(stdout).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        buf.push_line(line);
+                    }
+                }
+                buf.into_string()
+            });
+
+            let stderr_task = tokio::spawn(async move {
+                let mut buf = LogTailBuffer::new(200, 64 * 1024);
+                if let Some(stderr) = stderr {
+                    let mut lines = tokio::io::BufReader::new(stderr).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        buf.push_line(line);
+                    }
+                }
+                buf.into_string()
+            });
+
+            let wait_res = child.wait().await;
+            let (_stdout_log, stderr_log) = tokio::join!(stdout_task, stderr_task);
+            let stderr_text = stderr_log.unwrap_or_default();
+
+            on_event(BackendEvent::SessionChanged {
+                connectivity,
+                running: RunningState::Idle,
+            });
+
+            match wait_res {
+                Ok(status) if !status.success() => {
+                    let detail = if stderr_text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(stderr_text)
+                    };
+                    let msg = match status.code() {
+                        Some(c) => format!("Game process exited with error code {c}"),
+                        None => "Game process terminated abnormally".to_string(),
+                    };
+                    on_event(BackendEvent::Toast {
+                        message: msg,
+                        is_error: true,
+                        detail_log: detail,
+                    });
+                }
+                Err(e) => {
+                    on_event(BackendEvent::error_toast(
+                        "Error waiting for game process",
+                        e.to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        });
+
+        Ok(handle)
+    }
+}
