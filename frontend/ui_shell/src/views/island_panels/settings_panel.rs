@@ -322,7 +322,7 @@ impl Render for IslandSettingsPanel {
 
         let lifecycle_pill = div()
             .p(t.scale.space_xxs())
-            .rounded(t.radius.full)
+            .rounded(t.radius.md)
             .bg(t.colors.bg_input)
             .border_1()
             .border_color(t.colors.border_subtle)
@@ -359,7 +359,7 @@ impl Render for IslandSettingsPanel {
         let popup_notif_enabled = self.popup_notifications_enabled(cx);
         let popup_notif_pill = div()
             .p(t.scale.space_xxs())
-            .rounded(t.radius.full)
+            .rounded(t.radius.md)
             .bg(t.colors.bg_input)
             .border_1()
             .border_color(t.colors.border_subtle)
