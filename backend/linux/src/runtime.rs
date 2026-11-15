@@ -1,7 +1,7 @@
 //! Self-contained runtime bootstrapper for `umu-run` and Steam Linux Runtimes (`steamrt3` & `steamrt4`).
 
 use std::io::Write;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
@@ -259,56 +259,7 @@ impl RuntimeManager {
                 Box::new(std::io::Cursor::new(&archive_bytes))
             };
 
-            let mut archive = tar::Archive::new(decompressed);
-            let entries = archive
-                .entries()
-                .map_err(|e| BackendError::Io(format!("Failed to read tar archive: {e}")))?;
-
-            for entry_result in entries {
-                let mut entry = entry_result
-                    .map_err(|e| BackendError::Io(format!("Corrupt archive entry: {e}")))?;
-                let entry_path = entry
-                    .path()
-                    .map_err(|e| BackendError::Io(format!("Invalid entry path: {e}")))?
-                    .to_path_buf();
-
-                // Strict security check: reject any path traversal or absolute destinations
-                for comp in entry_path.components() {
-                    match comp {
-                        Component::ParentDir => {
-                            return Err(BackendError::Validation(format!(
-                                "Archive path traversal rejected: contains '..': {}",
-                                entry_path.display()
-                            )));
-                        }
-                        Component::RootDir | Component::Prefix(_) => {
-                            return Err(BackendError::Validation(format!(
-                                "Archive path traversal rejected: absolute path: {}",
-                                entry_path.display()
-                            )));
-                        }
-                        _ => {}
-                    }
-                }
-
-                // Check symlink and hardlink targets
-                let entry_type = entry.header().entry_type();
-                if (entry_type.is_symlink() || entry_type.is_hard_link())
-                    && let Some(target) =
-                        entry.link_name().map_err(|e| BackendError::Io(e.to_string()))?
-                    && (target.is_absolute()
-                        || target.components().any(|c| c == Component::ParentDir))
-                {
-                    return Err(BackendError::Validation(format!(
-                        "Archive link traversal rejected: {}",
-                        target.display()
-                    )));
-                }
-
-                entry
-                    .unpack_in(staging_path)
-                    .map_err(|e| BackendError::Io(format!("Failed to unpack entry: {e}")))?;
-            }
+            crate::fs_ops::unpack_tar_safely(decompressed, staging_path)?;
 
             // Locate umu-run executable inside staging directory
             let mut found_umu_run: Option<PathBuf> = None;

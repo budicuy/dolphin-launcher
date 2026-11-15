@@ -119,3 +119,85 @@ pub fn is_safe_user_subdir_for_removal(path: &Path) -> bool {
     let component_count = normalized.components().count();
     component_count > 2
 }
+
+/// Safely unpacks a tar archive into `destination`, validating that no entry
+/// performs path traversal (e.g. `..`, absolute paths) or creates symlinks/hardlinks
+/// pointing outside `destination` or containing parent-dir traversals.
+pub fn unpack_tar_safely<R: std::io::Read>(
+    reader: R,
+    destination: &Path,
+) -> Result<(), hyperx_domain::BackendError> {
+    let mut archive = tar::Archive::new(reader);
+    let entries = archive
+        .entries()
+        .map_err(|e| hyperx_domain::BackendError::Io(format!("Failed to read tar archive: {e}")))?;
+
+    for entry_result in entries {
+        let mut entry = entry_result
+            .map_err(|e| hyperx_domain::BackendError::Io(format!("Corrupt archive entry: {e}")))?;
+        let entry_path = entry
+            .path()
+            .map_err(|e| hyperx_domain::BackendError::Io(format!("Invalid entry path: {e}")))?
+            .to_path_buf();
+
+        for comp in entry_path.components() {
+            match comp {
+                Component::ParentDir => {
+                    return Err(hyperx_domain::BackendError::Validation(format!(
+                        "Archive path traversal rejected: contains '..': {}",
+                        entry_path.display()
+                    )));
+                }
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err(hyperx_domain::BackendError::Validation(format!(
+                        "Archive path traversal rejected: absolute path: {}",
+                        entry_path.display()
+                    )));
+                }
+                _ => {}
+            }
+        }
+
+        let entry_type = entry.header().entry_type();
+        if (entry_type.is_symlink() || entry_type.is_hard_link())
+            && let Some(target) =
+                entry.link_name().map_err(|e| hyperx_domain::BackendError::Io(e.to_string()))?
+            && (target.is_absolute()
+                || target.components().any(|c| c == Component::ParentDir))
+        {
+            return Err(hyperx_domain::BackendError::Validation(format!(
+                "Archive link traversal rejected: {}",
+                target.display()
+            )));
+        }
+
+        entry
+            .unpack_in(destination)
+            .map_err(|e| hyperx_domain::BackendError::Io(format!("Failed to unpack entry: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Recursively copies a directory tree from `src` to `dst`, preserving symlinks on Unix.
+pub fn copy_dir_recursive(src: &Path, dst: &Path) -> io::Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if ty.is_symlink() {
+            let target = fs::read_link(&from)?;
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &to)?;
+            #[cfg(not(unix))]
+            let _ = fs::copy(&from, &to);
+        } else {
+            fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
