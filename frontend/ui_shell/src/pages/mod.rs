@@ -59,6 +59,47 @@ pub fn runner_filter_matches(version: &RunnerVersion, query: &str) -> bool {
         .contains(&trimmed.to_lowercase())
 }
 
+/// Computes the base directory holding compatibility runner families.
+pub fn runners_base_directory(default_install_dir: &str) -> String {
+    let trimmed = default_install_dir.trim().trim_end_matches('/');
+    if let Some(parent) = trimmed.strip_suffix("/games").filter(|p| !p.is_empty()) {
+        return format!("{parent}/runners");
+    }
+    if !trimmed.is_empty() {
+        if let Some((parent, _)) = trimmed.rsplit_once('/').filter(|(p, _)| !p.is_empty()) {
+            return format!("{parent}/runners");
+        }
+        return format!("{trimmed}/runners");
+    }
+    "/home/user/.local/share/hyperx-launcher/runners".to_string()
+}
+
+/// Computes the directory for a compatibility runner family (e.g. `Proton-GE`).
+pub fn runner_family_directory(default_install_dir: &str, group_name: &str) -> String {
+    let base = runners_base_directory(default_install_dir);
+    let clean_group = group_name.trim().trim_matches('/');
+    if clean_group.is_empty() {
+        base
+    } else {
+        format!("{base}/{clean_group}")
+    }
+}
+
+/// Computes the installation directory for a specific compatibility runner version.
+pub fn runner_version_directory(
+    default_install_dir: &str,
+    group_name: &str,
+    version: &str,
+) -> String {
+    let family_dir = runner_family_directory(default_install_dir, group_name);
+    let clean_version = version.trim().trim_matches('/');
+    if clean_version.is_empty() {
+        family_dir
+    } else {
+        format!("{family_dir}/{clean_version}")
+    }
+}
+
 /// Helper to reorder queue items from `from_index` to `to_index`.
 pub fn reorder_queue_jobs(jobs: &[QueueJob], from_index: usize, to_index: usize) -> Vec<JobId> {
     if jobs.is_empty()

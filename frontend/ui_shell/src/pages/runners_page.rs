@@ -5,16 +5,18 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div, svg,
     uniform_list,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::RunnerVersion;
+use hyperx_domain::{ExternalTarget, RunnerVersion};
 use hyperx_ui_kit::button::{Button, ButtonTone};
 use hyperx_ui_kit::text_input::TextInput;
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
-use super::runner_filter_matches;
+use super::{
+    runner_family_directory, runner_filter_matches, runner_version_directory,
+};
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 
@@ -43,6 +45,11 @@ impl RunnersPage {
         });
 
         cx.observe(&runners, |_this, _, cx| {
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe(&session, |_this, _, cx| {
             cx.notify();
         })
         .detach();
@@ -129,6 +136,80 @@ impl RunnersPage {
         })
         .detach();
     }
+
+    /// Opens a compatibility runner directory via the backend external launcher.
+    pub fn open_runner_directory(&self, path: String, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let dir_label = path.clone();
+        let task = cx.background_executor().spawn(async move {
+            backend.open_external(ExternalTarget::OpenDir(path)).await
+        });
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = task.await {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(
+                        format!("Failed to open runner directory '{dir_label}': {err}"),
+                        true,
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+}
+
+fn render_folder_icon(t: &DesignTokens) -> impl IntoElement {
+    svg()
+        .path("icons/folder.svg")
+        .size(t.scale.icon_sm())
+        .text_color(t.colors.text_primary)
+}
+
+fn render_status_badge(
+    is_installed: bool,
+    is_downloading: bool,
+    progress: f32,
+    t: &DesignTokens,
+) -> impl IntoElement {
+    let (label, bg, border, fg, weight) = if is_installed {
+        (
+            "Installed ✓".to_string(),
+            t.colors.bg_input,
+            t.colors.success,
+            t.colors.success,
+            gpui::FontWeight::MEDIUM,
+        )
+    } else if is_downloading {
+        (
+            format!("Downloading {:.0}%", progress * 100.0),
+            t.colors.accent_soft,
+            t.colors.accent_primary,
+            t.colors.accent_primary,
+            gpui::FontWeight::MEDIUM,
+        )
+    } else {
+        (
+            "Available".to_string(),
+            t.colors.bg_input,
+            t.colors.border_subtle,
+            t.colors.text_muted,
+            gpui::FontWeight::NORMAL,
+        )
+    };
+
+    div()
+        .px(t.scale.space_xs())
+        .py(t.scale.space_xxs())
+        .rounded(t.radius.xs)
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .text_size(t.typography.xs())
+        .font_weight(weight)
+        .text_color(fg)
+        .child(label)
 }
 
 impl Focusable for RunnersPage {
@@ -143,6 +224,12 @@ impl Render for RunnersPage {
         let runners_read = self.runners.read(cx);
         let groups = &runners_read.runner_groups;
         let query = self.filter_input.read(cx).text().to_string();
+        let default_install_dir = self
+            .session
+            .read(cx)
+            .global_settings
+            .default_install_dir
+            .clone();
 
         let active_group = groups.get(self.selected_group_index);
 
@@ -242,6 +329,7 @@ impl Render for RunnersPage {
         let mut content = div()
             .id("runners_content_pane")
             .flex_1()
+            .min_w_0()
             .h_full()
             .p(t.scale.space_xl())
             .flex()
@@ -252,23 +340,40 @@ impl Render for RunnersPage {
         if let Some(group) = active_group {
             let group_title = group.name.clone();
             let group_desc = group.description.clone();
+            let group_dir = runner_family_directory(&default_install_dir, &group_title);
 
             let header = div()
+                .w_full()
                 .flex()
-                .flex_col()
-                .gap(t.scale.space_xs())
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
                 .child(
                     div()
-                        .text_size(t.typography.heading())
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(group_title),
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.heading())
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(group_title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .text_color(t.colors.text_secondary)
+                                .child(group_desc),
+                        ),
                 )
                 .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .text_color(t.colors.text_secondary)
-                        .child(group_desc),
+                    Button::secondary("Open Directory")
+                        .id("runners_open_group_dir_btn")
+                        .icon(render_folder_icon(&t))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_runner_directory(group_dir.clone(), cx);
+                        })),
                 );
             content = content.child(header);
 
@@ -288,6 +393,7 @@ impl Render for RunnersPage {
 
             if matching_versions.is_empty() {
                 let empty_match = div()
+                    .w_full()
                     .p(t.scale.space_xl())
                     .rounded(t.radius.lg)
                     .bg(t.colors.bg_surface_elevated)
@@ -316,12 +422,14 @@ impl Render for RunnersPage {
                 let count = matching_versions.len();
                 let versions_copy = matching_versions.clone();
                 let page_entity = cx.entity();
+                let default_install_dir_copy = default_install_dir.clone();
+                let group_title_copy = group_title.clone();
 
                 let list = uniform_list(
                     "runners_uniform_version_list",
                     count,
                     move |range: Range<usize>, _window: &mut Window, cx: &mut App| {
-                        let t = cx.tokens();
+                        let t = *cx.tokens();
                         range
                             .map(|i| {
                                 let v = &versions_copy[i];
@@ -331,107 +439,140 @@ impl Render for RunnersPage {
                                 let progress = v.progress;
                                 let page_entity_inst = page_entity.clone();
                                 let page_entity_rm = page_entity.clone();
+                                let page_entity_dir = page_entity.clone();
 
                                 let ver_name_inst = ver_name.clone();
                                 let ver_name_rm = ver_name.clone();
+                                let version_dir = runner_version_directory(
+                                    &default_install_dir_copy,
+                                    &group_title_copy,
+                                    &ver_name,
+                                );
 
-                                div()
-                                    .id(ElementId::NamedInteger("runner_ver_item".into(), i as u64))
-                                    .p(t.scale.space_sm())
-                                    .mb(t.scale.space_xs())
-                                    .rounded(t.radius.md)
-                                    .bg(t.colors.bg_surface_elevated)
-                                    .border_1()
-                                    .border_color(t.colors.border_subtle)
+                                let mut actions = div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
+                                    .gap(t.scale.space_sm());
+
+                                if is_installed {
+                                    let open_dir_btn = div()
+                                        .id(ElementId::NamedInteger(
+                                            "runner_open_dir_btn".into(),
+                                            i as u64,
+                                        ))
+                                        .size(t.scale.control_height_md())
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded(t.radius.md)
+                                        .bg(t.colors.bg_surface)
+                                        .border_1()
+                                        .border_color(t.colors.border_subtle)
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(t.colors.bg_surface_hover)
+                                                .border_color(t.colors.border_focus)
+                                        })
+                                        .active(|s| s.bg(t.colors.bg_surface_elevated))
+                                        .child(render_folder_icon(&t))
+                                        .on_click(move |_, _win, cx| {
+                                            let dir = version_dir.clone();
+                                            page_entity_dir.update(cx, |this, cx| {
+                                                this.open_runner_directory(dir, cx);
+                                            });
+                                        });
+                                    actions = actions.child(open_dir_btn).child(
+                                        Button::new("Remove")
+                                            .id(ElementId::NamedInteger(
+                                                "runner_action_btn".into(),
+                                                i as u64,
+                                            ))
+                                            .tone(ButtonTone::Danger)
+                                            .on_click(move |_, _win, cx| {
+                                                let ver = ver_name_rm.clone();
+                                                page_entity_rm.update(cx, |this, cx| {
+                                                    this.remove_runner(ver, cx);
+                                                });
+                                            }),
+                                    );
+                                } else if is_downloading {
+                                    actions = actions.child(
+                                        Button::secondary("Downloading...")
+                                            .id(ElementId::NamedInteger(
+                                                "runner_action_btn".into(),
+                                                i as u64,
+                                            ))
+                                            .disabled(true),
+                                    );
+                                } else {
+                                    actions = actions.child(
+                                        Button::primary("Install")
+                                            .id(ElementId::NamedInteger(
+                                                "runner_action_btn".into(),
+                                                i as u64,
+                                            ))
+                                            .on_click(move |_event, _win, cx| {
+                                                let ver = ver_name_inst.clone();
+                                                page_entity_inst.update(cx, |this, cx| {
+                                                    this.install_runner(ver, cx);
+                                                });
+                                            }),
+                                    );
+                                }
+
+                                div()
+                                    .w_full()
+                                    .pb(t.scale.space_sm())
                                     .child(
                                         div()
+                                            .id(ElementId::NamedInteger(
+                                                "runner_ver_item".into(),
+                                                i as u64,
+                                            ))
+                                            .w_full()
+                                            .px(t.scale.space_md())
+                                            .py(t.scale.space_sm())
+                                            .rounded(t.radius.md)
+                                            .bg(t.colors.bg_surface_elevated)
+                                            .border_1()
+                                            .border_color(t.colors.border_subtle)
                                             .flex()
                                             .items_center()
+                                            .justify_between()
                                             .gap(t.scale.space_md())
                                             .child(
                                                 div()
-                                                    .text_size(t.typography.body())
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(t.colors.text_primary)
-                                                    .child(ver_name),
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(t.scale.space_md())
+                                                    .child(
+                                                        div()
+                                                            .text_size(t.typography.body())
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                            .text_color(t.colors.text_primary)
+                                                            .child(ver_name),
+                                                    )
+                                                    .child(render_status_badge(
+                                                        is_installed,
+                                                        is_downloading,
+                                                        progress,
+                                                        &t,
+                                                    )),
                                             )
-                                            .child(if is_installed {
-                                                div()
-                                                    .px(t.scale.space_xs())
-                                                    .py(t.scale.space_xxs())
-                                                    .rounded(t.radius.xs)
-                                                    .bg(t.colors.bg_input)
-                                                    .border_1()
-                                                    .border_color(t.colors.success)
-                                                    .text_size(t.typography.xs())
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(t.colors.success)
-                                                    .child("Installed ✓")
-                                            } else if is_downloading {
-                                                div()
-                                                    .px(t.scale.space_xs())
-                                                    .py(t.scale.space_xxs())
-                                                    .rounded(t.radius.xs)
-                                                    .bg(t.colors.accent_soft)
-                                                    .border_1()
-                                                    .border_color(t.colors.accent_primary)
-                                                    .text_size(t.typography.xs())
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(t.colors.accent_primary)
-                                                    .child(format!("Downloading {:.0}%", progress * 100.0))
-                                            } else {
-                                                div()
-                                                    .px(t.scale.space_xs())
-                                                    .py(t.scale.space_xxs())
-                                                    .rounded(t.radius.xs)
-                                                    .bg(t.colors.bg_input)
-                                                    .border_1()
-                                                    .border_color(t.colors.border_subtle)
-                                                    .text_size(t.typography.xs())
-                                                    .text_color(t.colors.text_muted)
-                                                    .child("Available")
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(t.scale.space_sm())
-                                            .child(if is_installed {
-                                                Button::new("Remove").tone(ButtonTone::Danger).on_click(
-                                                    move |_, _win, cx| {
-                                                        let ver = ver_name_rm.clone();
-                                                        page_entity_rm.update(cx, |this, cx| {
-                                                            this.remove_runner(ver, cx);
-                                                        });
-                                                    },
-                                                )
-                                            } else if is_downloading {
-                                                Button::secondary("Downloading...").disabled(true)
-                                            } else {
-                                                Button::primary("Install").on_click(
-                                                    move |_event, _win, cx| {
-                                                        let ver = ver_name_inst.clone();
-                                                        page_entity_inst.update(cx, |this, cx| {
-                                                            this.install_runner(ver, cx);
-                                                        });
-                                                    },
-                                                )
-                                            }),
+                                            .child(actions),
                                     )
                             })
                             .collect()
                     },
                 )
+                .w_full()
                 .flex_1();
 
                 content = content.child(list);
             }
         } else {
             let empty_groups = div()
+                .w_full()
                 .p(t.scale.space_xxl())
                 .rounded(t.radius.lg)
                 .bg(t.colors.bg_surface_elevated)

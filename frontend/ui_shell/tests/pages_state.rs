@@ -1,8 +1,8 @@
 use hyperx_domain::{GlobalSettings, QueueJob, RunnerGroup, RunnerVersion};
 use hyperx_ui_shell::pages::{
     SettingsCategory, format_bytes, format_eta, format_speed, move_job_down, move_job_up,
-    reorder_queue_jobs, runner_filter_matches, validate_concurrent_downloads,
-    validate_speed_limit_kbps,
+    reorder_queue_jobs, runner_family_directory, runner_filter_matches, runner_version_directory,
+    runners_base_directory, validate_concurrent_downloads, validate_speed_limit_kbps,
 };
 use hyperx_ui_shell::pages::settings_page::{
     RunnerSyncUpdate, SettingsSyncDiff, collect_runner_names, compute_runner_sync,
@@ -245,5 +245,40 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
 
     // Repeated notifications with unchanged runner versions emit None.
     assert_eq!(compute_runner_sync(&names, &groups, "Proton-GE-9-20"), None);
+}
+
+#[test]
+fn runner_directory_helpers_derive_clean_linux_paths() {
+    let default_games = "/home/user/.local/share/hyperx-launcher/games";
+    assert_eq!(
+        runners_base_directory(default_games),
+        "/home/user/.local/share/hyperx-launcher/runners"
+    );
+    assert_eq!(
+        runner_family_directory(default_games, "Proton-GE"),
+        "/home/user/.local/share/hyperx-launcher/runners/Proton-GE"
+    );
+    assert_eq!(
+        runner_version_directory(default_games, "Proton-GE", "Proton-GE-9-20"),
+        "/home/user/.local/share/hyperx-launcher/runners/Proton-GE/Proton-GE-9-20"
+    );
+
+    // Trailing slash on default_install_dir is normalized cleanly.
+    assert_eq!(
+        runner_version_directory("/home/user/.local/share/hyperx-launcher/games/", "Wine-GE", "Wine-GE-8-26"),
+        "/home/user/.local/share/hyperx-launcher/runners/Wine-GE/Wine-GE-8-26"
+    );
+
+    // Custom install root places runners sibling folder cleanly.
+    assert_eq!(
+        runners_base_directory("/mnt/nvme/Games"),
+        "/mnt/nvme/runners"
+    );
+
+    // Empty install directory falls back cleanly to standard XDG data path.
+    assert_eq!(
+        runners_base_directory(""),
+        "/home/user/.local/share/hyperx-launcher/runners"
+    );
 }
 
