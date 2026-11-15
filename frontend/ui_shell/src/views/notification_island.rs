@@ -64,14 +64,6 @@ enum ExpandedPanel {
     Menu(IslandMenuTab),
 }
 
-/// Snapshot describing visible sharp vs blurred older stack items (also used by tests).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct IslandStackSnapshot {
-    pub sharp_ids: Vec<u64>,
-    pub blurred_ids: Vec<u64>,
-    pub older_hidden_count: usize,
-}
-
 /// Captured bounding boxes `(avatar, clock, bell)` for [`IslandMode::IdlePill`].
 pub type IdleSlotBounds = (
     Option<Bounds<Pixels>>,
@@ -104,12 +96,6 @@ pub type ClipboardWriter = Arc<dyn Fn(&str, &mut App) + Send + Sync>;
 /// Strategy hook for prompting the user to select a custom avatar image path.
 pub type AvatarPathPrompt =
     Arc<dyn Fn(&mut App) -> async_channel::Receiver<Option<PathBuf>> + Send + Sync>;
-
-/// Maximum number of sharp foreground toast cards visible at once.
-const MAX_SHARP_TOASTS: usize = 3;
-
-/// Maximum number of blurred deck cards rendered beneath slot #3.
-const MAX_BLURRED_DECK_LAYERS: usize = 2;
 
 /// Duration before an active popup toast automatically hides back to the idle pill.
 const TOAST_AUTO_HIDE_DURATION: Duration = Duration::from_secs(2);
@@ -181,8 +167,7 @@ fn target_shell_width_px(mode: IslandMode, active_badge_slots: usize, t: &Design
             t.scale.island_idle_width_px
                 + (active_badge_slots as f32 * t.scale.island_idle_badge_slot_px)
         }
-        IslandMode::DownloadPeek => t.scale.island_expanded_width_px,
-        IslandMode::ActiveToasts => t.scale.island_toast_width_px,
+        IslandMode::DownloadPeek | IslandMode::ActiveToasts => t.scale.island_expanded_width_px,
         IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => {
             t.scale.island_expanded_width_px
         }
@@ -192,9 +177,10 @@ fn target_shell_width_px(mode: IslandMode, active_badge_slots: usize, t: &Design
 
 fn target_shell_radius_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     match mode {
-        IslandMode::IdlePill | IslandMode::DownloadPeek => f32::from(t.radius.xl),
-        IslandMode::ActiveToasts
-        | IslandMode::HistoryExpanded
+        IslandMode::IdlePill | IslandMode::DownloadPeek | IslandMode::ActiveToasts => {
+            f32::from(t.radius.xl)
+        }
+        IslandMode::HistoryExpanded
         | IslandMode::ProfileExpanded
         | IslandMode::MenuExpanded(_) => f32::from(t.radius.lg),
     }
@@ -202,28 +188,18 @@ fn target_shell_radius_px(mode: IslandMode, t: &DesignTokens) -> f32 {
 
 fn target_shell_height_px(
     mode: IslandMode,
-    active_count: usize,
+    _active_count: usize,
     history_count: usize,
     t: &DesignTokens,
 ) -> f32 {
     match mode {
-        IslandMode::IdlePill | IslandMode::DownloadPeek => t.scale.island_pill_height_px,
+        IslandMode::IdlePill | IslandMode::DownloadPeek | IslandMode::ActiveToasts => {
+            t.scale.island_pill_height_px
+        }
         IslandMode::ProfileExpanded => {
             t.scale.avatar_lg_px * 3.0 + t.scale.island_pill_height_px + t.scale.space_md_px
         }
         IslandMode::MenuExpanded(_) => t.scale.island_menu_max_height_px,
-        IslandMode::ActiveToasts => {
-            let sharp_cards = active_count.clamp(1, MAX_SHARP_TOASTS) as f32;
-            let deck_extra = if active_count > MAX_SHARP_TOASTS {
-                t.scale.toast_card_max_height_px + t.scale.space_xl_px
-            } else {
-                0.0
-            };
-            t.scale.island_pill_height_px
-                + t.scale.space_xl_px
-                + sharp_cards * (t.scale.toast_card_max_height_px - t.scale.space_xs_px)
-                + deck_extra
-        }
         IslandMode::HistoryExpanded => {
             let base = t.scale.island_pill_height_px
                 + t.scale.control_height_sm_px
@@ -419,7 +395,6 @@ pub struct NotificationIsland {
     _clock_task: Task<()>,
     _session_sub: gpui::Subscription,
 
-    toast_scrolls: HashMap<u64, (ScrollHandle, Rc<RefCell<GrabDragState>>)>,
     history_scroll: ScrollHandle,
     history_drag_state: Rc<RefCell<GrabDragState>>,
     menu_scroll: ScrollHandle,
@@ -433,15 +408,12 @@ pub struct NotificationIsland {
     last_menu_tab: IslandMenuTab,
     _hub_subs: Vec<gpui::Subscription>,
 
-    previous_slot_by_id: HashMap<u64, usize>,
-    promoted_ids: HashSet<u64>,
     prev_mode: IslandMode,
     prev_shell_width_px: f32,
     prev_shell_height_px: f32,
     last_mode: IslandMode,
     mode_epoch: u64,
     menu_tab_epoch: u64,
-    promotion_epoch: u64,
     toast_auto_hide_task: Option<Task<()>>,
     known_download_job_ids: HashSet<String>,
     download_peek_job_id: Option<String>,
@@ -549,7 +521,6 @@ impl NotificationIsland {
             clock_tooltip,
             _clock_task: clock_task,
             _session_sub: session_sub,
-            toast_scrolls: HashMap::new(),
             history_scroll: ScrollHandle::new(),
             history_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
             menu_scroll: ScrollHandle::new(),
@@ -561,15 +532,12 @@ impl NotificationIsland {
             settings_panel: None,
             last_menu_tab: IslandMenuTab::Downloads,
             _hub_subs: vec![tokens_sub],
-            previous_slot_by_id: HashMap::new(),
-            promoted_ids: HashSet::new(),
             prev_mode: IslandMode::IdlePill,
             prev_shell_width_px: cx.tokens().scale.island_idle_width_px,
             prev_shell_height_px: cx.tokens().scale.island_pill_height_px,
             last_mode: IslandMode::IdlePill,
             mode_epoch: 0,
             menu_tab_epoch: 0,
-            promotion_epoch: 0,
             toast_auto_hide_task: None,
             known_download_job_ids: HashSet::new(),
             download_peek_job_id: None,
@@ -1013,16 +981,6 @@ impl NotificationIsland {
         }
     }
 
-    /// Returns a snapshot of sharp vs blurred stack IDs for verification.
-    pub fn debug_stack_snapshot(&self, cx: &App) -> IslandStackSnapshot {
-        let active = &self.session.read(cx).active_toasts;
-        IslandStackSnapshot {
-            sharp_ids: active.iter().take(MAX_SHARP_TOASTS).map(|t| t.id).collect(),
-            blurred_ids: active.iter().skip(MAX_SHARP_TOASTS).map(|t| t.id).collect(),
-            older_hidden_count: active.len().saturating_sub(MAX_SHARP_TOASTS),
-        }
-    }
-
     /// Returns captured prepaint bounds of a rendered notification Copy button when drawn.
     pub fn debug_copy_button_bounds(&self, toast_id: u64) -> Option<Bounds<Pixels>> {
         self.debug_copy_bounds.borrow().get(&toast_id).copied()
@@ -1238,49 +1196,8 @@ impl NotificationIsland {
             }
         }
 
-        let active_ids: Vec<u64> = self
-            .session
-            .read(cx)
-            .active_toasts
-            .iter()
-            .map(|t| t.id)
-            .collect();
-        let active_set: HashSet<u64> = active_ids.iter().copied().collect();
-
-        self.toast_scrolls.retain(|id, _| active_set.contains(id));
-        for &id in &active_ids {
-            self.toast_scrolls.entry(id).or_insert_with(|| {
-                (
-                    ScrollHandle::new(),
-                    Rc::new(RefCell::new(GrabDragState::default())),
-                )
-            });
-        }
-
-        let mut newly_promoted = false;
-        let mut next_slots = HashMap::with_capacity(active_ids.len());
-        let mut new_promoted = HashSet::new();
-        for (idx, id) in active_ids.iter().copied().enumerate() {
-            next_slots.insert(id, idx);
-            if idx < MAX_SHARP_TOASTS
-                && self
-                    .previous_slot_by_id
-                    .get(&id)
-                    .is_some_and(|prev_idx| *prev_idx >= MAX_SHARP_TOASTS)
-            {
-                new_promoted.insert(id);
-                newly_promoted = true;
-            }
-        }
-        self.previous_slot_by_id = next_slots;
-        if newly_promoted {
-            self.promoted_ids = new_promoted;
-            self.promotion_epoch = self.promotion_epoch.wrapping_add(1);
-        } else {
-            self.promoted_ids.retain(|id| active_set.contains(id));
-        }
-
-        if active_ids.is_empty() {
+        let has_active_toasts = !self.session.read(cx).active_toasts.is_empty();
+        if !has_active_toasts {
             self.toast_auto_hide_task = None;
         } else if self.toast_auto_hide_task.is_none() {
             self.toast_auto_hide_task = Some(cx.spawn(async move |this, cx| {
@@ -1794,30 +1711,12 @@ impl NotificationIsland {
             );
         }
 
-        let body: AnyElement = if let Some((handle, drag_state)) = self.toast_scrolls.get(&toast_id)
-            && !in_history
-        {
-            GrabScrollContainer::new(
-                ("toast_body_scroll", toast_id),
-                handle.clone(),
-                Rc::clone(drag_state),
-            )
-            .max_height(t.scale.toast_card_max_height())
-            .child(
-                div()
-                    .text_size(t.typography.sm())
-                    .text_color(t.colors.text_primary)
-                    .child(toast.message.clone()),
-            )
-            .into_any_element()
-        } else {
-            div()
-                .w_full()
-                .text_size(t.typography.sm())
-                .text_color(t.colors.text_primary)
-                .child(toast.message.clone())
-                .into_any_element()
-        };
+        let body: AnyElement = div()
+            .w_full()
+            .text_size(t.typography.sm())
+            .text_color(t.colors.text_primary)
+            .child(toast.message.clone())
+            .into_any_element();
 
         div()
             .id(("island_toast_card", toast_id))
@@ -1860,124 +1759,6 @@ impl NotificationIsland {
             )
             .child(body)
             .into_any_element()
-    }
-
-    fn render_active_toasts_body(
-        &self,
-        active_toasts: &[ToastNotification],
-        t: &DesignTokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut sharp_cards = div().w_full().flex().flex_col().gap(t.scale.space_xs());
-        for toast in active_toasts.iter().take(MAX_SHARP_TOASTS) {
-            let card = self.render_notification_card(toast, false, true, t, cx);
-            if self.promoted_ids.contains(&toast.id) {
-                let blur_max = t.scale.toast_stack_blur_px;
-                let peek = t.scale.toast_stack_peek_offset_px;
-                let scale = t.scale;
-                sharp_cards = sharp_cards.child(div().w_full().child(card).with_animation(
-                    ("toast_promote", toast.id.wrapping_add(self.promotion_epoch)),
-                    Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
-                    move |el, delta| {
-                        let inv = (1.0 - delta).clamp(0.0, 1.0);
-                        el.blur(scale.pixels(inv * blur_max))
-                            .opacity(0.68 + 0.32 * delta)
-                            .mt(scale.pixels(inv * peek))
-                    },
-                ));
-            } else {
-                sharp_cards = sharp_cards.child(card);
-            }
-        }
-
-        let older_count = active_toasts.len().saturating_sub(MAX_SHARP_TOASTS);
-        let mut body = div()
-            .id("island_expanded_body")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
-            .child(sharp_cards);
-
-        if older_count > 0 {
-            let mut deck = div()
-                .id("island_blurred_deck")
-                .relative()
-                .w_full()
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xxs());
-
-            for (layer_idx, older) in active_toasts
-                .iter()
-                .skip(MAX_SHARP_TOASTS)
-                .take(MAX_BLURRED_DECK_LAYERS)
-                .enumerate()
-            {
-                let inset = t
-                    .scale
-                    .pixels(t.scale.toast_stack_inset_step_px * (layer_idx + 1) as f32);
-                let layer_opacity = if layer_idx == 0 { 0.72 } else { 0.48 };
-                deck = deck.child(
-                    div()
-                        .id(("island_blurred_card", older.id))
-                        .mx(inset)
-                        .p(t.scale.space_xs())
-                        .rounded(t.radius.md)
-                        .bg(t.colors.bg_surface)
-                        .border(t.scale.border_thin())
-                        .border_color(t.colors.border_subtle)
-                        .max_h(t.scale.toast_card_max_height())
-                        .blur(t.scale.toast_stack_blur())
-                        .opacity(layer_opacity)
-                        .overflow_hidden()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_secondary)
-                        .child(older.message.clone()),
-                );
-            }
-
-            deck = deck.child(
-                div()
-                    .w_full()
-                    .mt(t.scale.toast_stack_peek_offset())
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("island_older_chip")
-                            .px(t.scale.space_sm())
-                            .py(t.scale.space_xxs())
-                            .rounded(t.radius.full)
-                            .bg(t.colors.bg_surface_elevated)
-                            .border(t.scale.border_thin())
-                            .border_color(t.colors.border_strong)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(t.colors.bg_surface_hover))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                cx.stop_propagation();
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.open_history(cx);
-                            }))
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child(format!("+{older_count} older")),
-                    ),
-            );
-
-            body = body.child(deck);
-        }
-
-        wrap_expanded_body_reveal(
-            body,
-            ("island_body_reveal", self.mode_epoch),
-            self.prev_mode,
-            self.last_mode,
-            t,
-        )
     }
 
     fn render_history_body(
@@ -2542,11 +2323,8 @@ impl Render for NotificationIsland {
                     .child(
                         div()
                             .relative()
-                            .w(t.scale.island_idle_ring_size())
-                            .h(t.scale.island_idle_ring_size())
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                            .size(t.scale.island_idle_ring_size())
+                            .flex_shrink_0()
                             .child(
                                 CircularProgressRing::new(progress)
                                     .size(t.scale.island_idle_ring_size())
@@ -2555,10 +2333,18 @@ impl Render for NotificationIsland {
                                     .fill_color(t.colors.accent_primary),
                             )
                             .child(
-                                svg()
-                                    .path("icons/download.svg")
-                                    .size(t.scale.icon_sm())
-                                    .text_color(t.colors.text_primary),
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        svg()
+                                            .path("icons/download.svg")
+                                            .size(t.scale.icon_sm())
+                                            .text_color(t.colors.text_primary),
+                                    ),
                             ),
                     )
                     .child(
@@ -2602,13 +2388,80 @@ impl Render for NotificationIsland {
                     .child(peek_body)
                     .child(right_cluster)
             }
-            IslandMode::ActiveToasts => shell
-                .px(t.scale.space_sm())
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xs())
-                .child(self.render_expanded_top_bar(header, mode, true, false, &t, cx))
-                .child(self.render_active_toasts_body(&active_toasts, &t, cx)),
+            IslandMode::ActiveToasts => {
+                let latest = active_toasts.first();
+                let (message, is_error) = latest
+                    .map(|n| (n.message.clone(), n.is_error))
+                    .unwrap_or_else(|| ("Notification".to_string(), false));
+                let dot_color = if is_error {
+                    t.colors.danger
+                } else {
+                    t.colors.accent_primary
+                };
+                let extra_count = active_toasts.len().saturating_sub(1);
+
+                let mut toast_body = div()
+                    .id("island_toast_peek_btn")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_history(cx);
+                    }))
+                    .child(
+                        div()
+                            .size(t.scale.space_xs())
+                            .rounded(t.radius.full)
+                            .flex_shrink_0()
+                            .bg(dot_color),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(t.colors.text_primary)
+                            .truncate()
+                            .child(message),
+                    );
+
+                if extra_count > 0 {
+                    toast_body = toast_body.child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.accent_primary)
+                            .child(format!("+{extra_count}")),
+                    );
+                }
+
+                let right_cluster = div()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .child(self.render_menu_button(false, &t, cx))
+                    .child(self.render_bell_button(
+                        unread_count,
+                        unread_has_error,
+                        false,
+                        &t,
+                        cx,
+                    ));
+
+                shell
+                    .px(t.scale.space_xs())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(self.render_avatar_trigger(&profile, mode, &t, cx))
+                    .child(toast_body)
+                    .child(right_cluster)
+            }
             IslandMode::HistoryExpanded => shell
                 .px(t.scale.space_md())
                 .flex()
@@ -2714,15 +2567,18 @@ impl Render for NotificationIsland {
         let from_h = self.prev_shell_height_px;
         let to_h = target_shell_height_px(mode, active_toasts.len(), history.len(), &t);
         let to_py = match mode {
-            IslandMode::IdlePill | IslandMode::DownloadPeek => 0.0,
-            IslandMode::ActiveToasts => t.scale.space_sm_px,
+            IslandMode::IdlePill | IslandMode::DownloadPeek | IslandMode::ActiveToasts => 0.0,
             IslandMode::HistoryExpanded
             | IslandMode::ProfileExpanded
             | IslandMode::MenuExpanded(_) => t.scale.space_md_px,
         };
-        let from_py = if matches!(prev_mode, IslandMode::IdlePill | IslandMode::DownloadPeek)
-            && !matches!(mode, IslandMode::IdlePill | IslandMode::DownloadPeek)
-        {
+        let from_py = if matches!(
+            prev_mode,
+            IslandMode::IdlePill | IslandMode::DownloadPeek | IslandMode::ActiveToasts
+        ) && !matches!(
+            mode,
+            IslandMode::IdlePill | IslandMode::DownloadPeek | IslandMode::ActiveToasts
+        ) {
             t.scale.border_focus_px
         } else {
             to_py
@@ -2745,7 +2601,10 @@ impl Render for NotificationIsland {
                     let cur_r = from_r + (to_r - from_r) * p.radius;
                     let el = el.w(scale.pixels(cur_w)).rounded(scale.pixels(cur_r));
 
-                    if matches!(mode, IslandMode::IdlePill | IslandMode::DownloadPeek) {
+                    if matches!(
+                        mode,
+                        IslandMode::IdlePill | IslandMode::DownloadPeek | IslandMode::ActiveToasts
+                    ) {
                         let cur_idle_h = to_h + (from_h - to_h).max(0.0) * (1.0 - p.height);
                         el.h(scale.pixels(cur_idle_h))
                     } else {
