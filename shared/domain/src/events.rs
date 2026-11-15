@@ -59,6 +59,9 @@ pub enum BackendError {
     Validation(String),
     NotFound(String),
     MockFailure(String),
+    Io(String),
+    Network(String),
+    Runtime(String),
 }
 
 impl std::fmt::Display for BackendError {
@@ -67,6 +70,9 @@ impl std::fmt::Display for BackendError {
             Self::Validation(msg) => write!(f, "Validation error: {msg}"),
             Self::NotFound(msg) => write!(f, "Not found: {msg}"),
             Self::MockFailure(msg) => write!(f, "Mock failure: {msg}"),
+            Self::Io(msg) => write!(f, "IO error: {msg}"),
+            Self::Network(msg) => write!(f, "Network error: {msg}"),
+            Self::Runtime(msg) => write!(f, "Runtime error: {msg}"),
         }
     }
 }
@@ -79,11 +85,13 @@ pub enum BackendEvent {
     LibrarySynced(Vec<InstallCard>),
     CatalogSynced(Vec<GameEntry>),
     RepositoriesSynced(Vec<RepoEntry>),
+    RunnersSynced(Vec<RunnerGroup>),
     InstallSelected(InstallDetails),
     InstallSettingsUpdated {
         install_id: InstallId,
         settings: InstallSettings,
     },
+    GlobalSettingsUpdated(GlobalSettings),
     QueueUpdated(QueueSnapshot),
     JobProgress(JobProgressSample),
     RunnerProgress {
@@ -95,6 +103,7 @@ pub enum BackendEvent {
         connectivity: ConnectivityStatus,
         running: RunningState,
     },
+    ExitRequested,
     Toast {
         message: String,
         is_error: bool,

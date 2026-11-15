@@ -1,6 +1,8 @@
 use hyperx_domain::{
-    AuthkeyMode, BackendError, BackendEvent, ButtonType, ConnectivityStatus, DialogRequest,
-    GlobalSettings, InstallCard, MockScenarioPreset, QueueCommand, RunningState, TelemetrySample,
+    builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AuthkeyMode,
+    BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
+    DialogRequest, GlobalSettings, InstallCard, MockScenarioPreset, QueueCommand, RunningState,
+    TelemetrySample, BUILTIN_CATALOG_SEEDS,
 };
 
 #[test]
@@ -90,4 +92,70 @@ fn test_default_values_and_error_display() {
             detail_log: Some("module=install code=E_HASH".into()),
         }
     );
+}
+
+#[test]
+fn prefix_folder_naming_and_imported_button_type() {
+    assert_eq!(format_prefix_folder_name("hsr", 4829103847), "HSR4829103847");
+    assert_eq!(
+        format_prefix_folder_name("Honkai: Star Rail!", 42),
+        "HONKAISTARRAIL0000000042"
+    );
+    assert_eq!(format_prefix_folder_name("---", 123), "GAME0000000123");
+    assert_eq!(
+        format_prefix_folder_name("genshin", 10_000_000_000),
+        "GENSHIN0000000000"
+    );
+
+    let btn = determine_button_type(ButtonDetermineInput {
+        has_install: true,
+        installed_version: Some("Imported"),
+        latest_version: Some("Imported"),
+        ignore_updates: false,
+        has_resume_state: false,
+        is_updating_resume: false,
+        is_downloading: false,
+        is_queued: false,
+    });
+    assert_eq!(btn, ButtonType::Launch);
+}
+
+#[test]
+fn builtin_catalog_and_new_events_work() {
+    let entries = builtin_catalog_entries();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[0].id, "genshin");
+    assert_eq!(entries[1].id, "hsr");
+    assert_eq!(entries[2].id, "zzz");
+    assert_eq!(entries[3].id, "wuwa");
+    assert_eq!(entries[4].id, "endfield");
+    for entry in &entries {
+        assert!(!entry.installed);
+    }
+
+    assert_eq!(BUILTIN_CATALOG_SEEDS.len(), 5);
+
+    let err_io = BackendError::Io("disk error".into());
+    assert_eq!(err_io, BackendError::Io("disk error".into()));
+    assert_eq!(format!("{err_io}"), "IO error: disk error");
+
+    let err_net = BackendError::Network("connection reset".into());
+    assert_eq!(err_net, BackendError::Network("connection reset".into()));
+    assert_eq!(format!("{err_net}"), "Network error: connection reset");
+
+    let err_rt = BackendError::Runtime("process crashed".into());
+    assert_eq!(err_rt, BackendError::Runtime("process crashed".into()));
+    assert_eq!(format!("{err_rt}"), "Runtime error: process crashed");
+
+    let ev_runners = BackendEvent::RunnersSynced(vec![]);
+    assert_eq!(ev_runners, BackendEvent::RunnersSynced(vec![]));
+
+    let global_settings = GlobalSettings::default();
+    assert!(!global_settings.use_shared_prefix);
+    assert_eq!(global_settings.runners_dir, "");
+    let ev_settings = BackendEvent::GlobalSettingsUpdated(global_settings.clone());
+    assert_eq!(ev_settings, BackendEvent::GlobalSettingsUpdated(global_settings));
+
+    let ev_exit = BackendEvent::ExitRequested;
+    assert_eq!(ev_exit, BackendEvent::ExitRequested);
 }

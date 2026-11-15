@@ -306,8 +306,15 @@ impl LauncherBackend for MockBackend {
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| state.global_settings.default_runner.clone());
 
+            let executable_path = if req.executable_path.trim().is_empty() {
+                format!("{install_dir}/{game_id}.exe")
+            } else {
+                req.executable_path.trim().to_string()
+            };
+
             let settings = InstallSettings {
                 install_id: install_id.clone(),
+                executable_path,
                 runner_version,
                 prefix_path: prefix_dir.to_string(),
                 enable_gamemode: true,
@@ -832,8 +839,17 @@ impl LauncherBackend for MockBackend {
             if let Some(default_runner) = patch.default_runner {
                 state.global_settings.default_runner = default_runner;
             }
+            if let Some(use_shared_prefix) = patch.use_shared_prefix {
+                state.global_settings.use_shared_prefix = use_shared_prefix;
+            }
 
-            Ok(((), vec![BackendEvent::info_toast("Global settings saved")]))
+            Ok((
+                (),
+                vec![
+                    BackendEvent::GlobalSettingsUpdated(state.global_settings.clone()),
+                    BackendEvent::info_toast("Global settings saved"),
+                ],
+            ))
         })
     }
 
@@ -1241,6 +1257,9 @@ where
 }
 
 fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &InstallSettingPatch) {
+    if let Some(ref executable_path) = patch.executable_path {
+        settings.executable_path = executable_path.clone();
+    }
     if let Some(ref launch_args) = patch.launch_args {
         settings.launch_args = launch_args.clone();
     }

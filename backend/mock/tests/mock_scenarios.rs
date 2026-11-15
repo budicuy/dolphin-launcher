@@ -176,6 +176,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     let imported_id = block_on(backend.add_install(CreateInstallRequest {
         game_id: "endfield".into(),
         install_dir: "/home/user/.local/share/hyperx-launcher/games/endfield".into(),
+        executable_path: "/home/user/.local/share/hyperx-launcher/games/endfield/endfield.exe".into(),
         prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
         existing_install: true,
         skip_hash: false,
@@ -198,6 +199,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     let custom_id = block_on(backend.add_install(CreateInstallRequest {
         game_id: "orbit_zero".into(),
         install_dir: "/home/user/.local/share/hyperx-launcher/games/orbit_zero".into(),
+        executable_path: "/home/user/.local/share/hyperx-launcher/games/orbit_zero/game.exe".into(),
         prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/orbit_zero".into(),
         existing_install: false,
         skip_hash: false,
@@ -224,6 +226,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     block_on(backend.update_install_setting(
         "genshin",
         InstallSettingPatch {
+            executable_path: Some("/mnt/games/genshin/launcher.exe".into()),
             enable_mangohud: Some(true),
             enable_gamescope: Some(true),
             target_fps: Some(144),
@@ -233,6 +236,10 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     ))
     .unwrap();
     let saved_settings = backend.install_settings("genshin").unwrap();
+    assert_eq!(
+        saved_settings.executable_path,
+        "/mnt/games/genshin/launcher.exe"
+    );
     assert!(saved_settings.enable_mangohud);
     assert!(saved_settings.enable_gamescope);
     assert_eq!(saved_settings.target_fps, 144);
@@ -361,9 +368,11 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     block_on(backend.update_global_settings(GlobalSettingsPatch {
         exit_after_launch: Some(true),
         max_download_speed_kbps: Some(50_000),
+        use_shared_prefix: Some(true),
         ..Default::default()
     }))
     .unwrap();
+    assert!(block_on(backend.bootstrap()).unwrap().global_settings.use_shared_prefix);
 
     let key = block_on(backend.copy_authkey("genshin", AuthkeyMode::Clipboard)).unwrap();
     assert!(key.contains("genshin"));
@@ -454,6 +463,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
     let imported_id = block_on(backend.add_install(CreateInstallRequest {
         game_id: "endfield".into(),
         install_dir: "/home/user/.local/share/hyperx-launcher/games/endfield".into(),
+        executable_path: "/home/user/.local/share/hyperx-launcher/games/endfield/endfield.exe".into(),
         prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
         existing_install: true,
         skip_hash: false,
