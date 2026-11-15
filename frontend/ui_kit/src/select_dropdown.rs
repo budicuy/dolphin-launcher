@@ -25,6 +25,7 @@ pub struct SelectDropdown<T: Clone + 'static> {
     pub placeholder: SharedString,
     pub on_select: Option<DropdownSelectHandler<T>>,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl<T: Clone + 'static> SelectDropdown<T> {
@@ -47,6 +48,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             placeholder: SharedString::from("Select an option..."),
             on_select: None,
             trigger_bounds: Rc::new(Cell::new(None)),
+            menu_bounds: Rc::new(Cell::new(None)),
         }
     }
 
@@ -76,12 +78,28 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         cx.notify();
     }
 
+    /// Returns whether the dropdown popup list is currently open.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Returns the captured prepaint bounds of the open dropdown menu, if rendered.
+    pub fn menu_bounds(&self) -> Option<Bounds<Pixels>> {
+        if self.open {
+            self.menu_bounds.get()
+        } else {
+            None
+        }
+    }
+
     /// Toggles open state.
     pub fn toggle_open(&mut self, cx: &mut Context<Self>) {
         self.open = !self.open;
         if self.open {
             self.filter_query.clear();
             self.highlighted_index = self.selected_index.unwrap_or(0);
+        } else {
+            self.menu_bounds.set(None);
         }
         cx.notify();
     }
@@ -89,6 +107,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
     /// Closes dropdown.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
+        self.menu_bounds.set(None);
         cx.notify();
     }
 
@@ -111,6 +130,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         if let Some(&original_idx) = indices.get(filtered_idx) {
             self.selected_index = Some(original_idx);
             self.open = false;
+            self.menu_bounds.set(None);
             let item = self.items[original_idx].clone();
             if let Some(ref handler) = self.on_select.clone() {
                 handler(&item, window, cx);
@@ -312,12 +332,16 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                 None
             };
 
+            let menu_bounds_capture = Rc::clone(&self.menu_bounds);
             let menu_overlay = deferred(
                 anchored()
                     .snap_to_window()
                     .child(
                         div()
                             .id("select_dropdown_menu")
+                            .on_prepaint(move |info, _, _| {
+                                menu_bounds_capture.set(Some(info.bounds));
+                            })
                             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                 cx.stop_propagation();
                             })
@@ -353,5 +377,44 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
         }
 
         trigger
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{AppContext, QuitMode};
+
+    use super::*;
+
+    #[test]
+    fn select_dropdown_exposes_open_state_and_menu_bounds_getter() {
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.set_global(DesignTokens::default());
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        let dropdown = cx.new(|cx| {
+                            SelectDropdown::new(
+                                vec!["Proton-GE-9-20".to_string(), "Wine-GE-8-26".to_string()],
+                                |s| SharedString::from(s.clone()),
+                                cx,
+                            )
+                        });
+                        let read = dropdown.read(cx);
+                        assert!(!read.is_open());
+                        assert_eq!(read.menu_bounds(), None);
+
+                        dropdown.update(cx, |d, cx| d.toggle_open(cx));
+                        assert!(dropdown.read(cx).is_open());
+
+                        dropdown.update(cx, |d, cx| d.close(cx));
+                        assert!(!dropdown.read(cx).is_open());
+                        assert_eq!(dropdown.read(cx).menu_bounds(), None);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
     }
 }
