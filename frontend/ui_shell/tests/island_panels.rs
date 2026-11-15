@@ -275,19 +275,16 @@ fn runners_panel_filters_versions_switches_groups_and_opens_directory() {
                 });
                 cx.background_executor().timer(Duration::from_millis(25)).await;
 
-                let mut opened = false;
+                let mut toast_emitted = false;
                 while let Ok(evt) = events_rx.try_recv() {
-                    if let BackendEvent::Toast {
-                        message,
-                        is_error: false,
-                        ..
-                    } = evt
-                        && message.contains("/tmp/runners/Proton-GE")
-                    {
-                        opened = true;
+                    if matches!(evt, BackendEvent::Toast { .. }) {
+                        toast_emitted = true;
                     }
                 }
-                assert!(opened, "open_runner_directory must dispatch OpenDir cleanly");
+                assert!(
+                    !toast_emitted,
+                    "open_runner_directory must not emit a notification toast"
+                );
 
                 completed_inner.set(true);
                 cx.update(|cx| cx.quit());

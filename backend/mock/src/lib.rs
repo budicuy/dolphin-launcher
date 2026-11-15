@@ -867,25 +867,27 @@ impl LauncherBackend for MockBackend {
 
     fn open_external(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
         let message = match &target {
-            ExternalTarget::Discord => "Opened HyperX Discord invite (mock)".to_string(),
-            ExternalTarget::Support => "Opened HyperX Support portal (mock)".to_string(),
+            ExternalTarget::Discord => Some("Opened HyperX Discord invite (mock)".to_string()),
+            ExternalTarget::Support => Some("Opened HyperX Support portal (mock)".to_string()),
             ExternalTarget::OpenDir(path) => {
                 if path.trim().is_empty() {
                     return ready(Err(BackendError::Validation(
                         "Directory path cannot be empty".to_string(),
                     )));
                 }
-                format!("Opened directory '{path}' (mock)")
+                None
             }
             ExternalTarget::Url(url) => {
                 if let Err(err) = validate_repo_url(url) {
                     return ready(Err(err));
                 }
-                format!("Opened URL '{url}' (mock)")
+                Some(format!("Opened URL '{url}' (mock)"))
             }
         };
 
-        broadcast_events(&self.subscribers, vec![BackendEvent::info_toast(message)]);
+        if let Some(message) = message {
+            broadcast_events(&self.subscribers, vec![BackendEvent::info_toast(message)]);
+        }
         ready(Ok(()))
     }
 

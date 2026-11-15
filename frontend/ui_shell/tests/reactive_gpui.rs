@@ -1068,29 +1068,20 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 });
                 cx.background_executor().timer(Duration::from_millis(25)).await;
 
-                let mut opened_messages = Vec::new();
+                let mut toast_messages = Vec::new();
                 while let Ok(evt) = events_rx.try_recv() {
                     if let BackendEvent::Toast {
                         message,
-                        is_error,
+                        is_error: _,
                         detail_log: _,
                     } = evt
                     {
-                        assert!(!is_error, "open_runner_directory should not error: {message}");
-                        opened_messages.push(message);
+                        toast_messages.push(message);
                     }
                 }
                 assert!(
-                    opened_messages
-                        .iter()
-                        .any(|m| m.contains(&expected_family_dir)),
-                    "Expected OpenDir event for family dir '{expected_family_dir}', got {opened_messages:?}"
-                );
-                assert!(
-                    opened_messages
-                        .iter()
-                        .any(|m| m.contains(&expected_version_dir)),
-                    "Expected OpenDir event for version dir '{expected_version_dir}', got {opened_messages:?}"
+                    toast_messages.is_empty(),
+                    "open_runner_directory must not emit notification toasts, got {toast_messages:?}"
                 );
 
                 // Verify Layer 7 Dynamic Island mount, error detail propagation, and Esc priority over open modal
