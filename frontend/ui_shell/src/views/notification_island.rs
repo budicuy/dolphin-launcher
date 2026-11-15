@@ -159,6 +159,124 @@ fn target_shell_radius_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     }
 }
 
+fn target_shell_height_px(
+    mode: IslandMode,
+    active_count: usize,
+    history_count: usize,
+    t: &DesignTokens,
+) -> f32 {
+    match mode {
+        IslandMode::IdlePill => t.scale.island_pill_height_px,
+        IslandMode::ProfileExpanded => {
+            t.scale.avatar_lg_px * 3.0 + t.scale.island_pill_height_px + t.scale.space_md_px
+        }
+        IslandMode::ActiveToasts => {
+            let sharp_cards = active_count.clamp(1, MAX_SHARP_TOASTS) as f32;
+            let deck_extra = if active_count > MAX_SHARP_TOASTS {
+                t.scale.toast_card_max_height_px + t.scale.space_xl_px
+            } else {
+                0.0
+            };
+            t.scale.island_pill_height_px
+                + t.scale.space_xl_px
+                + sharp_cards * (t.scale.toast_card_max_height_px - t.scale.space_xs_px)
+                + deck_extra
+        }
+        IslandMode::HistoryExpanded => {
+            let base = t.scale.island_pill_height_px
+                + t.scale.control_height_sm_px
+                + t.scale.space_xl_px * 2.0;
+            if history_count == 0 {
+                base + t.scale.control_height_lg_px * 1.5
+            } else {
+                let items_h = (history_count as f32
+                    * (t.scale.toast_card_max_height_px - t.scale.space_xs_px))
+                    .min(t.scale.island_history_max_height_px);
+                base + items_h
+            }
+        }
+    }
+}
+
+fn phase_progress_ease_out(t: f32, start: f32, end: f32) -> f32 {
+    if end <= start {
+        return 1.0;
+    }
+    let u = ((t - start) / (end - start)).clamp(0.0, 1.0);
+    let inv = 1.0 - u;
+    1.0 - inv * inv * inv
+}
+
+fn phase_progress_ease_in_out(t: f32, start: f32, end: f32) -> f32 {
+    if end <= start {
+        return 1.0;
+    }
+    let u = ((t - start) / (end - start)).clamp(0.0, 1.0);
+    if u < 0.5 {
+        4.0 * u * u * u
+    } else {
+        1.0 - (-2.0 * u + 2.0).powi(3) / 2.0
+    }
+}
+
+struct IslandMorphProgress {
+    width: f32,
+    height: f32,
+    radius: f32,
+    avatar: f32,
+    body_fade: f32,
+}
+
+fn morph_progress(prev_mode: IslandMode, mode: IslandMode, delta: f32) -> IslandMorphProgress {
+    if prev_mode == IslandMode::IdlePill && mode != IslandMode::IdlePill {
+        // Widen horizontally left & right first, then expand downward and reveal content cleanly.
+        IslandMorphProgress {
+            width: phase_progress_ease_in_out(delta, 0.00, 0.50),
+            height: phase_progress_ease_out(delta, 0.44, 1.00),
+            radius: phase_progress_ease_in_out(delta, 0.12, 0.72),
+            avatar: phase_progress_ease_out(delta, 0.44, 0.96),
+            body_fade: phase_progress_ease_out(delta, 0.48, 0.96),
+        }
+    } else if prev_mode != IslandMode::IdlePill && mode == IslandMode::IdlePill {
+        // Pull vertical/avatar upward first, then draw horizontal edges back to center pill.
+        IslandMorphProgress {
+            width: phase_progress_ease_in_out(delta, 0.20, 1.00),
+            height: phase_progress_ease_out(delta, 0.00, 0.42),
+            radius: phase_progress_ease_in_out(delta, 0.25, 0.92),
+            avatar: phase_progress_ease_out(delta, 0.00, 0.42),
+            body_fade: 1.0,
+        }
+    } else {
+        // Glide calmly between expanded panels without collapsing through idle pill height.
+        IslandMorphProgress {
+            width: phase_progress_ease_in_out(delta, 0.00, 0.55),
+            height: phase_progress_ease_in_out(delta, 0.12, 0.94),
+            radius: 1.0,
+            avatar: phase_progress_ease_in_out(delta, 0.10, 0.90),
+            body_fade: phase_progress_ease_out(delta, 0.18, 0.90),
+        }
+    }
+}
+
+fn wrap_expanded_body_reveal(
+    element: gpui::Stateful<gpui::Div>,
+    anim_id: (&'static str, u64),
+    prev_mode: IslandMode,
+    mode: IslandMode,
+    t: &DesignTokens,
+) -> AnyElement {
+    element
+        .with_animation(
+            anim_id,
+            Animation::new(t.motion.island_morph()),
+            move |el, delta| {
+                let p = morph_progress(prev_mode, mode, delta);
+                el.opacity(p.body_fade)
+            },
+        )
+        .into_any_element()
+}
+
 fn target_avatar_size_px(mode: IslandMode, t: &DesignTokens) -> f32 {
     match mode {
         IslandMode::ProfileExpanded => t.scale.avatar_lg_px,
@@ -263,6 +381,7 @@ pub struct NotificationIsland {
     previous_slot_by_id: HashMap<u64, usize>,
     promoted_ids: HashSet<u64>,
     prev_mode: IslandMode,
+    prev_shell_height_px: f32,
     last_mode: IslandMode,
     mode_epoch: u64,
     promotion_epoch: u64,
@@ -368,6 +487,7 @@ impl NotificationIsland {
             previous_slot_by_id: HashMap::new(),
             promoted_ids: HashSet::new(),
             prev_mode: IslandMode::IdlePill,
+            prev_shell_height_px: cx.tokens().scale.island_pill_height_px,
             last_mode: IslandMode::IdlePill,
             mode_epoch: 0,
             promotion_epoch: 0,
@@ -692,7 +812,20 @@ impl NotificationIsland {
     fn sync_stack_and_mode_transitions(&mut self, cx: &mut Context<Self>) {
         let next_mode = self.mode(cx);
         if next_mode != self.last_mode {
+            let t = *cx.tokens();
+            let sess = self.session.read(cx);
+            let fallback_h = target_shell_height_px(
+                self.last_mode,
+                sess.active_toasts.len(),
+                sess.notification_history.len(),
+                &t,
+            );
             self.prev_mode = self.last_mode;
+            self.prev_shell_height_px = self
+                .debug_shell_bounds
+                .get()
+                .map(|b| f32::from(b.size.height))
+                .unwrap_or(fallback_h);
             self.last_mode = next_mode;
             self.mode_epoch = self.mode_epoch.wrapping_add(1);
             self.apply_clock_now(Local::now(), next_mode != IslandMode::IdlePill, false, cx);
@@ -843,7 +976,8 @@ impl NotificationIsland {
         } else {
             t.colors.border_strong
         };
-        let from_av = target_avatar_size_px(self.prev_mode, t);
+        let prev_mode = self.prev_mode;
+        let from_av = target_avatar_size_px(prev_mode, t);
         let to_av = target_avatar_size_px(mode, t);
         let scale = t.scale;
 
@@ -873,9 +1007,10 @@ impl NotificationIsland {
             .child(render_avatar_inner(profile, to_av, t))
             .with_animation(
                 ("avatar_morph", self.mode_epoch),
-                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                Animation::new(t.motion.island_morph()),
                 move |el, delta| {
-                    let cur = from_av + (to_av - from_av) * delta;
+                    let p = morph_progress(prev_mode, mode, delta);
+                    let cur = from_av + (to_av - from_av) * p.avatar;
                     el.size(scale.pixels(cur))
                 },
             )
@@ -1011,8 +1146,11 @@ impl NotificationIsland {
             header_actions = header_actions.child(
                 div()
                     .id(("island_copy_wrap", toast_id))
-                    .on_prepaint(move |info, _, _| {
-                        copy_bounds_map.borrow_mut().insert(toast_id, info.bounds);
+                    .on_prepaint(move |info, window, _| {
+                        let clipped = info.bounds.intersect(&window.content_mask().bounds);
+                        if !clipped.is_empty() {
+                            copy_bounds_map.borrow_mut().insert(toast_id, clipped);
+                        }
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
@@ -1252,12 +1390,13 @@ impl NotificationIsland {
             body = body.child(deck);
         }
 
-        body.with_animation(
+        wrap_expanded_body_reveal(
+            body,
             ("island_body_reveal", self.mode_epoch),
-            Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
-            |el, delta| el.opacity(0.25 + 0.75 * delta),
+            self.prev_mode,
+            self.last_mode,
+            t,
         )
-        .into_any_element()
     }
 
     fn render_history_body(
@@ -1355,20 +1494,20 @@ impl NotificationIsland {
         );
         footer = footer.child(right_footer);
 
-        div()
-            .id("island_expanded_body")
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_sm())
-            .child(list)
-            .child(footer)
-            .with_animation(
-                ("island_body_reveal", self.mode_epoch),
-                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(0.25 + 0.75 * delta),
-            )
-            .into_any_element()
+        wrap_expanded_body_reveal(
+            div()
+                .id("island_expanded_body")
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
+                .child(list)
+                .child(footer),
+            ("island_body_reveal", self.mode_epoch),
+            self.prev_mode,
+            self.last_mode,
+            t,
+        )
     }
 
     fn render_profile_picker_body(
@@ -1447,59 +1586,59 @@ impl NotificationIsland {
             );
         }
 
-        div()
-            .id("island_expanded_body")
-            .w_full()
-            .pt(t.scale.space_xs())
-            .border_t(t.scale.border_thin())
-            .border_color(t.colors.border_divider)
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
-            .child(
-                div()
-                    .text_size(t.typography.xs())
-                    .text_color(t.colors.text_secondary)
-                    .child("Preset Avatars"),
-            )
-            .child(presets_row)
-            .child(
-                div()
-                    .w_full()
-                    .pt(t.scale.space_xs())
-                    .border_t(t.scale.border_thin())
-                    .border_color(t.colors.border_divider)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        Button::new("Choose Photo...")
-                            .id("island_choose_photo_btn")
-                            .tone(ButtonTone::Primary)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.choose_custom_avatar(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("Reset Default")
-                            .id("island_reset_profile_btn")
-                            .tone(ButtonTone::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.reset_profile_avatar(cx);
-                            })),
-                    ),
-            )
-            .with_animation(
-                ("island_body_reveal", self.mode_epoch),
-                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
-                |el, delta| el.opacity(0.25 + 0.75 * delta),
-            )
-            .into_any_element()
+        wrap_expanded_body_reveal(
+            div()
+                .id("island_expanded_body")
+                .w_full()
+                .pt(t.scale.space_xs())
+                .border_t(t.scale.border_thin())
+                .border_color(t.colors.border_divider)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child("Preset Avatars"),
+                )
+                .child(presets_row)
+                .child(
+                    div()
+                        .w_full()
+                        .pt(t.scale.space_xs())
+                        .border_t(t.scale.border_thin())
+                        .border_color(t.colors.border_divider)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            Button::new("Choose Photo...")
+                                .id("island_choose_photo_btn")
+                                .tone(ButtonTone::Primary)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.choose_custom_avatar(cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("Reset Default")
+                                .id("island_reset_profile_btn")
+                                .tone(ButtonTone::Ghost)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.reset_profile_avatar(cx);
+                                })),
+                        ),
+                ),
+            ("island_body_reveal", self.mode_epoch),
+            self.prev_mode,
+            self.last_mode,
+            t,
+        )
     }
 }
 
@@ -1562,7 +1701,6 @@ impl Render for NotificationIsland {
             IslandMode::IdlePill => {
                 let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
                 shell
-                    .h(t.scale.island_pill_height())
                     .px(t.scale.space_xs())
                     .flex()
                     .items_center()
@@ -1580,14 +1718,14 @@ impl Render for NotificationIsland {
                     .child(self.render_bell_button(unread_count, unread_has_error, false, &t, cx))
             }
             IslandMode::ActiveToasts => shell
-                .p(t.scale.space_sm())
+                .px(t.scale.space_sm())
                 .flex()
                 .flex_col()
                 .gap(t.scale.space_xs())
                 .child(self.render_expanded_top_bar(header, mode, true, false, &t, cx))
                 .child(self.render_active_toasts_body(&active_toasts, &t, cx)),
             IslandMode::HistoryExpanded => shell
-                .p(t.scale.space_md())
+                .px(t.scale.space_md())
                 .flex()
                 .flex_col()
                 .gap(t.scale.space_sm())
@@ -1601,10 +1739,29 @@ impl Render for NotificationIsland {
                 ))
                 .child(self.render_history_body(&active_toasts, &history, &t, cx)),
             IslandMode::ProfileExpanded => {
+                let display_name_block = wrap_expanded_body_reveal(
+                    div()
+                        .id("profile_name_reveal")
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child("Display Name"),
+                        )
+                        .child(self.profile_name_input.clone()),
+                    ("profile_name_reveal", self.mode_epoch),
+                    self.prev_mode,
+                    mode,
+                    &t,
+                );
                 let hero_row = div()
                     .w_full()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap(t.scale.space_md())
                     .child(self.render_avatar_trigger(&profile, mode, &t, cx))
                     .child(
@@ -1630,24 +1787,11 @@ impl Render for NotificationIsland {
                                         cx,
                                     )),
                             )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(t.scale.space_xxs())
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.xs())
-                                            .text_color(t.colors.text_secondary)
-                                            .child("Display Name"),
-                                    )
-                                    .child(self.profile_name_input.clone()),
-                            ),
+                            .child(display_name_block),
                     );
 
                 shell
-                    .p(t.scale.space_md())
+                    .px(t.scale.space_md())
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_sm())
@@ -1656,10 +1800,28 @@ impl Render for NotificationIsland {
             }
         };
 
-        let from_w = target_shell_width_px(self.prev_mode, &t);
+        let prev_mode = self.prev_mode;
+        let from_w = target_shell_width_px(prev_mode, &t);
         let to_w = target_shell_width_px(mode, &t);
-        let from_r = target_shell_radius_px(self.prev_mode, &t);
+        let from_r = target_shell_radius_px(prev_mode, &t);
         let to_r = target_shell_radius_px(mode, &t);
+        let from_h = self.prev_shell_height_px;
+        let to_h = target_shell_height_px(mode, active_toasts.len(), history.len(), &t);
+        let to_py = match mode {
+            IslandMode::IdlePill => 0.0,
+            IslandMode::ActiveToasts => t.scale.space_sm_px,
+            IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => t.scale.space_md_px,
+        };
+        let from_py = if prev_mode == IslandMode::IdlePill && mode != IslandMode::IdlePill {
+            t.scale.border_focus_px
+        } else {
+            to_py
+        };
+        let idle_collapse_from_h = if prev_mode == IslandMode::ProfileExpanded {
+            t.scale.avatar_lg_px + t.scale.space_md_px
+        } else {
+            t.scale.island_pill_height_px
+        };
         let scale = t.scale;
 
         div()
@@ -1670,11 +1832,26 @@ impl Render for NotificationIsland {
             .items_start()
             .child(shell.with_animation(
                 ("dynamic_island_morph", self.mode_epoch),
-                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                Animation::new(t.motion.island_morph()),
                 move |el, delta| {
-                    let cur_w = from_w + (to_w - from_w) * delta;
-                    let cur_r = from_r + (to_r - from_r) * delta;
-                    el.w(scale.pixels(cur_w)).rounded(scale.pixels(cur_r))
+                    let p = morph_progress(prev_mode, mode, delta);
+                    let cur_w = from_w + (to_w - from_w) * p.width;
+                    let cur_r = from_r + (to_r - from_r) * p.radius;
+                    let el = el.w(scale.pixels(cur_w)).rounded(scale.pixels(cur_r));
+
+                    if mode == IslandMode::IdlePill {
+                        let cur_idle_h = to_h + (idle_collapse_from_h - to_h) * (1.0 - p.height);
+                        el.h(scale.pixels(cur_idle_h))
+                    } else {
+                        let cur_py = from_py + (to_py - from_py) * p.height;
+                        let el = el.pt(scale.pixels(cur_py)).pb(scale.pixels(cur_py));
+                        if delta < 0.995 {
+                            let cur_h = from_h + (to_h - from_h) * p.height;
+                            el.max_h(scale.pixels(cur_h))
+                        } else {
+                            el
+                        }
+                    }
                 },
             ))
     }

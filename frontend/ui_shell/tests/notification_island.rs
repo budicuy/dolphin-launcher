@@ -245,10 +245,17 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                     assert!(snapshot.blurred_ids.contains(&oldest_id));
                 });
 
-                // Copy error log via clickable Copy button in window (using prepaint bounds when rendered)
-                let copy_bounds =
-                    cx.update(|cx| island.read(cx).debug_copy_button_bounds(top_error_id));
-                if let Some(btn_bounds) = copy_bounds {
+                // Wait for relaxed 2-phase Dynamic Island reveal to complete before clicking Copy
+                cx.background_executor()
+                    .timer(Duration::from_millis(820))
+                    .await;
+                cx.update(|cx| draw_window(window, cx));
+
+                // Copy error log via clickable Copy button in window
+                let btn_bounds = cx
+                    .update(|cx| island.read(cx).debug_copy_button_bounds(top_error_id))
+                    .expect("Copy button must be visible once active toast stack opens");
+                {
                     cx.update(|cx| {
                         let center = btn_bounds.center();
                         cx.update_window(window, |_, win, app| {
@@ -273,10 +280,6 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                             );
                         })
                         .expect("dispatch click copy");
-                    });
-                } else {
-                    cx.update(|cx| {
-                        island.update(cx, |i, cx| i.copy_notification_log(top_error_id, cx));
                     });
                 }
 
@@ -640,23 +643,49 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                         "IdlePill must keep date hidden inline until expanded"
                     );
                 });
-                let idle_shell_w = cx.update(|cx| {
+                let idle_shell_bounds = cx.update(|cx| {
                     island
                         .read(cx)
                         .debug_shell_bounds()
                         .expect("shell bounds recorded")
-                        .size
-                        .width
                 });
+                let idle_shell_w = idle_shell_bounds.size.width;
+                let idle_shell_h = idle_shell_bounds.size.height;
 
-                // 2. Open Profile (Option A): SAME shell morphs wider, single hero avatar enlarges,
-                //    clock immediately includes seconds (12h AM/PM) and short date without weekday
+                // 2. Open Profile (Option A):
+                //    Phase 1 (horizontal first, left & right): capsule widens symmetrically before height drops.
+                //    Phase 2 (relaxed settle ~720ms): expands downward, enlarges single hero avatar, reveals body.
                 cx.update(|cx| {
                     island.update(cx, |i, cx| i.open_profile(cx));
                     draw_window(window, cx);
                 });
                 cx.background_executor()
-                    .timer(Duration::from_millis(320))
+                    .timer(Duration::from_millis(240))
+                    .await;
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    let mid_bounds = view
+                        .debug_shell_bounds()
+                        .expect("mid-animation shell bounds captured");
+                    assert!(
+                        mid_bounds.size.width > idle_shell_w + px(80.0),
+                        "Island must widen horizontally first during Phase 1 (from {idle_shell_w:?}, got {:?})",
+                        mid_bounds.size.width
+                    );
+                    assert!(
+                        mid_bounds.left() < idle_shell_bounds.left() - px(30.0)
+                            && mid_bounds.right() > idle_shell_bounds.right() + px(30.0),
+                        "Island must expand symmetrically left & right from {idle_shell_bounds:?}, got {mid_bounds:?}"
+                    );
+                    assert!(
+                        mid_bounds.size.height <= idle_shell_h + px(20.0),
+                        "Island must still be near pill height ({idle_shell_h:?}) while widening left/right at 240ms, got {:?}",
+                        mid_bounds.size.height
+                    );
+                });
+                cx.background_executor()
+                    .timer(Duration::from_millis(620))
                     .await;
                 cx.update(|cx| {
                     draw_window(window, cx);
@@ -683,6 +712,11 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                         shell_bounds.size.width > idle_shell_w + px(150.0),
                         "Same dynamic island shell must widen from {idle_shell_w:?} to expanded width, got {:?}",
                         shell_bounds.size.width
+                    );
+                    assert!(
+                        shell_bounds.size.height > idle_shell_h + px(120.0),
+                        "Expanded Dynamic Island must expand downward after horizontal spread (from {idle_shell_h:?}, got {:?})",
+                        shell_bounds.size.height
                     );
                     let clock = view.debug_clock_text();
                     assert_eq!(
