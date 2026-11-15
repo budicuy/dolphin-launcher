@@ -1,6 +1,7 @@
 //! Top-center Dynamic Island HUD providing circular user profile customization,
-//! live local 24-hour clock with full date tooltip, persistent stacked toast notifications,
-//! expandable session notification history, copyable audit logs, and disk log directory access.
+//! live local 12-hour AM/PM clock (expanding with seconds and short inline date),
+//! persistent stacked toast notifications, expandable session notification history,
+//! copyable audit logs, and disk log directory access.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -10,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{DateTime, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, Timelike};
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity,
     Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
@@ -121,25 +122,104 @@ pub fn default_prompt_avatar_path(cx: &mut App) -> async_channel::Receiver<Optio
     rx
 }
 
-/// Formats a local datetime as 24-hour `HH:MM`.
-pub fn format_local_clock_hm(now: DateTime<Local>) -> String {
-    now.format("%H:%M").to_string()
+/// Formats a local datetime in 12-hour `AM/PM` format.
+///
+/// Uses compact `%-I:%M %p` (e.g. `9:05 AM`) when `include_seconds` is `false`,
+/// and `%-I:%M:%S %p` (e.g. `9:05:03 AM`) when `include_seconds` is `true`.
+pub fn format_local_clock_12h(now: DateTime<Local>, include_seconds: bool) -> String {
+    let fmt = if include_seconds {
+        "%-I:%M:%S %p"
+    } else {
+        "%-I:%M %p"
+    };
+    now.format(fmt).to_string()
 }
 
-/// Formats a full human-readable local date tooltip (e.g. `Sunday, 15 November 2026`).
-pub fn format_local_date_tooltip(now: DateTime<Local>) -> String {
-    now.format("%A, %d %B %Y").to_string()
+/// Formats a concise local date without weekday (e.g. `16 Nov 2026`).
+pub fn format_local_date_short(now: DateTime<Local>) -> String {
+    now.format("%-d %b %Y").to_string()
 }
 
-/// Shared circular avatar renderer reused identically across IdlePill, ActiveToasts, and ProfileExpanded.
+fn target_shell_width_px(mode: IslandMode, t: &DesignTokens) -> f32 {
+    match mode {
+        IslandMode::IdlePill => t.scale.island_idle_width_px,
+        IslandMode::ActiveToasts => t.scale.island_toast_width_px,
+        IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => {
+            t.scale.island_expanded_width_px
+        }
+    }
+}
+
+fn target_shell_radius_px(mode: IslandMode, t: &DesignTokens) -> f32 {
+    match mode {
+        IslandMode::IdlePill => f32::from(t.radius.xl),
+        IslandMode::ActiveToasts | IslandMode::HistoryExpanded | IslandMode::ProfileExpanded => {
+            f32::from(t.radius.lg)
+        }
+    }
+}
+
+fn target_avatar_size_px(mode: IslandMode, t: &DesignTokens) -> f32 {
+    match mode {
+        IslandMode::ProfileExpanded => t.scale.avatar_lg_px,
+        IslandMode::IdlePill | IslandMode::ActiveToasts | IslandMode::HistoryExpanded => {
+            t.scale.avatar_sm_px
+        }
+    }
+}
+
+fn render_avatar_inner(profile: &UserProfile, avatar_size_px: f32, t: &DesignTokens) -> AnyElement {
+    let inner_radius = inner_corner_radius(t.radius.full, t.scale.border_thin());
+    let icon_size = t.scale.pixels(avatar_size_px * 0.48);
+    let initial_size = t
+        .scale
+        .pixels((avatar_size_px * 0.42).max(t.typography.xs_px));
+
+    match &profile.avatar {
+        ProfileAvatar::CustomFile(path) if path.is_file() => img(path.clone())
+            .size_full()
+            .rounded(inner_radius)
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        ProfileAvatar::EmbeddedPreset(asset_path) if !asset_path.trim().is_empty() => {
+            if asset_path.ends_with(".svg") {
+                svg()
+                    .path(asset_path.clone())
+                    .size(icon_size)
+                    .text_color(t.colors.accent_primary)
+                    .into_any_element()
+            } else {
+                img(asset_path.clone())
+                    .size_full()
+                    .rounded(inner_radius)
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            }
+        }
+        ProfileAvatar::CustomFile(_)
+        | ProfileAvatar::DefaultInitial
+        | ProfileAvatar::EmbeddedPreset(_) => div()
+            .size_full()
+            .bg(t.colors.accent_soft)
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(initial_size)
+            .font_weight(gpui::FontWeight::BOLD)
+            .text_color(t.colors.text_primary)
+            .child(profile.initial_char())
+            .into_any_element(),
+    }
+}
+
+/// Shared circular avatar renderer reused across Dynamic Island avatar surfaces and presets.
 pub fn render_avatar_circle(
     profile: &UserProfile,
     size: Pixels,
     border_color: Hsla,
     t: &DesignTokens,
 ) -> AnyElement {
-    let inner_radius = inner_corner_radius(t.radius.full, t.scale.border_thin());
-    let mut frame = div()
+    div()
         .size(size)
         .flex_shrink_0()
         .rounded(t.radius.full)
@@ -149,48 +229,9 @@ pub fn render_avatar_circle(
         .overflow_hidden()
         .flex()
         .items_center()
-        .justify_center();
-
-    match &profile.avatar {
-        ProfileAvatar::CustomFile(path) if path.is_file() => {
-            frame = frame.child(
-                img(path.clone())
-                    .size_full()
-                    .rounded(inner_radius)
-                    .object_fit(ObjectFit::Cover),
-            );
-        }
-        ProfileAvatar::EmbeddedPreset(asset_path) if !asset_path.trim().is_empty() => {
-            if asset_path.ends_with(".svg") {
-                frame = frame.child(
-                    svg()
-                        .path(asset_path.clone())
-                        .size(t.scale.icon_sm())
-                        .text_color(t.colors.accent_primary),
-                );
-            } else {
-                frame = frame.child(
-                    img(asset_path.clone())
-                        .size_full()
-                        .rounded(inner_radius)
-                        .object_fit(ObjectFit::Cover),
-                );
-            }
-        }
-        ProfileAvatar::CustomFile(_)
-        | ProfileAvatar::DefaultInitial
-        | ProfileAvatar::EmbeddedPreset(_) => {
-            frame = frame.bg(t.colors.accent_soft).child(
-                div()
-                    .text_size(t.typography.xs())
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(t.colors.text_primary)
-                    .child(profile.initial_char()),
-            );
-        }
-    }
-
-    frame.into_any_element()
+        .justify_center()
+        .child(render_avatar_inner(profile, f32::from(size), t))
+        .into_any_element()
 }
 
 /// Unified top-center Dynamic Island HUD component.
@@ -207,8 +248,10 @@ pub struct NotificationIsland {
     copied_reset_task: Option<Task<()>>,
     avatar_import_task: Option<Task<()>>,
 
-    last_clock_hm: (u32, u32),
-    clock_hm: SharedString,
+    last_clock_hms: (u32, u32, u32),
+    last_clock_date_key: (i32, u32, u32),
+    clock_label: SharedString,
+    inline_date_label: SharedString,
     clock_tooltip: Entity<TooltipWrapper>,
     _clock_task: Task<()>,
     _session_sub: gpui::Subscription,
@@ -219,11 +262,14 @@ pub struct NotificationIsland {
 
     previous_slot_by_id: HashMap<u64, usize>,
     promoted_ids: HashSet<u64>,
+    prev_mode: IslandMode,
     last_mode: IslandMode,
     mode_epoch: u64,
     promotion_epoch: u64,
 
     // Debug geometry bounds captured during prepaint for layout & click verification in tests.
+    debug_shell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_active_avatar_count: Rc<Cell<usize>>,
     debug_idle_avatar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     debug_idle_clock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     debug_idle_bell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -238,12 +284,15 @@ impl NotificationIsland {
         cx: &mut Context<Self>,
     ) -> Self {
         let now = Local::now();
-        let initial_hm: SharedString = format_local_clock_hm(now).into();
-        let initial_date: SharedString = format_local_date_tooltip(now).into();
+        let initial_clock: SharedString = format_local_clock_12h(now, false).into();
+        let initial_date: SharedString = format_local_date_short(now).into();
         let clock_tooltip = cx.new(|_| {
-            let label = initial_hm.clone();
-            TooltipWrapper::new(move |_, cx| render_clock_chip(&label, cx), initial_date)
-                .placement(TooltipPlacement::Bottom)
+            let label = initial_clock.clone();
+            TooltipWrapper::new(
+                move |_, cx| render_clock_chip(&label, cx),
+                initial_date.clone(),
+            )
+            .placement(TooltipPlacement::Bottom)
         });
 
         let session_for_name = session.clone();
@@ -288,7 +337,7 @@ impl NotificationIsland {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(()) = this.update(cx, |island, cx| {
-                    island.sync_clock_if_minute_changed(cx);
+                    island.sync_clock_tick(cx);
                 }) else {
                     break;
                 };
@@ -306,8 +355,10 @@ impl NotificationIsland {
             copied_toast_id: None,
             copied_reset_task: None,
             avatar_import_task: None,
-            last_clock_hm: (now.hour(), now.minute()),
-            clock_hm: initial_hm,
+            last_clock_hms: (now.hour(), now.minute(), now.second()),
+            last_clock_date_key: (now.year(), now.month(), now.day()),
+            clock_label: initial_clock,
+            inline_date_label: initial_date,
             clock_tooltip,
             _clock_task: clock_task,
             _session_sub: session_sub,
@@ -316,9 +367,12 @@ impl NotificationIsland {
             history_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
             previous_slot_by_id: HashMap::new(),
             promoted_ids: HashSet::new(),
+            prev_mode: IslandMode::IdlePill,
             last_mode: IslandMode::IdlePill,
             mode_epoch: 0,
             promotion_epoch: 0,
+            debug_shell_bounds: Rc::new(Cell::new(None)),
+            debug_active_avatar_count: Rc::new(Cell::new(0)),
             debug_idle_avatar_bounds: Rc::new(Cell::new(None)),
             debug_idle_clock_bounds: Rc::new(Cell::new(None)),
             debug_idle_bell_bounds: Rc::new(Cell::new(None)),
@@ -535,13 +589,37 @@ impl NotificationIsland {
         cx.notify();
     }
 
-    /// Returns captured prepaint bounds for `(avatar, clock, bell)` in `IdlePill`.
+    /// Returns captured prepaint bounds for `(avatar, clock, bell)` slots.
     pub fn debug_idle_bounds(&self) -> IdleSlotBounds {
         (
             self.debug_idle_avatar_bounds.get(),
             self.debug_idle_clock_bounds.get(),
             self.debug_idle_bell_bounds.get(),
         )
+    }
+
+    /// Returns captured prepaint bounds of the unified Dynamic Island shell container.
+    pub fn debug_shell_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.debug_shell_bounds.get()
+    }
+
+    /// Returns the number of active profile avatar elements rendered in the last frame.
+    pub fn debug_active_avatar_count(&self) -> usize {
+        self.debug_active_avatar_count.get()
+    }
+
+    /// Returns the current formatted clock string displayed by the Dynamic Island.
+    pub fn debug_clock_text(&self) -> SharedString {
+        self.clock_label.clone()
+    }
+
+    /// Returns the short date shown inline when expanded, or `None` while collapsed in `IdlePill`.
+    pub fn debug_inline_date_text(&self) -> Option<SharedString> {
+        if self.last_mode == IslandMode::IdlePill {
+            None
+        } else {
+            Some(self.inline_date_label.clone())
+        }
     }
 
     /// Returns a snapshot of sharp vs blurred stack IDs for verification.
@@ -564,28 +642,60 @@ impl NotificationIsland {
         &self.profile_name_input
     }
 
-    fn sync_clock_if_minute_changed(&mut self, cx: &mut Context<Self>) {
+    fn apply_clock_now(
+        &mut self,
+        now: DateTime<Local>,
+        is_expanded: bool,
+        update_tooltip: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.last_clock_hms = (now.hour(), now.minute(), now.second());
+        self.last_clock_date_key = (now.year(), now.month(), now.day());
+
+        let clock_text: SharedString = format_local_clock_12h(now, is_expanded).into();
+        let date_text: SharedString = format_local_date_short(now).into();
+        self.clock_label = clock_text;
+        self.inline_date_label = date_text.clone();
+
+        if update_tooltip {
+            let idle_clock_text: SharedString = format_local_clock_12h(now, false).into();
+            self.clock_tooltip.update(cx, |tip, cx| {
+                tip.set_text(date_text, cx);
+                tip.set_content_builder(move |_, cx| render_clock_chip(&idle_clock_text, cx), cx);
+            });
+        }
+    }
+
+    fn sync_clock_tick(&mut self, cx: &mut Context<Self>) {
         let now = Local::now();
-        let current_hm = (now.hour(), now.minute());
-        if current_hm == self.last_clock_hm {
+        let is_expanded = self.mode(cx) != IslandMode::IdlePill;
+        let hms = (now.hour(), now.minute(), now.second());
+        let date_key = (now.year(), now.month(), now.day());
+        let minute_or_day_changed = (hms.0, hms.1)
+            != (self.last_clock_hms.0, self.last_clock_hms.1)
+            || date_key != self.last_clock_date_key;
+
+        let time_changed = if is_expanded {
+            hms != self.last_clock_hms
+        } else {
+            minute_or_day_changed
+        };
+
+        if !time_changed {
             return;
         }
-        self.last_clock_hm = current_hm;
-        let hm: SharedString = format_local_clock_hm(now).into();
-        let date_tip: SharedString = format_local_date_tooltip(now).into();
-        self.clock_hm = hm.clone();
-        self.clock_tooltip.update(cx, |tip, cx| {
-            tip.set_text(date_tip, cx);
-            tip.set_content_builder(move |_, cx| render_clock_chip(&hm, cx), cx);
-        });
+
+        self.apply_clock_now(now, is_expanded, minute_or_day_changed, cx);
         cx.notify();
     }
 
     fn sync_stack_and_mode_transitions(&mut self, cx: &mut Context<Self>) {
         let next_mode = self.mode(cx);
         if next_mode != self.last_mode {
+            self.prev_mode = self.last_mode;
             self.last_mode = next_mode;
             self.mode_epoch = self.mode_epoch.wrapping_add(1);
+            self.apply_clock_now(Local::now(), next_mode != IslandMode::IdlePill, false, cx);
         }
 
         let active_ids: Vec<u64> = self
@@ -654,7 +764,7 @@ impl NotificationIsland {
         let mut btn = div()
             .id("island_bell_btn")
             .relative()
-            .size(t.scale.control_height_sm())
+            .h(t.scale.control_height_sm())
             .rounded(t.radius.full)
             .flex()
             .items_center()
@@ -677,6 +787,15 @@ impl NotificationIsland {
                     .size(t.scale.icon_sm())
                     .text_color(icon_color),
             );
+
+        if unread_count > 0 {
+            btn = btn
+                .min_w(t.scale.control_height_sm())
+                .px(t.scale.space_xs())
+                .gap(t.scale.space_xxs());
+        } else {
+            btn = btn.w(t.scale.control_height_sm());
+        }
 
         if is_open {
             btn = btn.bg(t.colors.bg_surface_elevated);
@@ -711,20 +830,34 @@ impl NotificationIsland {
     fn render_avatar_trigger(
         &self,
         profile: &UserProfile,
+        mode: IslandMode,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.debug_active_avatar_count
+            .set(self.debug_active_avatar_count.get() + 1);
         let av_capture = Rc::clone(&self.debug_idle_avatar_bounds);
-        let is_profile = self.expanded_panel == Some(ExpandedPanel::Profile);
+        let is_profile = mode == IslandMode::ProfileExpanded;
         let border = if is_profile {
             t.colors.accent_primary
         } else {
             t.colors.border_strong
         };
+        let from_av = target_avatar_size_px(self.prev_mode, t);
+        let to_av = target_avatar_size_px(mode, t);
+        let scale = t.scale;
 
         div()
             .id("island_avatar_trigger")
             .rounded(t.radius.full)
+            .border(t.scale.border_thin())
+            .border_color(border)
+            .bg(t.colors.bg_surface_elevated)
+            .overflow_hidden()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
             .cursor_pointer()
             .hover(|s| s.opacity(0.9))
             .on_prepaint(move |info, _, _| {
@@ -737,55 +870,57 @@ impl NotificationIsland {
                 cx.stop_propagation();
                 this.open_profile(cx);
             }))
-            .child(render_avatar_circle(
-                profile,
-                t.scale.avatar_sm(),
-                border,
-                t,
-            ))
+            .child(render_avatar_inner(profile, to_av, t))
+            .with_animation(
+                ("avatar_morph", self.mode_epoch),
+                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    let cur = from_av + (to_av - from_av) * delta;
+                    el.size(scale.pixels(cur))
+                },
+            )
             .into_any_element()
     }
 
-    fn render_idle_pill(
-        &self,
-        profile: &UserProfile,
-        unread_count: usize,
-        unread_has_error: bool,
-        t: &DesignTokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_expanded_clock_and_date(&self, t: &DesignTokens) -> AnyElement {
         let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
         div()
-            .id("island_idle_pill")
-            .w(t.scale.island_idle_width())
-            .h(t.scale.island_pill_height())
-            .px(t.scale.space_xs())
-            .rounded(t.radius.full)
-            .bg(t.colors.bg_hud_pill)
-            .border(t.scale.border_thin())
-            .border_color(t.colors.border_strong)
-            .backdrop_blur(t.scale.island_backdrop_blur())
-            .occlude()
+            .id("island_expanded_clock_date")
+            .min_w_0()
             .flex()
             .items_center()
-            .justify_between()
-            .gap(t.scale.space_sm())
-            .child(self.render_avatar_trigger(profile, t, cx))
+            .gap(t.scale.space_xs())
+            .whitespace_nowrap()
+            .on_prepaint(move |info, _, _| {
+                clk_capture.set(Some(info.bounds));
+            })
             .child(
                 div()
-                    .id("island_clock_wrap")
-                    .on_prepaint(move |info, _, _| {
-                        clk_capture.set(Some(info.bounds));
-                    })
-                    .child(self.clock_tooltip.clone()),
+                    .font_family(t.typography.font_mono)
+                    .text_size(t.typography.sm())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_primary)
+                    .child(self.clock_label.clone()),
             )
-            .child(self.render_bell_button(unread_count, unread_has_error, false, t, cx))
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child("·"),
+            )
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child(self.inline_date_label.clone()),
+            )
             .into_any_element()
     }
 
-    fn render_expanded_header(
+    fn render_expanded_top_bar(
         &self,
         header: IslandHeaderData<'_>,
+        mode: IslandMode,
         show_clear_all: bool,
         is_history_open: bool,
         t: &DesignTokens,
@@ -822,23 +957,21 @@ impl NotificationIsland {
 
         div()
             .w_full()
-            .px(t.scale.space_sm())
-            .py(t.scale.space_xxs())
-            .rounded(t.radius.full)
-            .bg(t.colors.bg_surface)
-            .border(t.scale.border_thin())
-            .border_color(t.colors.border_subtle)
+            .pb(t.scale.space_xs())
+            .border_b(t.scale.border_thin())
+            .border_color(t.colors.border_divider)
             .flex()
             .items_center()
             .justify_between()
             .gap(t.scale.space_sm())
             .child(
                 div()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(t.scale.space_sm())
-                    .child(self.render_avatar_trigger(header.profile, t, cx))
-                    .child(self.clock_tooltip.clone()),
+                    .child(self.render_avatar_trigger(header.profile, mode, t, cx))
+                    .child(self.render_expanded_clock_and_date(t)),
             )
             .child(right_actions)
             .into_any_element()
@@ -1010,12 +1143,9 @@ impl NotificationIsland {
             .into_any_element()
     }
 
-    fn render_active_toasts(
+    fn render_active_toasts_body(
         &self,
-        profile: &UserProfile,
         active_toasts: &[ToastNotification],
-        unread_count: usize,
-        unread_has_error: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1042,30 +1172,12 @@ impl NotificationIsland {
         }
 
         let older_count = active_toasts.len().saturating_sub(MAX_SHARP_TOASTS);
-        let mut container = div()
-            .id("island_active_toasts")
-            .w(t.scale.island_toast_width())
-            .p(t.scale.space_sm())
-            .rounded(t.radius.lg)
-            .bg(t.colors.bg_hud_pill)
-            .border(t.scale.border_thin())
-            .border_color(t.colors.border_strong)
-            .backdrop_blur(t.scale.island_backdrop_blur())
-            .occlude()
+        let mut body = div()
+            .id("island_expanded_body")
+            .w_full()
             .flex()
             .flex_col()
             .gap(t.scale.space_xs())
-            .child(self.render_expanded_header(
-                IslandHeaderData {
-                    profile,
-                    unread_count,
-                    unread_has_error,
-                },
-                true,
-                false,
-                t,
-                cx,
-            ))
             .child(sharp_cards);
 
         if older_count > 0 {
@@ -1137,15 +1249,19 @@ impl NotificationIsland {
                     ),
             );
 
-            container = container.child(deck);
+            body = body.child(deck);
         }
 
-        container.into_any_element()
+        body.with_animation(
+            ("island_body_reveal", self.mode_epoch),
+            Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+            |el, delta| el.opacity(0.25 + 0.75 * delta),
+        )
+        .into_any_element()
     }
 
-    fn render_history_expanded(
+    fn render_history_body(
         &self,
-        header: IslandHeaderData<'_>,
         active_toasts: &[ToastNotification],
         history: &[ToastNotification],
         t: &DesignTokens,
@@ -1240,32 +1356,24 @@ impl NotificationIsland {
         footer = footer.child(right_footer);
 
         div()
-            .id("island_history_panel")
-            .w(t.scale.island_expanded_width())
-            .p(t.scale.space_md())
-            .rounded(t.radius.lg)
-            .bg(t.colors.bg_modal)
-            .border(t.scale.border_thin())
-            .border_color(t.colors.border_strong)
-            .backdrop_blur(t.scale.island_backdrop_blur())
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.collapse_if_expanded(cx);
-            }))
+            .id("island_expanded_body")
+            .w_full()
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
-            .child(self.render_expanded_header(header, !active_toasts.is_empty(), true, t, cx))
             .child(list)
             .child(footer)
+            .with_animation(
+                ("island_body_reveal", self.mode_epoch),
+                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.25 + 0.75 * delta),
+            )
             .into_any_element()
     }
 
-    fn render_profile_expanded(
+    fn render_profile_picker_body(
         &self,
         profile: &UserProfile,
-        unread_count: usize,
-        unread_has_error: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1340,59 +1448,14 @@ impl NotificationIsland {
         }
 
         div()
-            .id("island_profile_panel")
-            .w(t.scale.island_expanded_width())
-            .p(t.scale.space_md())
-            .rounded(t.radius.lg)
-            .bg(t.colors.bg_modal)
-            .border(t.scale.border_thin())
-            .border_color(t.colors.border_strong)
-            .backdrop_blur(t.scale.island_backdrop_blur())
-            .occlude()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.collapse_if_expanded(cx);
-            }))
+            .id("island_expanded_body")
+            .w_full()
+            .pt(t.scale.space_xs())
+            .border_t(t.scale.border_thin())
+            .border_color(t.colors.border_divider)
             .flex()
             .flex_col()
-            .gap(t.scale.space_sm())
-            .child(self.render_expanded_header(
-                IslandHeaderData {
-                    profile,
-                    unread_count,
-                    unread_has_error,
-                },
-                false,
-                false,
-                t,
-                cx,
-            ))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_md())
-                    .child(render_avatar_circle(
-                        profile,
-                        t.scale.avatar_lg(),
-                        t.colors.accent_primary,
-                        t,
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_secondary)
-                                    .child("Display Name"),
-                            )
-                            .child(self.profile_name_input.clone()),
-                    ),
-            )
+            .gap(t.scale.space_xs())
             .child(
                 div()
                     .text_size(t.typography.xs())
@@ -1431,6 +1494,11 @@ impl NotificationIsland {
                             })),
                     ),
             )
+            .with_animation(
+                ("island_body_reveal", self.mode_epoch),
+                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                |el, delta| el.opacity(0.25 + 0.75 * delta),
+            )
             .into_any_element()
     }
 }
@@ -1445,12 +1513,14 @@ fn render_clock_chip(label: &SharedString, cx: &App) -> AnyElement {
         .text_size(t.typography.sm())
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(t.colors.text_primary)
+        .whitespace_nowrap()
         .child(label.clone())
         .into_any_element()
 }
 
 impl Render for NotificationIsland {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_stack_and_mode_transitions(cx);
         let t = *cx.tokens();
         let sess = self.session.read(cx);
         let profile = sess.user_profile.clone();
@@ -1460,37 +1530,136 @@ impl Render for NotificationIsland {
         let unread_has_error = sess.unread_has_error();
         let mode = self.mode(cx);
 
+        self.debug_active_avatar_count.set(0);
         self.debug_copy_bounds.borrow_mut().clear();
 
-        let body = match mode {
+        let shell_capture = Rc::clone(&self.debug_shell_bounds);
+        let mut shell = div()
+            .id("dynamic_island_shell")
+            .bg(t.colors.bg_hud_pill)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_strong)
+            .backdrop_blur(t.scale.island_backdrop_blur())
+            .occlude()
+            .overflow_hidden()
+            .on_prepaint(move |info, _, _| {
+                shell_capture.set(Some(info.bounds));
+            });
+
+        if self.expanded_panel.is_some() {
+            shell = shell.on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.collapse_if_expanded(cx);
+            }));
+        }
+
+        let header = IslandHeaderData {
+            profile: &profile,
+            unread_count,
+            unread_has_error,
+        };
+
+        shell = match mode {
             IslandMode::IdlePill => {
-                self.render_idle_pill(&profile, unread_count, unread_has_error, &t, cx)
+                let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
+                shell
+                    .h(t.scale.island_pill_height())
+                    .px(t.scale.space_xs())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(self.render_avatar_trigger(&profile, mode, &t, cx))
+                    .child(
+                        div()
+                            .id("island_clock_wrap")
+                            .on_prepaint(move |info, _, _| {
+                                clk_capture.set(Some(info.bounds));
+                            })
+                            .child(self.clock_tooltip.clone()),
+                    )
+                    .child(self.render_bell_button(unread_count, unread_has_error, false, &t, cx))
             }
-            IslandMode::ActiveToasts => self.render_active_toasts(
-                &profile,
-                &active_toasts,
-                unread_count,
-                unread_has_error,
-                &t,
-                cx,
-            ),
-            IslandMode::HistoryExpanded => self.render_history_expanded(
-                IslandHeaderData {
-                    profile: &profile,
-                    unread_count,
-                    unread_has_error,
-                },
-                &active_toasts,
-                &history,
-                &t,
-                cx,
-            ),
+            IslandMode::ActiveToasts => shell
+                .p(t.scale.space_sm())
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
+                .child(self.render_expanded_top_bar(header, mode, true, false, &t, cx))
+                .child(self.render_active_toasts_body(&active_toasts, &t, cx)),
+            IslandMode::HistoryExpanded => shell
+                .p(t.scale.space_md())
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
+                .child(self.render_expanded_top_bar(
+                    header,
+                    mode,
+                    !active_toasts.is_empty(),
+                    true,
+                    &t,
+                    cx,
+                ))
+                .child(self.render_history_body(&active_toasts, &history, &t, cx)),
             IslandMode::ProfileExpanded => {
-                self.render_profile_expanded(&profile, unread_count, unread_has_error, &t, cx)
+                let hero_row = div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_md())
+                    .child(self.render_avatar_trigger(&profile, mode, &t, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(t.scale.space_xs())
+                                    .child(self.render_expanded_clock_and_date(&t))
+                                    .child(self.render_bell_button(
+                                        unread_count,
+                                        unread_has_error,
+                                        false,
+                                        &t,
+                                        cx,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(t.scale.space_xxs())
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_secondary)
+                                            .child("Display Name"),
+                                    )
+                                    .child(self.profile_name_input.clone()),
+                            ),
+                    );
+
+                shell
+                    .p(t.scale.space_md())
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_sm())
+                    .child(hero_row)
+                    .child(self.render_profile_picker_body(&profile, &t, cx))
             }
         };
 
-        let enter_offset = t.scale.island_enter_offset_px;
+        let from_w = target_shell_width_px(self.prev_mode, &t);
+        let to_w = target_shell_width_px(mode, &t);
+        let from_r = target_shell_radius_px(self.prev_mode, &t);
+        let to_r = target_shell_radius_px(mode, &t);
         let scale = t.scale;
 
         div()
@@ -1499,15 +1668,14 @@ impl Render for NotificationIsland {
             .flex()
             .justify_center()
             .items_start()
-            .child(body)
-            .with_animation(
-                ("island_mode_transition", self.mode_epoch),
+            .child(shell.with_animation(
+                ("dynamic_island_morph", self.mode_epoch),
                 Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
                 move |el, delta| {
-                    let inv = (1.0 - delta).clamp(0.0, 1.0);
-                    el.opacity(0.84 + 0.16 * delta)
-                        .mt(scale.pixels(inv * enter_offset))
+                    let cur_w = from_w + (to_w - from_w) * delta;
+                    let cur_r = from_r + (to_r - from_r) * delta;
+                    el.w(scale.pixels(cur_w)).rounded(scale.pixels(cur_r))
                 },
-            )
+            ))
     }
 }
