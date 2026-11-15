@@ -6,6 +6,7 @@ use crate::navigation::InstallId;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InstallSettings {
     pub install_id: InstallId,
+    pub executable_path: String,
     pub launch_args: String,
     pub env_vars: String,
     pub runner_version: String,
@@ -24,6 +25,7 @@ pub struct InstallSettings {
 /// Patch structure for updating individual install settings fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InstallSettingPatch {
+    pub executable_path: Option<String>,
     pub launch_args: Option<String>,
     pub env_vars: Option<String>,
     pub runner_version: Option<String>,
@@ -49,6 +51,8 @@ pub struct GlobalSettings {
     pub default_install_dir: String,
     pub default_prefix_dir: String,
     pub default_runner: String,
+    pub use_shared_prefix: bool,
+    pub runners_dir: String,
 }
 
 impl Default for GlobalSettings {
@@ -61,6 +65,8 @@ impl Default for GlobalSettings {
             default_install_dir: String::new(),
             default_prefix_dir: String::new(),
             default_runner: String::new(),
+            use_shared_prefix: false,
+            runners_dir: String::new(),
         }
     }
 }
@@ -75,6 +81,7 @@ pub struct GlobalSettingsPatch {
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
     pub default_runner: Option<String>,
+    pub use_shared_prefix: Option<bool>,
 }
 
 /// Grouping of runner versions (e.g. Proton, Wine-GE).
@@ -130,4 +137,21 @@ pub enum ExternalTarget {
     Support,
     OpenDir(String),
     Url(String),
+}
+
+/// Formats an isolated prefix folder name: sanitized uppercase ASCII alphanumeric
+/// characters of `game_id_or_name` (falling back to `"GAME"` if none) followed by
+/// exactly 10 digits formatted from `random_10_digits % 10_000_000_000`.
+pub fn format_prefix_folder_name(game_id_or_name: &str, random_10_digits: u64) -> String {
+    let mut clean = String::new();
+    for c in game_id_or_name.chars() {
+        if c.is_ascii_alphanumeric() {
+            clean.push(c.to_ascii_uppercase());
+        }
+    }
+    if clean.is_empty() {
+        clean.push_str("GAME");
+    }
+    let digits = random_10_digits % 10_000_000_000;
+    format!("{clean}{digits:010}")
 }

@@ -137,6 +137,7 @@ pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
 pub struct CreateInstallRequest {
     pub game_id: GameId,
     pub install_dir: String,
+    pub executable_path: String,
     pub prefix_dir: String,
     pub existing_install: bool,
     pub skip_hash: bool,

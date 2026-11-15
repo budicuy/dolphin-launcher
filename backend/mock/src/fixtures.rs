@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, GameEntry, GlobalSettings, InstallCard, InstallDetails,
     InstallId, InstallSettings, MockScenarioPreset, QueueJob, QueueSnapshot, RepoEntry,
-    RunnerGroup, RunnerVersion, RunningState,
+    RunnerGroup, RunnerVersion, RunningState, BUILTIN_CATALOG_SEEDS,
 };
 
 pub(crate) const DEFAULT_MOCK_SPEED_BPS: u64 = 92_000_000;
@@ -36,78 +36,6 @@ pub(crate) struct MockState {
     pub next_seq: u64,
 }
 
-const GB: u64 = 1024 * 1024 * 1024;
-
-struct GameSeed {
-    id: &'static str,
-    title: &'static str,
-    description: &'static str,
-    banner: &'static str,
-    icon: &'static str,
-    installed_version: &'static str,
-    latest_version: &'static str,
-    download_size_bytes: u64,
-    installed_size_bytes: u64,
-}
-
-const GAME_SEEDS: &[GameSeed] = &[
-    GameSeed {
-        id: "genshin",
-        title: "Genshin Impact",
-        description: "Open-world elemental action RPG set across the seven nations of Teyvat.",
-        banner: "dev_bg/preview_01.webp",
-        icon: "game_icons/genshin.png",
-        installed_version: "7.2.0",
-        latest_version: "7.2.0",
-        download_size_bytes: 68 * GB,
-        installed_size_bytes: 92 * GB,
-    },
-    GameSeed {
-        id: "hsr",
-        title: "Honkai: Star Rail",
-        description: "Space fantasy turn-based RPG aboard the Astral Express exploring worlds shaped by the Aeons.",
-        banner: "dev_bg/preview_02.webp",
-        icon: "game_icons/hsr.png",
-        installed_version: "4.6.0",
-        latest_version: "4.7.0",
-        download_size_bytes: 42 * GB,
-        installed_size_bytes: 58 * GB,
-    },
-    GameSeed {
-        id: "zzz",
-        title: "Zenless Zone Zero",
-        description: "Urban fantasy action RPG fighting Ethereals inside New Eridu's Hollows with fast-paced squad combat.",
-        banner: "dev_bg/preview_03.webp",
-        icon: "game_icons/zzz.png",
-        installed_version: "3.2.0",
-        latest_version: "3.3.0",
-        download_size_bytes: 56 * GB,
-        installed_size_bytes: 74 * GB,
-    },
-    GameSeed {
-        id: "wuwa",
-        title: "Wuthering Waves",
-        description: "Story-rich open-world action RPG featuring fluid Resonance combat and Echo collection across Solaris-3.",
-        banner: "dev_bg/preview_04.webp",
-        icon: "game_icons/wuwa.png",
-        installed_version: "3.8.0",
-        latest_version: "3.8.0",
-        download_size_bytes: 38 * GB,
-        installed_size_bytes: 52 * GB,
-    },
-    GameSeed {
-        id: "endfield",
-        title: "Arknights: Endfield",
-        description: "3D real-time tactical RPG combining squad combat with automated AIC industrial base-building on Talos-II.",
-        banner: "dev_bg/preview_05.webp",
-        icon: "game_icons/endfield.png",
-        installed_version: "1.6.4",
-        latest_version: "1.6.4",
-        download_size_bytes: 45 * GB,
-        installed_size_bytes: 62 * GB,
-    },
-];
-
 impl MockState {
     pub(crate) fn from_preset(preset: MockScenarioPreset) -> Self {
         let installed_ids: &[&str] = match preset {
@@ -122,7 +50,7 @@ impl MockState {
         let mut details = HashMap::new();
         let mut install_settings = HashMap::new();
 
-        for (idx, seed) in GAME_SEEDS
+        for (idx, seed) in BUILTIN_CATALOG_SEEDS
             .iter()
             .filter(|s| installed_ids.contains(&s.id))
             .enumerate()
@@ -152,7 +80,7 @@ impl MockState {
                     banner_url: Some(seed.banner.to_string()),
                     icon_url: Some(seed.icon.to_string()),
                     ignore_updates: false,
-                    install_path,
+                    install_path: install_path.clone(),
                     installed_size_bytes: seed.installed_size_bytes,
                 },
             );
@@ -161,6 +89,7 @@ impl MockState {
                 seed.id.to_string(),
                 InstallSettings {
                     install_id: seed.id.to_string(),
+                    executable_path: format!("{install_path}/{}.exe", seed.id),
                     launch_args: String::new(),
                     env_vars: "DXVK_ASYNC=1".to_string(),
                     runner_version: "Proton-GE-9-20".to_string(),
@@ -178,7 +107,7 @@ impl MockState {
             );
         }
 
-        let catalog = GAME_SEEDS
+        let catalog = BUILTIN_CATALOG_SEEDS
             .iter()
             .map(|seed| GameEntry {
                 id: seed.id.to_string(),
@@ -387,5 +316,7 @@ fn default_global_settings() -> GlobalSettings {
         default_install_dir: format!("{BASE_DATA_DIR}/games"),
         default_prefix_dir: format!("{BASE_DATA_DIR}/prefixes"),
         default_runner: "Proton-GE-9-20".to_string(),
+        use_shared_prefix: false,
+        runners_dir: format!("{BASE_DATA_DIR}/runners"),
     }
 }
