@@ -54,6 +54,7 @@ impl RootPalette {
     pub const ANIM_FAST_MS: u64 = 150;
     pub const ANIM_NORMAL_MS: u64 = 250;
     pub const ANIM_SLOW_MS: u64 = 350;
+    pub const ANIM_ISLAND_MORPH_MS: u64 = 720;
 }
 
 const fn shift_lightness(mut color: Hsla, delta: f32) -> Hsla {
@@ -741,6 +742,7 @@ pub struct MotionTokens {
     pub fast_ms: u64,
     pub normal_ms: u64,
     pub slow_ms: u64,
+    pub island_morph_ms: u64,
 }
 
 impl Default for MotionTokens {
@@ -749,6 +751,7 @@ impl Default for MotionTokens {
             fast_ms: RootPalette::ANIM_FAST_MS,
             normal_ms: RootPalette::ANIM_NORMAL_MS,
             slow_ms: RootPalette::ANIM_SLOW_MS,
+            island_morph_ms: RootPalette::ANIM_ISLAND_MORPH_MS,
         }
     }
 }
@@ -764,6 +767,10 @@ impl MotionTokens {
 
     pub const fn slow(&self) -> Duration {
         Duration::from_millis(self.slow_ms)
+    }
+
+    pub const fn island_morph(&self) -> Duration {
+        Duration::from_millis(self.island_morph_ms)
     }
 }
 
@@ -888,6 +895,11 @@ mod tests {
         assert!(t.typography.xs_px < t.typography.body_px);
         assert!(t.typography.body_px < t.typography.hero_px);
         assert_eq!(t.motion.fast(), Duration::from_millis(t.motion.fast_ms));
+        assert!(t.motion.slow_ms < t.motion.island_morph_ms);
+        assert_eq!(
+            t.motion.island_morph(),
+            Duration::from_millis(t.motion.island_morph_ms)
+        );
         assert_eq!(t.scale.sidebar_width(), px(64.0));
         assert_eq!(t.scale.window_min_width_px, 1280.0);
         assert_eq!(t.scale.window_min_height_px, 720.0);
