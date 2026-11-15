@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Window, div,
+    Window, div, svg,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ExternalTarget, GlobalSettingsPatch, RunnerGroup};
@@ -13,9 +13,7 @@ use hyperx_ui_kit::{
     Button, ButtonSize, ButtonTone, DesignTokens, SelectDropdown, TextInput, ThemeExt,
 };
 
-use crate::state::runners::{
-    RunnersEntity, runner_family_directory, runner_filter_matches, runner_version_directory,
-};
+use crate::state::runners::{RunnersEntity, runner_family_directory, runner_filter_matches};
 use crate::state::session::SessionEntity;
 use crate::state::settings_helpers::{compute_runner_sync, settings_runner_options};
 
@@ -334,13 +332,27 @@ impl Render for IslandRunnersPanel {
                     .gap(t.scale.space_xs())
                     .child(group_pills)
                     .child(
-                        Button::new("Open Dir")
+                        div()
                             .id("island_runner_open_family_dir")
-                            .tone(ButtonTone::Secondary)
-                            .size(ButtonSize::Sm)
+                            .size(t.scale.control_height_sm())
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.bg_surface_elevated)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.colors.bg_surface_hover))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_runner_directory(family_dir.clone(), cx);
-                            })),
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/folder.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_primary),
+                            ),
                     ),
             )
             .child(self.filter_input.clone());
@@ -371,8 +383,6 @@ impl Render for IslandRunnersPanel {
                     let version = rv.version.clone();
                     let install_ver = version.clone();
                     let remove_ver = version.clone();
-                    let version_dir =
-                        runner_version_directory(&default_install_dir, &group.name, &version);
                     let pct = (rv.progress.clamp(0.0, 1.0) * 100.0) as u32;
 
                     let status_text: SharedString = if rv.installed {
@@ -385,25 +395,15 @@ impl Render for IslandRunnersPanel {
 
                     let mut actions = div().flex().items_center().gap(t.scale.space_xxs());
                     if rv.installed {
-                        actions = actions
-                            .child(
-                                Button::new("Folder")
-                                    .id(("island_runner_open_ver", idx))
-                                    .tone(ButtonTone::Ghost)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_runner_directory(version_dir.clone(), cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("Remove")
-                                    .id(("island_runner_remove", idx))
-                                    .tone(ButtonTone::Danger)
-                                    .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.remove_runner(remove_ver.clone(), cx);
-                                    })),
-                            );
+                        actions = actions.child(
+                            Button::new("Remove")
+                                .id(("island_runner_remove", idx))
+                                .tone(ButtonTone::Danger)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.remove_runner(remove_ver.clone(), cx);
+                                })),
+                        );
                     } else if rv.downloading {
                         actions = actions.child(
                             Button::new("Downloading...")
