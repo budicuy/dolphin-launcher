@@ -89,6 +89,7 @@ impl TextInput {
             match event.keystroke.key.as_str() {
                 "a" => {
                     self.buffer.select_all();
+                    cx.stop_propagation();
                     cx.notify();
                     return;
                 }
@@ -97,6 +98,7 @@ impl TextInput {
                     if !sel.is_empty() {
                         cx.write_to_clipboard(ClipboardItem::new_string(sel.to_string()));
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 "x" => {
@@ -106,6 +108,7 @@ impl TextInput {
                         self.buffer.backspace();
                         self.notify_change(window, cx);
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 "v" => {
@@ -113,6 +116,7 @@ impl TextInput {
                         self.buffer.insert_str(&text);
                         self.notify_change(window, cx);
                     }
+                    cx.stop_propagation();
                     return;
                 }
                 _ => {}
@@ -122,39 +126,38 @@ impl TextInput {
         match event.keystroke.key.as_str() {
             "backspace" => {
                 self.buffer.backspace();
+                cx.stop_propagation();
                 self.notify_change(window, cx);
             }
             "delete" => {
                 self.buffer.delete();
+                cx.stop_propagation();
                 self.notify_change(window, cx);
             }
             "left" => {
                 self.buffer.move_left();
+                cx.stop_propagation();
                 cx.notify();
             }
             "right" => {
                 self.buffer.move_right();
+                cx.stop_propagation();
                 cx.notify();
             }
             "home" => {
                 self.buffer.move_to_start();
+                cx.stop_propagation();
                 cx.notify();
             }
             "end" => {
                 self.buffer.move_to_end();
+                cx.stop_propagation();
                 cx.notify();
             }
-            _ => {
-                if !is_ctrl_or_cmd && !is_alt {
-                    if let Some(ref text) = event.keystroke.key_char {
-                        self.buffer.insert_str(text);
-                        self.notify_change(window, cx);
-                    } else if event.keystroke.key.chars().count() == 1 {
-                        self.buffer.insert_str(&event.keystroke.key);
-                        self.notify_change(window, cx);
-                    }
-                }
-            }
+            // Printable character input is delivered via `EntityInputHandler::replace_text_in_range`
+            // registered through `window.handle_input(...)`. Inserting `key_char` here as well
+            // causes double characters on desktop/IME backends.
+            _ => {}
         }
     }
 
