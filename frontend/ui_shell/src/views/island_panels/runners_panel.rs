@@ -3,39 +3,100 @@
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
+    App, AppContext, Bounds, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::ExternalTarget;
-use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens, TextInput, ThemeExt};
+use hyperx_domain::{ExternalTarget, GlobalSettingsPatch, RunnerGroup};
+use hyperx_ui_kit::{
+    Button, ButtonSize, ButtonTone, DesignTokens, SelectDropdown, TextInput, ThemeExt,
+};
 
 use crate::state::runners::{
     RunnersEntity, runner_family_directory, runner_filter_matches, runner_version_directory,
 };
 use crate::state::session::SessionEntity;
+use crate::state::settings_helpers::{compute_runner_sync, settings_runner_options};
 
-/// Dynamic Island Runner / Proton Manager panel with persistent version filter.
+/// Dynamic Island Runner / Proton Manager panel with persistent version filter & Default Proton selector.
 pub struct IslandRunnersPanel {
     backend: Arc<dyn LauncherBackend>,
     runners: Entity<RunnersEntity>,
     session: Entity<SessionEntity>,
     filter_input: Entity<TextInput>,
+    default_runner_dropdown: Entity<SelectDropdown<String>>,
     selected_group_index: usize,
+    last_synced_runner_names: Vec<String>,
+    last_synced_default_runner: String,
 }
 
 impl IslandRunnersPanel {
-    /// Creates a new `IslandRunnersPanel` with a persistent search input.
+    /// Creates a new `IslandRunnersPanel` with a persistent search input and default runner dropdown.
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
         runners: Entity<RunnersEntity>,
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let initial_default_runner = session.read(cx).global_settings.default_runner.clone();
+        let runner_groups = runners.read(cx).runner_groups.clone();
+        let initial_runner_options = settings_runner_options(&runner_groups);
+        let initial_runner_names = crate::state::collect_runner_names(&runner_groups);
+        let initial_runner_idx = crate::popups::sync_runner_selection_index(
+            &initial_runner_options,
+            &initial_default_runner,
+        );
+
         let filter_input = cx.new(|cx| TextInput::new(cx).placeholder("Filter Proton / Wine..."));
+        let backend_runner = Arc::clone(&backend);
+        let session_runner = session.clone();
+        let default_runner_dropdown = cx.new(|cx| {
+            let mut dd = SelectDropdown::new(
+                initial_runner_options,
+                |r| SharedString::from(r.clone()),
+                cx,
+            )
+            .on_select(move |runner_name: &String, _, cx| {
+                let name = runner_name.clone();
+                let backend = Arc::clone(&backend_runner);
+                let session = session_runner.clone();
+                cx.spawn(async move |_this, cx| {
+                    let patch = GlobalSettingsPatch {
+                        default_runner: Some(name),
+                        ..Default::default()
+                    };
+                    if let Err(err) = backend.update_global_settings(patch).await {
+                        session.update(cx, |sess, cx| {
+                            sess.push_notification(
+                                "Failed to save default runner",
+                                true,
+                                Some(err.to_string()),
+                                "ui::runners",
+                            );
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            });
+            dd.set_selected_index(initial_runner_idx, cx);
+            dd
+        });
+
         cx.observe(&filter_input, |_, _, cx| cx.notify()).detach();
-        cx.observe(&runners, |_, _, cx| cx.notify()).detach();
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&runners, |this, runners_ent, cx| {
+            let groups = runners_ent.read(cx).runner_groups.clone();
+            this.sync_from_runners(&groups, cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&session, |this, sess, cx| {
+            let next_default = sess.read(cx).global_settings.default_runner.clone();
+            this.sync_default_runner_from_session(&next_default, cx);
+            cx.notify();
+        })
+        .detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
 
@@ -44,7 +105,58 @@ impl IslandRunnersPanel {
             runners,
             session,
             filter_input,
+            default_runner_dropdown,
             selected_group_index: 0,
+            last_synced_runner_names: initial_runner_names,
+            last_synced_default_runner: initial_default_runner,
+        }
+    }
+
+    fn sync_default_runner_from_session(&mut self, next_runner: &str, cx: &mut Context<Self>) {
+        if self.last_synced_default_runner == next_runner {
+            return;
+        }
+        self.last_synced_default_runner = next_runner.to_string();
+        let groups = &self.runners.read(cx).runner_groups;
+        let opts = settings_runner_options(groups);
+        let idx = crate::popups::sync_runner_selection_index(&opts, next_runner);
+        self.default_runner_dropdown
+            .update(cx, |dd, cx| dd.set_selected_index(idx, cx));
+    }
+
+    fn sync_from_runners(&mut self, groups: &[RunnerGroup], cx: &mut Context<Self>) {
+        let default_runner = &self.session.read(cx).global_settings.default_runner;
+        if let Some(update) =
+            compute_runner_sync(&self.last_synced_runner_names, groups, default_runner)
+        {
+            self.last_synced_runner_names = update.names;
+            self.default_runner_dropdown.update(cx, |dd, cx| {
+                dd.items = update.options;
+                dd.set_selected_index(update.selected_index, cx);
+            });
+        }
+    }
+
+    /// Accessor for the default Proton / Wine runner dropdown entity.
+    pub fn default_runner_dropdown(&self) -> &Entity<SelectDropdown<String>> {
+        &self.default_runner_dropdown
+    }
+
+    /// Returns `true` when any nested dropdown popup in this panel is open.
+    pub fn has_open_dropdown(&self, cx: &App) -> bool {
+        self.default_runner_dropdown.read(cx).is_open()
+    }
+
+    /// Returns bounds of the currently open dropdown menu, if rendered.
+    pub fn open_dropdown_menu_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        self.default_runner_dropdown.read(cx).menu_bounds()
+    }
+
+    /// Closes any open dropdown menus owned by this panel.
+    pub fn close_open_popups(&self, cx: &mut App) {
+        if self.default_runner_dropdown.read(cx).is_open() {
+            self.default_runner_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
         }
     }
 
@@ -79,9 +191,12 @@ impl IslandRunnersPanel {
         .detach();
     }
 
-    /// Returns all focus handles owned by child inputs in this panel.
+    /// Returns all focus handles owned by child inputs and dropdowns in this panel.
     pub fn active_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
-        vec![self.filter_input.focus_handle(cx)]
+        vec![
+            self.filter_input.focus_handle(cx),
+            self.default_runner_dropdown.focus_handle(cx),
+        ]
     }
 
     fn install_runner(&self, version: String, cx: &mut App) {
@@ -185,12 +300,31 @@ impl Render for IslandRunnersPanel {
             .map(|g| runner_family_directory(&default_install_dir, &g.name))
             .unwrap_or_else(|| runner_family_directory(&default_install_dir, ""));
 
+        let default_proton_card = div()
+            .p(t.scale.space_sm())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_primary)
+                    .child("Default Proton"),
+            )
+            .child(self.default_runner_dropdown.clone());
+
         let mut root = div()
             .id("island_runners_panel")
             .w_full()
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
+            .child(default_proton_card)
             .child(
                 div()
                     .w_full()

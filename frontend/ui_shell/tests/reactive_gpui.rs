@@ -1229,16 +1229,16 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         "Subsequent Esc after ProfileExpanded collapse must dismiss GameSettings modal"
                     );
 
-                    // Layered Esc inside MenuExpanded(Settings) with open SelectDropdown + underlying GameSettings modal
+                    // Layered Esc inside MenuExpanded(Runners) with open Default Proton SelectDropdown + underlying GameSettings modal
                     NavigationEntity::update_and_notify(&navigation, cx, |nav| {
                         nav.open_popup(ActivePopup::GameSettings {
                             install_id: first_install_id.clone(),
                             initial_tab: GameSettingTab::Launch,
                         });
                     });
-                    island.update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Settings), cx));
+                    island.update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Runners), cx));
                     draw_window(any_root, cx);
-                    let dd = settings_panel.read(cx).default_runner_dropdown().clone();
+                    let dd = runners_panel.read(cx).default_runner_dropdown().clone();
                     dd.update(cx, |d, cx| d.toggle_open(cx));
                     draw_window(any_root, cx);
                     assert!(dd.read(cx).is_open());
@@ -1248,10 +1248,10 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     })
                     .unwrap();
                     draw_window(any_root, cx);
-                    assert!(!dd.read(cx).is_open(), "First Esc closes Settings dropdown");
+                    assert!(!dd.read(cx).is_open(), "First Esc closes Default Proton dropdown");
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        hyperx_ui_shell::views::IslandMode::MenuExpanded(IslandMenuTab::Settings),
+                        hyperx_ui_shell::views::IslandMode::MenuExpanded(IslandMenuTab::Runners),
                         "First Esc must keep MenuExpanded open"
                     );
 
@@ -1262,7 +1262,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_ne!(
                         island.read(cx).mode(cx),
-                        hyperx_ui_shell::views::IslandMode::MenuExpanded(IslandMenuTab::Settings),
+                        hyperx_ui_shell::views::IslandMode::MenuExpanded(IslandMenuTab::Runners),
                         "Second Esc must collapse MenuExpanded"
                     );
                     assert!(

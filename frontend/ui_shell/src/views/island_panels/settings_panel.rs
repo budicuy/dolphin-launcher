@@ -1,46 +1,36 @@
 //! Minimalist Settings panel adapted for the Dynamic Island Menu.
 
-use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    App, AppContext, Bounds, Context, ElementId, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div,
+    App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
+    div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{GlobalSettings, GlobalSettingsPatch, RunnerGroup};
+use hyperx_domain::{GlobalSettings, GlobalSettingsPatch};
 use hyperx_ui_kit::{
-    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SelectDropdown, TextInput, ThemeExt,
+    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, TextInput, ThemeExt,
 };
 
-use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 use crate::state::settings_helpers::{
-    compute_runner_sync, compute_settings_sync_diff, settings_runner_options,
-    validate_concurrent_downloads, validate_speed_limit_kbps,
+    compute_settings_sync_diff, validate_concurrent_downloads, validate_speed_limit_kbps,
 };
 
-/// Callback invoked when the user clicks the quick shortcut to open the Proton/Runners tab.
-pub type OpenRunnersTabCallback = Rc<dyn Fn(&mut App) + 'static>;
-
-/// Minimalist 4-section launcher settings panel inside Dynamic Island.
+/// Minimalist 3-section launcher settings panel inside Dynamic Island.
 pub struct IslandSettingsPanel {
     backend: Arc<dyn LauncherBackend>,
     session: Entity<SessionEntity>,
-    runners: Entity<RunnersEntity>,
-    on_open_runners: OpenRunnersTabCallback,
 
     exit_after_launch: bool,
     concurrent_downloads_input: Entity<TextInput>,
     speed_limit_input: Entity<TextInput>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
-    default_runner_dropdown: Entity<SelectDropdown<String>>,
     downloads_error: Option<SharedString>,
 
     last_synced_settings: GlobalSettings,
-    last_synced_runner_names: Vec<String>,
 }
 
 impl IslandSettingsPanel {
@@ -48,18 +38,9 @@ impl IslandSettingsPanel {
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
         session: Entity<SessionEntity>,
-        runners: Entity<RunnersEntity>,
-        on_open_runners: OpenRunnersTabCallback,
         cx: &mut Context<Self>,
     ) -> Self {
         let initial_settings = session.read(cx).global_settings.clone();
-        let runner_groups = runners.read(cx).runner_groups.clone();
-        let initial_runner_options = settings_runner_options(&runner_groups);
-        let initial_runner_names = crate::state::collect_runner_names(&runner_groups);
-        let initial_runner_idx = crate::popups::sync_runner_selection_index(
-            &initial_runner_options,
-            &initial_settings.default_runner,
-        );
 
         let concurrent_downloads_input = cx.new(|cx| {
             let mut input = TextInput::new(cx).placeholder("e.g. 2");
@@ -83,49 +64,9 @@ impl IslandSettingsPanel {
             input
         });
 
-        let backend_runner = Arc::clone(&backend);
-        let session_runner = session.clone();
-        let default_runner_dropdown = cx.new(|cx| {
-            let mut dd = SelectDropdown::new(
-                initial_runner_options,
-                |r| SharedString::from(r.clone()),
-                cx,
-            )
-            .on_select(move |runner_name: &String, _, cx| {
-                let name = runner_name.clone();
-                let backend = Arc::clone(&backend_runner);
-                let session = session_runner.clone();
-                cx.spawn(async move |_this, cx| {
-                    let patch = GlobalSettingsPatch {
-                        default_runner: Some(name),
-                        ..Default::default()
-                    };
-                    if let Err(err) = backend.update_global_settings(patch).await {
-                        session.update(cx, |sess, cx| {
-                            sess.push_notification(
-                                "Failed to save default runner",
-                                true,
-                                Some(err.to_string()),
-                                "ui::settings",
-                            );
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
-            });
-            dd.set_selected_index(initial_runner_idx, cx);
-            dd
-        });
-
         cx.observe(&session, |this, sess, cx| {
             let next = sess.read(cx).global_settings.clone();
             this.sync_from_session(&next, cx);
-        })
-        .detach();
-        cx.observe(&runners, |this, runners_ent, cx| {
-            let groups = runners_ent.read(cx).runner_groups.clone();
-            this.sync_from_runners(&groups, cx);
         })
         .detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
@@ -134,17 +75,13 @@ impl IslandSettingsPanel {
         Self {
             backend,
             session,
-            runners,
-            on_open_runners,
             exit_after_launch: initial_settings.exit_after_launch,
             concurrent_downloads_input,
             speed_limit_input,
             default_install_dir_input,
             default_prefix_dir_input,
-            default_runner_dropdown,
             downloads_error: None,
             last_synced_settings: initial_settings,
-            last_synced_runner_names: initial_runner_names,
         }
     }
 
@@ -176,31 +113,9 @@ impl IslandSettingsPanel {
                 .update(cx, |pi, cx| pi.set_path(prefix_dir, cx));
             changed = true;
         }
-        if let Some(runner) = diff.default_runner {
-            let groups = &self.runners.read(cx).runner_groups;
-            let opts = settings_runner_options(groups);
-            let idx = crate::popups::sync_runner_selection_index(&opts, &runner);
-            self.default_runner_dropdown
-                .update(cx, |dd, cx| dd.set_selected_index(idx, cx));
-            changed = true;
-        }
 
         if changed {
             self.last_synced_settings = next.clone();
-            cx.notify();
-        }
-    }
-
-    fn sync_from_runners(&mut self, groups: &[RunnerGroup], cx: &mut Context<Self>) {
-        let default_runner = &self.session.read(cx).global_settings.default_runner;
-        if let Some(update) =
-            compute_runner_sync(&self.last_synced_runner_names, groups, default_runner)
-        {
-            self.last_synced_runner_names = update.names;
-            self.default_runner_dropdown.update(cx, |dd, cx| {
-                dd.items = update.options;
-                dd.set_selected_index(update.selected_index, cx);
-            });
             cx.notify();
         }
     }
@@ -320,11 +235,6 @@ impl IslandSettingsPanel {
         .detach();
     }
 
-    /// Triggers the callback to switch the Dynamic Island menu directly to the Runners tab.
-    pub fn trigger_open_runners(&self, cx: &mut App) {
-        (self.on_open_runners)(cx);
-    }
-
     /// Returns whether `exit_after_launch` is currently active.
     pub fn exit_after_launch(&self) -> bool {
         self.exit_after_launch
@@ -355,37 +265,13 @@ impl IslandSettingsPanel {
         &self.default_prefix_dir_input
     }
 
-    /// Accessor for the default runner dropdown entity.
-    pub fn default_runner_dropdown(&self) -> &Entity<SelectDropdown<String>> {
-        &self.default_runner_dropdown
-    }
-
-    /// Returns `true` when any nested dropdown popup in this panel is open.
-    pub fn has_open_dropdown(&self, cx: &App) -> bool {
-        self.default_runner_dropdown.read(cx).is_open()
-    }
-
-    /// Returns bounds of the currently open dropdown menu, if rendered.
-    pub fn open_dropdown_menu_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
-        self.default_runner_dropdown.read(cx).menu_bounds()
-    }
-
-    /// Closes any open dropdown menus owned by this panel.
-    pub fn close_open_popups(&self, cx: &mut App) {
-        if self.default_runner_dropdown.read(cx).is_open() {
-            self.default_runner_dropdown
-                .update(cx, |dd, cx| dd.close(cx));
-        }
-    }
-
-    /// Returns all focus handles owned by child inputs and dropdowns in this panel.
+    /// Returns all focus handles owned by child inputs in this panel.
     pub fn active_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         vec![
             self.concurrent_downloads_input.focus_handle(cx),
             self.speed_limit_input.focus_handle(cx),
             self.default_install_dir_input.focus_handle(cx),
             self.default_prefix_dir_input.focus_handle(cx),
-            self.default_runner_dropdown.focus_handle(cx),
         ]
     }
 }
@@ -637,41 +523,6 @@ impl Render for IslandSettingsPanel {
                     .child(self.default_prefix_dir_input.clone()),
             );
 
-        // 4. Compatibility
-        let compat_card = div()
-            .p(t.scale.space_sm())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child("Default Runner"),
-                    )
-                    .child(
-                        Button::new("Manage Proton ->")
-                            .id("settings_open_runners_btn")
-                            .tone(ButtonTone::Ghost)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_open_runners(cx);
-                            })),
-                    ),
-            )
-            .child(self.default_runner_dropdown.clone());
-
         div()
             .id("island_settings_panel")
             .w_full()
@@ -681,6 +532,5 @@ impl Render for IslandSettingsPanel {
             .child(appearance_card)
             .child(downloads_card)
             .child(folders_card)
-            .child(compat_card)
     }
 }
