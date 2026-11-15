@@ -17,3 +17,1168 @@ pub use proton_catalog::*;
 pub use proton_installer::*;
 pub use runtime::*;
 pub use store::*;
+
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hyperx_backend_api::{BackendFuture, LauncherBackend};
+use hyperx_domain::{
+    builtin_catalog_entries, AddRepoRequest, AuthkeyMode, BackendError, BackendEvent,
+    BootstrapSnapshot, CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch,
+    InstallDetails, InstallId, InstallSettingPatch, QueueCommand, QueueSnapshot, RepoInfo,
+    RunningState, UninstallOptions,
+};
+
+/// Internal shared state of [`LinuxBackend`].
+struct LinuxBackendInner {
+    config: LinuxBackendConfig,
+    store: LinuxConfigStore,
+    schema: std::sync::Mutex<ConfigFileSchema>,
+    subscribers: std::sync::Mutex<Vec<async_channel::Sender<BackendEvent>>>,
+    running_state: std::sync::Mutex<RunningState>,
+    connectivity: std::sync::Mutex<hyperx_domain::ConnectivityStatus>,
+    active_launch_handle: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    runtime_manager: RuntimeManager,
+    catalog_service: ProtonCatalogService,
+    installer: RunnerInstallManager,
+    handle: tokio::runtime::Handle,
+}
+
+impl LinuxBackendInner {
+    fn emit(&self, event: BackendEvent) {
+        let mut subs = self
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        subs.retain(|tx| !tx.is_closed());
+        for tx in subs.iter() {
+            let _ = tx.try_send(event.clone());
+        }
+    }
+}
+
+/// Native Linux implementation of [`LauncherBackend`] providing full Proton lifecycle,
+/// runner downloading, UMU runtime management, and atomic persistence.
+pub struct LinuxBackend {
+    inner: Arc<LinuxBackendInner>,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for LinuxBackend {
+    fn drop(&mut self) {
+        if let Some(rt) = self.runtime.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                let _ = std::thread::spawn(move || drop(rt)).join();
+            } else {
+                drop(rt);
+            }
+        }
+    }
+}
+
+impl LinuxBackend {
+    /// Creates a new `LinuxBackend` with default configuration.
+    pub fn new() -> Result<Self, BackendError> {
+        Self::with_config(LinuxBackendConfig::default())
+    }
+
+    /// Creates a new `LinuxBackend` with the specified configuration.
+    pub fn with_config(config: LinuxBackendConfig) -> Result<Self, BackendError> {
+        // 1. Ensure mandatory directory layout
+        config
+            .dirs
+            .ensure_base_directories()
+            .map_err(|e| BackendError::Io(format!("Failed to create base directories: {e}")))?;
+
+        // 2. Build internal dedicated multi-thread Tokio runtime
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| BackendError::Runtime(format!("Failed to build Tokio runtime: {e}")))?;
+
+        let handle = runtime.handle().clone();
+
+        // 3. Initialize config store and load or create config.json
+        let store = LinuxConfigStore::from_dirs(&config.dirs);
+        let load_res = store.load_or_init()?;
+        let mut schema = load_res.schema;
+
+        // Carry-over note 1: If default_install_dir or default_prefix_dir is empty,
+        // populate them from XDG directories and persist so config.json and UI reflect them on first run.
+        let mut changed = false;
+        if schema.global.default_install_dir.trim().is_empty() {
+            schema.global.default_install_dir =
+                config.dirs.games_dir().to_string_lossy().to_string();
+            changed = true;
+        }
+        if schema.global.default_prefix_dir.trim().is_empty() {
+            schema.global.default_prefix_dir =
+                config.dirs.prefixes_dir().to_string_lossy().to_string();
+            changed = true;
+        }
+        if changed {
+            store.save_atomic(&schema)?;
+        }
+
+        let http = default_http_client();
+        let runtime_manager = RuntimeManager::new(
+            config.dirs.clone(),
+            config.umu_releases_url.clone(),
+            http.clone(),
+        );
+        let catalog_service = ProtonCatalogService::new(config.clone(), http.clone());
+        let installer = RunnerInstallManager::new(config.dirs.clone(), http);
+
+        let inner = LinuxBackendInner {
+            config,
+            store,
+            schema: std::sync::Mutex::new(schema),
+            subscribers: std::sync::Mutex::new(Vec::new()),
+            running_state: std::sync::Mutex::new(RunningState::Idle),
+            connectivity: std::sync::Mutex::new(hyperx_domain::ConnectivityStatus::Online),
+            active_launch_handle: std::sync::Mutex::new(None),
+            runtime_manager,
+            catalog_service,
+            installer,
+            handle,
+        };
+
+        Ok(Self {
+            inner: Arc::new(inner),
+            runtime: Some(runtime),
+        })
+    }
+
+    /// Bridges asynchronous calls from the caller's executor (e.g. GPUI executor)
+    /// into the internal Tokio runtime using an isolated `async_channel`.
+    fn bridge<F, Fut, T>(&self, f: F) -> BackendFuture<Result<T, BackendError>>
+    where
+        F: FnOnce(Arc<LinuxBackendInner>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, BackendError>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let inner = Arc::clone(&self.inner);
+        let (tx, rx) = async_channel::bounded(1);
+
+        self.inner.handle.spawn(async move {
+            let res = f(inner).await;
+            let _ = tx.send(res).await;
+        });
+
+        Box::pin(async move {
+            match rx.recv().await {
+                Ok(res) => res,
+                Err(_) => Err(BackendError::Runtime(
+                    "Backend worker terminated or channel closed unexpectedly".to_string(),
+                )),
+            }
+        })
+    }
+}
+
+impl LauncherBackend for LinuxBackend {
+    fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
+        self.bridge(move |inner| async move {
+            // 1. Build immediate local snapshot
+            let (installs, active_install_id, install_settings, global_settings) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                let global_settings = guard
+                    .global
+                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
+
+                let mut installs = Vec::with_capacity(guard.installs.len());
+                let mut settings_map = HashMap::with_capacity(guard.installs.len());
+
+                for inst in &guard.installs {
+                    installs.push(inst.to_card(&inst.installed_version));
+                    settings_map.insert(
+                        inst.id.clone(),
+                        inst.settings.to_domain(&inst.id, &inst.executable_path),
+                    );
+                }
+
+                let mut active_id = guard.selected_install_id.clone();
+                if active_id.is_none() || !guard.installs.iter().any(|i| Some(&i.id) == active_id.as_ref())
+                {
+                    active_id = guard.installs.first().map(|i| i.id.clone());
+                    if guard.selected_install_id != active_id {
+                        guard.selected_install_id = active_id.clone();
+                        let _ = inner.store.save_atomic(&guard);
+                    }
+                }
+
+                (installs, active_id, settings_map, global_settings)
+            };
+
+            // Builtin 5 catalog entries with installation flags
+            let mut catalog = builtin_catalog_entries();
+            for entry in &mut catalog {
+                let is_installed = installs.iter().any(|i| i.game_id == entry.id);
+                entry.installed = is_installed;
+            }
+
+            let (runners, _) = inner.catalog_service.load_cached_with_disk();
+            let connectivity = *inner
+                .connectivity
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let running_state = *inner
+                .running_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            let snapshot = BootstrapSnapshot {
+                installs,
+                active_install_id,
+                queue: QueueSnapshot::default(),
+                runners,
+                repositories: Vec::new(),
+                catalog,
+                install_settings,
+                global_settings,
+                connectivity,
+                running_state,
+            };
+
+            // 2. Spawn non-blocking background synchronization tasks
+            let inner_bg = Arc::clone(&inner);
+            inner.handle.spawn(async move {
+                // (a) Recalculate installed_size_bytes on disk if changed
+                let mut size_changed = false;
+                let (installs_to_check, selected_id) = {
+                    let guard = inner_bg
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    (guard.installs.clone(), guard.selected_install_id.clone())
+                };
+
+                for inst in &installs_to_check {
+                    let p = Path::new(&inst.install_path);
+                    if p.exists() {
+                        let size = calculate_dir_size_bytes(p);
+                        if size != inst.installed_size_bytes {
+                            let mut guard = inner_bg
+                                .schema
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if let Some(target) = guard.installs.iter_mut().find(|i| i.id == inst.id) {
+                                target.installed_size_bytes = size;
+                                size_changed = true;
+                            }
+                        }
+                    }
+                }
+
+                if size_changed {
+                    let (cards, selected_details) = {
+                        let guard = inner_bg
+                            .schema
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let _ = inner_bg.store.save_atomic(&guard);
+                        let cards: Vec<_> = guard
+                            .installs
+                            .iter()
+                            .map(|i| i.to_card(&i.installed_version))
+                            .collect();
+                        let details = selected_id.as_ref().and_then(|sid| {
+                            guard
+                                .installs
+                                .iter()
+                                .find(|i| &i.id == sid)
+                                .map(|i| i.to_details(Some(i.installed_version.clone())))
+                        });
+                        (cards, details)
+                    };
+                    inner_bg.emit(BackendEvent::LibrarySynced(cards));
+                    if let Some(details) = selected_details {
+                        inner_bg.emit(BackendEvent::InstallSelected(details));
+                    }
+                }
+
+                // (b) Ensure UMU runtime is ready
+                let inner_notify = Arc::clone(&inner_bg);
+                let _ = inner_bg
+                    .runtime_manager
+                    .ensure_ready(move |ev| inner_notify.emit(ev))
+                    .await;
+
+                // (c) Refresh remote Proton releases index
+                if let Ok((groups, _meta, conn)) =
+                    inner_bg.catalog_service.refresh_remote(false).await
+                {
+                    inner_bg.emit(BackendEvent::RunnersSynced(groups));
+                    let mut conn_guard = inner_bg
+                        .connectivity
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if *conn_guard != conn {
+                        *conn_guard = conn;
+                        let running = *inner_bg
+                            .running_state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        inner_bg.emit(BackendEvent::SessionChanged {
+                            connectivity: conn,
+                            running,
+                        });
+                    }
+                }
+            });
+
+            Ok(snapshot)
+        })
+    }
+
+    fn select_install(&self, id: &str) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        let id = id.to_string();
+        self.bridge(move |inner| async move {
+            let details = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let inst = guard
+                    .installs
+                    .iter()
+                    .find(|i| i.id == id)
+                    .cloned()
+                    .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
+
+                guard.selected_install_id = Some(id.clone());
+                let _ = inner.store.save_atomic(&guard);
+
+                inst.to_details(Some(inst.installed_version.clone()))
+            };
+
+            inner.emit(BackendEvent::InstallSelected(details.clone()));
+            Ok(details)
+        })
+    }
+
+    fn add_install(
+        &self,
+        req: CreateInstallRequest,
+    ) -> BackendFuture<Result<InstallId, BackendError>> {
+        self.bridge(move |inner| async move {
+            // Phase 1: Only importing existing game installations is supported
+            if !req.existing_install {
+                return Err(BackendError::Validation(
+                    "Downloading new games is not implemented in Phase 1; only existing_install is supported".to_string(),
+                ));
+            }
+
+            let game_id = req.game_id.trim();
+            if game_id.is_empty() {
+                return Err(BackendError::Validation(
+                    "Game ID cannot be empty".to_string(),
+                ));
+            }
+
+            let install_dir = req.install_dir.trim();
+            if install_dir.is_empty() {
+                return Err(BackendError::Validation(
+                    "Install directory cannot be empty".to_string(),
+                ));
+            }
+
+            let executable_rel = req.executable_path.trim();
+            if executable_rel.is_empty() {
+                return Err(BackendError::Validation(
+                    "Executable path cannot be empty".to_string(),
+                ));
+            }
+
+            let install_dir_path = PathBuf::from(install_dir);
+            let exe_path = if Path::new(executable_rel).is_absolute() {
+                PathBuf::from(executable_rel)
+            } else {
+                install_dir_path.join(executable_rel)
+            };
+
+            if !exe_path.exists() {
+                return Err(BackendError::NotFound(format!(
+                    "Executable not found at {}",
+                    exe_path.display()
+                )));
+            }
+
+            let installed_size_bytes = calculate_dir_size_bytes(&install_dir_path);
+
+            // Determine prefix path and create directory on disk
+            let (use_shared_prefix, default_pfx_dir, default_runner) = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (
+                    guard.global.use_shared_prefix,
+                    PathBuf::from(&guard.global.default_prefix_dir),
+                    guard.global.default_runner.clone(),
+                )
+            };
+
+            let prefix_path = if !req.prefix_dir.trim().is_empty() {
+                PathBuf::from(req.prefix_dir.trim())
+            } else {
+                generate_unique_prefix_path(&default_pfx_dir, game_id, use_shared_prefix)
+            };
+
+            std::fs::create_dir_all(&prefix_path).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to create prefix directory {}: {e}",
+                    prefix_path.display()
+                ))
+            })?;
+
+            // Title, icons, and banner metadata
+            let builtin = builtin_catalog_entries();
+            let catalog_entry = builtin.into_iter().find(|e| e.id == game_id);
+            let (display_name, icon_path, background_path) = match catalog_entry {
+                Some(entry) => (entry.title, entry.icon_url, entry.banner_url),
+                None => (game_id.to_string(), None, None),
+            };
+
+            let runner_version = req
+                .runner_version
+                .filter(|r| !r.trim().is_empty())
+                .unwrap_or(default_runner);
+
+            let (install_id, cards, details) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                // Allocate unique install ID
+                let mut id = game_id.to_string();
+                let mut idx = 1;
+                while guard.installs.iter().any(|i| i.id == id) {
+                    id = format!("{game_id}-{idx}");
+                    idx += 1;
+                }
+
+                let install = PersistedInstall {
+                    id: id.clone(),
+                    game_id: game_id.to_string(),
+                    display_name: display_name.clone(),
+                    icon_path,
+                    background_path,
+                    installed_version: "Imported".to_string(),
+                    sort_order: guard.installs.len(),
+                    install_path: install_dir_path.to_string_lossy().to_string(),
+                    executable_path: exe_path.to_string_lossy().to_string(),
+                    installed_size_bytes,
+                    ignore_updates: req.ignore_updates,
+                    settings: PersistedInstallSettings {
+                        runner_version,
+                        prefix_path: prefix_path.to_string_lossy().to_string(),
+                        ..Default::default()
+                    },
+                };
+
+                guard.installs.push(install.clone());
+                if guard.selected_install_id.is_none() {
+                    guard.selected_install_id = Some(id.clone());
+                }
+                inner.store.save_atomic(&guard)?;
+
+                let cards: Vec<_> = guard
+                    .installs
+                    .iter()
+                    .map(|i| i.to_card(&i.installed_version))
+                    .collect();
+                let details = install.to_details(Some("Imported".to_string()));
+                (id, cards, details)
+            };
+
+            inner.emit(BackendEvent::LibrarySynced(cards));
+            inner.emit(BackendEvent::InstallSelected(details));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Imported {display_name}"
+            )));
+
+            Ok(install_id)
+        })
+    }
+
+    fn reorder_installs(
+        &self,
+        ordered_ids: Vec<InstallId>,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            let cards = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                for inst in &mut guard.installs {
+                    if let Some(pos) = ordered_ids.iter().position(|id| id == &inst.id) {
+                        inst.sort_order = pos;
+                    }
+                }
+                guard.installs.sort_by_key(|i| i.sort_order);
+                for (idx, inst) in guard.installs.iter_mut().enumerate() {
+                    inst.sort_order = idx;
+                }
+                inner.store.save_atomic(&guard)?;
+
+                guard
+                    .installs
+                    .iter()
+                    .map(|i| i.to_card(&i.installed_version))
+                    .collect()
+            };
+
+            inner.emit(BackendEvent::LibrarySynced(cards));
+            Ok(())
+        })
+    }
+
+    fn update_install_setting(
+        &self,
+        id: &str,
+        patch: InstallSettingPatch,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let id = id.to_string();
+        self.bridge(move |inner| async move {
+            let (updated_settings, details_to_emit) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let inst = guard
+                    .installs
+                    .iter_mut()
+                    .find(|i| i.id == id)
+                    .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
+
+                if let Some(p) = patch.executable_path {
+                    inst.executable_path = p;
+                }
+                if let Some(a) = patch.launch_args {
+                    inst.settings.launch_args = a;
+                }
+                if let Some(e) = patch.env_vars {
+                    inst.settings.env_vars = e;
+                }
+                if let Some(r) = patch.runner_version {
+                    inst.settings.runner_version = r;
+                }
+                if let Some(p) = patch.prefix_path {
+                    inst.settings.prefix_path = p;
+                }
+                if let Some(b) = patch.enable_mangohud {
+                    inst.settings.mangohud = b;
+                }
+                if let Some(b) = patch.enable_gamemode {
+                    inst.settings.gamemode = b;
+                }
+                if let Some(b) = patch.enable_gamescope {
+                    inst.settings.gamescope = b;
+                }
+                if let Some(a) = patch.gamescope_args {
+                    inst.settings.gamescope_args = a;
+                }
+                if let Some(b) = patch.fps_unlock {
+                    inst.settings.fps_unlock = b;
+                }
+                if let Some(f) = patch.target_fps {
+                    inst.settings.target_fps = f;
+                }
+                if let Some(b) = patch.xxmi_enabled {
+                    inst.settings.xxmi_enabled = b;
+                }
+                if let Some(p) = patch.xxmi_path {
+                    inst.settings.xxmi_path = p;
+                }
+                if let Some(b) = patch.ignore_updates {
+                    inst.ignore_updates = b;
+                }
+
+                let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
+                let inst_details = inst.to_details(Some(inst.installed_version.clone()));
+
+                let details = if guard.selected_install_id.as_deref() == Some(&id) {
+                    Some(inst_details)
+                } else {
+                    None
+                };
+
+                inner.store.save_atomic(&guard)?;
+
+                (updated, details)
+            };
+
+            inner.emit(BackendEvent::InstallSettingsUpdated {
+                install_id: id,
+                settings: updated_settings,
+            });
+            if let Some(details) = details_to_emit {
+                inner.emit(BackendEvent::InstallSelected(details));
+            }
+            inner.emit(BackendEvent::info_toast("Installation settings saved"));
+
+            Ok(())
+        })
+    }
+
+    fn remove_install(
+        &self,
+        id: &str,
+        opts: UninstallOptions,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let id = id.to_string();
+        self.bridge(move |inner| async move {
+            if !opts.acknowledged {
+                return Err(BackendError::Validation(
+                    "Uninstall operation must be acknowledged".to_string(),
+                ));
+            }
+
+            let (removed_display_name, cards, next_details) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                let pos = guard
+                    .installs
+                    .iter()
+                    .position(|i| i.id == id)
+                    .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
+
+                let target = guard.installs.remove(pos);
+
+                // Collect other prefix paths for hard guard validation
+                let other_prefixes: Vec<PathBuf> = guard
+                    .installs
+                    .iter()
+                    .map(|i| PathBuf::from(&i.settings.prefix_path))
+                    .collect();
+
+                let default_prefix_dir = PathBuf::from(&guard.global.default_prefix_dir);
+                let use_shared_prefix = guard.global.use_shared_prefix;
+
+                // Handle prefix removal with strict hard guards
+                if opts.delete_prefix {
+                    let target_pfx = Path::new(&target.settings.prefix_path);
+                    match validate_prefix_removal(
+                        target_pfx,
+                        use_shared_prefix,
+                        &default_prefix_dir,
+                        &other_prefixes,
+                    ) {
+                        Ok(()) => {
+                            let _ = std::fs::remove_dir_all(target_pfx);
+                        }
+                        Err(_e) => {
+                            // Hard guard triggered: prefix is shared or unsafe; keep intact on disk
+                        }
+                    }
+                }
+
+                // Handle game files removal
+                if opts.delete_game_files {
+                    let game_dir = Path::new(&target.install_path);
+                    if is_safe_user_subdir_for_removal(game_dir) {
+                        let _ = std::fs::remove_dir_all(game_dir);
+                    }
+                }
+
+                // Maintain sort_order and selected_install_id consistency
+                for (idx, inst) in guard.installs.iter_mut().enumerate() {
+                    inst.sort_order = idx;
+                }
+
+                if guard.selected_install_id.as_deref() == Some(&id) {
+                    guard.selected_install_id = guard.installs.first().map(|i| i.id.clone());
+                }
+
+                inner.store.save_atomic(&guard)?;
+
+                let cards: Vec<_> = guard
+                    .installs
+                    .iter()
+                    .map(|i| i.to_card(&i.installed_version))
+                    .collect();
+                let next_details = guard.selected_install_id.as_ref().and_then(|sid| {
+                    guard
+                        .installs
+                        .iter()
+                        .find(|i| &i.id == sid)
+                        .map(|i| i.to_details(Some(i.installed_version.clone())))
+                });
+
+                (target.display_name, cards, next_details)
+            };
+
+            inner.emit(BackendEvent::LibrarySynced(cards));
+            if let Some(details) = next_details {
+                inner.emit(BackendEvent::InstallSelected(details));
+            }
+            inner.emit(BackendEvent::info_toast(format!(
+                "Uninstalled {removed_display_name}"
+            )));
+
+            Ok(())
+        })
+    }
+
+    fn trigger_game_action(
+        &self,
+        install_id: &str,
+        action: GameAction,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let install_id = install_id.to_string();
+        self.bridge(move |inner| async move {
+            if action != GameAction::Launch {
+                return Err(BackendError::Validation(format!(
+                    "Game action {action:?} is not supported in Phase 1; only Launch is available"
+                )));
+            }
+
+            // Ensure no concurrent game launch is running
+            {
+                let state = inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if *state != RunningState::Idle {
+                    return Err(BackendError::Validation(
+                        "A game is already running or preparing to launch".to_string(),
+                    ));
+                }
+            }
+
+            let (inst, exit_after_launch) = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let inst = guard
+                    .installs
+                    .iter()
+                    .find(|i| i.id == install_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        BackendError::NotFound(format!("Install '{install_id}' not found"))
+                    })?;
+                (inst, guard.global.exit_after_launch)
+            };
+
+            let umu_run = inner.config.dirs.umu_run_binary();
+            if !umu_run.exists() {
+                return Err(BackendError::NotFound(format!(
+                    "umu-run binary not found at {}",
+                    umu_run.display()
+                )));
+            }
+
+            // Resolve runner directory
+            let runner_version = inst.settings.runner_version.trim();
+            if runner_version.is_empty() {
+                return Err(BackendError::Validation(
+                    "Runner version is not configured for this game".to_string(),
+                ));
+            }
+
+            let proton_path = if Path::new(runner_version).is_absolute()
+                && Path::new(runner_version).exists()
+            {
+                PathBuf::from(runner_version)
+            } else {
+                let mut found = None;
+                for group in &["Proton-GE", "UMU-Proton", "Proton-CachyOS", "DW-Proton"] {
+                    let candidate = inner
+                        .config
+                        .dirs
+                        .runners_dir()
+                        .join(group)
+                        .join(runner_version);
+                    if candidate.exists() {
+                        found = Some(candidate);
+                        break;
+                    }
+                }
+                if found.is_none() {
+                    let candidate = inner.config.dirs.runners_dir().join(runner_version);
+                    if candidate.exists() {
+                        found = Some(candidate);
+                    }
+                }
+                found.ok_or_else(|| {
+                    BackendError::NotFound(format!(
+                        "Runner '{runner_version}' not found in runners directory {}",
+                        inner.config.dirs.runners_dir().display()
+                    ))
+                })?
+            };
+
+            // Carry-over note 2: Build default environment variables (UMU_RUNTIME_UPDATE=0, STORE=none,
+            // plus mangohud, gamemode, fps_unlock/target_fps, xxmi) and override with user env_vars
+            let mut env_map = BTreeMap::new();
+            env_map.insert("UMU_RUNTIME_UPDATE".to_string(), "0".to_string());
+            env_map.insert("STORE".to_string(), "none".to_string());
+
+            if inst.settings.mangohud {
+                env_map.insert("MANGOHUD".to_string(), "1".to_string());
+            }
+            if inst.settings.gamemode {
+                env_map.insert("GAMEMODERUN".to_string(), "1".to_string());
+            }
+            if inst.settings.fps_unlock {
+                env_map.insert("DXVK_FRAME_RATE".to_string(), "0".to_string());
+            } else if inst.settings.target_fps > 0 {
+                env_map.insert(
+                    "DXVK_FRAME_RATE".to_string(),
+                    inst.settings.target_fps.to_string(),
+                );
+            }
+            if inst.settings.xxmi_enabled {
+                env_map.insert("XXMI_ENABLE".to_string(), "1".to_string());
+                if !inst.settings.xxmi_path.is_empty() {
+                    env_map.insert("XXMI_PATH".to_string(), inst.settings.xxmi_path.clone());
+                }
+            }
+
+            let user_pairs = parse_env_vars(&inst.settings.env_vars)?;
+            for (k, v) in user_pairs {
+                env_map.insert(k, v);
+            }
+            let env_pairs: Vec<(String, String)> = env_map.into_iter().collect();
+
+            let args = parse_launch_args(&inst.settings.launch_args)?;
+            let executable = PathBuf::from(&inst.executable_path);
+            if !executable.exists() {
+                return Err(BackendError::NotFound(format!(
+                    "Executable not found at {}",
+                    executable.display()
+                )));
+            }
+
+            let working_dir = executable
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf();
+            let prefix_dir = PathBuf::from(&inst.settings.prefix_path);
+            if prefix_dir.as_os_str().is_empty() {
+                return Err(BackendError::Validation(
+                    "Prefix directory cannot be empty".to_string(),
+                ));
+            }
+            let wineprefix = resolve_effective_wineprefix(&prefix_dir);
+
+            if !proton_path.join("proton").exists() {
+                return Err(BackendError::NotFound(format!(
+                    "Proton binary not found in runner directory {}",
+                    proton_path.display()
+                )));
+            }
+
+            let plan = LaunchPlan {
+                umu_run,
+                executable,
+                working_dir,
+                wineprefix,
+                proton_path,
+                args,
+                env_pairs,
+                exit_after_launch,
+            };
+
+            let connectivity = *inner
+                .connectivity
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            let inner_for_events = Arc::clone(&inner);
+            let handle = spawn_and_track_game(plan, connectivity, move |event| {
+                if let BackendEvent::SessionChanged {
+                    running,
+                    connectivity,
+                } = event
+                {
+                    *inner_for_events
+                        .running_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = running;
+                    *inner_for_events
+                        .connectivity
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
+                }
+                inner_for_events.emit(event);
+            })?;
+
+            *inner
+                .active_launch_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+
+            Ok(())
+        })
+    }
+
+    fn queue_command(&self, _cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Queue commands are not supported in Linux backend Phase 1".to_string(),
+        ))))
+    }
+
+    fn install_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
+        let version = version.to_string();
+        self.bridge(move |inner| async move {
+            if inner.installer.is_active(&version) {
+                return Err(BackendError::Validation(format!(
+                    "Runner download for '{version}' is already in progress"
+                )));
+            }
+
+            let (_, mut meta_map) = inner.catalog_service.load_cached_with_disk();
+            let mut meta = meta_map.remove(&version);
+
+            if meta.is_none() {
+                let _ = inner.catalog_service.refresh_remote(false).await;
+                let (_, mut refreshed_meta) = inner.catalog_service.load_cached_with_disk();
+                meta = refreshed_meta.remove(&version);
+            }
+
+            let meta = meta.ok_or_else(|| {
+                BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
+            })?;
+
+            let speed_limit = inner
+                .schema
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .global
+                .max_download_speed_kbps;
+
+            let inner_notify = Arc::clone(&inner);
+            inner
+                .installer
+                .install(&meta, speed_limit, move |ev| inner_notify.emit(ev))
+                .await?;
+
+            inner.emit(BackendEvent::info_toast(format!(
+                "Runner {version} installed successfully"
+            )));
+            let (groups, _) = inner.catalog_service.load_cached_with_disk();
+            inner.emit(BackendEvent::RunnersSynced(groups));
+
+            Ok(())
+        })
+    }
+
+    fn remove_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
+        let version = version.to_string();
+        self.bridge(move |inner| async move {
+            // Check active running process
+            {
+                let state = inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if *state != RunningState::Idle {
+                    return Err(BackendError::Validation(
+                        "Cannot remove runner while a game is running".to_string(),
+                    ));
+                }
+            }
+
+            if inner.installer.is_active(&version) {
+                return Err(BackendError::Validation(format!(
+                    "Cannot remove runner '{version}' while download is in progress"
+                )));
+            }
+
+            let mut found_group = None;
+            for group in &["Proton-GE", "UMU-Proton", "Proton-CachyOS", "DW-Proton"] {
+                let dir = inner.config.dirs.runners_dir().join(group).join(&version);
+                if dir.exists() {
+                    found_group = Some(*group);
+                    break;
+                }
+            }
+
+            let group = found_group.ok_or_else(|| {
+                BackendError::NotFound(format!("Runner '{version}' not found on disk"))
+            })?;
+
+            inner.installer.remove(group, &version)?;
+
+            inner.emit(BackendEvent::RunnerProgress {
+                version: version.clone(),
+                progress: 0.0,
+                installed: false,
+            });
+            inner.emit(BackendEvent::info_toast(format!(
+                "Removed runner {version}"
+            )));
+            let (groups, _) = inner.catalog_service.load_cached_with_disk();
+            inner.emit(BackendEvent::RunnersSynced(groups));
+
+            Ok(())
+        })
+    }
+
+    fn add_repository(
+        &self,
+        _req: AddRepoRequest,
+    ) -> BackendFuture<Result<RepoInfo, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Custom manifest repositories are not supported in Linux backend Phase 1".to_string(),
+        ))))
+    }
+
+    fn toggle_manifest(
+        &self,
+        _manifest_id: &str,
+        _enabled: bool,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Manifest repository toggling is not supported in Linux backend Phase 1".to_string(),
+        ))))
+    }
+
+    fn update_global_settings(
+        &self,
+        patch: GlobalSettingsPatch,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            if patch.max_concurrent_downloads == Some(0) {
+                return Err(BackendError::Validation(
+                    "Max concurrent downloads must be at least 1".to_string(),
+                ));
+            }
+            if let Some(ref dir) = patch.default_install_dir
+                && dir.trim().is_empty()
+            {
+                return Err(BackendError::Validation(
+                    "Default install directory cannot be empty".to_string(),
+                ));
+            }
+            if let Some(ref dir) = patch.default_prefix_dir
+                && dir.trim().is_empty()
+            {
+                return Err(BackendError::Validation(
+                    "Default prefix directory cannot be empty".to_string(),
+                ));
+            }
+
+            let domain_global = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                if let Some(locale) = patch.locale {
+                    guard.global.locale = locale;
+                }
+                if let Some(exit_after_launch) = patch.exit_after_launch {
+                    guard.global.exit_after_launch = exit_after_launch;
+                }
+                if let Some(max_concurrent_downloads) = patch.max_concurrent_downloads {
+                    guard.global.max_concurrent_downloads = max_concurrent_downloads;
+                }
+                if let Some(max_download_speed_kbps) = patch.max_download_speed_kbps {
+                    guard.global.max_download_speed_kbps = max_download_speed_kbps;
+                }
+                if let Some(default_install_dir) = patch.default_install_dir {
+                    guard.global.default_install_dir = default_install_dir;
+                }
+                if let Some(default_prefix_dir) = patch.default_prefix_dir {
+                    guard.global.default_prefix_dir = default_prefix_dir;
+                }
+                if let Some(default_runner) = patch.default_runner {
+                    guard.global.default_runner = default_runner;
+                }
+                if let Some(use_shared_prefix) = patch.use_shared_prefix {
+                    guard.global.use_shared_prefix = use_shared_prefix;
+                }
+
+                inner.store.save_atomic(&guard)?;
+                guard
+                    .global
+                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
+            };
+
+            inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global));
+            inner.emit(BackendEvent::info_toast("Global settings saved"));
+
+            Ok(())
+        })
+    }
+
+    fn copy_authkey(
+        &self,
+        _install_id: &str,
+        _mode: AuthkeyMode,
+    ) -> BackendFuture<Result<String, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Authkey export is not supported in Linux backend Phase 1".to_string(),
+        ))))
+    }
+
+    fn open_external(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |_inner| async move {
+            let target_str = match &target {
+                ExternalTarget::Discord => "https://discord.gg/hyperx".to_string(),
+                ExternalTarget::Support => {
+                    "https://github.com/Open-Wine-Components".to_string()
+                }
+                ExternalTarget::Url(u) => {
+                    let trimmed = u.trim();
+                    if trimmed.is_empty() {
+                        return Err(BackendError::Validation("URL cannot be empty".to_string()));
+                    }
+                    trimmed.to_string()
+                }
+                ExternalTarget::OpenDir(d) => {
+                    let trimmed = d.trim();
+                    if trimmed.is_empty() {
+                        return Err(BackendError::Validation(
+                            "Directory path cannot be empty".to_string(),
+                        ));
+                    }
+                    let p = Path::new(trimmed);
+                    if !p.exists() {
+                        return Err(BackendError::NotFound(format!(
+                            "Directory not found at {trimmed}"
+                        )));
+                    }
+                    trimmed.to_string()
+                }
+            };
+
+            let _ = tokio::process::Command::new("xdg-open")
+                .arg(&target_str)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+
+            Ok(())
+        })
+    }
+
+    fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
+        let (tx, rx) = async_channel::unbounded();
+        let mut subs = self
+            .inner
+            .subscribers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        subs.push(tx);
+        rx
+    }
+}
