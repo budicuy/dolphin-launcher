@@ -373,7 +373,7 @@ impl Default for ScaleTokens {
             island_enter_offset_px: 8.0,
             avatar_sm_px: 26.0,
             avatar_preset_px: 36.0,
-            avatar_lg_px: 64.0,
+            avatar_lg_px: 88.0,
             hud_info_max_width_px: 540.0,
             hud_banner_max_width_px: 520.0,
             hud_action_btn_min_width_px: 168.0,
@@ -945,7 +945,7 @@ mod tests {
         assert_eq!(t.scale.toast_drag_threshold_px, 4.0);
         assert_eq!(t.scale.avatar_sm_px, 26.0);
         assert_eq!(t.scale.avatar_preset_px, 36.0);
-        assert_eq!(t.scale.avatar_lg_px, 64.0);
+        assert_eq!(t.scale.avatar_lg_px, 88.0);
         assert_eq!(t.scale.island_idle_width(), px(316.0));
         assert_eq!(t.scale.island_idle_badge_slot(), px(36.0));
         assert_eq!(t.scale.island_idle_ring_size(), px(24.0));

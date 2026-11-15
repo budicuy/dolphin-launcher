@@ -1099,3 +1099,107 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
     let _ = fs::remove_dir_all(&log_dir);
     let _ = fs::remove_dir_all(&profile_dir);
 }
+
+#[test]
+fn notification_popup_toggle_and_auto_hide_expiration() {
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+    let log_dir = make_temp_dir("popup_autohide_log");
+    let profile_dir = make_temp_dir("popup_autohide_profile");
+    let log_dir_clone = log_dir.clone();
+    let profile_dir_clone = profile_dir.clone();
+
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+            let log_dir_inner = log_dir_clone.clone();
+            let profile_dir_inner = profile_dir_clone.clone();
+
+            cx.spawn(async move |cx| {
+                let (session, island, window) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_inner.clone(), "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_inner.clone());
+                    let session = cx.new(|_| {
+                        SessionEntity(
+                            SessionState::default()
+                                .with_file_logger(logger)
+                                .with_user_profile(profile_store.load()),
+                        )
+                    });
+                    let session_w = session.clone();
+                    let island =
+                        cx.new(|cx| NotificationIsland::new(session_w, profile_store, cx));
+                    let island_w = island.clone();
+                    let win = cx
+                        .open_window(WindowOptions::default(), move |_, cx| {
+                            cx.new(|_| IslandHarness { island: island_w })
+                        })
+                        .expect("headless window opens")
+                        .into();
+                    (session, island, win)
+                });
+
+                cx.update(|cx| {
+                    // 1. Disable popup notifications -> stays IdlePill, increments counter + history.
+                    session.update(cx, |s, cx| {
+                        s.set_popup_notifications_enabled(false);
+                        s.push_notification("Silent Notice", false, None, "test");
+                        cx.notify();
+                    });
+                    draw_window(window, cx);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::IdlePill);
+                    assert_eq!(session.read(cx).unread_count, 1);
+                    assert_eq!(session.read(cx).notification_history.len(), 1);
+                    assert!(session.read(cx).active_toasts.is_empty());
+
+                    // 2. Re-enable popup notifications -> shows ActiveToasts.
+                    session.update(cx, |s, cx| {
+                        s.set_popup_notifications_enabled(true);
+                        s.push_notification("Visible Notice", false, None, "test");
+                        cx.notify();
+                    });
+                    draw_window(window, cx);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::ActiveToasts);
+                    assert_eq!(session.read(cx).unread_count, 2);
+                    assert_eq!(session.read(cx).notification_history.len(), 2);
+                    assert_eq!(session.read(cx).active_toasts.len(), 1);
+                });
+
+                // 3. Wait slightly over 2 seconds for auto-hide timer to expire the active toast.
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(2150))
+                    .await;
+
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    assert_eq!(
+                        island.read(cx).mode(cx),
+                        IslandMode::IdlePill,
+                        "Active toast must auto-hide back to IdlePill after 2s"
+                    );
+                    assert!(session.read(cx).active_toasts.is_empty());
+                    assert_eq!(
+                        session.read(cx).unread_count,
+                        2,
+                        "Auto-hide must preserve bell unread_count"
+                    );
+                    assert_eq!(
+                        session.read(cx).notification_history.len(),
+                        2,
+                        "Auto-hide must preserve notification_history"
+                    );
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
+}
