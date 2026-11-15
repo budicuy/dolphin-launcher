@@ -21,7 +21,7 @@ use crate::state::queue::QueueUiEntity;
 use crate::state::runners::RunnersEntity;
 use crate::state::session::SessionEntity;
 use crate::state::profile::{UserProfileStore, resolve_profile_dir};
-use crate::views::notification_island::NotificationIsland;
+use crate::views::notification_island::{IslandMode, NotificationIsland};
 use crate::views::background_stage::BackgroundStage;
 use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
@@ -413,6 +413,39 @@ impl RootShell {
     pub fn notification_island(&self) -> &Entity<NotificationIsland> {
         &self.notification_island
     }
+
+    fn focus_active_overlay(
+        &self,
+        overlay: &ActiveOverlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match overlay {
+            ActiveOverlay::Dialog => {
+                self.dialog_overlay
+                    .update(cx, |dlg, cx| dlg.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::RepoManager) => {
+                self.repo_manager_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::AddRepo) => {
+                self.add_repo_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::DownloadGame { .. }) => {
+                self.download_game_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::GameSettings { .. }) => {
+                self.game_settings_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
+                self.focus_handle.focus(window, cx);
+            }
+        }
+    }
 }
 
 impl Focusable for RootShell {
@@ -444,33 +477,17 @@ impl Render for RootShell {
             ActiveOverlay::None
         };
 
-        if current_overlay != self.last_active_overlay {
+        let stale_profile_focus = {
+            let island = self.notification_island.read(cx);
+            island.mode(cx) != IslandMode::ProfileExpanded
+                && island.profile_name_input().focus_handle(cx).is_focused(window)
+        };
+        if current_overlay != self.last_active_overlay
+            || stale_profile_focus
+            || window.focused(cx).is_none()
+        {
             self.last_active_overlay = current_overlay.clone();
-            match &current_overlay {
-                ActiveOverlay::Dialog => {
-                    self.dialog_overlay
-                        .update(cx, |dlg, cx| dlg.focus_initial(window, cx));
-                }
-                ActiveOverlay::Popup(ActivePopup::RepoManager) => {
-                    self.repo_manager_modal
-                        .update(cx, |m, cx| m.focus_initial(window, cx));
-                }
-                ActiveOverlay::Popup(ActivePopup::AddRepo) => {
-                    self.add_repo_modal
-                        .update(cx, |m, cx| m.focus_initial(window, cx));
-                }
-                ActiveOverlay::Popup(ActivePopup::DownloadGame { .. }) => {
-                    self.download_game_modal
-                        .update(cx, |m, cx| m.focus_initial(window, cx));
-                }
-                ActiveOverlay::Popup(ActivePopup::GameSettings { .. }) => {
-                    self.game_settings_modal
-                        .update(cx, |m, cx| m.focus_initial(window, cx));
-                }
-                ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
-                    self.focus_handle.focus(window, cx);
-                }
-            }
+            self.focus_active_overlay(&current_overlay, window, cx);
         }
 
         let mut root = div()
@@ -482,12 +499,14 @@ impl Render for RootShell {
             .overflow_hidden()
             .bg(t.colors.bg_canvas)
             // Layer 7 Dynamic Island Esc priority (runs before open modal bubble handlers)
-            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
                     let collapsed = this
                         .notification_island
                         .update(cx, |island, cx| island.collapse_if_expanded(cx));
                     if collapsed {
+                        let overlay = this.last_active_overlay.clone();
+                        this.focus_active_overlay(&overlay, window, cx);
                         cx.stop_propagation();
                     }
                 }
