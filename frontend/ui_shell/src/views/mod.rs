@@ -5,6 +5,7 @@ pub mod background_stage;
 pub mod home_overlays;
 pub mod install_context_menu;
 pub mod manifests_drawer;
+pub mod notification_island;
 pub mod root_shell;
 pub mod sidebar;
 
@@ -13,6 +14,11 @@ pub use background_stage::BackgroundStage;
 pub use home_overlays::HomeOverlaysView;
 pub use install_context_menu::InstallContextMenu;
 pub use manifests_drawer::ManifestsDrawer;
+pub use notification_island::{
+    AvatarPathPrompt, ClipboardWriter, IslandMode, IslandStackSnapshot, LogDirOpener,
+    NotificationIsland, default_open_log_dir, default_prompt_avatar_path, default_write_clipboard,
+    format_local_clock_hm, format_local_date_tooltip, render_avatar_circle,
+};
 pub use root_shell::RootShell;
 pub use sidebar::Sidebar;
 

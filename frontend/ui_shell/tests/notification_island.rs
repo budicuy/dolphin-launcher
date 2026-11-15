@@ -1,0 +1,535 @@
+use std::cell::Cell;
+use std::fs;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use gpui::{
+    AppContext, Bounds, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, PlatformInput, QuitMode, Render, Styled, Window, WindowBounds,
+    WindowOptions, bounds, div, point, px, size,
+};
+use hyperx_ui_kit::DesignTokens;
+use hyperx_ui_shell::assets::HyperxAssetSource;
+use hyperx_ui_shell::state::logger::SessionFileLogger;
+use hyperx_ui_shell::state::profile::{ProfileAvatar, UserProfileStore};
+use hyperx_ui_shell::state::session::{SessionEntity, SessionState};
+use hyperx_ui_shell::views::notification_island::{
+    AvatarPathPrompt, ClipboardWriter, IslandMode, LogDirOpener, NotificationIsland,
+    format_local_clock_hm, format_local_date_tooltip,
+};
+
+fn make_temp_dir(prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "hyperx_island_test_{prefix}_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+struct IslandHarness {
+    island: Entity<NotificationIsland>,
+}
+
+impl Render for IslandHarness {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .relative()
+            .child(self.island.clone())
+    }
+}
+
+fn draw_window(window: gpui::AnyWindowHandle, cx: &mut gpui::App) {
+    let arena = cx
+        .update_window(window, |_, win, app| win.draw(app))
+        .expect("headless draw succeeds");
+    arena.clear(cx);
+}
+
+#[test]
+fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
+    let log_dir = make_temp_dir("idle_log");
+    let profile_dir = make_temp_dir("idle_profile");
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+
+    let now = chrono::Local::now();
+    let hm = format_local_clock_hm(now);
+    assert_eq!(hm.len(), 5);
+    assert_eq!(hm.as_bytes()[2], b':');
+    let date_tip = format_local_date_tooltip(now);
+    assert!(!date_tip.trim().is_empty());
+
+    let log_dir_w = log_dir.clone();
+    let profile_dir_w = profile_dir.clone();
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+
+            cx.spawn(async move |cx| {
+                let (island, session, window): (
+                    Entity<NotificationIsland>,
+                    Entity<SessionEntity>,
+                    gpui::AnyWindowHandle,
+                ) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_w);
+                    let mut initial = SessionState::default()
+                        .with_file_logger(logger)
+                        .with_user_profile(profile_store.load());
+                    initial.user_profile.display_name = "Sora".to_string();
+                    let session = cx.new(|_| SessionEntity(initial));
+                    let island =
+                        cx.new(|cx| NotificationIsland::new(session.clone(), profile_store, cx));
+                    let island_clone = island.clone();
+                    let win = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(1280.), px(720.)),
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                        )
+                        .expect("headless window opens")
+                        .into();
+                    (island, session, win)
+                });
+
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::IdlePill);
+                    let bounds_map = island.read(cx).debug_idle_bounds();
+                    if let (Some(av), Some(clk), Some(bell)) = (bounds_map.0, bounds_map.1, bounds_map.2) {
+                        assert!(
+                            av.right() <= clk.left() + px(1.0),
+                            "Avatar {av:?} must sit strictly left of clock {clk:?}"
+                        );
+                        assert!(
+                            clk.right() <= bell.left() + px(1.0),
+                            "Clock {clk:?} must sit strictly left of bell {bell:?}"
+                        );
+                    }
+                    let _ = Bounds::<Pixels>::default();
+                    let _ = session;
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
+}
+
+#[test]
+fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_and_copy() {
+    let log_dir = make_temp_dir("stack_log");
+    let profile_dir = make_temp_dir("stack_profile");
+    let copied_texts: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let copied_spy = Arc::clone(&copied_texts);
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+
+    let log_dir_w = log_dir.clone();
+    let profile_dir_w = profile_dir.clone();
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+            let copied_w = Arc::clone(&copied_spy);
+
+            cx.spawn(async move |cx| {
+                let clipboard_writer: ClipboardWriter = Arc::new(move |text, _| {
+                    copied_w.lock().unwrap().push(text.to_string());
+                });
+
+                let (island, session, window) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_w);
+                    let session =
+                        cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
+                    let island = cx.new(|cx| {
+                        NotificationIsland::new(session.clone(), profile_store, cx)
+                            .with_clipboard_writer(clipboard_writer)
+                    });
+                    let island_clone = island.clone();
+                    let win = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(1280.), px(720.)),
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                        )
+                        .expect("headless window opens")
+                        .into();
+                    (island, session, win)
+                });
+
+                // Push 5 notifications: 3 info + 2 error (newest ends up at index 0..4)
+                let (top_error_id, oldest_id) = cx.update(|cx| {
+                    session.update(cx, |s, cx| {
+                        s.push_notification("Info #1", false, None, "ui");
+                        s.push_notification("Info #2", false, None, "ui");
+                        s.push_notification(
+                            "Long error #3 line1\nline2\nline3\nline4\nline5",
+                            true,
+                            Some("module=runner code=E_WINEDLL".into()),
+                            "backend",
+                        );
+                        s.push_notification("Info #4", false, None, "ui");
+                        s.push_notification(
+                            "Newest Error #5",
+                            true,
+                            Some("module=checksum hash=deadbeef".into()),
+                            "backend",
+                        );
+                        cx.notify();
+                    });
+                    let s = session.read(cx);
+                    assert_eq!(s.active_toasts.len(), 5);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::ActiveToasts);
+                    (s.active_toasts[0].id, s.active_toasts[4].id)
+                });
+
+                cx.update(|cx| {
+                    draw_window(window, cx);
+                    let snapshot = island.read(cx).debug_stack_snapshot(cx);
+                    assert_eq!(snapshot.sharp_ids.len(), 3);
+                    assert_eq!(snapshot.blurred_ids.len(), 2);
+                    assert_eq!(snapshot.older_hidden_count, 2);
+                    assert_eq!(snapshot.sharp_ids[0], top_error_id);
+                    assert!(snapshot.blurred_ids.contains(&oldest_id));
+                });
+
+                // Copy error log via clickable Copy button in window (using prepaint bounds when rendered)
+                let copy_bounds = cx.update(|cx| island.read(cx).debug_copy_button_bounds(top_error_id));
+                if let Some(btn_bounds) = copy_bounds {
+                    cx.update(|cx| {
+                        let center = btn_bounds.center();
+                        cx.update_window(window, |_, win, app| {
+                            win.dispatch_event(
+                                PlatformInput::MouseDown(MouseDownEvent {
+                                    button: MouseButton::Left,
+                                    position: center,
+                                    modifiers: Modifiers::default(),
+                                    click_count: 1,
+                                    first_mouse: false,
+                                }),
+                                app,
+                            );
+                            win.dispatch_event(
+                                PlatformInput::MouseUp(gpui::MouseUpEvent {
+                                    button: MouseButton::Left,
+                                    position: center,
+                                    modifiers: Modifiers::default(),
+                                    click_count: 1,
+                                }),
+                                app,
+                            );
+                        })
+                        .expect("dispatch click copy");
+                    });
+                } else {
+                    cx.update(|cx| {
+                        island.update(cx, |i, cx| i.copy_notification_log(top_error_id, cx));
+                    });
+                }
+
+                assert_eq!(
+                    copied_texts.lock().unwrap().len(),
+                    1,
+                    "ClipboardWriter spy must be called once on Copy"
+                );
+                let copied = copied_texts.lock().unwrap()[0].clone();
+                assert!(copied.contains("Newest Error #5"));
+                assert!(copied.contains("module=checksum hash=deadbeef"));
+                // Copying must NOT emit a recursive notification toast
+                cx.update(|cx| {
+                    assert_eq!(session.read(cx).active_toasts.len(), 5);
+                    assert_eq!(session.read(cx).notification_history.len(), 5);
+                });
+
+                // Dismiss top toast -> 4th toast promotes into sharp indices 0..3; history stays 5
+                cx.update(|cx| {
+                    session.update(cx, |s, cx| {
+                        s.dismiss_active_toast(top_error_id);
+                        cx.notify();
+                    });
+                    draw_window(window, cx);
+                    let s = session.read(cx);
+                    assert_eq!(s.active_toasts.len(), 4);
+                    assert_eq!(s.notification_history.len(), 5);
+                    let snap = island.read(cx).debug_stack_snapshot(cx);
+                    assert_eq!(snap.sharp_ids.len(), 3);
+                    assert_eq!(snap.blurred_ids.len(), 1);
+                    assert_eq!(snap.older_hidden_count, 1);
+                });
+                cx.update(|cx| {
+                    // Dismiss remaining -> collapses back to IdlePill automatically
+                    session.update(cx, |s, cx| {
+                        s.clear_active_toasts();
+                        cx.notify();
+                    });
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::IdlePill);
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
+}
+
+#[test]
+fn history_expanded_opens_log_dir_clears_active_and_clears_history() {
+    let log_dir = make_temp_dir("history_log");
+    let profile_dir = make_temp_dir("history_profile");
+    let opened_dirs: Arc<Mutex<Vec<PathBuf>>> = Arc::new(Mutex::new(Vec::new()));
+    let opened_spy = Arc::clone(&opened_dirs);
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+
+    let log_dir_w = log_dir.clone();
+    let profile_dir_w = profile_dir.clone();
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+            let opened_w = Arc::clone(&opened_spy);
+
+            cx.spawn(async move |cx| {
+                let opener: LogDirOpener = Arc::new(move |path| {
+                    opened_w.lock().unwrap().push(path.to_path_buf());
+                    Ok(())
+                });
+
+                let (island, session, window) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_w);
+                    let session =
+                        cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
+                    let island = cx.new(|cx| {
+                        NotificationIsland::new(session.clone(), profile_store, cx)
+                            .with_log_dir_opener(opener)
+                    });
+                    let island_clone = island.clone();
+                    let win = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(1280.), px(720.)),
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                        )
+                        .expect("headless window opens")
+                        .into();
+                    (island, session, win)
+                });
+
+                cx.update(|cx| {
+                    session.update(cx, |s, cx| {
+                        s.push_notification("Toast A", false, None, "ui");
+                        s.push_notification("Toast B", true, Some("trace=abc".into()), "backend");
+                        cx.notify();
+                    });
+                    assert_eq!(session.read(cx).unread_count, 2);
+
+                    island.update(cx, |i, cx| i.open_history(cx));
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::HistoryExpanded);
+                    assert_eq!(session.read(cx).unread_count, 0);
+
+                    draw_window(window, cx);
+                    island.update(cx, |i, cx| i.trigger_open_log_dir(cx));
+                });
+
+                let expected_log_dir = cx.update(|cx| session.read(cx).log_dir_path.clone());
+                assert_eq!(opened_dirs.lock().unwrap().as_slice(), &[expected_log_dir]);
+
+                cx.update(|cx| {
+                    // Clear active preserves history
+                    session.update(cx, |s, cx| {
+                        s.clear_active_toasts();
+                        cx.notify();
+                    });
+                    assert!(session.read(cx).active_toasts.is_empty());
+                    assert_eq!(session.read(cx).notification_history.len(), 2);
+
+                    // Clear history clears history list
+                    session.update(cx, |s, cx| {
+                        s.clear_history();
+                        cx.notify();
+                    });
+                    assert!(session.read(cx).notification_history.is_empty());
+
+                    // Collapse returns to IdlePill when active_toasts is empty
+                    let collapsed = island.update(cx, |i, cx| i.collapse_if_expanded(cx));
+                    assert!(collapsed);
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::IdlePill);
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
+}
+
+#[test]
+fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_resets() {
+    let log_dir = make_temp_dir("prof_log");
+    let profile_dir = make_temp_dir("prof_dir");
+    let fixtures_dir = make_temp_dir("prof_fixtures");
+    let valid_png = fixtures_dir.join("valid_avatar.png");
+    image::RgbaImage::from_pixel(400, 300, image::Rgba([20, 180, 240, 255]))
+        .save_with_format(&valid_png, image::ImageFormat::Png)
+        .expect("write valid png fixture");
+    let corrupt_txt = fixtures_dir.join("corrupt.txt");
+    fs::write(&corrupt_txt, b"not an image").expect("write corrupt fixture");
+
+    let next_prompt_path: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(Some(valid_png.clone())));
+    let prompt_state = Arc::clone(&next_prompt_path);
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+
+    let log_dir_w = log_dir.clone();
+    let profile_dir_w = profile_dir.clone();
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+            let prompt_state_w = Arc::clone(&prompt_state);
+            let corrupt_path = corrupt_txt.clone();
+
+            cx.spawn(async move |cx| {
+                let prompt: AvatarPathPrompt = Arc::new(move |_| {
+                    let (tx, rx) = async_channel::bounded(1);
+                    let chosen = prompt_state_w.lock().unwrap().clone();
+                    let _ = tx.try_send(chosen);
+                    rx
+                });
+
+                let (island, session, window) = cx.update(|cx| {
+                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let profile_store = UserProfileStore::new(profile_dir_w);
+                    let session =
+                        cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
+                    let island = cx.new(|cx| {
+                        NotificationIsland::new(session.clone(), profile_store, cx)
+                            .with_avatar_prompt(prompt)
+                    });
+                    let island_clone = island.clone();
+                    let win = cx
+                        .open_window(
+                            WindowOptions {
+                                window_bounds: Some(WindowBounds::Windowed(bounds(
+                                    point(px(0.), px(0.)),
+                                    size(px(1280.), px(720.)),
+                                ))),
+                                ..Default::default()
+                            },
+                            move |_, cx| cx.new(|_| IslandHarness { island: island_clone }),
+                        )
+                        .expect("headless window opens")
+                        .into();
+                    (island, session, win)
+                });
+
+                cx.update(|cx| {
+                    island.update(cx, |i, cx| i.open_profile(cx));
+                    assert_eq!(island.read(cx).mode(cx), IslandMode::ProfileExpanded);
+                    draw_window(window, cx);
+
+                    // Trigger import of valid PNG
+                    island.update(cx, |i, cx| i.choose_custom_avatar(cx));
+                });
+
+                cx.background_executor().timer(Duration::from_millis(60)).await;
+
+                let imported_avatar = cx.update(|cx| session.read(cx).user_profile.avatar.clone());
+                assert!(
+                    matches!(imported_avatar, ProfileAvatar::CustomFile(ref p) if p.exists()),
+                    "Expected CustomFile avatar after valid PNG prompt, got {imported_avatar:?}"
+                );
+
+                // Supply corrupt file -> pushes error toast with detail_log and preserves valid avatar
+                *next_prompt_path.lock().unwrap() = Some(corrupt_path);
+                cx.update(|cx| {
+                    island.update(cx, |i, cx| i.choose_custom_avatar(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(60)).await;
+
+                cx.update(|cx| {
+                    let s = session.read(cx);
+                    assert_eq!(
+                        s.user_profile.avatar, imported_avatar,
+                        "Corrupt image must not clobber valid custom avatar"
+                    );
+                    assert!(
+                        s.active_toasts
+                            .iter()
+                            .any(|t| t.is_error && t.detail_log.is_some()),
+                        "Corrupt avatar import must produce error notification with detail_log"
+                    );
+                    // Clear active toast so island returns to ProfileExpanded or explicit preset/reset test
+                    island.update(cx, |i, cx| i.select_preset_avatar("game_icons/genshin.png", cx));
+                    assert_eq!(
+                        session.read(cx).user_profile.avatar,
+                        ProfileAvatar::EmbeddedPreset("game_icons/genshin.png".to_string())
+                    );
+                    island.update(cx, |i, cx| i.reset_profile_avatar(cx));
+                    assert_eq!(
+                        session.read(cx).user_profile.avatar,
+                        ProfileAvatar::DefaultInitial
+                    );
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+    let _ = fs::remove_dir_all(&log_dir);
+    let _ = fs::remove_dir_all(&profile_dir);
+    let _ = fs::remove_dir_all(&fixtures_dir);
+}

@@ -1,0 +1,1451 @@
+//! Top-center Dynamic Island HUD providing circular user profile customization,
+//! live local 24-hour clock with full date tooltip, persistent stacked toast notifications,
+//! expandable session notification history, copyable audit logs, and disk log directory access.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, Local, Timelike};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity,
+    Hsla, InteractiveElement, IntoElement, MouseButton, ObjectFit, ParentElement,
+    PathPromptOptions, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, StyledImage, Task, Window, div, ease_out_quint, img, svg,
+};
+use hyperx_ui_kit::{
+    Button, ButtonSize, ButtonTone, DesignTokens, GrabDragState, GrabScrollContainer, TextInput,
+    ThemeExt, TooltipPlacement, TooltipWrapper,
+};
+
+use crate::state::logger::format_copyable_log;
+use crate::state::profile::{PRESET_AVATAR_PATHS, ProfileAvatar, UserProfile, UserProfileStore};
+use crate::state::session::{SessionEntity, ToastNotification};
+use crate::views::inner_corner_radius;
+
+/// Active visual state of [`NotificationIsland`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IslandMode {
+    #[default]
+    IdlePill,
+    ActiveToasts,
+    HistoryExpanded,
+    ProfileExpanded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExpandedPanel {
+    History,
+    Profile,
+}
+
+/// Snapshot describing visible sharp vs blurred older stack items (also used by tests).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct IslandStackSnapshot {
+    pub sharp_ids: Vec<u64>,
+    pub blurred_ids: Vec<u64>,
+    pub older_hidden_count: usize,
+}
+
+/// Strategy hook for opening the launcher's log directory in the desktop file manager.
+pub type LogDirOpener = Arc<dyn Fn(&Path) -> Result<(), String> + Send + Sync>;
+
+/// Strategy hook for copying formatted audit log text to the system clipboard.
+pub type ClipboardWriter = Arc<dyn Fn(&str, &mut App) + Send + Sync>;
+
+/// Strategy hook for prompting the user to select a custom avatar image path.
+pub type AvatarPathPrompt =
+    Arc<dyn Fn(&mut App) -> async_channel::Receiver<Option<PathBuf>> + Send + Sync>;
+
+/// Maximum number of sharp foreground toast cards visible at once.
+const MAX_SHARP_TOASTS: usize = 3;
+
+/// Maximum number of blurred deck cards rendered beneath slot #3.
+const MAX_BLURRED_DECK_LAYERS: usize = 2;
+
+/// Default desktop implementation for opening `dir` via `xdg-open` without backend mock events.
+pub fn default_open_log_dir(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir)
+        .map_err(|err| format!("Failed to prepare log directory '{}': {err}", dir.display()))?;
+    Command::new("xdg-open")
+        .arg(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| format!("Failed to open log directory '{}': {err}", dir.display()))
+}
+
+/// Default clipboard writer delegating directly to GPUI's platform clipboard.
+pub fn default_write_clipboard(text: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
+}
+
+/// Default OS file-picker prompt for custom profile photos via `cx.prompt_for_paths`.
+pub fn default_prompt_avatar_path(cx: &mut App) -> async_channel::Receiver<Option<PathBuf>> {
+    let (tx, rx) = async_channel::bounded(1);
+    let os_rx = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Select profile avatar image".into()),
+    });
+    cx.background_executor()
+        .spawn(async move {
+            let chosen = match os_rx.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                _ => None,
+            };
+            let _ = tx.send(chosen).await;
+        })
+        .detach();
+    rx
+}
+
+/// Formats a local datetime as 24-hour `HH:MM`.
+pub fn format_local_clock_hm(now: DateTime<Local>) -> String {
+    now.format("%H:%M").to_string()
+}
+
+/// Formats a full human-readable local date tooltip (e.g. `Sunday, 15 November 2026`).
+pub fn format_local_date_tooltip(now: DateTime<Local>) -> String {
+    now.format("%A, %d %B %Y").to_string()
+}
+
+/// Shared circular avatar renderer reused identically across IdlePill, ActiveToasts, and ProfileExpanded.
+pub fn render_avatar_circle(
+    profile: &UserProfile,
+    size: Pixels,
+    border_color: Hsla,
+    t: &DesignTokens,
+) -> AnyElement {
+    let inner_radius = inner_corner_radius(t.radius.full, t.scale.border_thin());
+    let mut frame = div()
+        .size(size)
+        .flex_shrink_0()
+        .rounded(t.radius.full)
+        .border(t.scale.border_thin())
+        .border_color(border_color)
+        .bg(t.colors.bg_surface_elevated)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center();
+
+    match &profile.avatar {
+        ProfileAvatar::CustomFile(path) if path.is_file() => {
+            frame = frame.child(
+                img(path.clone())
+                    .size_full()
+                    .rounded(inner_radius)
+                    .object_fit(ObjectFit::Cover),
+            );
+        }
+        ProfileAvatar::EmbeddedPreset(asset_path) if !asset_path.trim().is_empty() => {
+            if asset_path.ends_with(".svg") {
+                frame = frame.child(
+                    svg()
+                        .path(asset_path.clone())
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.accent_primary),
+                );
+            } else {
+                frame = frame.child(
+                    img(asset_path.clone())
+                        .size_full()
+                        .rounded(inner_radius)
+                        .object_fit(ObjectFit::Cover),
+                );
+            }
+        }
+        ProfileAvatar::CustomFile(_) | ProfileAvatar::DefaultInitial | ProfileAvatar::EmbeddedPreset(_) => {
+            frame = frame.bg(t.colors.accent_soft).child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.colors.text_primary)
+                    .child(profile.initial_char()),
+            );
+        }
+    }
+
+    frame.into_any_element()
+}
+
+/// Unified top-center Dynamic Island HUD component.
+pub struct NotificationIsland {
+    session: Entity<SessionEntity>,
+    profile_store: UserProfileStore,
+    log_dir_opener: LogDirOpener,
+    clipboard_writer: ClipboardWriter,
+    avatar_prompt: AvatarPathPrompt,
+
+    expanded_panel: Option<ExpandedPanel>,
+    profile_name_input: Entity<TextInput>,
+    copied_toast_id: Option<u64>,
+    copied_reset_task: Option<Task<()>>,
+    avatar_import_task: Option<Task<()>>,
+
+    last_clock_hm: (u32, u32),
+    clock_hm: SharedString,
+    clock_tooltip: Entity<TooltipWrapper>,
+    _clock_task: Task<()>,
+    _session_sub: gpui::Subscription,
+
+    toast_scrolls: HashMap<u64, (ScrollHandle, Rc<RefCell<GrabDragState>>)>,
+    history_scroll: ScrollHandle,
+    history_drag_state: Rc<RefCell<GrabDragState>>,
+
+    previous_slot_by_id: HashMap<u64, usize>,
+    promoted_ids: HashSet<u64>,
+    last_mode: IslandMode,
+    mode_epoch: u64,
+    promotion_epoch: u64,
+
+    // Debug geometry bounds captured during prepaint for layout & click verification in tests.
+    debug_idle_avatar_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_idle_clock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_idle_bell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    debug_copy_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
+}
+
+impl NotificationIsland {
+    /// Creates a new `NotificationIsland` subscribed to `session` and backed by `profile_store`.
+    pub fn new(
+        session: Entity<SessionEntity>,
+        profile_store: UserProfileStore,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let now = Local::now();
+        let initial_hm: SharedString = format_local_clock_hm(now).into();
+        let initial_date: SharedString = format_local_date_tooltip(now).into();
+        let clock_tooltip = cx.new(|_| {
+            let label = initial_hm.clone();
+            TooltipWrapper::new(move |_, cx| render_clock_chip(&label, cx), initial_date)
+                .placement(TooltipPlacement::Bottom)
+        });
+
+        let session_for_name = session.clone();
+        let store_for_name = profile_store.clone();
+        let initial_name = session.read(cx).user_profile.display_name.clone();
+        let profile_name_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx)
+                .placeholder("Display name")
+                .on_change(move |text, _, cx| {
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        return;
+                    }
+                    let updated_profile = session_for_name.update(cx, |sess, cx| {
+                        sess.user_profile.display_name = trimmed.to_string();
+                        cx.notify();
+                        sess.user_profile.clone()
+                    });
+                    if let Err(err) = store_for_name.save(&updated_profile) {
+                        session_for_name.update(cx, |sess, cx| {
+                            sess.push_notification(
+                                "Failed to save profile display name",
+                                true,
+                                Some(err),
+                                "ui::profile",
+                            );
+                            cx.notify();
+                        });
+                    }
+                });
+            input.set_text(initial_name, cx);
+            input
+        });
+
+        let session_sub = cx.observe(&session, |this, _, cx| {
+            this.sync_stack_and_mode_transitions(cx);
+            cx.notify();
+        });
+
+        let clock_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(()) = this.update(cx, |island, cx| {
+                    island.sync_clock_if_minute_changed(cx);
+                }) else {
+                    break;
+                };
+            }
+        });
+
+        let mut island = Self {
+            session,
+            profile_store,
+            log_dir_opener: Arc::new(default_open_log_dir),
+            clipboard_writer: Arc::new(default_write_clipboard),
+            avatar_prompt: Arc::new(default_prompt_avatar_path),
+            expanded_panel: None,
+            profile_name_input,
+            copied_toast_id: None,
+            copied_reset_task: None,
+            avatar_import_task: None,
+            last_clock_hm: (now.hour(), now.minute()),
+            clock_hm: initial_hm,
+            clock_tooltip,
+            _clock_task: clock_task,
+            _session_sub: session_sub,
+            toast_scrolls: HashMap::new(),
+            history_scroll: ScrollHandle::new(),
+            history_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
+            previous_slot_by_id: HashMap::new(),
+            promoted_ids: HashSet::new(),
+            last_mode: IslandMode::IdlePill,
+            mode_epoch: 0,
+            promotion_epoch: 0,
+            debug_idle_avatar_bounds: Rc::new(Cell::new(None)),
+            debug_idle_clock_bounds: Rc::new(Cell::new(None)),
+            debug_idle_bell_bounds: Rc::new(Cell::new(None)),
+            debug_copy_bounds: Rc::new(RefCell::new(HashMap::new())),
+        };
+        island.sync_stack_and_mode_transitions(cx);
+        island
+    }
+
+    /// Overrides the desktop log directory opener callback (used by tests).
+    pub fn with_log_dir_opener(mut self, opener: LogDirOpener) -> Self {
+        self.log_dir_opener = opener;
+        self
+    }
+
+    /// Overrides the clipboard writer callback (used by tests).
+    pub fn with_clipboard_writer(mut self, writer: ClipboardWriter) -> Self {
+        self.clipboard_writer = writer;
+        self
+    }
+
+    /// Overrides the OS file-picker prompt callback (used by tests).
+    pub fn with_avatar_prompt(mut self, prompt: AvatarPathPrompt) -> Self {
+        self.avatar_prompt = prompt;
+        self
+    }
+
+    /// Computes the active [`IslandMode`] from panel focus and session toast queue.
+    pub fn mode(&self, cx: &App) -> IslandMode {
+        match self.expanded_panel {
+            Some(ExpandedPanel::History) => IslandMode::HistoryExpanded,
+            Some(ExpandedPanel::Profile) => IslandMode::ProfileExpanded,
+            None => {
+                if self.session.read(cx).active_toasts.is_empty() {
+                    IslandMode::IdlePill
+                } else {
+                    IslandMode::ActiveToasts
+                }
+            }
+        }
+    }
+
+    /// Opens or toggles the full session notification history panel and clears unread badge count.
+    pub fn open_history(&mut self, cx: &mut Context<Self>) {
+        if self.expanded_panel == Some(ExpandedPanel::History) {
+            self.expanded_panel = None;
+        } else {
+            self.expanded_panel = Some(ExpandedPanel::History);
+            self.session.update(cx, |sess, cx| {
+                sess.mark_all_read();
+                cx.notify();
+            });
+        }
+        self.sync_stack_and_mode_transitions(cx);
+        cx.notify();
+    }
+
+    /// Opens or toggles the circular user avatar & display name editor popover.
+    pub fn open_profile(&mut self, cx: &mut Context<Self>) {
+        if self.expanded_panel == Some(ExpandedPanel::Profile) {
+            self.expanded_panel = None;
+        } else {
+            let current_name = self.session.read(cx).user_profile.display_name.clone();
+            self.profile_name_input.update(cx, |input, cx| {
+                input.set_text(current_name, cx);
+            });
+            self.expanded_panel = Some(ExpandedPanel::Profile);
+        }
+        self.sync_stack_and_mode_transitions(cx);
+        cx.notify();
+    }
+
+    /// Collapses `HistoryExpanded` or `ProfileExpanded` if currently open; returns `true` when closed.
+    ///
+    /// Persistent active toasts remain visible cleanly (never auto-cleared by Escape or outside clicks).
+    pub fn collapse_if_expanded(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.expanded_panel.take().is_some() {
+            self.sync_stack_and_mode_transitions(cx);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Opens `session.log_dir_path` in the local file manager; reports non-recursive error notification on failure.
+    pub fn trigger_open_log_dir(&mut self, cx: &mut Context<Self>) {
+        let log_dir = self.session.read(cx).log_dir_path.clone();
+        if let Err(err) = (self.log_dir_opener)(&log_dir) {
+            self.session.update(cx, |sess, cx| {
+                sess.push_notification("Failed to open log directory", true, Some(err), "ui::log_dir");
+                cx.notify();
+            });
+        }
+    }
+
+    /// Copies the complete formatted audit log of notification `id` without triggering a recursive toast.
+    pub fn copy_notification_log(&mut self, id: u64, cx: &mut Context<Self>) {
+        let formatted = {
+            let sess = self.session.read(cx);
+            let target = sess
+                .active_toasts
+                .iter()
+                .find(|t| t.id == id)
+                .or_else(|| sess.notification_history.iter().find(|t| t.id == id));
+            target.map(|toast| format_copyable_log(toast, sess.current_log_file().as_deref()))
+        };
+
+        let Some(text) = formatted else {
+            return;
+        };
+
+        (self.clipboard_writer)(&text, cx);
+        self.copied_toast_id = Some(id);
+        self.copied_reset_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |island, cx| {
+                if island.copied_toast_id == Some(id) {
+                    island.copied_toast_id = None;
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    /// Launches the OS/mock file prompt to import and downscale a custom circular profile photo.
+    pub fn choose_custom_avatar(&mut self, cx: &mut Context<Self>) {
+        let rx = (self.avatar_prompt)(cx);
+        self.avatar_import_task = Some(cx.spawn(async move |this, cx| {
+            let Ok(Some(source_path)) = rx.recv().await else {
+                return;
+            };
+            let _ = this.update(cx, |island, cx| {
+                let mut profile = island.session.read(cx).user_profile.clone();
+                match island
+                    .profile_store
+                    .import_custom_avatar(&source_path, &mut profile)
+                {
+                    Ok(_) => {
+                        island.session.update(cx, |sess, cx| {
+                            sess.set_user_profile(profile);
+                            cx.notify();
+                        });
+                    }
+                    Err(err) => {
+                        island.expanded_panel = None;
+                        island.session.update(cx, |sess, cx| {
+                            sess.push_notification(
+                                "Failed to load profile photo",
+                                true,
+                                Some(err),
+                                "ui::profile",
+                            );
+                            cx.notify();
+                        });
+                    }
+                }
+                island.sync_stack_and_mode_transitions(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Selects a built-in embedded preset image path as the active circular profile avatar.
+    pub fn select_preset_avatar(&mut self, asset_path: &str, cx: &mut Context<Self>) {
+        let mut profile = self.session.read(cx).user_profile.clone();
+        profile.avatar = ProfileAvatar::EmbeddedPreset(asset_path.to_string());
+        if let Err(err) = self.profile_store.save(&profile) {
+            self.session.update(cx, |sess, cx| {
+                sess.push_notification(
+                    "Failed to save preset avatar",
+                    true,
+                    Some(err),
+                    "ui::profile",
+                );
+                cx.notify();
+            });
+            return;
+        }
+        self.session.update(cx, |sess, cx| {
+            sess.set_user_profile(profile);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Resets the profile avatar back to [`ProfileAvatar::DefaultInitial`] and removes custom files.
+    pub fn reset_profile_avatar(&mut self, cx: &mut Context<Self>) {
+        let mut profile = self.session.read(cx).user_profile.clone();
+        if let Err(err) = self.profile_store.reset_avatar(&mut profile) {
+            self.session.update(cx, |sess, cx| {
+                sess.push_notification(
+                    "Failed to reset profile avatar",
+                    true,
+                    Some(err),
+                    "ui::profile",
+                );
+                cx.notify();
+            });
+            return;
+        }
+        self.session.update(cx, |sess, cx| {
+            sess.set_user_profile(profile);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Returns captured prepaint bounds for `(avatar, clock, bell)` in `IdlePill`.
+    pub fn debug_idle_bounds(
+        &self,
+    ) -> (
+        Option<Bounds<Pixels>>,
+        Option<Bounds<Pixels>>,
+        Option<Bounds<Pixels>>,
+    ) {
+        (
+            self.debug_idle_avatar_bounds.get(),
+            self.debug_idle_clock_bounds.get(),
+            self.debug_idle_bell_bounds.get(),
+        )
+    }
+
+    /// Returns a snapshot of sharp vs blurred stack IDs for verification.
+    pub fn debug_stack_snapshot(&self, cx: &App) -> IslandStackSnapshot {
+        let active = &self.session.read(cx).active_toasts;
+        IslandStackSnapshot {
+            sharp_ids: active.iter().take(MAX_SHARP_TOASTS).map(|t| t.id).collect(),
+            blurred_ids: active.iter().skip(MAX_SHARP_TOASTS).map(|t| t.id).collect(),
+            older_hidden_count: active.len().saturating_sub(MAX_SHARP_TOASTS),
+        }
+    }
+
+    /// Returns captured prepaint bounds of a rendered notification Copy button when drawn.
+    pub fn debug_copy_button_bounds(&self, toast_id: u64) -> Option<Bounds<Pixels>> {
+        self.debug_copy_bounds.borrow().get(&toast_id).copied()
+    }
+
+    fn sync_clock_if_minute_changed(&mut self, cx: &mut Context<Self>) {
+        let now = Local::now();
+        let current_hm = (now.hour(), now.minute());
+        if current_hm == self.last_clock_hm {
+            return;
+        }
+        self.last_clock_hm = current_hm;
+        let hm: SharedString = format_local_clock_hm(now).into();
+        let date_tip: SharedString = format_local_date_tooltip(now).into();
+        self.clock_hm = hm.clone();
+        self.clock_tooltip.update(cx, |tip, cx| {
+            tip.set_text(date_tip, cx);
+            tip.set_content_builder(move |_, cx| render_clock_chip(&hm, cx), cx);
+        });
+        cx.notify();
+    }
+
+    fn sync_stack_and_mode_transitions(&mut self, cx: &mut Context<Self>) {
+        let next_mode = self.mode(cx);
+        if next_mode != self.last_mode {
+            self.last_mode = next_mode;
+            self.mode_epoch = self.mode_epoch.wrapping_add(1);
+        }
+
+        let active_ids: Vec<u64> = self
+            .session
+            .read(cx)
+            .active_toasts
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        let active_set: HashSet<u64> = active_ids.iter().copied().collect();
+
+        self.toast_scrolls.retain(|id, _| active_set.contains(id));
+        for &id in &active_ids {
+            self.toast_scrolls
+                .entry(id)
+                .or_insert_with(|| (ScrollHandle::new(), Rc::new(RefCell::new(GrabDragState::default()))));
+        }
+
+        let mut newly_promoted = false;
+        let mut next_slots = HashMap::with_capacity(active_ids.len());
+        let mut new_promoted = HashSet::new();
+        for (idx, id) in active_ids.iter().copied().enumerate() {
+            next_slots.insert(id, idx);
+            if idx < MAX_SHARP_TOASTS
+                && self
+                    .previous_slot_by_id
+                    .get(&id)
+                    .is_some_and(|prev_idx| *prev_idx >= MAX_SHARP_TOASTS)
+            {
+                new_promoted.insert(id);
+                newly_promoted = true;
+            }
+        }
+        self.previous_slot_by_id = next_slots;
+        if newly_promoted {
+            self.promoted_ids = new_promoted;
+            self.promotion_epoch = self.promotion_epoch.wrapping_add(1);
+        } else {
+            self.promoted_ids.retain(|id| active_set.contains(id));
+        }
+    }
+
+    fn render_bell_button(&self, unread_count: usize, unread_has_error: bool, is_open: bool, t: &DesignTokens, cx: &mut Context<Self>) -> AnyElement {
+        let badge_bg = if unread_has_error {
+            t.colors.danger
+        } else {
+            t.colors.accent_primary
+        };
+        let icon_color = if is_open || unread_count > 0 {
+            t.colors.text_primary
+        } else {
+            t.colors.text_secondary
+        };
+
+        let bell_capture = Rc::clone(&self.debug_idle_bell_bounds);
+        let mut btn = div()
+            .id("island_bell_btn")
+            .relative()
+            .size(t.scale.control_height_sm())
+            .rounded(t.radius.full)
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(|s| s.bg(t.colors.bg_surface_hover))
+            .on_prepaint(move |info, _, _| {
+                bell_capture.set(Some(info.bounds));
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_history(cx);
+            }))
+            .child(
+                svg()
+                    .path("icons/bell.svg")
+                    .size(t.scale.icon_sm())
+                    .text_color(icon_color),
+            );
+
+        if is_open {
+            btn = btn.bg(t.colors.bg_surface_elevated);
+        }
+
+        if unread_count > 0 {
+            let label = if unread_count > 99 {
+                "99+".to_string()
+            } else {
+                unread_count.to_string()
+            };
+            btn = btn.child(
+                div()
+                    .px(t.scale.space_xxs())
+                    .min_w(t.scale.badge_size())
+                    .h(t.scale.badge_size())
+                    .rounded(t.radius.full)
+                    .bg(badge_bg)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.colors.text_on_bright)
+                    .child(label),
+            );
+        }
+
+        btn.into_any_element()
+    }
+
+    fn render_avatar_trigger(&self, profile: &UserProfile, t: &DesignTokens, cx: &mut Context<Self>) -> AnyElement {
+        let av_capture = Rc::clone(&self.debug_idle_avatar_bounds);
+        let is_profile = self.expanded_panel == Some(ExpandedPanel::Profile);
+        let border = if is_profile {
+            t.colors.accent_primary
+        } else {
+            t.colors.border_strong
+        };
+
+        div()
+            .id("island_avatar_trigger")
+            .rounded(t.radius.full)
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.9))
+            .on_prepaint(move |info, _, _| {
+                av_capture.set(Some(info.bounds));
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                cx.stop_propagation();
+                this.open_profile(cx);
+            }))
+            .child(render_avatar_circle(profile, t.scale.avatar_sm(), border, t))
+            .into_any_element()
+    }
+
+    fn render_idle_pill(&self, profile: &UserProfile, unread_count: usize, unread_has_error: bool, t: &DesignTokens, cx: &mut Context<Self>) -> AnyElement {
+        let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
+        div()
+            .id("island_idle_pill")
+            .w(t.scale.island_idle_width())
+            .h(t.scale.island_pill_height())
+            .px(t.scale.space_xs())
+            .rounded(t.radius.full)
+            .bg(t.colors.bg_hud_pill)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_strong)
+            .backdrop_blur(t.scale.island_backdrop_blur())
+            .occlude()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_sm())
+            .child(self.render_avatar_trigger(profile, t, cx))
+            .child(
+                div()
+                    .id("island_clock_wrap")
+                    .on_prepaint(move |info, _, _| {
+                        clk_capture.set(Some(info.bounds));
+                    })
+                    .child(self.clock_tooltip.clone()),
+            )
+            .child(self.render_bell_button(unread_count, unread_has_error, false, t, cx))
+            .into_any_element()
+    }
+
+    fn render_expanded_header(
+        &self,
+        profile: &UserProfile,
+        unread_count: usize,
+        unread_has_error: bool,
+        show_clear_all: bool,
+        is_history_open: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut right_actions = div()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .child(self.render_bell_button(unread_count, unread_has_error, is_history_open, t, cx));
+
+        if show_clear_all {
+            right_actions = right_actions.child(
+                Button::new("Clear All")
+                    .id("island_clear_all_btn")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.session.update(cx, |sess, cx| {
+                            sess.clear_active_toasts();
+                            cx.notify();
+                        });
+                    })),
+            );
+        }
+
+        div()
+            .w_full()
+            .px(t.scale.space_sm())
+            .py(t.scale.space_xxs())
+            .rounded(t.radius.full)
+            .bg(t.colors.bg_surface)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_sm())
+                    .child(self.render_avatar_trigger(profile, t, cx))
+                    .child(self.clock_tooltip.clone()),
+            )
+            .child(right_actions)
+            .into_any_element()
+    }
+
+    fn render_notification_card(
+        &self,
+        toast: &ToastNotification,
+        in_history: bool,
+        allow_dismiss: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let toast_id = toast.id;
+        let accent = if toast.is_error {
+            t.colors.danger
+        } else {
+            t.colors.accent_primary
+        };
+        let card_bg = if toast.is_error {
+            t.colors.danger_soft
+        } else {
+            t.colors.bg_surface
+        };
+        let border = if toast.is_error {
+            t.colors.danger
+        } else {
+            t.colors.border_subtle
+        };
+
+        let is_copied = self.copied_toast_id == Some(toast_id);
+        let mut header_actions = div().flex().items_center().gap(t.scale.space_xxs());
+
+        if toast.is_error || in_history {
+            let copy_bounds_map = Rc::clone(&self.debug_copy_bounds);
+            let copy_label = if is_copied { "Copied ✓" } else { "Copy" };
+            header_actions = header_actions.child(
+                div()
+                    .id(("island_copy_wrap", toast_id))
+                    .on_prepaint(move |info, _, _| {
+                        copy_bounds_map.borrow_mut().insert(toast_id, info.bounds);
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        Button::new(copy_label)
+                            .id(("island_copy_btn", toast_id))
+                            .tone(if is_copied {
+                                ButtonTone::Green
+                            } else {
+                                ButtonTone::Secondary
+                            })
+                            .size(ButtonSize::Sm)
+                            .icon(
+                                svg()
+                                    .path("icons/copy.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_primary)
+                                    .into_any_element(),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.copy_notification_log(toast_id, cx);
+                            })),
+                    ),
+            );
+        }
+
+        if allow_dismiss {
+            header_actions = header_actions.child(
+                div()
+                    .id(("island_dismiss_wrap", toast_id))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .child(
+                        div()
+                            .id(("island_dismiss_btn", toast_id))
+                            .size(t.scale.control_height_sm())
+                            .rounded(t.radius.sm)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.colors.bg_surface_hover))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.session.update(cx, |sess, cx| {
+                                    sess.dismiss_active_toast(toast_id);
+                                    cx.notify();
+                                });
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/x.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_secondary),
+                            ),
+                    ),
+            );
+        }
+
+        let body: AnyElement = if let Some((handle, drag_state)) = self.toast_scrolls.get(&toast_id)
+            && !in_history
+        {
+            GrabScrollContainer::new(("toast_body_scroll", toast_id), handle.clone(), Rc::clone(drag_state))
+                .max_height(t.scale.toast_card_max_height())
+                .child(
+                    div()
+                        .text_size(t.typography.sm())
+                        .text_color(t.colors.text_primary)
+                        .child(toast.message.clone()),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .text_size(t.typography.sm())
+                .text_color(t.colors.text_primary)
+                .child(toast.message.clone())
+                .into_any_element()
+        };
+
+        div()
+            .id(("island_toast_card", toast_id))
+            .w_full()
+            .p(t.scale.space_sm())
+            .rounded(t.radius.md)
+            .bg(card_bg)
+            .border(t.scale.border_thin())
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .size(t.scale.pulsing_dot_size())
+                                    .rounded(t.radius.full)
+                                    .bg(accent),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_secondary)
+                                    .child(toast.source.clone()),
+                            ),
+                    )
+                    .child(header_actions),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_active_toasts(
+        &self,
+        profile: &UserProfile,
+        active_toasts: &[ToastNotification],
+        unread_count: usize,
+        unread_has_error: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut sharp_cards = div().w_full().flex().flex_col().gap(t.scale.space_xs());
+        for toast in active_toasts.iter().take(MAX_SHARP_TOASTS) {
+            let card = self.render_notification_card(toast, false, true, t, cx);
+            if self.promoted_ids.contains(&toast.id) {
+                let blur_max = t.scale.toast_stack_blur_px;
+                let peek = t.scale.toast_stack_peek_offset_px;
+                let scale = t.scale;
+                sharp_cards = sharp_cards.child(
+                    div().w_full().child(card).with_animation(
+                        ("toast_promote", toast.id.wrapping_add(self.promotion_epoch)),
+                        Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                        move |el, delta| {
+                            let inv = (1.0 - delta).clamp(0.0, 1.0);
+                            el.blur(scale.pixels(inv * blur_max))
+                                .opacity(0.68 + 0.32 * delta)
+                                .mt(scale.pixels(inv * peek))
+                        },
+                    ),
+                );
+            } else {
+                sharp_cards = sharp_cards.child(card);
+            }
+        }
+
+        let older_count = active_toasts.len().saturating_sub(MAX_SHARP_TOASTS);
+        let mut container = div()
+            .id("island_active_toasts")
+            .w(t.scale.island_toast_width())
+            .p(t.scale.space_sm())
+            .rounded(t.radius.lg)
+            .bg(t.colors.bg_hud_pill)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_strong)
+            .backdrop_blur(t.scale.island_backdrop_blur())
+            .occlude()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(self.render_expanded_header(
+                profile,
+                unread_count,
+                unread_has_error,
+                true,
+                false,
+                t,
+                cx,
+            ))
+            .child(sharp_cards);
+
+        if older_count > 0 {
+            let mut deck = div()
+                .id("island_blurred_deck")
+                .relative()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs());
+
+            for (layer_idx, older) in active_toasts
+                .iter()
+                .skip(MAX_SHARP_TOASTS)
+                .take(MAX_BLURRED_DECK_LAYERS)
+                .enumerate()
+            {
+                let inset = t
+                    .scale
+                    .pixels(t.scale.toast_stack_inset_step_px * (layer_idx + 1) as f32);
+                let layer_opacity = if layer_idx == 0 { 0.72 } else { 0.48 };
+                deck = deck.child(
+                    div()
+                        .id(("island_blurred_card", older.id))
+                        .mx(inset)
+                        .p(t.scale.space_xs())
+                        .rounded(t.radius.md)
+                        .bg(t.colors.bg_surface)
+                        .border(t.scale.border_thin())
+                        .border_color(t.colors.border_subtle)
+                        .blur(t.scale.toast_stack_blur())
+                        .opacity(layer_opacity)
+                        .overflow_hidden()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child(older.message.clone()),
+                );
+            }
+
+            deck = deck.child(
+                div()
+                    .w_full()
+                    .mt(t.scale.toast_stack_peek_offset())
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("island_older_chip")
+                            .px(t.scale.space_sm())
+                            .py(t.scale.space_xxs())
+                            .rounded(t.radius.full)
+                            .bg(t.colors.bg_surface_elevated)
+                            .border(t.scale.border_thin())
+                            .border_color(t.colors.border_strong)
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(format!("+{older_count} older")),
+                    ),
+            );
+
+            container = container.child(deck);
+        }
+
+        container.into_any_element()
+    }
+
+    fn render_history_expanded(
+        &self,
+        profile: &UserProfile,
+        active_toasts: &[ToastNotification],
+        history: &[ToastNotification],
+        unread_count: usize,
+        unread_has_error: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut list = GrabScrollContainer::new(
+            "island_history_scroll",
+            self.history_scroll.clone(),
+            Rc::clone(&self.history_drag_state),
+        )
+        .max_height(t.scale.island_history_max_height());
+
+        if history.is_empty() {
+            list = list.child(
+                div()
+                    .w_full()
+                    .py(t.scale.space_lg())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t.typography.sm())
+                    .text_color(t.colors.text_muted)
+                    .child("No notifications yet in this session."),
+            );
+        } else {
+            for item in history {
+                list = list.child(
+                    div()
+                        .pb(t.scale.space_xs())
+                        .child(self.render_notification_card(item, true, false, t, cx)),
+                );
+            }
+        }
+
+        let mut footer = div()
+            .w_full()
+            .pt(t.scale.space_xs())
+            .border_t(t.scale.border_thin())
+            .border_color(t.colors.border_divider)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_xs())
+            .child(
+                Button::new("Open Log Dir")
+                    .id("island_open_log_dir_btn")
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .icon(
+                        svg()
+                            .path("icons/folder.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_primary)
+                            .into_any_element(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.trigger_open_log_dir(cx);
+                    })),
+            );
+
+        let mut right_footer = div().flex().items_center().gap(t.scale.space_xs());
+        if !active_toasts.is_empty() {
+            right_footer = right_footer.child(
+                Button::new("Clear Active")
+                    .id("island_history_clear_active_btn")
+                    .tone(ButtonTone::Ghost)
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.session.update(cx, |sess, cx| {
+                            sess.clear_active_toasts();
+                            cx.notify();
+                        });
+                    })),
+            );
+        }
+        right_footer = right_footer.child(
+            Button::new("Clear History")
+                .id("island_history_clear_all_btn")
+                .tone(ButtonTone::Danger)
+                .size(ButtonSize::Sm)
+                .disabled(history.is_empty())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.session.update(cx, |sess, cx| {
+                        sess.clear_history();
+                        cx.notify();
+                    });
+                })),
+        );
+        footer = footer.child(right_footer);
+
+        div()
+            .id("island_history_panel")
+            .w(t.scale.island_expanded_width())
+            .p(t.scale.space_md())
+            .rounded(t.radius.lg)
+            .bg(t.colors.bg_modal)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_strong)
+            .backdrop_blur(t.scale.island_backdrop_blur())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.collapse_if_expanded(cx);
+            }))
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(self.render_expanded_header(
+                profile,
+                unread_count,
+                unread_has_error,
+                !active_toasts.is_empty(),
+                true,
+                t,
+                cx,
+            ))
+            .child(list)
+            .child(footer)
+            .into_any_element()
+    }
+
+    fn render_profile_expanded(
+        &self,
+        profile: &UserProfile,
+        unread_count: usize,
+        unread_has_error: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut presets_row = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .child({
+                let is_default = matches!(profile.avatar, ProfileAvatar::DefaultInitial);
+                let border = if is_default {
+                    t.colors.accent_primary
+                } else {
+                    t.colors.border_subtle
+                };
+                div()
+                    .id("island_preset_default")
+                    .size(t.scale.avatar_preset())
+                    .rounded(t.radius.full)
+                    .border(t.scale.border_thin())
+                    .border_color(border)
+                    .bg(t.colors.accent_soft)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.reset_profile_avatar(cx);
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/user.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_primary),
+                    )
+            });
+
+        for (idx, preset_path) in PRESET_AVATAR_PATHS.iter().enumerate() {
+            let asset_str = (*preset_path).to_string();
+            let selected = matches!(
+                &profile.avatar,
+                ProfileAvatar::EmbeddedPreset(active) if active == preset_path
+            );
+            let border = if selected {
+                t.colors.accent_primary
+            } else {
+                t.colors.border_subtle
+            };
+            let click_path = asset_str.clone();
+            presets_row = presets_row.child(
+                div()
+                    .id(("island_preset_btn", idx))
+                    .rounded(t.radius.full)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.select_preset_avatar(&click_path, cx);
+                    }))
+                    .child(render_avatar_circle(
+                        &UserProfile {
+                            display_name: profile.display_name.clone(),
+                            avatar: ProfileAvatar::EmbeddedPreset(asset_str),
+                        },
+                        t.scale.avatar_preset(),
+                        border,
+                        t,
+                    )),
+            );
+        }
+
+        div()
+            .id("island_profile_panel")
+            .w(t.scale.island_expanded_width())
+            .p(t.scale.space_md())
+            .rounded(t.radius.lg)
+            .bg(t.colors.bg_modal)
+            .border(t.scale.border_thin())
+            .border_color(t.colors.border_strong)
+            .backdrop_blur(t.scale.island_backdrop_blur())
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.collapse_if_expanded(cx);
+            }))
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(self.render_expanded_header(
+                profile,
+                unread_count,
+                unread_has_error,
+                false,
+                false,
+                t,
+                cx,
+            ))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_md())
+                    .child(render_avatar_circle(
+                        profile,
+                        t.scale.avatar_lg(),
+                        t.colors.accent_primary,
+                        t,
+                    ))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_secondary)
+                                    .child("Display Name"),
+                            )
+                            .child(self.profile_name_input.clone()),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child("Preset Avatars"),
+            )
+            .child(presets_row)
+            .child(
+                div()
+                    .w_full()
+                    .pt(t.scale.space_xs())
+                    .border_t(t.scale.border_thin())
+                    .border_color(t.colors.border_divider)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        Button::new("Choose Photo...")
+                            .id("island_choose_photo_btn")
+                            .tone(ButtonTone::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.choose_custom_avatar(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("Reset Default")
+                            .id("island_reset_profile_btn")
+                            .tone(ButtonTone::Ghost)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.reset_profile_avatar(cx);
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+}
+
+fn render_clock_chip(label: &SharedString, cx: &App) -> AnyElement {
+    let t = cx.tokens();
+    div()
+        .px(t.scale.space_xs())
+        .py(t.scale.space_xxs())
+        .rounded(t.radius.sm)
+        .font_family(t.typography.font_mono)
+        .text_size(t.typography.sm())
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(t.colors.text_primary)
+        .child(label.clone())
+        .into_any_element()
+}
+
+impl Render for NotificationIsland {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.tokens().clone();
+        let sess = self.session.read(cx);
+        let profile = sess.user_profile.clone();
+        let active_toasts = sess.active_toasts.clone();
+        let history = sess.notification_history.clone();
+        let unread_count = sess.unread_count;
+        let unread_has_error = sess.unread_has_error();
+        let mode = self.mode(cx);
+
+        self.debug_copy_bounds.borrow_mut().clear();
+
+        let body = match mode {
+            IslandMode::IdlePill => {
+                self.render_idle_pill(&profile, unread_count, unread_has_error, &t, cx)
+            }
+            IslandMode::ActiveToasts => self.render_active_toasts(
+                &profile,
+                &active_toasts,
+                unread_count,
+                unread_has_error,
+                &t,
+                cx,
+            ),
+            IslandMode::HistoryExpanded => self.render_history_expanded(
+                &profile,
+                &active_toasts,
+                &history,
+                unread_count,
+                unread_has_error,
+                &t,
+                cx,
+            ),
+            IslandMode::ProfileExpanded => {
+                self.render_profile_expanded(&profile, unread_count, unread_has_error, &t, cx)
+            }
+        };
+
+        let enter_offset = t.scale.island_enter_offset_px;
+        let scale = t.scale;
+
+        div()
+            .id("notification_island_anchor")
+            .w_full()
+            .pt(t.scale.space_md())
+            .flex()
+            .justify_center()
+            .items_start()
+            .child(body)
+            .with_animation(
+                ("island_mode_transition", self.mode_epoch),
+                Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    let inv = (1.0 - delta).clamp(0.0, 1.0);
+                    el.opacity(0.84 + 0.16 * delta)
+                        .mt(scale.pixels(inv * enter_offset))
+                },
+            )
+    }
+}
