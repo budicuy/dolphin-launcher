@@ -240,6 +240,20 @@ impl IslandSettingsPanel {
         self.exit_after_launch
     }
 
+    /// Returns whether popup toast notifications are enabled (default: `true`).
+    pub fn popup_notifications_enabled(&self, cx: &App) -> bool {
+        self.session.read(cx).popup_notifications_enabled
+    }
+
+    /// Enables or disables popup toast notifications in `SessionEntity`.
+    pub fn set_popup_notifications_enabled(&self, enabled: bool, cx: &mut Context<Self>) {
+        self.session.update(cx, |sess, cx| {
+            sess.set_popup_notifications_enabled(enabled);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Returns current inline download validation error, if any.
     pub fn downloads_error(&self) -> Option<&SharedString> {
         self.downloads_error.as_ref()
@@ -342,6 +356,43 @@ impl Render for IslandSettingsPanel {
                     })),
             );
 
+        let popup_notif_enabled = self.popup_notifications_enabled(cx);
+        let popup_notif_pill = div()
+            .p(t.scale.space_xxs())
+            .rounded(t.radius.full)
+            .bg(t.colors.bg_input)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xxs())
+            .child(
+                Button::new("On")
+                    .id("settings_popup_notif_on")
+                    .tone(if popup_notif_enabled {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_popup_notifications_enabled(true, cx);
+                    })),
+            )
+            .child(
+                Button::new("Off")
+                    .id("settings_popup_notif_off")
+                    .tone(if !popup_notif_enabled {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_popup_notifications_enabled(false, cx);
+                    })),
+            );
+
         let appearance_card = div()
             .p(t.scale.space_sm())
             .rounded(t.radius.md)
@@ -382,6 +433,22 @@ impl Render for IslandSettingsPanel {
                             .child("After Launch"),
                     )
                     .child(lifecycle_pill),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child("Popup Notif"),
+                    )
+                    .child(popup_notif_pill),
             );
 
         // 2. Downloads

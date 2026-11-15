@@ -350,6 +350,15 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
 
                     panel.update(cx, |p, cx| p.set_exit_after_launch(true, cx));
                     assert!(panel.read(cx).exit_after_launch());
+
+                    assert!(
+                        panel.read(cx).popup_notifications_enabled(cx),
+                        "Popup notifications must default to enabled"
+                    );
+                    panel.update(cx, |p, cx| p.set_popup_notifications_enabled(false, cx));
+                    assert!(!panel.read(cx).popup_notifications_enabled(cx));
+                    panel.update(cx, |p, cx| p.set_popup_notifications_enabled(true, cx));
+                    assert!(panel.read(cx).popup_notifications_enabled(cx));
                 });
 
                 completed_inner.set(true);

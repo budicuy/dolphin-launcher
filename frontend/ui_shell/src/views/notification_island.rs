@@ -110,6 +110,9 @@ const MAX_SHARP_TOASTS: usize = 3;
 /// Maximum number of blurred deck cards rendered beneath slot #3.
 const MAX_BLURRED_DECK_LAYERS: usize = 2;
 
+/// Duration before an active popup toast automatically hides back to the idle pill.
+const TOAST_AUTO_HIDE_DURATION: Duration = Duration::from_secs(2);
+
 /// Default desktop implementation for opening `dir` via `xdg-open` without backend mock events.
 pub fn default_open_log_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir)
@@ -432,6 +435,7 @@ pub struct NotificationIsland {
     mode_epoch: u64,
     menu_tab_epoch: u64,
     promotion_epoch: u64,
+    toast_auto_hide_task: Option<Task<()>>,
 
     // Debug geometry bounds captured during prepaint for layout & click verification in tests.
     debug_shell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -556,6 +560,7 @@ impl NotificationIsland {
             mode_epoch: 0,
             menu_tab_epoch: 0,
             promotion_epoch: 0,
+            toast_auto_hide_task: None,
             debug_shell_bounds: Rc::new(Cell::new(None)),
             debug_active_avatar_count: Rc::new(Cell::new(0)),
             debug_idle_avatar_bounds: Rc::new(Cell::new(None)),
@@ -1156,6 +1161,55 @@ impl NotificationIsland {
             self.promotion_epoch = self.promotion_epoch.wrapping_add(1);
         } else {
             self.promoted_ids.retain(|id| active_set.contains(id));
+        }
+
+        if active_ids.is_empty() {
+            self.toast_auto_hide_task = None;
+        } else if self.toast_auto_hide_task.is_none() {
+            self.toast_auto_hide_task = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let next_wait = this
+                        .update(cx, |island, cx| {
+                            island
+                                .session
+                                .read(cx)
+                                .active_toasts
+                                .iter()
+                                .map(|t| TOAST_AUTO_HIDE_DURATION.saturating_sub(t.created_at.elapsed()))
+                                .min()
+                        })
+                        .ok()
+                        .flatten();
+                    let Some(wait) = next_wait else {
+                        break;
+                    };
+                    if !wait.is_zero() {
+                        cx.background_executor().timer(wait).await;
+                    }
+                    let Ok(keep_running) = this.update(cx, |island, cx| {
+                        let expired = island.session.update(cx, |sess, cx| {
+                            let changed = sess.expire_toasts_older_than(TOAST_AUTO_HIDE_DURATION);
+                            if changed {
+                                cx.notify();
+                            }
+                            changed
+                        });
+                        let has_more = !island.session.read(cx).active_toasts.is_empty();
+                        if expired {
+                            cx.notify();
+                        }
+                        if !has_more {
+                            island.toast_auto_hide_task = None;
+                        }
+                        has_more
+                    }) else {
+                        break;
+                    };
+                    if !keep_running {
+                        break;
+                    }
+                }
+            }));
         }
     }
 
@@ -2410,7 +2464,7 @@ impl Render for NotificationIsland {
                 let hero_row = div()
                     .w_full()
                     .flex()
-                    .items_start()
+                    .items_center()
                     .gap(t.scale.space_md())
                     .child(self.render_avatar_trigger(&profile, mode, &t, cx))
                     .child(

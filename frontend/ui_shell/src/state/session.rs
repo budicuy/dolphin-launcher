@@ -35,6 +35,7 @@ pub struct SessionState {
     pub active_toasts: Vec<ToastNotification>,
     pub notification_history: Vec<ToastNotification>,
     pub unread_count: usize,
+    pub popup_notifications_enabled: bool,
     pub user_profile: UserProfile,
     pub log_dir_path: PathBuf,
     pub startup_warning: Option<String>,
@@ -52,6 +53,7 @@ impl Default for SessionState {
             active_toasts: Vec::new(),
             notification_history: Vec::new(),
             unread_count: 0,
+            popup_notifications_enabled: true,
             user_profile: UserProfile::default(),
             log_dir_path: resolve_log_dir(),
             startup_warning: None,
@@ -132,7 +134,9 @@ impl SessionState {
         self.next_toast_id = self.next_toast_id.wrapping_add(1);
 
         // Newest item sits at index 0 for top-of-stack visibility and latest-first history.
-        self.active_toasts.insert(0, toast.clone());
+        if self.popup_notifications_enabled {
+            self.active_toasts.insert(0, toast.clone());
+        }
         self.notification_history.insert(0, toast);
         if self.notification_history.len() > MAX_NOTIFICATION_HISTORY {
             self.notification_history.truncate(MAX_NOTIFICATION_HISTORY);
@@ -163,6 +167,23 @@ impl SessionState {
     /// Dismisses all active on-screen toasts while keeping notification history intact.
     pub fn clear_active_toasts(&mut self) {
         self.active_toasts.clear();
+    }
+
+    /// Enables or disables automatic Dynamic Island toast popups.
+    /// When disabled, new notifications only increment the bell counter and stay in history.
+    pub fn set_popup_notifications_enabled(&mut self, enabled: bool) {
+        self.popup_notifications_enabled = enabled;
+        if !enabled {
+            self.active_toasts.clear();
+        }
+    }
+
+    /// Removes active toasts whose age has reached `max_age`, keeping history and unread count intact.
+    pub fn expire_toasts_older_than(&mut self, max_age: std::time::Duration) -> bool {
+        let before = self.active_toasts.len();
+        self.active_toasts
+            .retain(|toast| toast.created_at.elapsed() < max_age);
+        self.active_toasts.len() != before
     }
 
     /// Clears all in-session notification history entries and resets unread badge state.
