@@ -37,9 +37,12 @@ struct GrabScrollHarness {
 
 impl Render for GrabScrollHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let mut container =
-            GrabScrollContainer::new("grab_scroll_harness", self.handle.clone(), self.drag_state.clone())
-                .max_height(px(80.0));
+        let mut container = GrabScrollContainer::new(
+            "grab_scroll_harness",
+            self.handle.clone(),
+            self.drag_state.clone(),
+        )
+        .max_height(px(80.0));
 
         for idx in 0..10 {
             container = container.child(
@@ -69,28 +72,27 @@ fn headless_gpui_grab_scroll_drags_after_threshold_and_releases_outside() {
                 let handle = ScrollHandle::new();
                 let drag_state = Rc::new(RefCell::new(GrabDragState::default()));
 
-                let window: gpui::AnyWindowHandle = cx
-                    .update(|cx| {
-                        let handle_w = handle.clone();
-                        let drag_w = drag_state.clone();
-                        cx.open_window(
-                            WindowOptions {
-                                window_bounds: Some(WindowBounds::Windowed(bounds(
-                                    point(px(0.), px(0.)),
-                                    size(px(480.), px(320.)),
-                                ))),
-                                ..Default::default()
-                            },
-                            move |_, cx| {
-                                cx.new(|_| GrabScrollHarness {
-                                    handle: handle_w,
-                                    drag_state: drag_w,
-                                })
-                            },
-                        )
-                        .expect("headless window opens cleanly")
-                        .into()
-                    });
+                let window: gpui::AnyWindowHandle = cx.update(|cx| {
+                    let handle_w = handle.clone();
+                    let drag_w = drag_state.clone();
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds(
+                                point(px(0.), px(0.)),
+                                size(px(480.), px(320.)),
+                            ))),
+                            ..Default::default()
+                        },
+                        move |_, cx| {
+                            cx.new(|_| GrabScrollHarness {
+                                handle: handle_w,
+                                drag_state: drag_w,
+                            })
+                        },
+                    )
+                    .expect("headless window opens cleanly")
+                    .into()
+                });
 
                 // Draw twice so ScrollHandle populates layout max_offset.
                 for _ in 0..2 {

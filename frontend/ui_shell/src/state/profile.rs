@@ -173,7 +173,9 @@ impl UserProfileStore {
 
         let (kind, value) = match &profile.avatar {
             ProfileAvatar::DefaultInitial => ("default", String::new()),
-            ProfileAvatar::EmbeddedPreset(asset_path) => ("preset", sanitize_single_line(asset_path)),
+            ProfileAvatar::EmbeddedPreset(asset_path) => {
+                ("preset", sanitize_single_line(asset_path))
+            }
             ProfileAvatar::CustomFile(path) => ("custom", path.display().to_string()),
         };
 
@@ -220,13 +222,12 @@ impl UserProfileStore {
             )
         })?;
 
-        let processed = if decoded.width() > MAX_AVATAR_DIMENSION
-            || decoded.height() > MAX_AVATAR_DIMENSION
-        {
-            decoded.thumbnail(MAX_AVATAR_DIMENSION, MAX_AVATAR_DIMENSION)
-        } else {
-            decoded
-        };
+        let processed =
+            if decoded.width() > MAX_AVATAR_DIMENSION || decoded.height() > MAX_AVATAR_DIMENSION {
+                decoded.thumbnail(MAX_AVATAR_DIMENSION, MAX_AVATAR_DIMENSION)
+            } else {
+                decoded
+            };
 
         fs::create_dir_all(&self.dir).map_err(|err| {
             format!(

@@ -177,7 +177,9 @@ pub fn render_avatar_circle(
                 );
             }
         }
-        ProfileAvatar::CustomFile(_) | ProfileAvatar::DefaultInitial | ProfileAvatar::EmbeddedPreset(_) => {
+        ProfileAvatar::CustomFile(_)
+        | ProfileAvatar::DefaultInitial
+        | ProfileAvatar::EmbeddedPreset(_) => {
             frame = frame.bg(t.colors.accent_soft).child(
                 div()
                     .text_size(t.typography.xs())
@@ -248,30 +250,31 @@ impl NotificationIsland {
         let store_for_name = profile_store.clone();
         let initial_name = session.read(cx).user_profile.display_name.clone();
         let profile_name_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx)
-                .placeholder("Display name")
-                .on_change(move |text, _, cx| {
-                    let trimmed = text.trim();
-                    if trimmed.is_empty() {
-                        return;
-                    }
-                    let updated_profile = session_for_name.update(cx, |sess, cx| {
-                        sess.user_profile.display_name = trimmed.to_string();
-                        cx.notify();
-                        sess.user_profile.clone()
-                    });
-                    if let Err(err) = store_for_name.save(&updated_profile) {
-                        session_for_name.update(cx, |sess, cx| {
-                            sess.push_notification(
-                                "Failed to save profile display name",
-                                true,
-                                Some(err),
-                                "ui::profile",
-                            );
+            let mut input =
+                TextInput::new(cx)
+                    .placeholder("Display name")
+                    .on_change(move |text, _, cx| {
+                        let trimmed = text.trim();
+                        if trimmed.is_empty() {
+                            return;
+                        }
+                        let updated_profile = session_for_name.update(cx, |sess, cx| {
+                            sess.user_profile.display_name = trimmed.to_string();
                             cx.notify();
+                            sess.user_profile.clone()
                         });
-                    }
-                });
+                        if let Err(err) = store_for_name.save(&updated_profile) {
+                            session_for_name.update(cx, |sess, cx| {
+                                sess.push_notification(
+                                    "Failed to save profile display name",
+                                    true,
+                                    Some(err),
+                                    "ui::profile",
+                                );
+                                cx.notify();
+                            });
+                        }
+                    });
             input.set_text(initial_name, cx);
             input
         });
@@ -406,7 +409,12 @@ impl NotificationIsland {
         let log_dir = self.session.read(cx).log_dir_path.clone();
         if let Err(err) = (self.log_dir_opener)(&log_dir) {
             self.session.update(cx, |sess, cx| {
-                sess.push_notification("Failed to open log directory", true, Some(err), "ui::log_dir");
+                sess.push_notification(
+                    "Failed to open log directory",
+                    true,
+                    Some(err),
+                    "ui::log_dir",
+                );
                 cx.notify();
             });
         }
@@ -431,7 +439,9 @@ impl NotificationIsland {
         (self.clipboard_writer)(&text, cx);
         self.copied_toast_id = Some(id);
         self.copied_reset_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
             let _ = this.update(cx, |island, cx| {
                 if island.copied_toast_id == Some(id) {
                     island.copied_toast_id = None;
@@ -584,9 +594,12 @@ impl NotificationIsland {
 
         self.toast_scrolls.retain(|id, _| active_set.contains(id));
         for &id in &active_ids {
-            self.toast_scrolls
-                .entry(id)
-                .or_insert_with(|| (ScrollHandle::new(), Rc::new(RefCell::new(GrabDragState::default()))));
+            self.toast_scrolls.entry(id).or_insert_with(|| {
+                (
+                    ScrollHandle::new(),
+                    Rc::new(RefCell::new(GrabDragState::default())),
+                )
+            });
         }
 
         let mut newly_promoted = false;
@@ -613,7 +626,14 @@ impl NotificationIsland {
         }
     }
 
-    fn render_bell_button(&self, unread_count: usize, unread_has_error: bool, is_open: bool, t: &DesignTokens, cx: &mut Context<Self>) -> AnyElement {
+    fn render_bell_button(
+        &self,
+        unread_count: usize,
+        unread_has_error: bool,
+        is_open: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let badge_bg = if unread_has_error {
             t.colors.danger
         } else {
@@ -683,7 +703,12 @@ impl NotificationIsland {
         btn.into_any_element()
     }
 
-    fn render_avatar_trigger(&self, profile: &UserProfile, t: &DesignTokens, cx: &mut Context<Self>) -> AnyElement {
+    fn render_avatar_trigger(
+        &self,
+        profile: &UserProfile,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let av_capture = Rc::clone(&self.debug_idle_avatar_bounds);
         let is_profile = self.expanded_panel == Some(ExpandedPanel::Profile);
         let border = if is_profile {
@@ -707,11 +732,23 @@ impl NotificationIsland {
                 cx.stop_propagation();
                 this.open_profile(cx);
             }))
-            .child(render_avatar_circle(profile, t.scale.avatar_sm(), border, t))
+            .child(render_avatar_circle(
+                profile,
+                t.scale.avatar_sm(),
+                border,
+                t,
+            ))
             .into_any_element()
     }
 
-    fn render_idle_pill(&self, profile: &UserProfile, unread_count: usize, unread_has_error: bool, t: &DesignTokens, cx: &mut Context<Self>) -> AnyElement {
+    fn render_idle_pill(
+        &self,
+        profile: &UserProfile,
+        unread_count: usize,
+        unread_has_error: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
         div()
             .id("island_idle_pill")
@@ -749,17 +786,18 @@ impl NotificationIsland {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let mut right_actions = div()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_xs())
-            .child(self.render_bell_button(
-                header.unread_count,
-                header.unread_has_error,
-                is_history_open,
-                t,
-                cx,
-            ));
+        let mut right_actions =
+            div()
+                .flex()
+                .items_center()
+                .gap(t.scale.space_xs())
+                .child(self.render_bell_button(
+                    header.unread_count,
+                    header.unread_has_error,
+                    is_history_open,
+                    t,
+                    cx,
+                ));
 
         if show_clear_all {
             right_actions = right_actions.child(
@@ -902,15 +940,19 @@ impl NotificationIsland {
         let body: AnyElement = if let Some((handle, drag_state)) = self.toast_scrolls.get(&toast_id)
             && !in_history
         {
-            GrabScrollContainer::new(("toast_body_scroll", toast_id), handle.clone(), Rc::clone(drag_state))
-                .max_height(t.scale.toast_card_max_height())
-                .child(
-                    div()
-                        .text_size(t.typography.sm())
-                        .text_color(t.colors.text_primary)
-                        .child(toast.message.clone()),
-                )
-                .into_any_element()
+            GrabScrollContainer::new(
+                ("toast_body_scroll", toast_id),
+                handle.clone(),
+                Rc::clone(drag_state),
+            )
+            .max_height(t.scale.toast_card_max_height())
+            .child(
+                div()
+                    .text_size(t.typography.sm())
+                    .text_color(t.colors.text_primary)
+                    .child(toast.message.clone()),
+            )
+            .into_any_element()
         } else {
             div()
                 .w_full()
@@ -979,18 +1021,16 @@ impl NotificationIsland {
                 let blur_max = t.scale.toast_stack_blur_px;
                 let peek = t.scale.toast_stack_peek_offset_px;
                 let scale = t.scale;
-                sharp_cards = sharp_cards.child(
-                    div().w_full().child(card).with_animation(
-                        ("toast_promote", toast.id.wrapping_add(self.promotion_epoch)),
-                        Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
-                        move |el, delta| {
-                            let inv = (1.0 - delta).clamp(0.0, 1.0);
-                            el.blur(scale.pixels(inv * blur_max))
-                                .opacity(0.68 + 0.32 * delta)
-                                .mt(scale.pixels(inv * peek))
-                        },
-                    ),
-                );
+                sharp_cards = sharp_cards.child(div().w_full().child(card).with_animation(
+                    ("toast_promote", toast.id.wrapping_add(self.promotion_epoch)),
+                    Animation::new(t.motion.normal()).with_easing(ease_out_quint()),
+                    move |el, delta| {
+                        let inv = (1.0 - delta).clamp(0.0, 1.0);
+                        el.blur(scale.pixels(inv * blur_max))
+                            .opacity(0.68 + 0.32 * delta)
+                            .mt(scale.pixels(inv * peek))
+                    },
+                ));
             } else {
                 sharp_cards = sharp_cards.child(card);
             }
@@ -1200,13 +1240,7 @@ impl NotificationIsland {
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
-            .child(self.render_expanded_header(
-                header,
-                !active_toasts.is_empty(),
-                true,
-                t,
-                cx,
-            ))
+            .child(self.render_expanded_header(header, !active_toasts.is_empty(), true, t, cx))
             .child(list)
             .child(footer)
             .into_any_element()
