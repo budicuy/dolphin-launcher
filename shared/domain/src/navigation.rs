@@ -4,16 +4,6 @@ pub type GameId = String;
 pub type InstallId = String;
 pub type JobId = String;
 
-/// Top-level full page routes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Route {
-    #[default]
-    Home,
-    Downloads,
-    Runners,
-    Settings,
-}
-
 /// Active popup modals displayed in `PopupModalHost`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ActivePopup {

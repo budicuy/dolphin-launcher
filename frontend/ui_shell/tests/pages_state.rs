@@ -141,7 +141,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
         default_runner: "Proton-GE-9-20".into(),
     };
 
-    // Bootstrap arrives after SettingsPage::new -> every changed field must sync.
+    // Bootstrap arrives after IslandSettingsPanel::new -> every changed field must sync.
     let diff = compute_settings_sync_diff(&default_settings, &arrived_settings);
     assert_eq!(
         diff,

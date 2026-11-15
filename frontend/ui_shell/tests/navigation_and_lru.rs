@@ -1,11 +1,10 @@
-use hyperx_domain::{ActivePopup, DialogRequest, Route, TelemetrySample};
+use hyperx_domain::{ActivePopup, DialogRequest, TelemetrySample};
 use hyperx_ui_shell::assets::{decode_and_downscale_image, BackgroundCache};
 use hyperx_ui_shell::state::{NavigationState, QueueState};
 
 #[test]
 fn dismiss_top_layer_closes_one_layer_in_exact_priority_order() {
     let mut nav = NavigationState {
-        route: Route::Settings,
         popup: ActivePopup::AddRepo,
         manifests_drawer_open: true,
         context_menu_open: true,
@@ -26,8 +25,6 @@ fn dismiss_top_layer_closes_one_layer_in_exact_priority_order() {
     assert!(nav.dismiss_top_layer());
     assert!(!nav.manifests_drawer_open);
 
-    assert!(nav.dismiss_top_layer());
-    assert_eq!(nav.route, Route::Home);
     assert!(!nav.dismiss_top_layer());
 }
 

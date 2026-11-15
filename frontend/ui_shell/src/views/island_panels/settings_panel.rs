@@ -101,7 +101,7 @@ impl IslandSettingsPanel {
                         ..Default::default()
                     };
                     if let Err(err) = backend.update_global_settings(patch).await {
-                        let _ = session.update(cx, |sess, cx| {
+                        session.update(cx, |sess, cx| {
                             sess.push_notification(
                                 "Failed to save default runner",
                                 true,
@@ -220,7 +220,7 @@ impl IslandSettingsPanel {
                 ..Default::default()
             };
             if let Err(err) = backend.update_global_settings(patch).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Failed to update launch lifecycle",
                         true,
@@ -267,7 +267,7 @@ impl IslandSettingsPanel {
                 ..Default::default()
             };
             if let Err(err) = backend.update_global_settings(patch).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Failed to save download settings",
                         true,
@@ -306,7 +306,7 @@ impl IslandSettingsPanel {
                 ..Default::default()
             };
             if let Err(err) = backend.update_global_settings(patch).await {
-                let _ = session.update(cx, |sess, cx| {
+                session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Failed to save folder paths",
                         true,

@@ -2,12 +2,11 @@
 
 use std::ops::{Deref, DerefMut};
 
-use hyperx_domain::{ActivePopup, DialogRequest, Route};
+use hyperx_domain::{ActivePopup, DialogRequest};
 
 /// Top-level shell navigation and open overlay state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationState {
-    pub route: Route,
     pub popup: ActivePopup,
     pub manifests_drawer_open: bool,
     pub context_menu_open: bool,
@@ -17,7 +16,6 @@ pub struct NavigationState {
 impl Default for NavigationState {
     fn default() -> Self {
         Self {
-            route: Route::Home,
             popup: ActivePopup::None,
             manifests_drawer_open: false,
             context_menu_open: false,
@@ -32,9 +30,8 @@ impl NavigationState {
     /// 2. Context menus (`context_menu_open`)
     /// 3. Popups: `AddRepo` returns to `RepoManager`, all other popups close to `None`
     /// 4. Manifests drawer (`manifests_drawer_open`)
-    /// 5. Non-Home pages return to `Route::Home`
     ///
-    /// Returns `true` if any layer was dismissed, or `false` if already at root `Home`.
+    /// Returns `true` if any layer was dismissed, or `false` if already idle.
     pub fn dismiss_top_layer(&mut self) -> bool {
         if self.dialog_queue.pop().is_some() {
             return true;
@@ -62,17 +59,7 @@ impl NavigationState {
             return true;
         }
 
-        if self.route != Route::Home {
-            self.route = Route::Home;
-            return true;
-        }
-
         false
-    }
-
-    /// Sets the active page route.
-    pub fn navigate_to(&mut self, route: Route) {
-        self.route = route;
     }
 
     /// Opens a modal popup dialog.
