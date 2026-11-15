@@ -4,6 +4,7 @@ members = [
     "shared/domain",
     "backend/api",
     "backend/mock",
+    "backend/linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
     "frontend/app",
@@ -18,6 +19,7 @@ license = "MIT"
 hyperx-domain = { path = "shared/domain" }
 hyperx-backend-api = { path = "backend/api" }
 hyperx-backend-mock = { path = "backend/mock" }
+hyperx-backend-linux = { path = "backend/linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
@@ -26,6 +28,19 @@ async-channel = "2.5.0"
 rust-embed = "8.14.0"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.42", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+tar = "0.4"
+flate2 = "1.0"
+xz2 = "0.1"
+sha2 = "0.10"
+hex = "0.4"
+walkdir = "2.5"
+rand = "0.8"
+shell-words = "1.1"
+tempfile = "3.14"
 
 # Fast incremental workspace rebuilds while keeping file:line panic backtraces
 [profile.dev]
