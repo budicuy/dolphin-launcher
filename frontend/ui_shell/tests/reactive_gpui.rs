@@ -1076,7 +1076,12 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
                 let mut opened_messages = Vec::new();
                 while let Ok(evt) = events_rx.try_recv() {
-                    if let BackendEvent::Toast { message, is_error } = evt {
+                    if let BackendEvent::Toast {
+                        message,
+                        is_error,
+                        detail_log: _,
+                    } = evt
+                    {
                         assert!(!is_error, "open_runner_directory should not error: {message}");
                         opened_messages.push(message);
                     }

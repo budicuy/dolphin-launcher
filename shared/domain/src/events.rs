@@ -98,5 +98,26 @@ pub enum BackendEvent {
     Toast {
         message: String,
         is_error: bool,
+        detail_log: Option<String>,
     },
+}
+
+impl BackendEvent {
+    /// Creates a non-error informational toast event without extra audit detail.
+    pub fn info_toast(message: impl Into<String>) -> Self {
+        Self::Toast {
+            message: message.into(),
+            is_error: false,
+            detail_log: None,
+        }
+    }
+
+    /// Creates an error toast event paired with a technical audit detail log.
+    pub fn error_toast(message: impl Into<String>, detail_log: impl Into<String>) -> Self {
+        Self::Toast {
+            message: message.into(),
+            is_error: true,
+            detail_log: Some(detail_log.into()),
+        }
+    }
 }

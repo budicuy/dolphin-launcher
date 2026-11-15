@@ -82,7 +82,11 @@ pub fn dispatch_backend_event_sync(
             session.update_running(running);
             DispatchTarget::Session
         }
-        BackendEvent::Toast { message, is_error } => {
+        BackendEvent::Toast {
+            message,
+            is_error,
+            detail_log: _detail_log,
+        } => {
             session.push_toast(message, is_error);
             DispatchTarget::Session
         }
@@ -169,7 +173,11 @@ pub fn spawn_event_dispatcher(
                         cx.notify();
                     });
                 }
-                BackendEvent::Toast { message, is_error } => {
+                BackendEvent::Toast {
+                    message,
+                    is_error,
+                    detail_log: _detail_log,
+                } => {
                     session.update(cx, |s, cx| {
                         s.push_toast(message, is_error);
                         cx.notify();

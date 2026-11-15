@@ -116,10 +116,9 @@ impl MockBackend {
                 }
             }
 
-            events.push(BackendEvent::Toast {
-                message: format!("Switched mock scenario to {preset:?}"),
-                is_error: false,
-            });
+            events.push(BackendEvent::info_toast(format!(
+                "Switched mock scenario to {preset:?}"
+            )));
             events
         };
 
@@ -330,10 +329,9 @@ impl LauncherBackend for MockBackend {
             ];
 
             if req.existing_install {
-                events.push(BackendEvent::Toast {
-                    message: format!("Imported existing installation for {title}"),
-                    is_error: false,
-                });
+                events.push(BackendEvent::info_toast(format!(
+                    "Imported existing installation for {title}"
+                )));
             } else {
                 let job_id = next_id(state, "job-install");
                 let job = QueueJob {
@@ -347,10 +345,9 @@ impl LauncherBackend for MockBackend {
                 };
                 enqueue_job(&mut state.queue, job);
                 events.push(BackendEvent::QueueUpdated(state.queue.clone()));
-                events.push(BackendEvent::Toast {
-                    message: format!("Queued installation for {title}"),
-                    is_error: false,
-                });
+                events.push(BackendEvent::info_toast(format!(
+                    "Queued installation for {title}"
+                )));
             }
 
             Ok((install_id, events))
@@ -407,10 +404,7 @@ impl LauncherBackend for MockBackend {
                 }
             }
 
-            events.push(BackendEvent::Toast {
-                message: "Installation settings saved".to_string(),
-                is_error: false,
-            });
+            events.push(BackendEvent::info_toast("Installation settings saved"));
             Ok(((), events))
         })
     }
@@ -492,10 +486,10 @@ impl LauncherBackend for MockBackend {
                 (false, true) => " (removed Linux prefix)",
                 (false, false) => " (kept files on disk)",
             };
-            events.push(BackendEvent::Toast {
-                message: format!("Uninstalled {}{}", removed.display_name, suffix),
-                is_error: false,
-            });
+            events.push(BackendEvent::info_toast(format!(
+                "Uninstalled {}{}",
+                removed.display_name, suffix
+            )));
             Ok(((), events))
         })
     }
@@ -542,10 +536,10 @@ impl LauncherBackend for MockBackend {
                                 connectivity: state.connectivity,
                                 running: state.running_state,
                             },
-                            BackendEvent::Toast {
-                                message: format!("Preparing {}...", details.display_name),
-                                is_error: false,
-                            },
+                            BackendEvent::info_toast(format!(
+                                "Preparing {}...",
+                                details.display_name
+                            )),
                         ],
                     ))
                 }
@@ -662,10 +656,9 @@ impl LauncherBackend for MockBackend {
             if rv.installed {
                 return Ok((
                     (),
-                    vec![BackendEvent::Toast {
-                        message: format!("Runner {version} is already installed"),
-                        is_error: false,
-                    }],
+                    vec![BackendEvent::info_toast(format!(
+                        "Runner {version} is already installed"
+                    ))],
                 ));
             }
 
@@ -682,10 +675,7 @@ impl LauncherBackend for MockBackend {
                         progress,
                         installed: false,
                     },
-                    BackendEvent::Toast {
-                        message: format!("Downloading runner {version}..."),
-                        is_error: false,
-                    },
+                    BackendEvent::info_toast(format!("Downloading runner {version}...")),
                 ],
             ))
         })
@@ -708,10 +698,7 @@ impl LauncherBackend for MockBackend {
                         progress: 0.0,
                         installed: false,
                     },
-                    BackendEvent::Toast {
-                        message: format!("Removed runner {version}"),
-                        is_error: false,
-                    },
+                    BackendEvent::info_toast(format!("Removed runner {version}")),
                 ],
             ))
         })
@@ -765,10 +752,7 @@ impl LauncherBackend for MockBackend {
                 info,
                 vec![
                     BackendEvent::RepositoriesSynced(state.repositories.clone()),
-                    BackendEvent::Toast {
-                        message: format!("Added repository '{name}'"),
-                        is_error: false,
-                    },
+                    BackendEvent::info_toast(format!("Added repository '{name}'")),
                 ],
             ))
         })
@@ -795,10 +779,7 @@ impl LauncherBackend for MockBackend {
                 (),
                 vec![
                     BackendEvent::RepositoriesSynced(state.repositories.clone()),
-                    BackendEvent::Toast {
-                        message: format!("{label} repository '{name}'"),
-                        is_error: false,
-                    },
+                    BackendEvent::info_toast(format!("{label} repository '{name}'")),
                 ],
             ))
         })
@@ -851,13 +832,7 @@ impl LauncherBackend for MockBackend {
                 state.global_settings.default_runner = default_runner;
             }
 
-            Ok((
-                (),
-                vec![BackendEvent::Toast {
-                    message: "Global settings saved".to_string(),
-                    is_error: false,
-                }],
-            ))
+            Ok(((), vec![BackendEvent::info_toast("Global settings saved")]))
         })
     }
 
@@ -889,13 +864,7 @@ impl LauncherBackend for MockBackend {
                 AuthkeyMode::Raw => "Authkey token exported (mock)",
             };
 
-            Ok((
-                key,
-                vec![BackendEvent::Toast {
-                    message: message.to_string(),
-                    is_error: false,
-                }],
-            ))
+            Ok((key, vec![BackendEvent::info_toast(message)]))
         })
     }
 
@@ -919,13 +888,7 @@ impl LauncherBackend for MockBackend {
             }
         };
 
-        broadcast_events(
-            &self.subscribers,
-            vec![BackendEvent::Toast {
-                message,
-                is_error: false,
-            }],
-        );
+        broadcast_events(&self.subscribers, vec![BackendEvent::info_toast(message)]);
         ready(Ok(()))
     }
 
@@ -1034,10 +997,7 @@ fn advance_running_job_tick(state: &mut MockState, events: &mut Vec<BackendEvent
         if synced {
             events.push(BackendEvent::LibrarySynced(state.installs.clone()));
         }
-        events.push(BackendEvent::Toast {
-            message: format!("Completed {job_title}"),
-            is_error: false,
-        });
+        events.push(BackendEvent::info_toast(format!("Completed {job_title}")));
     } else {
         state.queue.running = Some(job);
     }
@@ -1060,10 +1020,10 @@ fn advance_runners_tick(state: &mut MockState, events: &mut Vec<BackendEvent>) {
                     progress: 1.0,
                     installed: true,
                 });
-                events.push(BackendEvent::Toast {
-                    message: format!("Runner {} installed", rv.version),
-                    is_error: false,
-                });
+                events.push(BackendEvent::info_toast(format!(
+                    "Runner {} installed",
+                    rv.version
+                )));
             } else {
                 events.push(BackendEvent::RunnerProgress {
                     version: rv.version.clone(),

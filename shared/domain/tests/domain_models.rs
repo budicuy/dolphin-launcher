@@ -60,12 +60,34 @@ fn test_default_values_and_error_display() {
     let ev = BackendEvent::Toast {
         message: "Hello".into(),
         is_error: false,
+        detail_log: None,
     };
     assert_eq!(
         ev,
         BackendEvent::Toast {
             message: "Hello".into(),
-            is_error: false
+            is_error: false,
+            detail_log: None,
+        }
+    );
+
+    let info = BackendEvent::info_toast("Sync ok");
+    assert_eq!(
+        info,
+        BackendEvent::Toast {
+            message: "Sync ok".into(),
+            is_error: false,
+            detail_log: None,
+        }
+    );
+
+    let err = BackendEvent::error_toast("Install failed", "module=install code=E_HASH");
+    assert_eq!(
+        err,
+        BackendEvent::Toast {
+            message: "Install failed".into(),
+            is_error: true,
+            detail_log: Some("module=install code=E_HASH".into()),
         }
     );
 }
