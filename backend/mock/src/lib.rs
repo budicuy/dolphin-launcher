@@ -669,14 +669,11 @@ impl LauncherBackend for MockBackend {
             let progress = rv.progress;
             Ok((
                 (),
-                vec![
-                    BackendEvent::RunnerProgress {
-                        version: version.clone(),
-                        progress,
-                        installed: false,
-                    },
-                    BackendEvent::info_toast(format!("Downloading runner {version}...")),
-                ],
+                vec![BackendEvent::RunnerProgress {
+                    version: version.clone(),
+                    progress,
+                    installed: false,
+                }],
             ))
         })
     }

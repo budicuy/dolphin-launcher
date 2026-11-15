@@ -926,6 +926,8 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                         cx.notify();
                     });
                     draw_window(window, cx);
+                    island.update(cx, |i, cx| i.dismiss_download_peek(cx));
+                    draw_window(window, cx);
 
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::IdlePill);
