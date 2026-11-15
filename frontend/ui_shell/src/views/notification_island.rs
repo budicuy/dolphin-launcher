@@ -591,19 +591,8 @@ impl NotificationIsland {
                 cx,
             )
         });
-        let weak_island = cx.weak_entity();
         let settings_panel = cx.new(|cx| {
-            IslandSettingsPanel::new(
-                Arc::clone(&deps.backend),
-                self.session.clone(),
-                deps.runners.clone(),
-                Rc::new(move |app_cx| {
-                    let _ = weak_island.update(app_cx, |island, cx| {
-                        island.select_menu_tab(IslandMenuTab::Runners, cx);
-                    });
-                }),
-                cx,
-            )
+            IslandSettingsPanel::new(Arc::clone(&deps.backend), self.session.clone(), cx)
         });
 
         self.hub_queue = Some(deps.queue);
@@ -672,8 +661,8 @@ impl NotificationIsland {
 
     /// Closes any open child dropdowns/popups inside Menu panels without collapsing the island.
     pub fn dismiss_open_dropdown(&self, cx: &mut App) -> bool {
-        if matches!(self.expanded_panel, Some(ExpandedPanel::Menu(IslandMenuTab::Settings)))
-            && let Some(panel) = &self.settings_panel
+        if matches!(self.expanded_panel, Some(ExpandedPanel::Menu(IslandMenuTab::Runners)))
+            && let Some(panel) = &self.runners_panel
             && panel.read(cx).has_open_dropdown(cx)
         {
             panel.update(cx, |p, cx| p.close_open_popups(cx));
@@ -682,11 +671,11 @@ impl NotificationIsland {
         false
     }
 
-    /// Returns screen bounds of any open dropdown menu inside the settings panel so outside-click
+    /// Returns screen bounds of any open dropdown menu inside the runners panel so outside-click
     /// checks can avoid collapsing the island when clicking a deferred dropdown overlay item.
     pub fn open_dropdown_menu_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
-        if matches!(self.expanded_panel, Some(ExpandedPanel::Menu(IslandMenuTab::Settings)))
-            && let Some(panel) = &self.settings_panel
+        if matches!(self.expanded_panel, Some(ExpandedPanel::Menu(IslandMenuTab::Runners)))
+            && let Some(panel) = &self.runners_panel
         {
             return panel.read(cx).open_dropdown_menu_bounds(cx);
         }
@@ -694,7 +683,7 @@ impl NotificationIsland {
     }
 
     fn close_open_child_popups(&self, cx: &mut App) {
-        if let Some(panel) = &self.settings_panel {
+        if let Some(panel) = &self.runners_panel {
             panel.update(cx, |p, cx| p.close_open_popups(cx));
         }
     }
@@ -1059,7 +1048,7 @@ impl NotificationIsland {
             .snapshot
             .running
             .as_ref()
-            .map(|j| j.progress)
+            .map(|j| q.live_progress_for(&j.id, j.progress))
             .unwrap_or(0.0)
             .clamp(0.0, 1.0);
         Some((active_count, progress))
@@ -1341,15 +1330,25 @@ impl NotificationIsland {
                     .relative()
                     .size(ring_size)
                     .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(CircularProgressRing::new(spec.progress).size(ring_size))
                     .child(
-                        svg()
-                            .path(spec.icon_path)
-                            .size(t.scale.badge_size())
-                            .text_color(t.colors.text_primary),
+                        CircularProgressRing::new(spec.progress)
+                            .size(ring_size)
+                            .track_color(t.colors.ring_track)
+                            .fill_color(t.colors.ring_fill),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(spec.icon_path)
+                                    .size(t.scale.badge_size())
+                                    .text_color(t.colors.text_primary),
+                            ),
                     ),
             )
             .child(

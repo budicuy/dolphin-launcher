@@ -18,7 +18,7 @@ use hyperx_ui_shell::state::{
     LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity,
 };
 use hyperx_ui_shell::views::island_panels::{
-    IslandDownloadsPanel, IslandMenuTab, IslandRunnersPanel, IslandSettingsPanel,
+    IslandDownloadsPanel, IslandRunnersPanel, IslandSettingsPanel,
 };
 
 struct PanelHarness<V: Render + 'static> {
@@ -252,6 +252,14 @@ fn runners_panel_filters_versions_switches_groups_and_opens_directory() {
 
                 cx.update(|cx| {
                     draw_window(window, cx);
+                    let dd = panel.read(cx).default_runner_dropdown().clone();
+                    dd.update(cx, |d, cx| d.toggle_open(cx));
+                    assert!(panel.read(cx).has_open_dropdown(cx));
+                    draw_window(window, cx);
+                    assert!(panel.read(cx).open_dropdown_menu_bounds(cx).is_some());
+                    panel.update(cx, |p, cx| p.close_open_popups(cx));
+                    assert!(!panel.read(cx).has_open_dropdown(cx));
+
                     let filter = panel.read(cx).filter_input().clone();
                     filter.update(cx, |ti, cx| ti.set_text("Proton-GE-9-20", cx));
                     draw_window(window, cx);
@@ -291,7 +299,7 @@ fn runners_panel_filters_versions_switches_groups_and_opens_directory() {
 }
 
 #[test]
-fn settings_panel_validates_downloads_saves_lifecycle_and_invokes_open_runners_callback() {
+fn settings_panel_validates_downloads_and_saves_lifecycle() {
     let completed = Rc::new(Cell::new(false));
     let completed_ref = Rc::clone(&completed);
 
@@ -305,28 +313,12 @@ fn settings_panel_validates_downloads_saves_lifecycle_and_invokes_open_runners_c
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
                     Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
-                let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
-                let switched_tab = Rc::new(Cell::new(None::<IslandMenuTab>));
-                let switched_ref = Rc::clone(&switched_tab);
+                let _snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
                 let (panel, window) = cx.update(|cx| {
-                    let runners = cx.new(|_| {
-                        let mut r = RunnersEntity::default();
-                        r.apply_bootstrap(snapshot.runners.clone());
-                        r
-                    });
                     let session = cx.new(|_| SessionEntity::default());
                     let backend_w = Arc::clone(&backend);
-                    let switched_cb = Rc::clone(&switched_ref);
-                    let panel = cx.new(|cx| {
-                        IslandSettingsPanel::new(
-                            backend_w,
-                            session,
-                            runners,
-                            Rc::new(move |_| switched_cb.set(Some(IslandMenuTab::Runners))),
-                            cx,
-                        )
-                    });
+                    let panel = cx.new(|cx| IslandSettingsPanel::new(backend_w, session, cx));
                     let panel_w = panel.clone();
                     let win = cx
                         .open_window(
@@ -358,17 +350,6 @@ fn settings_panel_validates_downloads_saves_lifecycle_and_invokes_open_runners_c
 
                     panel.update(cx, |p, cx| p.set_exit_after_launch(true, cx));
                     assert!(panel.read(cx).exit_after_launch());
-
-                    let dd = panel.read(cx).default_runner_dropdown().clone();
-                    dd.update(cx, |d, cx| d.toggle_open(cx));
-                    assert!(panel.read(cx).has_open_dropdown(cx));
-                    draw_window(window, cx);
-                    assert!(panel.read(cx).open_dropdown_menu_bounds(cx).is_some());
-                    panel.update(cx, |p, cx| p.close_open_popups(cx));
-                    assert!(!panel.read(cx).has_open_dropdown(cx));
-
-                    panel.update(cx, |p, cx| p.trigger_open_runners(cx));
-                    assert_eq!(switched_tab.get(), Some(IslandMenuTab::Runners));
                 });
 
                 completed_inner.set(true);

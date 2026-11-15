@@ -868,6 +868,7 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     (island, queue, runners, win)
                 });
 
+                // 1. Only game download active -> ONLY game badge is shown
                 cx.update(|cx| {
                     queue.update(cx, |q, cx| {
                         q.update_snapshot(QueueSnapshot {
@@ -893,6 +894,16 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                         });
                         cx.notify();
                     });
+                    draw_window(window, cx);
+
+                    let view = island.read(cx);
+                    assert_eq!(view.mode(cx), IslandMode::IdlePill);
+                    assert!(view.debug_idle_game_badge_bounds().is_some());
+                    assert!(view.debug_idle_runner_badge_bounds().is_none());
+                });
+
+                // 2. Both game & runner downloads active -> both badges between Menu and Bell
+                cx.update(|cx| {
                     runners.update(cx, |r, cx| {
                         r.apply_bootstrap(vec![RunnerGroup {
                             name: "Proton-GE".into(),
@@ -922,12 +933,20 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     assert!(runner_b.right() <= bell_b.left() + px(1.0));
                 });
 
-                // Clear active downloads -> badges disappear
+                // 3. Only runner download active -> ONLY runner badge is shown
                 cx.update(|cx| {
                     queue.update(cx, |q, cx| {
                         q.update_snapshot(QueueSnapshot::default());
                         cx.notify();
                     });
+                    draw_window(window, cx);
+                    let view = island.read(cx);
+                    assert!(view.debug_idle_game_badge_bounds().is_none());
+                    assert!(view.debug_idle_runner_badge_bounds().is_some());
+                });
+
+                // 4. Clear runner download -> all badges disappear
+                cx.update(|cx| {
                     runners.update(cx, |r, cx| {
                         r.update_progress("Proton-GE-9-20", 1.0, true);
                         cx.notify();
@@ -1054,15 +1073,17 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
                         shell_b.size.height
                     );
 
-                    // Open Default Runner dropdown and test dismiss_open_dropdown precedes collapse_if_expanded
-                    let settings = island.read(cx).settings_panel().expect("settings panel").clone();
-                    let dd = settings.read(cx).default_runner_dropdown().clone();
+                    // Open Default Proton dropdown inside Runners tab and test dismiss_open_dropdown precedes collapse_if_expanded
+                    island.update(cx, |i, cx| i.select_menu_tab(IslandMenuTab::Runners, cx));
+                    draw_window(window, cx);
+                    let runners_p = island.read(cx).runners_panel().expect("runners panel").clone();
+                    let dd = runners_p.read(cx).default_runner_dropdown().clone();
                     dd.update(cx, |d, cx| d.toggle_open(cx));
                     draw_window(window, cx);
                     assert!(island.update(cx, |i, cx| i.dismiss_open_dropdown(cx)));
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        IslandMode::MenuExpanded(IslandMenuTab::Settings),
+                        IslandMode::MenuExpanded(IslandMenuTab::Runners),
                         "dismiss_open_dropdown must close dropdown without collapsing Menu"
                     );
                     assert!(!island.update(cx, |i, cx| i.dismiss_open_dropdown(cx)));
