@@ -98,12 +98,14 @@ impl DownloadGameModal {
         let runner_options = extract_runner_options(&runners.read(cx).runner_groups);
 
         let runner_dropdown = cx.new(|cx| {
+            let has_options = !runner_options.is_empty();
             let mut dd = SelectDropdown::new(
                 runner_options,
                 |v: &String| v.clone().into(),
                 cx,
-            );
-            dd.selected_index = Some(0);
+            )
+            .placeholder("Belum ada Proton terpasang");
+            dd.selected_index = has_options.then_some(0);
             dd
         });
 
@@ -530,6 +532,17 @@ impl Render for DownloadGameModal {
         body = body.child(prefix_path_row);
 
         // 4. Linux Runner Selector
+        let has_installed_runner = !self.runner_dropdown.read(cx).items.is_empty();
+        let runner_warning = if !has_installed_runner {
+            Some(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.warning)
+                    .child("Belum ada Proton terpasang. Tunggu unduhan otomatis Proton-CachyOS atau install dari tab Proton."),
+            )
+        } else {
+            None
+        };
         let runner_row = div()
             .flex()
             .flex_col()
@@ -541,7 +554,8 @@ impl Render for DownloadGameModal {
                     .text_color(t.colors.text_secondary)
                     .child("Compatibility Runner (Linux)"),
             )
-            .child(self.runner_dropdown.clone());
+            .child(self.runner_dropdown.clone())
+            .children(runner_warning);
 
         body = body.child(runner_row);
 

@@ -42,7 +42,7 @@ impl IslandRunnersPanel {
         let initial_default_runner = session.read(cx).global_settings.default_runner.clone();
         let runner_groups = runners.read(cx).runner_groups.clone();
         let initial_runner_options = settings_runner_options(&runner_groups);
-        let initial_runner_names = crate::state::collect_runner_names(&runner_groups);
+        let initial_runner_names = initial_runner_options.clone();
         let initial_runner_idx = crate::popups::sync_runner_selection_index(
             &initial_runner_options,
             &initial_default_runner,
@@ -57,6 +57,7 @@ impl IslandRunnersPanel {
                 |r| SharedString::from(r.clone()),
                 cx,
             )
+            .placeholder("Belum ada Proton terpasang")
             .on_select(move |runner_name: &String, _, cx| {
                 let name = runner_name.clone();
                 let backend = Arc::clone(&backend_runner);
@@ -295,6 +296,25 @@ impl Render for IslandRunnersPanel {
             .map(|g| resolve_runner_family_directory(&global.runners_dir, &global.default_install_dir, &g.name))
             .unwrap_or_else(|| resolve_runner_family_directory(&global.runners_dir, &global.default_install_dir, ""));
 
+        let has_installed_proton = groups
+            .iter()
+            .any(|g| g.versions.iter().any(|v| v.installed));
+        let default_proton_warning = if !has_installed_proton {
+            Some(
+                div()
+                    .p(t.scale.space_xs())
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.warning_soft)
+                    .border_1()
+                    .border_color(t.colors.warning)
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.warning)
+                    .child("Peringatan: Belum ada Proton terpasang. Mengunduh Proton-CachyOS terbaru secara otomatis — fitur Default Proton aktif setelah selesai."),
+            )
+        } else {
+            None
+        };
+
         let default_proton_card = div()
             .p(t.scale.space_sm())
             .rounded(t.radius.md)
@@ -311,7 +331,8 @@ impl Render for IslandRunnersPanel {
                     .text_color(t.colors.text_primary)
                     .child("Default Proton"),
             )
-            .child(self.default_runner_dropdown.clone());
+            .child(self.default_runner_dropdown.clone())
+            .children(default_proton_warning);
 
         let mut root = div()
             .id("island_runners_panel")

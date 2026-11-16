@@ -3,7 +3,6 @@
 use hyperx_domain::{GlobalSettings, RunnerGroup};
 
 use crate::popups::sync_runner_selection_index;
-use crate::state::collect_runner_names;
 
 /// Validates concurrent download limit string (`1..=10`).
 pub fn validate_concurrent_downloads(val: &str) -> Result<u32, &'static str> {
@@ -68,36 +67,33 @@ pub struct RunnerSyncUpdate {
     pub selected_index: Option<usize>,
 }
 
-/// Builds selectable runner options from `groups`, falling back to built-in presets if empty.
+/// Builds selectable runner options from `groups` containing only installed runners.
+/// Returns an empty `Vec` when no runner is installed yet.
 pub fn settings_runner_options(groups: &[RunnerGroup]) -> Vec<String> {
-    let names = collect_runner_names(groups);
-    if names.is_empty() {
-        vec![
-            "Default Proton".into(),
-            "Proton-GE-9-20".into(),
-            "Proton-Experimental".into(),
-            "Wine-GE-8-26".into(),
-            "System Wine".into(),
-        ]
-    } else {
-        names
-    }
+    groups
+        .iter()
+        .flat_map(|g| {
+            g.versions
+                .iter()
+                .filter(|v| v.installed)
+                .map(|v| v.version.clone())
+        })
+        .collect()
 }
 
-/// Computes runner dropdown updates only when the runner name list actually changed.
+/// Computes runner dropdown updates only when the installed runner list actually changed.
 pub fn compute_runner_sync(
     prev_names: &[String],
     groups: &[RunnerGroup],
     default_runner: &str,
 ) -> Option<RunnerSyncUpdate> {
-    let names = collect_runner_names(groups);
-    if names == prev_names {
+    let options = settings_runner_options(groups);
+    if options == prev_names {
         return None;
     }
-    let options = settings_runner_options(groups);
     let selected_index = sync_runner_selection_index(&options, default_runner);
     Some(RunnerSyncUpdate {
-        names,
+        names: options.clone(),
         options,
         selected_index,
     })

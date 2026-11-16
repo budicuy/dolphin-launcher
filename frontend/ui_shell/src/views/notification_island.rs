@@ -2191,7 +2191,7 @@ impl NotificationIsland {
             (t.scale.island_menu_max_height_px
                 - t.scale.island_pill_height_px
                 - t.scale.control_height_md_px
-                - t.scale.space_xl_px)
+                - (t.scale.space_xl_px + t.scale.space_lg_px))
                 .max(t.scale.control_height_lg_px),
         );
 
@@ -2201,7 +2201,7 @@ impl NotificationIsland {
             Rc::clone(&self.menu_drag_state),
         )
         .max_height(scroll_max_h)
-        .child(panel_content);
+        .child(div().w_full().pb(t.scale.space_sm()).child(panel_content));
 
         let scale = t.scale;
         let opacity = t.opacity;
