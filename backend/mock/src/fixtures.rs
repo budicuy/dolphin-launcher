@@ -318,5 +318,7 @@ fn default_global_settings() -> GlobalSettings {
         default_runner: "Proton-GE-9-20".to_string(),
         use_shared_prefix: false,
         runners_dir: format!("{BASE_DATA_DIR}/runners"),
+        setup_completed: true,
+        runtime_ready: true,
     }
 }

@@ -538,7 +538,7 @@ impl Render for DownloadGameModal {
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.warning)
-                    .child("Belum ada Proton terpasang. Tunggu unduhan otomatis Proton-CachyOS atau install dari tab Proton."),
+                    .child("Belum ada Proton terpasang. Install Proton dari tab Proton terlebih dahulu."),
             )
         } else {
             None

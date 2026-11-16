@@ -339,6 +339,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         default_runner: "Proton-GE-9-20".into(),
         use_shared_prefix: true,
         runners_dir: "/data/runners".into(),
+        ..Default::default()
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::GlobalSettingsUpdated(updated_global.clone()),

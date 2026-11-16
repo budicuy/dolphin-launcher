@@ -40,6 +40,8 @@ pub struct PersistedGlobalSettings {
     pub max_concurrent_downloads: u32,
     #[serde(default)]
     pub max_download_speed_kbps: u64,
+    #[serde(default)]
+    pub setup_completed: bool,
 }
 
 impl Default for PersistedGlobalSettings {
@@ -53,6 +55,7 @@ impl Default for PersistedGlobalSettings {
             locale: default_locale(),
             max_concurrent_downloads: default_max_concurrent_downloads(),
             max_download_speed_kbps: 0,
+            setup_completed: false,
         }
     }
 }
@@ -68,6 +71,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             locale: s.locale.clone(),
             max_concurrent_downloads: s.max_concurrent_downloads,
             max_download_speed_kbps: s.max_download_speed_kbps,
+            setup_completed: s.setup_completed,
         }
     }
 }
@@ -84,6 +88,8 @@ impl PersistedGlobalSettings {
             default_runner: self.default_runner.clone(),
             use_shared_prefix: self.use_shared_prefix,
             runners_dir: runners_dir.into(),
+            setup_completed: self.setup_completed,
+            runtime_ready: false,
         }
     }
 }

@@ -196,9 +196,11 @@ impl LauncherBackend for LinuxBackend {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-                let global_settings = guard
+                let mut global_settings = guard
                     .global
                     .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
+                global_settings.runtime_ready =
+                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready { .. });
 
                 let mut installs = Vec::with_capacity(guard.installs.len());
                 let mut settings_map = HashMap::with_capacity(guard.installs.len());
@@ -311,64 +313,28 @@ impl LauncherBackend for LinuxBackend {
                     }
                 }
 
-                // (b) Ensure UMU runtime is ready + (c) Refresh remote Proton index concurrently
-                let inner_rt = Arc::clone(&inner_bg);
-                let rt_fut = async move {
-                    let inner_notify = Arc::clone(&inner_rt);
-                    let _ = inner_rt
-                        .runtime_manager
-                        .ensure_ready(move |ev| inner_notify.emit(ev))
-                        .await;
-                };
-
-                let inner_cat = Arc::clone(&inner_bg);
-                let cat_fut = async move {
-                    if let Ok((groups, _meta, conn)) =
-                        inner_cat.catalog_service.refresh_remote(false).await
-                    {
-                        let has_installed_proton = groups
-                            .iter()
-                            .any(|g| g.versions.iter().any(|v| v.installed));
-                        let auto_cachy = if !has_installed_proton {
-                            groups
-                                .iter()
-                                .find(|g| g.name == "Proton-CachyOS")
-                                .and_then(|g| g.versions.first())
-                                .map(|v| v.version.clone())
-                        } else {
-                            None
-                        };
-
-                        inner_cat.emit(BackendEvent::RunnersSynced(groups));
-                        let mut conn_guard = inner_cat
-                            .connectivity
+                // (b) Refresh remote Proton releases index (no auto-download on startup;
+                //     first-run setup wizard schedules runtime & chosen Proton downloads)
+                if let Ok((groups, _meta, conn)) =
+                    inner_bg.catalog_service.refresh_remote(false).await
+                {
+                    inner_bg.emit(BackendEvent::RunnersSynced(groups));
+                    let mut conn_guard = inner_bg
+                        .connectivity
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if *conn_guard != conn {
+                        *conn_guard = conn;
+                        let running = *inner_bg
+                            .running_state
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if *conn_guard != conn {
-                            *conn_guard = conn;
-                            let running = *inner_cat
-                                .running_state
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            inner_cat.emit(BackendEvent::SessionChanged {
-                                connectivity: conn,
-                                running,
-                            });
-                        }
-
-                        if let Some(cachy_ver) = auto_cachy {
-                            inner_cat.emit(BackendEvent::info_toast(format!(
-                                "Belum ada Proton terpasang. Menjadwalkan unduhan otomatis {cachy_ver}..."
-                            )));
-                            let inner_auto = Arc::clone(&inner_cat);
-                            inner_cat.handle.spawn(async move {
-                                let _ = install_runner_inner(inner_auto, cachy_ver).await;
-                            });
-                        }
+                        inner_bg.emit(BackendEvent::SessionChanged {
+                            connectivity: conn,
+                            running,
+                        });
                     }
-                };
-
-                tokio::join!(rt_fut, cat_fut);
+                }
             });
 
             Ok(snapshot)
@@ -1075,11 +1041,12 @@ impl LauncherBackend for LinuxBackend {
                 ));
             }
 
-            let domain_global = {
+            let (just_completed_setup, domain_global) = {
                 let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let prev_setup = guard.global.setup_completed;
 
                 if let Some(locale) = patch.locale {
                     guard.global.locale = locale;
@@ -1105,15 +1072,49 @@ impl LauncherBackend for LinuxBackend {
                 if let Some(use_shared_prefix) = patch.use_shared_prefix {
                     guard.global.use_shared_prefix = use_shared_prefix;
                 }
+                if let Some(setup_completed) = patch.setup_completed {
+                    guard.global.setup_completed = setup_completed;
+                }
 
                 inner.store.save_atomic(&guard)?;
-                guard
+                let mut dom = guard
                     .global
-                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
+                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
+                dom.runtime_ready =
+                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready { .. });
+                (!prev_setup && guard.global.setup_completed, dom)
             };
 
+            let runtime_ready = domain_global.runtime_ready;
             inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global));
             inner.emit(BackendEvent::info_toast("Global settings saved"));
+
+            // If setup just completed and Steam Linux Runtime / umu-run is not installed yet,
+            // schedule runtime preparation in background (syncs via RuntimeManager mutex).
+            if just_completed_setup && !runtime_ready {
+                let inner_rt = Arc::clone(&inner);
+                inner.handle.spawn(async move {
+                    let inner_notify = Arc::clone(&inner_rt);
+                    if inner_rt
+                        .runtime_manager
+                        .ensure_ready(move |ev| inner_notify.emit(ev))
+                        .await
+                        .is_ok()
+                    {
+                        let mut dom = {
+                            let guard = inner_rt
+                                .schema
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            guard
+                                .global
+                                .to_domain(inner_rt.config.dirs.runners_dir().to_string_lossy())
+                        };
+                        dom.runtime_ready = true;
+                        inner_rt.emit(BackendEvent::GlobalSettingsUpdated(dom));
+                    }
+                });
+            }
 
             Ok(())
         })
@@ -1289,7 +1290,11 @@ async fn install_runner_inner(
         if !current_installed {
             guard.global.default_runner = version.clone();
             let _ = inner.store.save_atomic(&guard);
-            Some(guard.global.to_domain(inner.config.dirs.runners_dir().to_string_lossy().to_string()))
+            let mut dom = guard
+                .global
+                .to_domain(inner.config.dirs.runners_dir().to_string_lossy().to_string());
+            dom.runtime_ready = true;
+            Some(dom)
         } else {
             None
         }

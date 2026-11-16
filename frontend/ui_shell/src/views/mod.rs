@@ -7,6 +7,7 @@ pub mod island_panels;
 pub mod manifests_drawer;
 pub mod notification_island;
 pub mod root_shell;
+pub mod setup_screen;
 pub mod sidebar;
 
 pub use background_stage::BackgroundStage;
@@ -20,6 +21,7 @@ pub use notification_island::{
     default_write_clipboard, format_local_clock_12h, format_local_date_short, render_avatar_circle,
 };
 pub use root_shell::RootShell;
+pub use setup_screen::SetupScreen;
 pub use sidebar::Sidebar;
 
 use gpui::{
