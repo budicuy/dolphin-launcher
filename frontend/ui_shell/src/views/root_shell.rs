@@ -26,6 +26,7 @@ use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
 use crate::views::manifests_drawer::ManifestsDrawer;
 use crate::views::resolve_background_asset_path;
+use crate::views::setup_screen::SetupScreen;
 use crate::views::sidebar::Sidebar;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +58,7 @@ pub struct RootShell {
     download_game_modal: Entity<DownloadGameModal>,
     game_settings_modal: Entity<GameSettingsModal>,
     dialog_overlay: Entity<DialogOverlay>,
+    setup_screen: Entity<SetupScreen>,
 }
 
 impl RootShell {
@@ -115,6 +117,16 @@ impl RootShell {
             queue: queue.clone(),
             runners: runners.clone(),
         };
+        let setup_screen = cx.new(|cx| {
+            SetupScreen::new(
+                Arc::clone(&backend),
+                runners.clone(),
+                session.clone(),
+                profile_store.clone(),
+                cx,
+            )
+        });
+
         let notification_island = cx.new(|cx| {
             NotificationIsland::new(island_session, profile_store, cx).with_hub_deps(hub_deps, cx)
         });
@@ -311,6 +323,7 @@ impl RootShell {
             download_game_modal,
             game_settings_modal,
             dialog_overlay,
+            setup_screen,
         }
     }
 
@@ -412,6 +425,18 @@ impl Focusable for RootShell {
 impl Render for RootShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
+
+        if !self._session.read(cx).global_settings.setup_completed {
+            return div()
+                .id("hyperx_root_shell_setup")
+                .size_full()
+                .relative()
+                .overflow_hidden()
+                .bg(t.colors.bg_canvas)
+                .child(self.background_stage.clone())
+                .child(self.setup_screen.clone())
+                .into_any_element();
+        }
 
         let (context_menu_open, active_popup, has_dialog) = {
             let nav_read = self.navigation.read(cx);
@@ -544,6 +569,6 @@ impl Render for RootShell {
                 .child(self.notification_island.clone()),
         );
 
-        root
+        root.into_any_element()
     }
 }

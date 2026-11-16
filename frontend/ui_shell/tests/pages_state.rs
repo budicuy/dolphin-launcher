@@ -141,6 +141,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
         default_runner: "Proton-GE-9-20".into(),
         use_shared_prefix: true,
         runners_dir: String::new(),
+        ..GlobalSettings::default()
     };
 
     // Bootstrap arrives after IslandSettingsPanel::new -> every changed field must sync.

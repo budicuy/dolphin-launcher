@@ -309,7 +309,7 @@ impl Render for IslandRunnersPanel {
                     .border_color(t.colors.warning)
                     .text_size(t.typography.xs())
                     .text_color(t.colors.warning)
-                    .child("Peringatan: Belum ada Proton terpasang. Mengunduh Proton-CachyOS terbaru secara otomatis — fitur Default Proton aktif setelah selesai."),
+                    .child("Peringatan: Belum ada Proton terpasang. Install Proton terlebih dahulu di bawah ini untuk mengaktifkan Default Proton."),
             )
         } else {
             None
