@@ -99,6 +99,10 @@ pub fn dispatch_backend_event_sync(
             session.set_global_settings(settings);
             DispatchTarget::Session
         }
+        BackendEvent::PresetsSynced(presets) => {
+            session.set_env_presets(presets);
+            DispatchTarget::Session
+        }
         BackendEvent::ExitRequested => DispatchTarget::Exit,
     }
 }
@@ -202,6 +206,12 @@ pub fn spawn_event_dispatcher(
                 BackendEvent::GlobalSettingsUpdated(settings) => {
                     session.update(cx, |s, cx| {
                         s.set_global_settings(settings);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::PresetsSynced(presets) => {
+                    session.update(cx, |s, cx| {
+                        s.set_env_presets(presets);
                         cx.notify();
                     });
                 }

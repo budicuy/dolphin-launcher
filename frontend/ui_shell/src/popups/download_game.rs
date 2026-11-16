@@ -18,8 +18,8 @@ use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{
-    build_download_request, cycle_modal_focus, extract_runner_options, focusable_button,
-    focusable_toggle,
+    build_download_request, build_preset_dropdown_options, cycle_modal_focus,
+    extract_runner_options, focusable_button, focusable_toggle, EnvPresetOption,
 };
 use crate::formatting::format_bytes;
 use crate::state::navigation::NavigationEntity;
@@ -63,6 +63,7 @@ pub struct DownloadGameModal {
     prefix_dir_input: Entity<PathInput>,
     auto_default_install_dir: String,
     runner_dropdown: Entity<SelectDropdown<String>>,
+    preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
     existing_install_toggle: Entity<ToggleSwitch>,
     skip_hash_toggle: Entity<ToggleSwitch>,
     ignore_updates_toggle: Entity<ToggleSwitch>,
@@ -109,6 +110,19 @@ impl DownloadGameModal {
             dd
         });
 
+        let preset_options =
+            build_preset_dropdown_options(&session.read(cx).env_presets, "", true);
+        let preset_dropdown = cx.new(|cx| {
+            let mut dd = SelectDropdown::new(
+                preset_options,
+                |o: &EnvPresetOption| o.label.clone().into(),
+                cx,
+            )
+            .placeholder("Otomatis (Deteksi Game / Universal Default)");
+            dd.selected_index = (!dd.items.is_empty()).then_some(0);
+            dd
+        });
+
         let existing_install_toggle = cx.new(|_| ToggleSwitch::new(false));
         let skip_hash_toggle = cx.new(|_| ToggleSwitch::new(false));
         let ignore_updates_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -131,6 +145,11 @@ impl DownloadGameModal {
 
         cx.observe(&runners, |this, _, cx| {
             this.sync_runner_options(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&session, |this, _, cx| {
+            this.sync_preset_options(cx);
             cx.notify();
         })
         .detach();
@@ -159,6 +178,7 @@ impl DownloadGameModal {
             prefix_dir_input,
             auto_default_install_dir: String::new(),
             runner_dropdown,
+            preset_dropdown,
             existing_install_toggle,
             skip_hash_toggle,
             ignore_updates_toggle,
@@ -226,6 +246,26 @@ impl DownloadGameModal {
         });
     }
 
+    /// Synchronizes available environment preset choices from `SessionEntity`.
+    fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
+        let preset_options =
+            build_preset_dropdown_options(&self.session.read(cx).env_presets, &self.game_id, true);
+        self.preset_dropdown.update(cx, |dd, cx| {
+            let current_id = dd.selected_item().and_then(|o| o.id.clone());
+            dd.items = preset_options;
+            if dd.items.is_empty() {
+                dd.selected_index = None;
+            } else if let Some(cid) = current_id
+                && let Some(pos) = dd.items.iter().position(|o| o.id.as_ref() == Some(&cid))
+            {
+                dd.selected_index = Some(pos);
+            } else {
+                dd.selected_index = Some(0);
+            }
+            cx.notify();
+        });
+    }
+
     /// Moves initial focus into the install directory field when opened.
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.install_dir_input.read(cx).focus_handle(cx).focus(window, cx);
@@ -252,6 +292,7 @@ impl DownloadGameModal {
         self.focused_control_idx = None;
 
         self.sync_runner_options(cx);
+        self.sync_preset_options(cx);
 
         let install_path = if default_install_dir.is_empty() {
             format!("/home/games/{}", game_id)
@@ -322,7 +363,7 @@ impl DownloadGameModal {
             .selected_item()
             .cloned();
 
-        let req = build_download_request(
+        let mut req = build_download_request(
             &self.game_id,
             &install_dir,
             &executable_path,
@@ -332,6 +373,11 @@ impl DownloadGameModal {
             ignore_updates,
             selected_runner.as_deref(),
         );
+        req.preset_id = self
+            .preset_dropdown
+            .read(cx)
+            .selected_item()
+            .and_then(|o| o.id.clone());
 
         self.is_submitting = true;
         cx.notify();
@@ -558,6 +604,24 @@ impl Render for DownloadGameModal {
             .children(runner_warning);
 
         body = body.child(runner_row);
+
+        // 4.5 Environment Preset Selector (when existing_install is true)
+        if existing_install {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_secondary)
+                            .child("Environment Preset (Opsional / Manual Fallback)"),
+                    )
+                    .child(self.preset_dropdown.clone()),
+            );
+        }
 
         // 5. Advanced Flags
         let flags_row = div()

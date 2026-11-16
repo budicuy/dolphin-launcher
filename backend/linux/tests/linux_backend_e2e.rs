@@ -178,6 +178,7 @@ async fn test_e2e_add_install_rejects_download_fase_1() {
         skip_hash: false,
         ignore_updates: false,
         runner_version: None,
+        preset_id: None,
     };
 
     let result = backend.add_install(req).await;
@@ -218,6 +219,7 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
         skip_hash: false,
         ignore_updates: false,
         runner_version: None,
+        preset_id: None,
     };
 
     let install_id = backend.add_install(req).await.expect("import install");
@@ -370,6 +372,7 @@ async fn test_e2e_install_runner_and_launch_game() {
             skip_hash: false,
             ignore_updates: false,
             runner_version: Some("GE-Proton10-20".into()),
+            preset_id: None,
         })
         .await
         .expect("add install");
@@ -471,6 +474,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             skip_hash: false,
             ignore_updates: false,
             runner_version: None,
+            preset_id: None,
         })
         .await
         .expect("add genshin");
@@ -485,6 +489,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             skip_hash: false,
             ignore_updates: false,
             runner_version: None,
+            preset_id: None,
         })
         .await
         .expect("add hsr");
@@ -562,6 +567,7 @@ async fn test_e2e_reorder_installs() {
             skip_hash: false,
             ignore_updates: false,
             runner_version: None,
+            preset_id: None,
         })
         .await
         .unwrap();
@@ -576,6 +582,7 @@ async fn test_e2e_reorder_installs() {
             skip_hash: false,
             ignore_updates: false,
             runner_version: None,
+            preset_id: None,
         })
         .await
         .unwrap();
@@ -817,5 +824,89 @@ exit 0
     assert!(completed.contains(&"runtime:steamrt3"));
     assert!(completed.contains(&"runtime:steamrt4"));
     assert!(completed.contains(&"runner:GE-Proton10-20"));
+}
+
+#[tokio::test]
+async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+
+    let game_dir = tmp.path().join("WuWaGame");
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::write(game_dir.join("Wuthering Waves.exe"), b"MZ").unwrap();
+
+    let unknown_dir = tmp.path().join("UnknownGame");
+    fs::create_dir_all(&unknown_dir).unwrap();
+    fs::write(unknown_dir.join("game.exe"), b"MZ").unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let snap = backend.bootstrap().await.expect("bootstrap");
+
+    assert!(config.dirs.presets_file().is_file(), "presets.json must be seeded");
+    assert!(snap.presets.iter().any(|p| p.id == "universal-default"));
+    assert!(snap.presets.iter().any(|p| p.id == "wuwa"));
+
+    // 1. Auto-detect WuWa preset when importing wuwa
+    let wuwa_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: game_dir.to_string_lossy().to_string(),
+            executable_path: "Wuthering Waves.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            ignore_updates: false,
+            runner_version: None,
+            preset_id: None,
+        })
+        .await
+        .expect("import wuwa");
+
+    let snap2 = backend.bootstrap().await.expect("bootstrap 2");
+    let wuwa_settings = snap2.install_settings.get(&wuwa_id).expect("wuwa settings");
+    assert!(wuwa_settings.env_vars.contains("SteamDeck=1"));
+    assert!(wuwa_settings.env_vars.contains("GAMEID=umu-3513350"));
+
+    // 2. Fallback to universal-default for unknown game
+    let unknown_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "mystery_game".into(),
+            install_dir: unknown_dir.to_string_lossy().to_string(),
+            executable_path: "game.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            ignore_updates: false,
+            runner_version: None,
+            preset_id: None,
+        })
+        .await
+        .expect("import unknown");
+
+    let snap3 = backend.bootstrap().await.expect("bootstrap 3");
+    let unk_settings = snap3.install_settings.get(&unknown_id).expect("unknown settings");
+    assert!(unk_settings.env_vars.contains("GAMEID=umu-default"));
+
+    // 3. Save & delete custom preset; built-in deletion must fail
+    let custom = hyperx_domain::EnvPreset {
+        id: "custom-my-game".into(),
+        name: "My Custom Preset".into(),
+        game_id: Some("mystery_game".into()),
+        description: "Test custom".into(),
+        env_vars: "DXVK_HUD=fps".into(),
+        launch_args: "-dx11".into(),
+        builtin: false,
+    };
+    backend.save_env_preset(custom).await.expect("save custom preset");
+    let snap4 = backend.bootstrap().await.expect("bootstrap 4");
+    assert!(snap4.presets.iter().any(|p| p.id == "custom-my-game"));
+
+    let err_builtin = backend.delete_env_preset("wuwa").await;
+    assert!(matches!(err_builtin, Err(BackendError::Validation(_))));
+
+    backend.delete_env_preset("custom-my-game").await.expect("delete custom preset");
+    let snap5 = backend.bootstrap().await.expect("bootstrap 5");
+    assert!(!snap5.presets.iter().any(|p| p.id == "custom-my-game"));
 }
 

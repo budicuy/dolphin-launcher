@@ -18,7 +18,7 @@ use gpui::{
     div, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Styled, Window,
 };
-use hyperx_domain::{AddRepoRequest, CreateInstallRequest, GameSettingTab, RunnerGroup};
+use hyperx_domain::{AddRepoRequest, CreateInstallRequest, EnvPreset, GameSettingTab, RunnerGroup};
 use hyperx_ui_kit::button::Button;
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
@@ -94,7 +94,59 @@ pub fn build_download_request(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned),
+        preset_id: None,
     }
+}
+
+/// Option entry for Environment Preset dropdowns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvPresetOption {
+    pub id: Option<String>,
+    pub label: String,
+}
+
+/// Builds ordered preset dropdown choices:
+/// optional `Otomatis`, matching `game_id`, `universal-default`, then remaining & custom presets.
+pub fn build_preset_dropdown_options(
+    presets: &[EnvPreset],
+    game_id: &str,
+    include_auto: bool,
+) -> Vec<EnvPresetOption> {
+    let mut out = Vec::new();
+    if include_auto {
+        out.push(EnvPresetOption {
+            id: None,
+            label: "Otomatis (Deteksi Game / Universal Default)".to_string(),
+        });
+    }
+
+    let mut push_preset = |p: &EnvPreset| {
+        let tag = if !p.builtin { "[Custom] " } else { "" };
+        out.push(EnvPresetOption {
+            id: Some(p.id.clone()),
+            label: format!("{tag}{}", p.name),
+        });
+    };
+
+    for p in presets
+        .iter()
+        .filter(|p| p.game_id.as_deref() == Some(game_id))
+    {
+        push_preset(p);
+    }
+    if let Some(univ) = presets
+        .iter()
+        .find(|p| p.id == "universal-default" && p.game_id.as_deref() != Some(game_id))
+    {
+        push_preset(univ);
+    }
+    for p in presets
+        .iter()
+        .filter(|p| p.game_id.as_deref() != Some(game_id) && p.id != "universal-default")
+    {
+        push_preset(p);
+    }
+    out
 }
 
 /// Strictly gates confirmation of destructive game uninstallation.

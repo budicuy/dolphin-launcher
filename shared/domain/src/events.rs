@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::library::{GameEntry, InstallCard, InstallDetails};
 use crate::navigation::InstallId;
 use crate::queue::{JobProgressSample, QueueSnapshot};
-use crate::settings::{GlobalSettings, InstallSettings, RepoEntry, RunnerGroup};
+use crate::settings::{EnvPreset, GlobalSettings, InstallSettings, RepoEntry, RunnerGroup};
 
 /// Initial launcher snapshot returned by bootstrap.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,6 +18,7 @@ pub struct BootstrapSnapshot {
     pub catalog: Vec<GameEntry>,
     pub install_settings: HashMap<InstallId, InstallSettings>,
     pub global_settings: GlobalSettings,
+    pub presets: Vec<EnvPreset>,
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
 }
@@ -92,6 +93,7 @@ pub enum BackendEvent {
         settings: InstallSettings,
     },
     GlobalSettingsUpdated(GlobalSettings),
+    PresetsSynced(Vec<EnvPreset>),
     QueueUpdated(QueueSnapshot),
     JobProgress(JobProgressSample),
     RunnerProgress {

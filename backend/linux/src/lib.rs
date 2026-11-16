@@ -4,6 +4,7 @@ pub mod fs_ops;
 pub mod launcher;
 pub mod paths;
 pub mod prefix;
+pub mod presets;
 pub mod proton_catalog;
 pub mod proton_installer;
 pub mod queue;
@@ -14,6 +15,7 @@ pub use fs_ops::*;
 pub use launcher::*;
 pub use paths::*;
 pub use prefix::*;
+pub use presets::*;
 pub use proton_catalog::*;
 pub use proton_installer::*;
 pub use queue::*;
@@ -28,16 +30,18 @@ use std::sync::Arc;
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     builtin_catalog_entries, AddRepoRequest, AuthkeyMode, BackendError, BackendEvent,
-    BootstrapSnapshot, CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch,
-    InstallDetails, InstallId, InstallSettingPatch, JobId, QueueCommand, QueueJob, RepoInfo,
-    RunningState, UninstallOptions,
+    BootstrapSnapshot, CreateInstallRequest, EnvPreset, ExternalTarget, GameAction,
+    GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch, JobId, QueueCommand,
+    QueueJob, RepoInfo, RunningState, UninstallOptions,
 };
 
 /// Internal shared state of [`LinuxBackend`].
 struct LinuxBackendInner {
     config: LinuxBackendConfig,
     store: LinuxConfigStore,
+    presets_store: LinuxPresetsStore,
     schema: std::sync::Mutex<ConfigFileSchema>,
+    presets: std::sync::Mutex<Vec<EnvPreset>>,
     subscribers: std::sync::Mutex<Vec<async_channel::Sender<BackendEvent>>>,
     running_state: std::sync::Mutex<RunningState>,
     connectivity: std::sync::Mutex<hyperx_domain::ConnectivityStatus>,
@@ -127,6 +131,8 @@ impl LinuxBackend {
         }
 
         let http = default_http_client();
+        let presets_store = LinuxPresetsStore::new(config.dirs.presets_file());
+        let initial_presets = presets_store.load_or_seed()?;
         let queue = Arc::new(QueueCoordinator::new());
         let runtime_manager = RuntimeManager::new(
             config.dirs.clone(),
@@ -140,7 +146,9 @@ impl LinuxBackend {
         let inner = LinuxBackendInner {
             config,
             store,
+            presets_store,
             schema: std::sync::Mutex::new(schema),
+            presets: std::sync::Mutex::new(initial_presets),
             subscribers: std::sync::Mutex::new(Vec::new()),
             running_state: std::sync::Mutex::new(RunningState::Idle),
             connectivity: std::sync::Mutex::new(hyperx_domain::ConnectivityStatus::Online),
@@ -243,6 +251,12 @@ impl LauncherBackend for LinuxBackend {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+            let presets = inner
+                .presets
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+
             let snapshot = BootstrapSnapshot {
                 installs,
                 active_install_id,
@@ -252,6 +266,7 @@ impl LauncherBackend for LinuxBackend {
                 catalog,
                 install_settings,
                 global_settings,
+                presets,
                 connectivity,
                 running_state,
             };
@@ -455,6 +470,16 @@ impl LauncherBackend for LinuxBackend {
                 .filter(|r| !r.trim().is_empty())
                 .unwrap_or(default_runner);
 
+            let (preset_env_vars, preset_launch_args) = {
+                let presets_guard = inner
+                    .presets
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                resolve_preset(&presets_guard, game_id, req.preset_id.as_deref())
+                    .map(|p| (p.env_vars.clone(), p.launch_args.clone()))
+                    .unwrap_or_default()
+            };
+
             let (install_id, cards, details) = {
                 let mut guard = inner
                     .schema
@@ -484,6 +509,8 @@ impl LauncherBackend for LinuxBackend {
                     settings: PersistedInstallSettings {
                         runner_version,
                         prefix_path: prefix_path.to_string_lossy().to_string(),
+                        env_vars: preset_env_vars,
+                        launch_args: preset_launch_args,
                         ..Default::default()
                     },
                 };
@@ -1116,6 +1143,59 @@ impl LauncherBackend for LinuxBackend {
                 });
             }
 
+            Ok(())
+        })
+    }
+
+    fn save_env_preset(&self, preset: EnvPreset) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            let id = preset.id.trim().to_string();
+            if id.is_empty() || preset.name.trim().is_empty() {
+                return Err(BackendError::Validation(
+                    "Preset ID and name cannot be empty".to_string(),
+                ));
+            }
+            let updated_list = {
+                let mut guard = inner
+                    .presets
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(existing) = guard.iter_mut().find(|p| p.id == id) {
+                    *existing = preset;
+                } else {
+                    guard.push(preset);
+                }
+                inner.presets_store.save_atomic(&guard)?;
+                guard.clone()
+            };
+            inner.emit(BackendEvent::PresetsSynced(updated_list));
+            inner.emit(BackendEvent::info_toast("Preset saved to presets.json"));
+            Ok(())
+        })
+    }
+
+    fn delete_env_preset(&self, preset_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        let preset_id = preset_id.to_string();
+        self.bridge(move |inner| async move {
+            let updated_list = {
+                let mut guard = inner
+                    .presets
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let pos = guard.iter().position(|p| p.id == preset_id).ok_or_else(|| {
+                    BackendError::NotFound(format!("Preset '{preset_id}' not found"))
+                })?;
+                if guard[pos].builtin {
+                    return Err(BackendError::Validation(
+                        "Built-in presets cannot be deleted".to_string(),
+                    ));
+                }
+                guard.remove(pos);
+                inner.presets_store.save_atomic(&guard)?;
+                guard.clone()
+            };
+            inner.emit(BackendEvent::PresetsSynced(updated_list));
+            inner.emit(BackendEvent::info_toast("Preset deleted from presets.json"));
             Ok(())
         })
     }
