@@ -127,6 +127,18 @@ pub struct RepoInfo {
     pub game_count: usize,
 }
 
+/// Reusable environment variable & launch argument preset for a game or universal fallback.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EnvPreset {
+    pub id: String,
+    pub name: String,
+    pub game_id: Option<String>,
+    pub description: String,
+    pub env_vars: String,
+    pub launch_args: String,
+    pub builtin: bool,
+}
+
 /// Request to add a new manifest repository.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct AddRepoRequest {

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use hyperx_domain::{
-    BootstrapSnapshot, ConnectivityStatus, GlobalSettings, MockScenarioPreset, RunningState,
+    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, MockScenarioPreset,
+    RunningState,
 };
 
 use crate::state::logger::{SessionFileLogger, SessionLogRecord, resolve_log_dir};
@@ -32,6 +33,7 @@ pub struct SessionState {
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
     pub global_settings: GlobalSettings,
+    pub env_presets: Vec<EnvPreset>,
     pub active_toasts: Vec<ToastNotification>,
     pub notification_history: Vec<ToastNotification>,
     pub unread_count: usize,
@@ -50,6 +52,7 @@ impl Default for SessionState {
             connectivity: ConnectivityStatus::default(),
             running_state: RunningState::default(),
             global_settings: GlobalSettings::default(),
+            env_presets: Vec::new(),
             active_toasts: Vec::new(),
             notification_history: Vec::new(),
             unread_count: 0,
@@ -96,6 +99,11 @@ impl SessionState {
         self.connectivity = snapshot.connectivity;
         self.running_state = snapshot.running_state;
         self.global_settings = snapshot.global_settings.clone();
+        self.env_presets = snapshot.presets.clone();
+    }
+
+    pub fn set_env_presets(&mut self, presets: Vec<EnvPreset>) {
+        self.env_presets = presets;
     }
 
     /// Records a new persistent notification (newest first), updates unread count,

@@ -8,7 +8,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    AuthkeyMode, ExternalTarget, GameSettingTab, InstallSettingPatch, InstallSettings,
+    AuthkeyMode, EnvPreset, ExternalTarget, GameSettingTab, InstallSettingPatch, InstallSettings,
     UninstallOptions,
 };
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
@@ -19,8 +19,9 @@ use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use super::{
-    can_confirm_uninstall, cycle_modal_focus, extract_runner_options, focusable_button,
-    focusable_toggle, sync_runner_selection_index, GAME_SETTING_TABS,
+    build_preset_dropdown_options, can_confirm_uninstall, cycle_modal_focus, extract_runner_options,
+    focusable_button, focusable_toggle, sync_runner_selection_index, EnvPresetOption,
+    GAME_SETTING_TABS,
 };
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
@@ -66,6 +67,8 @@ pub struct GameSettingsModal {
     prefix_path_input: Entity<PathInput>,
     xxmi_path_input: Entity<PathInput>,
     runner_dropdown: Entity<SelectDropdown<String>>,
+    preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
+    preset_name_input: Entity<TextInput>,
 
     mangohud_toggle: Entity<ToggleSwitch>,
     gamemode_toggle: Entity<ToggleSwitch>,
@@ -163,6 +166,33 @@ impl GameSettingsModal {
             dd
         });
 
+        let preset_options =
+            build_preset_dropdown_options(&session.read(cx).env_presets, "", false);
+        let preset_dropdown = cx.new(|cx| {
+            let mut dd = SelectDropdown::new(
+                preset_options,
+                |o: &EnvPresetOption| o.label.clone().into(),
+                cx,
+            )
+            .placeholder("Pilih preset environment...");
+            if !dd.items.is_empty() {
+                dd.selected_index = Some(0);
+            }
+            dd
+        });
+
+        let preset_name_input = cx.new(|cx| {
+            let mut ti = TextInput::new(cx);
+            ti.placeholder = "Nama preset kustom baru...".into();
+            ti
+        });
+
+        cx.observe(&session, |this, _, cx| {
+            this.sync_preset_options(cx);
+            cx.notify();
+        })
+        .detach();
+
         let mangohud_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamemode_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -238,6 +268,8 @@ impl GameSettingsModal {
             prefix_path_input,
             xxmi_path_input,
             runner_dropdown,
+            preset_dropdown,
+            preset_name_input,
 
             mangohud_toggle,
             gamemode_toggle,
@@ -268,6 +300,159 @@ impl GameSettingsModal {
             dd.selected_index = runner_idx;
             cx.notify();
         });
+    }
+
+    fn active_game_id(&self, cx: &App) -> String {
+        self.library
+            .read(cx)
+            .installs
+            .iter()
+            .find(|i| i.id == self.install_id)
+            .map(|i| i.game_id.clone())
+            .unwrap_or_else(|| self.install_id.clone())
+    }
+
+    fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
+        let game_id = self.active_game_id(cx);
+        let options = build_preset_dropdown_options(
+            &self.session.read(cx).env_presets,
+            &game_id,
+            false,
+        );
+        self.preset_dropdown.update(cx, |dd, cx| {
+            let current_id = dd.selected_item().and_then(|o| o.id.clone());
+            dd.items = options;
+            if dd.items.is_empty() {
+                dd.selected_index = None;
+            } else if let Some(cid) = current_id
+                && let Some(pos) = dd.items.iter().position(|o| o.id.as_ref() == Some(&cid))
+            {
+                dd.selected_index = Some(pos);
+            } else {
+                dd.selected_index = Some(0);
+            }
+            cx.notify();
+        });
+    }
+
+    fn apply_selected_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(selected_id) = self
+            .preset_dropdown
+            .read(cx)
+            .selected_item()
+            .and_then(|o| o.id.clone())
+        else {
+            return;
+        };
+        let preset = self
+            .session
+            .read(cx)
+            .env_presets
+            .iter()
+            .find(|p| p.id == selected_id)
+            .cloned();
+        let Some(preset) = preset else {
+            return;
+        };
+        self.env_vars_input.update(cx, |ti, cx| {
+            ti.set_text(preset.env_vars.clone(), cx);
+        });
+        self.launch_args_input.update(cx, |ti, cx| {
+            ti.set_text(preset.launch_args.clone(), cx);
+        });
+        self.session.update(cx, |sess, cx| {
+            sess.push_toast(format!("Preset '{}' diterapkan. Klik Save untuk menyimpan.", preset.name), false);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    fn save_current_as_preset(&mut self, cx: &mut Context<Self>) {
+        let game_id = self.active_game_id(cx);
+        let raw_name = self.preset_name_input.read(cx).text().trim().to_string();
+        let name = if raw_name.is_empty() {
+            format!("{game_id} Custom")
+        } else {
+            raw_name
+        };
+        let slug: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect();
+        let id = format!("custom-{}", slug.trim_matches('-'));
+        let env_vars = self.env_vars_input.read(cx).text().to_string();
+        let launch_args = self.launch_args_input.read(cx).text().to_string();
+        let preset = EnvPreset {
+            id,
+            name,
+            game_id: Some(game_id),
+            description: "Preset kustom pengguna".to_string(),
+            env_vars,
+            launch_args,
+            builtin: false,
+        };
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        self.preset_name_input.update(cx, |ti, cx| ti.set_text("", cx));
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.save_env_preset(preset).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(format!("Gagal menyimpan preset: {err}"), true);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn delete_selected_preset(&mut self, cx: &mut Context<Self>) {
+        let Some(selected_id) = self
+            .preset_dropdown
+            .read(cx)
+            .selected_item()
+            .and_then(|o| o.id.clone())
+        else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.delete_env_preset(&selected_id).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(format!("Gagal menghapus preset: {err}"), true);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_presets_file(&self, cx: &mut Context<Self>) {
+        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|h| std::path::PathBuf::from(h).join(".config"))
+            })
+            .map(|c| c.join("hyperx-launcher").join("presets.json"))
+            .unwrap_or_else(|| std::path::PathBuf::from("presets.json"));
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend
+                .open_external(ExternalTarget::OpenDir(config_dir.to_string_lossy().to_string()))
+                .await
+            {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(format!("Gagal membuka presets.json: {err}"), true);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Moves initial focus onto the active tab header when the modal opens.
@@ -320,6 +505,7 @@ impl GameSettingsModal {
         cx: &mut Context<Self>,
     ) {
         self.install_id = install_id.to_string();
+        self.sync_preset_options(cx);
         self.active_tab = initial_tab;
         self.is_uninstalling = false;
         self.focused_control_idx = None;
@@ -918,10 +1104,94 @@ impl Render for GameSettingsModal {
                     )
             }
             GameSettingTab::Launch => {
+                let selected_is_custom = self
+                    .preset_dropdown
+                    .read(cx)
+                    .selected_item()
+                    .and_then(|o| o.id.as_ref())
+                    .and_then(|id| {
+                        self.session
+                            .read(cx)
+                            .env_presets
+                            .iter()
+                            .find(|p| &p.id == id)
+                            .map(|p| !p.builtin)
+                    })
+                    .unwrap_or(false);
+
                 div()
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .p(t.scale.space_sm())
+                            .rounded(t.radius.md)
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(t.scale.space_sm())
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.colors.text_primary)
+                                            .child("Environment Preset (presets.json)"),
+                                    )
+                                    .child(
+                                        Button::secondary("Buka presets.json")
+                                            .size(ButtonSize::Sm)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_presets_file(cx);
+                                            })),
+                                    ),
+                            )
+                            .child(self.preset_dropdown.clone())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .flex_wrap()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        Button::primary("Terapkan Preset")
+                                            .size(ButtonSize::Sm)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.apply_selected_preset(cx);
+                                            })),
+                                    )
+                                    .children(selected_is_custom.then(|| {
+                                        Button::secondary("Hapus Preset")
+                                            .tone(ButtonTone::Danger)
+                                            .size(ButtonSize::Sm)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.delete_selected_preset(cx);
+                                            }))
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(div().flex_1().child(self.preset_name_input.clone()))
+                                    .child(
+                                        Button::secondary("Simpan Preset")
+                                            .size(ButtonSize::Sm)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.save_current_as_preset(cx);
+                                            })),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .flex()

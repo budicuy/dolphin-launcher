@@ -113,6 +113,10 @@ impl LinuxDirs {
     pub fn umu_run_binary(&self) -> PathBuf {
         self.umu_runtime_dir().join("umu-run")
     }
+
+    pub fn presets_file(&self) -> PathBuf {
+        self.config_dir.join("presets.json")
+    }
 }
 
 /// Linux backend runtime configuration including API endpoints, directory layout, and TTLs.

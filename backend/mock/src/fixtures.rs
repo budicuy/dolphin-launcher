@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 
 use hyperx_domain::{
-    BootstrapSnapshot, ConnectivityStatus, GameEntry, GlobalSettings, InstallCard, InstallDetails,
-    InstallId, InstallSettings, MockScenarioPreset, QueueJob, QueueSnapshot, RepoEntry,
-    RunnerGroup, RunnerVersion, RunningState, BUILTIN_CATALOG_SEEDS,
+    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GameEntry, GlobalSettings, InstallCard,
+    InstallDetails, InstallId, InstallSettings, MockScenarioPreset, QueueJob, QueueSnapshot,
+    RepoEntry, RunnerGroup, RunnerVersion, RunningState, BUILTIN_CATALOG_SEEDS,
 };
 
 pub(crate) const DEFAULT_MOCK_SPEED_BPS: u64 = 92_000_000;
@@ -29,6 +29,7 @@ pub(crate) struct MockState {
     pub runners: Vec<RunnerGroup>,
     pub repositories: Vec<RepoEntry>,
     pub global_settings: GlobalSettings,
+    pub presets: Vec<EnvPreset>,
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
     pub active_launch: Option<LaunchProgress>,
@@ -151,6 +152,7 @@ impl MockState {
             runners: default_runners(downloading_runner),
             repositories: default_repositories(),
             global_settings: default_global_settings(),
+            presets: default_env_presets(),
             connectivity,
             running_state: RunningState::Idle,
             active_launch: None,
@@ -169,6 +171,7 @@ impl MockState {
             catalog: self.catalog.clone(),
             install_settings: self.install_settings.clone(),
             global_settings: self.global_settings.clone(),
+            presets: self.presets.clone(),
             connectivity: self.connectivity,
             running_state: self.running_state,
         }
@@ -321,4 +324,27 @@ fn default_global_settings() -> GlobalSettings {
         setup_completed: true,
         runtime_ready: true,
     }
+}
+
+fn default_env_presets() -> Vec<EnvPreset> {
+    vec![
+        EnvPreset {
+            id: "universal-default".to_string(),
+            name: "Universal Default (Linux / Proton)".to_string(),
+            game_id: None,
+            description: "Fallback aman untuk game Windows via umu-run".to_string(),
+            env_vars: "UMU_RUNTIME_UPDATE=0\nSTORE=none\nGAMEID=umu-default".to_string(),
+            launch_args: String::new(),
+            builtin: true,
+        },
+        EnvPreset {
+            id: "wuwa".to_string(),
+            name: "Wuthering Waves (Linux / SteamDeck)".to_string(),
+            game_id: Some("wuwa".to_string()),
+            description: "Mengaktifkan SteamDeck=1 dan GAMEID UMU untuk bypass error launcher Kuro".to_string(),
+            env_vars: "SteamDeck=1\nSteamOS=1\nGAMEID=umu-3513350\nSTORE=none".to_string(),
+            launch_args: String::new(),
+            builtin: true,
+        },
+    ]
 }

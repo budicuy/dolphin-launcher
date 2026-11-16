@@ -9,8 +9,8 @@ use std::pin::Pin;
 
 use hyperx_domain::{
     AddRepoRequest, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
-    CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch, InstallDetails,
-    InstallId, InstallSettingPatch, QueueCommand, RepoInfo, UninstallOptions,
+    CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GlobalSettingsPatch,
+    InstallDetails, InstallId, InstallSettingPatch, QueueCommand, RepoInfo, UninstallOptions,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -63,6 +63,8 @@ pub trait LauncherBackend: Send + Sync {
         &self,
         patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>>;
+    fn save_env_preset(&self, preset: EnvPreset) -> BackendFuture<Result<(), BackendError>>;
+    fn delete_env_preset(&self, preset_id: &str) -> BackendFuture<Result<(), BackendError>>;
     fn copy_authkey(
         &self,
         install_id: &str,

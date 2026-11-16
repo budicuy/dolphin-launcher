@@ -12,10 +12,10 @@ use async_channel::{Receiver, Sender};
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     AddRepoRequest, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
-    CreateInstallRequest, ExternalTarget, GameAction, GameEntry, GlobalSettingsPatch, InstallCard,
-    InstallDetails, InstallId, InstallSettingPatch, InstallSettings, JobId, JobProgressSample,
-    MockScenarioPreset, QueueCommand, QueueJob, QueueSnapshot, RepoEntry, RepoInfo, RunningState,
-    UninstallOptions,
+    CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GameEntry, GlobalSettingsPatch,
+    InstallCard, InstallDetails, InstallId, InstallSettingPatch, InstallSettings, JobId,
+    JobProgressSample, MockScenarioPreset, QueueCommand, QueueJob, QueueSnapshot, RepoEntry,
+    RepoInfo, RunningState, UninstallOptions,
 };
 
 use crate::fixtures::{DEFAULT_MOCK_SPEED_BPS, LaunchProgress, MockState};
@@ -312,9 +312,25 @@ impl LauncherBackend for MockBackend {
                 req.executable_path.trim().to_string()
             };
 
+            let (preset_env, preset_args) = req
+                .preset_id
+                .as_deref()
+                .and_then(|pid| state.presets.iter().find(|p| p.id == pid))
+                .or_else(|| {
+                    state
+                        .presets
+                        .iter()
+                        .find(|p| p.game_id.as_deref() == Some(game_id))
+                })
+                .or_else(|| state.presets.iter().find(|p| p.id == "universal-default"))
+                .map(|p| (p.env_vars.clone(), p.launch_args.clone()))
+                .unwrap_or_default();
+
             let settings = InstallSettings {
                 install_id: install_id.clone(),
                 executable_path,
+                launch_args: preset_args,
+                env_vars: preset_env,
                 runner_version,
                 prefix_path: prefix_dir.to_string(),
                 enable_gamemode: true,
@@ -848,6 +864,55 @@ impl LauncherBackend for MockBackend {
                 vec![
                     BackendEvent::GlobalSettingsUpdated(state.global_settings.clone()),
                     BackendEvent::info_toast("Global settings saved"),
+                ],
+            ))
+        })
+    }
+
+    fn save_env_preset(&self, preset: EnvPreset) -> BackendFuture<Result<(), BackendError>> {
+        self.mutate(move |state| {
+            let id = preset.id.trim();
+            if id.is_empty() || preset.name.trim().is_empty() {
+                return Err(BackendError::Validation(
+                    "Preset ID and name cannot be empty".to_string(),
+                ));
+            }
+            if let Some(existing) = state.presets.iter_mut().find(|p| p.id == id) {
+                *existing = preset;
+            } else {
+                state.presets.push(preset);
+            }
+            Ok((
+                (),
+                vec![
+                    BackendEvent::PresetsSynced(state.presets.clone()),
+                    BackendEvent::info_toast("Environment preset saved"),
+                ],
+            ))
+        })
+    }
+
+    fn delete_env_preset(&self, preset_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        let preset_id = preset_id.to_string();
+        self.mutate(move |state| {
+            let pos = state
+                .presets
+                .iter()
+                .position(|p| p.id == preset_id)
+                .ok_or_else(|| {
+                    BackendError::NotFound(format!("Preset '{preset_id}' not found"))
+                })?;
+            if state.presets[pos].builtin {
+                return Err(BackendError::Validation(
+                    "Built-in presets cannot be deleted".to_string(),
+                ));
+            }
+            state.presets.remove(pos);
+            Ok((
+                (),
+                vec![
+                    BackendEvent::PresetsSynced(state.presets.clone()),
+                    BackendEvent::info_toast("Environment preset deleted"),
                 ],
             ))
         })
