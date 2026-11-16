@@ -175,9 +175,9 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
         }
     );
 
-    // Empty runners uses the fallback preset list; populated runner_groups overrides it.
-    let fallback = settings_runner_options(&[]);
-    assert_eq!(fallback.first().map(String::as_str), Some("Default Proton"));
+    // Empty runners returns empty options; only installed runners are selectable.
+    let empty_opts = settings_runner_options(&[]);
+    assert!(empty_opts.is_empty());
 
     let groups = vec![
         RunnerGroup {

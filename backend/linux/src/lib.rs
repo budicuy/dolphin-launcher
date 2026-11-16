@@ -311,34 +311,64 @@ impl LauncherBackend for LinuxBackend {
                     }
                 }
 
-                // (b) Ensure UMU runtime is ready
-                let inner_notify = Arc::clone(&inner_bg);
-                let _ = inner_bg
-                    .runtime_manager
-                    .ensure_ready(move |ev| inner_notify.emit(ev))
-                    .await;
+                // (b) Ensure UMU runtime is ready + (c) Refresh remote Proton index concurrently
+                let inner_rt = Arc::clone(&inner_bg);
+                let rt_fut = async move {
+                    let inner_notify = Arc::clone(&inner_rt);
+                    let _ = inner_rt
+                        .runtime_manager
+                        .ensure_ready(move |ev| inner_notify.emit(ev))
+                        .await;
+                };
 
-                // (c) Refresh remote Proton releases index
-                if let Ok((groups, _meta, conn)) =
-                    inner_bg.catalog_service.refresh_remote(false).await
-                {
-                    inner_bg.emit(BackendEvent::RunnersSynced(groups));
-                    let mut conn_guard = inner_bg
-                        .connectivity
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if *conn_guard != conn {
-                        *conn_guard = conn;
-                        let running = *inner_bg
-                            .running_state
+                let inner_cat = Arc::clone(&inner_bg);
+                let cat_fut = async move {
+                    if let Ok((groups, _meta, conn)) =
+                        inner_cat.catalog_service.refresh_remote(false).await
+                    {
+                        let has_installed_proton = groups
+                            .iter()
+                            .any(|g| g.versions.iter().any(|v| v.installed));
+                        let auto_cachy = if !has_installed_proton {
+                            groups
+                                .iter()
+                                .find(|g| g.name == "Proton-CachyOS")
+                                .and_then(|g| g.versions.first())
+                                .map(|v| v.version.clone())
+                        } else {
+                            None
+                        };
+
+                        inner_cat.emit(BackendEvent::RunnersSynced(groups));
+                        let mut conn_guard = inner_cat
+                            .connectivity
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        inner_bg.emit(BackendEvent::SessionChanged {
-                            connectivity: conn,
-                            running,
-                        });
+                        if *conn_guard != conn {
+                            *conn_guard = conn;
+                            let running = *inner_cat
+                                .running_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            inner_cat.emit(BackendEvent::SessionChanged {
+                                connectivity: conn,
+                                running,
+                            });
+                        }
+
+                        if let Some(cachy_ver) = auto_cachy {
+                            inner_cat.emit(BackendEvent::info_toast(format!(
+                                "Belum ada Proton terpasang. Menjadwalkan unduhan otomatis {cachy_ver}..."
+                            )));
+                            let inner_auto = Arc::clone(&inner_cat);
+                            inner_cat.handle.spawn(async move {
+                                let _ = install_runner_inner(inner_auto, cachy_ver).await;
+                            });
+                        }
                     }
-                }
+                };
+
+                tokio::join!(rt_fut, cat_fut);
             });
 
             Ok(snapshot)
@@ -946,96 +976,7 @@ impl LauncherBackend for LinuxBackend {
 
     fn install_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
         let version = version.to_string();
-        self.bridge(move |inner| async move {
-            let job_id: JobId = format!("runner:{version}");
-            if inner.installer.is_active(&version) || inner.queue.is_active(&job_id) {
-                return Err(BackendError::Validation(format!(
-                    "Runner download for '{version}' is already in progress or queued"
-                )));
-            }
-
-            let (_, mut meta_map) = inner.catalog_service.load_cached_with_disk();
-            let mut meta = meta_map.remove(&version);
-
-            if meta.is_none() {
-                let _ = inner.catalog_service.refresh_remote(false).await;
-                let (_, mut refreshed_meta) = inner.catalog_service.load_cached_with_disk();
-                meta = refreshed_meta.remove(&version);
-            }
-
-            let meta = meta.ok_or_else(|| {
-                BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
-            })?;
-
-            // Enqueue Proton runner immediately so the user sees it queued behind
-            // umu-run, steamrt3, and steamrt4 in the Downloads progress view.
-            let runner_job = QueueJob {
-                id: job_id.clone(),
-                install_id: format!("runner:{version}"),
-                title: format!("Proton: {version}"),
-                progress: 0.0,
-                bytes_downloaded: 0,
-                total_bytes: 0,
-                speed_bps: 0,
-            };
-            inner
-                .queue
-                .enqueue(vec![runner_job.clone()], &|ev| inner.emit(ev));
-
-            let _runner_guard = inner.runner_download_lock.lock().await;
-
-            // Ensure umu-run, steamrt3, and steamrt4 finish before downloading Proton.
-            let inner_rt = Arc::clone(&inner);
-            if let Err(err) = inner
-                .runtime_manager
-                .ensure_ready(move |ev| inner_rt.emit(ev))
-                .await
-            {
-                inner
-                    .queue
-                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-                return Err(err);
-            }
-
-            inner.queue.start(runner_job, &|ev| inner.emit(ev));
-
-            let speed_limit = inner
-                .schema
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .global
-                .max_download_speed_kbps;
-
-            let inner_notify = Arc::clone(&inner);
-            let install_res = inner
-                .installer
-                .install_with_job(&meta, speed_limit, Some(&job_id), move |ev| {
-                    if let BackendEvent::JobProgress(sample) = ev {
-                        inner_notify
-                            .queue
-                            .update_progress(sample, &|e| inner_notify.emit(e));
-                    } else {
-                        inner_notify.emit(ev);
-                    }
-                })
-                .await;
-
-            if let Err(err) = install_res {
-                inner
-                    .queue
-                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-                return Err(err);
-            }
-
-            inner.queue.complete(&job_id, &|ev| inner.emit(ev));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Runner {version} installed successfully"
-            )));
-            let (groups, _) = inner.catalog_service.load_cached_with_disk();
-            inner.emit(BackendEvent::RunnersSynced(groups));
-
-            Ok(())
-        })
+        self.bridge(move |inner| install_runner_inner(inner, version))
     }
 
     fn remove_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
@@ -1240,4 +1181,124 @@ impl LauncherBackend for LinuxBackend {
         subs.push(tx);
         rx
     }
+}
+
+async fn install_runner_inner(
+    inner: Arc<LinuxBackendInner>,
+    version: String,
+) -> Result<(), BackendError> {
+    let job_id: JobId = format!("runner:{version}");
+    if inner.installer.is_active(&version) || inner.queue.is_active(&job_id) {
+        return Err(BackendError::Validation(format!(
+            "Runner download for '{version}' is already in progress or queued"
+        )));
+    }
+
+    let (_, mut meta_map) = inner.catalog_service.load_cached_with_disk();
+    let mut meta = meta_map.remove(&version);
+
+    if meta.is_none() {
+        let _ = inner.catalog_service.refresh_remote(false).await;
+        let (_, mut refreshed_meta) = inner.catalog_service.load_cached_with_disk();
+        meta = refreshed_meta.remove(&version);
+    }
+
+    let meta = meta.ok_or_else(|| {
+        BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
+    })?;
+
+    // Enqueue Proton runner immediately so the user sees it queued behind
+    // umu-run, steamrt3, and steamrt4 in the Downloads progress view.
+    let runner_job = QueueJob {
+        id: job_id.clone(),
+        install_id: format!("runner:{version}"),
+        title: format!("Proton: {version}"),
+        progress: 0.0,
+        bytes_downloaded: 0,
+        total_bytes: 0,
+        speed_bps: 0,
+    };
+    inner
+        .queue
+        .enqueue(vec![runner_job.clone()], &|ev| inner.emit(ev));
+
+    let _runner_guard = inner.runner_download_lock.lock().await;
+
+    // Ensure umu-run, steamrt3, and steamrt4 finish before downloading Proton.
+    let inner_rt = Arc::clone(&inner);
+    if let Err(err) = inner
+        .runtime_manager
+        .ensure_ready(move |ev| inner_rt.emit(ev))
+        .await
+    {
+        inner
+            .queue
+            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+        return Err(err);
+    }
+
+    inner.queue.start(runner_job, &|ev| inner.emit(ev));
+
+    let speed_limit = inner
+        .schema
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .global
+        .max_download_speed_kbps;
+
+    let inner_notify = Arc::clone(&inner);
+    let install_res = inner
+        .installer
+        .install_with_job(&meta, speed_limit, Some(&job_id), move |ev| {
+            if let BackendEvent::JobProgress(sample) = ev {
+                inner_notify
+                    .queue
+                    .update_progress(sample, &|e| inner_notify.emit(e));
+            } else {
+                inner_notify.emit(ev);
+            }
+        })
+        .await;
+
+    if let Err(err) = install_res {
+        inner
+            .queue
+            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+        return Err(err);
+    }
+
+    inner.queue.complete(&job_id, &|ev| inner.emit(ev));
+    inner.emit(BackendEvent::info_toast(format!(
+        "Runner {version} installed successfully"
+    )));
+
+    let (groups, _) = inner.catalog_service.load_cached_with_disk();
+
+    // Auto-select default_runner if currently empty or pointing to a non-installed runner
+    let updated_global = {
+        let mut guard = inner
+            .schema
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current_installed = !guard.global.default_runner.trim().is_empty()
+            && groups.iter().any(|g| {
+                g.versions
+                    .iter()
+                    .any(|v| v.installed && v.version == guard.global.default_runner)
+            });
+        if !current_installed {
+            guard.global.default_runner = version.clone();
+            let _ = inner.store.save_atomic(&guard);
+            Some(guard.global.to_domain(inner.config.dirs.runners_dir().to_string_lossy().to_string()))
+        } else {
+            None
+        }
+    };
+    if let Some(global) = updated_global {
+        inner.emit(BackendEvent::GlobalSettingsUpdated(global));
+    }
+
+    inner.emit(BackendEvent::RunnersSynced(groups));
+
+    Ok(())
 }

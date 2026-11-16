@@ -134,23 +134,18 @@ pub fn sync_runner_selection_index(options: &[String], target: &str) -> Option<u
         .or(Some(0))
 }
 
-/// Extracts all runner version strings across runner groups,
-/// falling back to the default Linux runner set if empty.
+/// Extracts installed runner version strings across runner groups.
+/// Returns an empty `Vec` when no Proton/Wine runner is installed on disk yet.
 pub fn extract_runner_options(runners: &[RunnerGroup]) -> Vec<String> {
-    let options: Vec<String> = runners
+    runners
         .iter()
-        .flat_map(|g| g.versions.iter().map(|v| v.version.clone()))
-        .collect();
-    if options.is_empty() {
-        vec![
-            "Proton-GE-9-20".into(),
-            "Proton-Experimental".into(),
-            "Wine-GE-8-26".into(),
-            "System Wine".into(),
-        ]
-    } else {
-        options
-    }
+        .flat_map(|g| {
+            g.versions
+                .iter()
+                .filter(|v| v.installed)
+                .map(|v| v.version.clone())
+        })
+        .collect()
 }
 
 /// Helper to cycle focus across an ordered slice of [`FocusHandle`]s in a modal.

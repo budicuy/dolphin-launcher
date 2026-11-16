@@ -98,13 +98,11 @@ fn focus_scoping_wrap_around_test() {
 fn extract_runner_options_and_selection_clamp_test() {
     use hyperx_domain::{RunnerGroup, RunnerVersion};
 
-    // When empty, returns default 4 Linux runners
+    // When empty or nothing installed, returns empty list (never exposes un-installed runners)
     let empty_runners: Vec<RunnerGroup> = vec![];
-    let defaults = extract_runner_options(&empty_runners);
-    assert_eq!(defaults.len(), 4);
-    assert_eq!(defaults[0], "Proton-GE-9-20");
+    assert!(extract_runner_options(&empty_runners).is_empty());
 
-    // When runners present, extracts all versions
+    // When runners present, extracts ONLY installed versions
     let populated = vec![
         RunnerGroup {
             name: "Proton".into(),
@@ -115,6 +113,12 @@ fn extract_runner_options_and_selection_clamp_test() {
                     installed: true,
                     downloading: false,
                     progress: 1.0,
+                },
+                RunnerVersion {
+                    version: "UMU-Proton-10.0-4".into(),
+                    installed: false,
+                    downloading: false,
+                    progress: 0.0,
                 },
             ],
         },

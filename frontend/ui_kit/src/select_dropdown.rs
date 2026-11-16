@@ -263,59 +263,77 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
         if self.open {
             let filtered_indices = self.filtered_indices();
             let count = filtered_indices.len();
-            let label_fn = self.label_fn.clone();
-            let items = self.items.clone();
-            let highlighted = self.highlighted_index;
-            let selected = self.selected_index;
-            let entity = cx.entity();
+            let row_h = t.scale.control_height_sm_px;
+            let max_h = t.scale.dropdown_menu_max_height_px;
 
-            let menu_list = uniform_list(
-                "dropdown_uniform_list",
-                count,
-                move |range: Range<usize>, _window: &mut Window, cx: &mut App| {
-                    let t = cx.tokens();
-                    range
-                        .map(|i| {
-                            let original_idx = filtered_indices[i];
-                            let item = &items[original_idx];
-                            let label = label_fn(item);
-                            let is_highlighted = i == highlighted;
-                            let is_selected = selected == Some(original_idx);
+            let menu_body: gpui::AnyElement = if count == 0 {
+                div()
+                    .h(t.scale.control_height_sm())
+                    .px(t.scale.space_md())
+                    .flex()
+                    .items_center()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child("Belum ada pilihan tersedia")
+                    .into_any_element()
+            } else {
+                let label_fn = self.label_fn.clone();
+                let items = self.items.clone();
+                let highlighted = self.highlighted_index;
+                let selected = self.selected_index;
+                let entity = cx.entity();
+                let list_h = ((count as f32) * row_h).min(max_h);
 
-                            let (row_bg, row_color) = if is_selected {
-                                (t.colors.accent_soft, t.colors.accent_primary)
-                            } else if is_highlighted {
-                                (t.colors.bg_surface_hover, t.colors.text_primary)
-                            } else {
-                                (t.colors.transparent, t.colors.text_secondary)
-                            };
+                uniform_list(
+                    "dropdown_uniform_list",
+                    count,
+                    move |range: Range<usize>, _window: &mut Window, cx: &mut App| {
+                        let t = cx.tokens();
+                        range
+                            .map(|i| {
+                                let original_idx = filtered_indices[i];
+                                let item = &items[original_idx];
+                                let label = label_fn(item);
+                                let is_highlighted = i == highlighted;
+                                let is_selected = selected == Some(original_idx);
 
-                            let entity = entity.clone();
-                            div()
-                                .id(ElementId::NamedInteger("item".into(), i as u64))
-                                .flex()
-                                .items_center()
-                                .h(t.scale.control_height_sm())
-                                .px(t.scale.space_md())
-                                .rounded(t.radius.sm)
-                                .bg(row_bg)
-                                .text_color(row_color)
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    move |_, window, cx| {
-                                        cx.stop_propagation();
-                                        entity.update(cx, |this, cx| {
-                                            this.select_filtered(i, window, cx);
-                                        });
-                                    },
-                                )
-                                .child(label)
-                        })
-                        .collect()
-                },
-            )
-            .max_h(t.scale.dropdown_menu_max_height());
+                                let (row_bg, row_color) = if is_selected {
+                                    (t.colors.accent_soft, t.colors.accent_primary)
+                                } else if is_highlighted {
+                                    (t.colors.bg_surface_hover, t.colors.text_primary)
+                                } else {
+                                    (t.colors.transparent, t.colors.text_secondary)
+                                };
+
+                                let entity = entity.clone();
+                                div()
+                                    .id(ElementId::NamedInteger("item".into(), i as u64))
+                                    .flex()
+                                    .items_center()
+                                    .h(t.scale.control_height_sm())
+                                    .px(t.scale.space_md())
+                                    .rounded(t.radius.sm)
+                                    .bg(row_bg)
+                                    .text_color(row_color)
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        gpui::MouseButton::Left,
+                                        move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            entity.update(cx, |this, cx| {
+                                                this.select_filtered(i, window, cx);
+                                            });
+                                        },
+                                    )
+                                    .child(label)
+                            })
+                            .collect()
+                    },
+                )
+                .h(t.scale.pixels(list_h))
+                .max_h(t.scale.dropdown_menu_max_height())
+                .into_any_element()
+            };
 
             let filter_hint = if !self.filter_query.is_empty() {
                 Some(
@@ -333,6 +351,11 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
             };
 
             let menu_bounds_capture = Rc::clone(&self.menu_bounds);
+            let menu_w = self
+                .trigger_bounds
+                .get()
+                .map(|b| b.size.width)
+                .unwrap_or_else(|| t.scale.control_height_lg() * 4.0);
             let menu_overlay = deferred(
                 anchored()
                     .snap_to_window()
@@ -348,7 +371,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                             .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
                                 cx.stop_propagation();
                             })
-                            .w_full()
+                            .w(menu_w)
                             .min_w(t.scale.control_height_lg() * 4.0)
                             .mt(t.scale.space_xs())
                             .p(t.scale.space_xs())
@@ -369,7 +392,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 cx.notify();
                             }))
                             .children(filter_hint)
-                            .child(menu_list),
+                            .child(menu_body),
                     ),
             );
 
