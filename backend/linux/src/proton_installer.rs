@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hyperx_domain::{BackendError, BackendEvent};
+use hyperx_domain::{BackendError, BackendEvent, JobId, JobProgressSample};
 use crate::paths::LinuxDirs;
 use crate::proton_catalog::{ArchiveKind, RunnerArtifactMeta};
 
@@ -97,6 +97,18 @@ impl RunnerInstallManager {
         &self,
         meta: &RunnerArtifactMeta,
         speed_limit_kbps: u64,
+        on_progress: impl Fn(BackendEvent) + Send + Sync,
+    ) -> Result<PathBuf, BackendError> {
+        self.install_with_job(meta, speed_limit_kbps, None, on_progress)
+            .await
+    }
+
+    /// Downloads, verifies, extracts, and installs a Proton runner with optional download-queue [`JobId`] telemetry.
+    pub async fn install_with_job(
+        &self,
+        meta: &RunnerArtifactMeta,
+        speed_limit_kbps: u64,
+        job_id: Option<&JobId>,
         on_progress: impl Fn(BackendEvent) + Send + Sync,
     ) -> Result<PathBuf, BackendError> {
         // 0. Validate runner group and version path components
@@ -218,6 +230,17 @@ impl RunnerInstallManager {
                         progress,
                         installed: false,
                     });
+                    if let Some(jid) = job_id {
+                        let elapsed = download_start_time.elapsed().as_secs_f64().max(0.001);
+                        let speed_bps = (downloaded_bytes as f64 / elapsed) as u64;
+                        on_progress(BackendEvent::JobProgress(JobProgressSample {
+                            job_id: jid.clone(),
+                            progress,
+                            bytes_downloaded: downloaded_bytes,
+                            total_bytes: total.max(downloaded_bytes),
+                            speed_bps,
+                        }));
+                    }
                 }
             }
         }
@@ -231,6 +254,16 @@ impl RunnerInstallManager {
             progress: 0.90,
             installed: false,
         });
+        if let Some(jid) = job_id {
+            let total = content_length.unwrap_or(downloaded_bytes).max(downloaded_bytes);
+            on_progress(BackendEvent::JobProgress(JobProgressSample {
+                job_id: jid.clone(),
+                progress: 0.90,
+                bytes_downloaded: downloaded_bytes,
+                total_bytes: total,
+                speed_bps: 0,
+            }));
+        }
 
         // 4. Verify checksum
         let calculated_hash = match hasher {

@@ -602,8 +602,10 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
 
     let backend = LinuxBackend::with_config(config).expect("init backend");
 
-    // queue_command
-    let err_queue = backend.queue_command(QueueCommand::ClearCompleted).await;
+    // queue_command (Pause/Resume/Cancel remain unsupported in Phase 1)
+    let err_queue = backend
+        .queue_command(QueueCommand::Pause("job-1".to_string()))
+        .await;
     assert!(matches!(err_queue, Err(BackendError::Validation(_))));
 
     // add_repository
@@ -648,5 +650,172 @@ async fn test_e2e_remove_runner() {
     // Removing non-existent runner returns NotFound
     let err = backend.remove_runner("NonExistent").await;
     assert!(matches!(err, Err(BackendError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn test_e2e_proton_install_queues_behind_runtime_bootstrap() {
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sha2::Digest;
+
+    let tmp = tempdir().expect("tempdir");
+
+    // 1. Build fake umu-run zipapp tarball (creates steamrt3/steamrt4 markers on /bin/true)
+    let umu_script = b"#!/bin/sh
+set -eu
+if [ \"${1:-}\" = \"/bin/true\" ]; then
+  if [ \"${PROTONPATH:-}\" = \"umu-sniper\" ]; then
+    mkdir -p \"$XDG_DATA_HOME/umu/steamrt3\"
+    echo sniper > \"$XDG_DATA_HOME/umu/steamrt3/ok\"
+  elif [ \"${PROTONPATH:-}\" = \"umu-steamrt4\" ]; then
+    mkdir -p \"$XDG_DATA_HOME/umu/steamrt4\"
+    echo rt4 > \"$XDG_DATA_HOME/umu/steamrt4/ok\"
+  fi
+fi
+exit 0
+";
+    let mut umu_tar_buf = Vec::new();
+    {
+        let enc = GzEncoder::new(&mut umu_tar_buf, Compression::default());
+        let mut tar = tar::Builder::new(enc);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(umu_script.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        tar.append_data(&mut header, "umu-run", &umu_script[..])
+            .unwrap();
+        tar.finish().unwrap();
+    }
+
+    // 2. Build fake Proton-GE tarball + sha512
+    let proton_tar = create_tar_gz(&[("GE-Proton10-20/proton", b"#!/bin/sh\nexit 0\n", 0o755)]);
+    let sha512_hex = hex::encode(sha2::Sha512::digest(&proton_tar));
+    let sha_content = format!("{sha512_hex}  GE-Proton10-20.tar.gz\n").into_bytes();
+
+    let server = start_mock_server(move |base_url| {
+        let umu_release_json = serde_json::json!({
+            "tag_name": "0.1-zipapp",
+            "assets": [
+                {
+                    "name": "umu-launcher-zipapp.tar.gz",
+                    "browser_download_url": format!("{base_url}/downloads/umu-zipapp.tar.gz")
+                }
+            ]
+        });
+        let proton_release_json = serde_json::json!([
+            {
+                "tag_name": "GE-Proton10-20",
+                "name": "GE-Proton10-20",
+                "assets": [
+                    {
+                        "name": "GE-Proton10-20.tar.gz",
+                        "browser_download_url": format!("{base_url}/downloads/GE-Proton10-20.tar.gz")
+                    },
+                    {
+                        "name": "GE-Proton10-20.sha512sum",
+                        "browser_download_url": format!("{base_url}/downloads/GE-Proton10-20.sha512sum")
+                    }
+                ]
+            }
+        ]);
+
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/umu-releases".into(),
+            ("application/json".into(), serde_json::to_vec(&umu_release_json).unwrap()),
+        );
+        routes.insert(
+            "/downloads/umu-zipapp.tar.gz".into(),
+            ("application/gzip".into(), umu_tar_buf),
+        );
+        routes.insert(
+            "/proton-ge-releases".into(),
+            ("application/json".into(), serde_json::to_vec(&proton_release_json).unwrap()),
+        );
+        routes.insert(
+            "/downloads/GE-Proton10-20.tar.gz".into(),
+            ("application/gzip".into(), proton_tar),
+        );
+        routes.insert(
+            "/downloads/GE-Proton10-20.sha512sum".into(),
+            ("text/plain".into(), sha_content),
+        );
+        routes.insert("/umu-proton-releases".into(), ("application/json".into(), b"[]".to_vec()));
+        routes.insert("/proton-cachyos-releases".into(), ("application/json".into(), b"[]".to_vec()));
+        routes.insert("/dwproton-releases".into(), ("application/json".into(), b"[]".to_vec()));
+        routes.insert("/dwproton-mirror-releases".into(), ("application/json".into(), b"[]".to_vec()));
+        routes
+    })
+    .await;
+
+    let mut config = create_test_config(&tmp, &server.base_url);
+    config.umu_releases_url = format!("{}/umu-releases", server.base_url);
+    // Notice: do NOT pre-create umu-run, steamrt3, or steamrt4!
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let rx = backend.subscribe_events();
+
+    // Install runner without prior bootstrap; backend fetches catalog, queues Proton behind
+    // umu-run/steamrt3/steamrt4, and executes them in order.
+    backend
+        .install_runner("GE-Proton10-20")
+        .await
+        .expect("install runner after runtime bootstrap");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+
+    // Verify runner:GE-Proton10-20 was queued first while runtime jobs were queued/running,
+    // and only started running AFTER runtime:umu-run, runtime:steamrt3, and runtime:steamrt4 completed.
+    let mut proton_queued_idx = None;
+    let mut proton_running_idx = None;
+    let mut rt4_completed_idx = None;
+
+    for (idx, ev) in events.iter().enumerate() {
+        if let BackendEvent::QueueUpdated(snap) = ev {
+            if proton_queued_idx.is_none()
+                && snap.queued.iter().any(|j| j.id == "runner:GE-Proton10-20")
+            {
+                proton_queued_idx = Some(idx);
+            }
+            if proton_running_idx.is_none()
+                && snap.running.as_ref().is_some_and(|j| j.id == "runner:GE-Proton10-20")
+            {
+                proton_running_idx = Some(idx);
+            }
+            if rt4_completed_idx.is_none()
+                && snap.completed.iter().any(|j| j.id == "runtime:steamrt4")
+            {
+                rt4_completed_idx = Some(idx);
+            }
+        }
+    }
+
+    let q_idx = proton_queued_idx.expect("Proton runner must enter queued state");
+    let r_idx = proton_running_idx.expect("Proton runner must enter running state");
+    let rt4_idx = rt4_completed_idx.expect("steamrt4 must complete in queue");
+    assert!(q_idx < r_idx, "Proton runner must be queued before running");
+    assert!(
+        rt4_idx < r_idx,
+        "Proton runner must only start running after umu-run, steamrt3, and steamrt4 complete"
+    );
+
+    let last_snap = events
+        .iter()
+        .rev()
+        .find_map(|ev| match ev {
+            BackendEvent::QueueUpdated(s) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("final QueueUpdated");
+    assert!(last_snap.running.is_none());
+    assert!(last_snap.queued.is_empty());
+    let completed: Vec<&str> = last_snap.completed.iter().map(|j| j.id.as_str()).collect();
+    assert!(completed.contains(&"runtime:umu-run"));
+    assert!(completed.contains(&"runtime:steamrt3"));
+    assert!(completed.contains(&"runtime:steamrt4"));
+    assert!(completed.contains(&"runner:GE-Proton10-20"));
 }
 

@@ -376,3 +376,59 @@ async fn test_concurrent_ensure_ready_calls_do_not_duplicate_download() {
         "Concurrent calls must synchronize and download only once"
     );
 }
+
+#[tokio::test]
+async fn test_runtime_bootstrap_with_queue_emits_umu_steamrt3_steamrt4_progress() {
+    let tmp = tempdir().expect("tempdir");
+    let dirs = setup_dirs(tmp.path());
+
+    let tar_bytes = create_test_tarball(&[("umu-run", STUB_UMU_RUN_SCRIPT.as_bytes(), 0o755)]);
+    let server = start_mock_server(RELEASE_JSON_TEMPLATE, tar_bytes).await;
+    let releases_url = format!("{}/releases/latest", server.addr);
+
+    let http = reqwest::Client::builder()
+        .user_agent("hyperx-launcher/0.1")
+        .build()
+        .expect("reqwest client");
+
+    let queue = Arc::new(hyperx_backend_linux::QueueCoordinator::new());
+    let manager = RuntimeManager::new(dirs, releases_url, http).with_queue(Arc::clone(&queue));
+
+    let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let events_ref = Arc::clone(&events);
+
+    manager
+        .ensure_ready(move |ev| {
+            events_ref.lock().unwrap().push(ev);
+        })
+        .await
+        .expect("ensure_ready with queue should succeed");
+
+    let snap = queue.snapshot();
+    assert!(snap.running.is_none());
+    assert!(snap.queued.is_empty());
+    let completed_ids: Vec<&str> = snap.completed.iter().map(|j| j.id.as_str()).collect();
+    assert!(completed_ids.contains(&"runtime:umu-run"));
+    assert!(completed_ids.contains(&"runtime:steamrt3"));
+    assert!(completed_ids.contains(&"runtime:steamrt4"));
+
+    let captured = events.lock().unwrap();
+    let saw_queue_updated = captured
+        .iter()
+        .any(|e| matches!(e, BackendEvent::QueueUpdated(_)));
+    let saw_steamrt3_progress = captured.iter().any(|e| {
+        matches!(
+            e,
+            BackendEvent::JobProgress(s) if s.job_id == "runtime:steamrt3"
+        )
+    });
+    let saw_steamrt4_progress = captured.iter().any(|e| {
+        matches!(
+            e,
+            BackendEvent::JobProgress(s) if s.job_id == "runtime:steamrt4"
+        )
+    });
+    assert!(saw_queue_updated, "QueueUpdated events must be emitted");
+    assert!(saw_steamrt3_progress, "steamrt3 progress must be emitted");
+    assert!(saw_steamrt4_progress, "steamrt4 progress must be emitted");
+}

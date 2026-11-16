@@ -6,6 +6,7 @@ pub mod paths;
 pub mod prefix;
 pub mod proton_catalog;
 pub mod proton_installer;
+pub mod queue;
 pub mod runtime;
 pub mod store;
 
@@ -15,6 +16,7 @@ pub use paths::*;
 pub use prefix::*;
 pub use proton_catalog::*;
 pub use proton_installer::*;
+pub use queue::*;
 pub use runtime::*;
 pub use store::*;
 
@@ -27,7 +29,7 @@ use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     builtin_catalog_entries, AddRepoRequest, AuthkeyMode, BackendError, BackendEvent,
     BootstrapSnapshot, CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch,
-    InstallDetails, InstallId, InstallSettingPatch, QueueCommand, QueueSnapshot, RepoInfo,
+    InstallDetails, InstallId, InstallSettingPatch, JobId, QueueCommand, QueueJob, RepoInfo,
     RunningState, UninstallOptions,
 };
 
@@ -43,6 +45,8 @@ struct LinuxBackendInner {
     runtime_manager: RuntimeManager,
     catalog_service: ProtonCatalogService,
     installer: RunnerInstallManager,
+    queue: Arc<QueueCoordinator>,
+    runner_download_lock: Arc<tokio::sync::Mutex<()>>,
     handle: tokio::runtime::Handle,
 }
 
@@ -123,11 +127,13 @@ impl LinuxBackend {
         }
 
         let http = default_http_client();
+        let queue = Arc::new(QueueCoordinator::new());
         let runtime_manager = RuntimeManager::new(
             config.dirs.clone(),
             config.umu_releases_url.clone(),
             http.clone(),
-        );
+        )
+        .with_queue(Arc::clone(&queue));
         let catalog_service = ProtonCatalogService::new(config.clone(), http.clone());
         let installer = RunnerInstallManager::new(config.dirs.clone(), http);
 
@@ -142,6 +148,8 @@ impl LinuxBackend {
             runtime_manager,
             catalog_service,
             installer,
+            queue,
+            runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
             handle,
         };
 
@@ -236,7 +244,7 @@ impl LauncherBackend for LinuxBackend {
             let snapshot = BootstrapSnapshot {
                 installs,
                 active_install_id,
-                queue: QueueSnapshot::default(),
+                queue: inner.queue.snapshot(),
                 runners,
                 repositories: Vec::new(),
                 catalog,
@@ -928,18 +936,21 @@ impl LauncherBackend for LinuxBackend {
         })
     }
 
-    fn queue_command(&self, _cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
-        Box::pin(std::future::ready(Err(BackendError::Validation(
-            "Queue commands are not supported in Linux backend Phase 1".to_string(),
-        ))))
+    fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            inner
+                .queue
+                .handle_command(cmd, &|ev| inner.emit(ev))
+        })
     }
 
     fn install_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
         let version = version.to_string();
         self.bridge(move |inner| async move {
-            if inner.installer.is_active(&version) {
+            let job_id: JobId = format!("runner:{version}");
+            if inner.installer.is_active(&version) || inner.queue.is_active(&job_id) {
                 return Err(BackendError::Validation(format!(
-                    "Runner download for '{version}' is already in progress"
+                    "Runner download for '{version}' is already in progress or queued"
                 )));
             }
 
@@ -956,6 +967,38 @@ impl LauncherBackend for LinuxBackend {
                 BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
             })?;
 
+            // Enqueue Proton runner immediately so the user sees it queued behind
+            // umu-run, steamrt3, and steamrt4 in the Downloads progress view.
+            let runner_job = QueueJob {
+                id: job_id.clone(),
+                install_id: format!("runner:{version}"),
+                title: format!("Proton: {version}"),
+                progress: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+                speed_bps: 0,
+            };
+            inner
+                .queue
+                .enqueue(vec![runner_job.clone()], &|ev| inner.emit(ev));
+
+            let _runner_guard = inner.runner_download_lock.lock().await;
+
+            // Ensure umu-run, steamrt3, and steamrt4 finish before downloading Proton.
+            let inner_rt = Arc::clone(&inner);
+            if let Err(err) = inner
+                .runtime_manager
+                .ensure_ready(move |ev| inner_rt.emit(ev))
+                .await
+            {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                return Err(err);
+            }
+
+            inner.queue.start(runner_job, &|ev| inner.emit(ev));
+
             let speed_limit = inner
                 .schema
                 .lock()
@@ -964,11 +1007,27 @@ impl LauncherBackend for LinuxBackend {
                 .max_download_speed_kbps;
 
             let inner_notify = Arc::clone(&inner);
-            inner
+            let install_res = inner
                 .installer
-                .install(&meta, speed_limit, move |ev| inner_notify.emit(ev))
-                .await?;
+                .install_with_job(&meta, speed_limit, Some(&job_id), move |ev| {
+                    if let BackendEvent::JobProgress(sample) = ev {
+                        inner_notify
+                            .queue
+                            .update_progress(sample, &|e| inner_notify.emit(e));
+                    } else {
+                        inner_notify.emit(ev);
+                    }
+                })
+                .await;
 
+            if let Err(err) = install_res {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                return Err(err);
+            }
+
+            inner.queue.complete(&job_id, &|ev| inner.emit(ev));
             inner.emit(BackendEvent::info_toast(format!(
                 "Runner {version} installed successfully"
             )));
