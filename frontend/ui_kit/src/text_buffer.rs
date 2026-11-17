@@ -182,30 +182,70 @@ impl TextBuffer {
         self.text.replace_range(self.cursor..next, "");
     }
 
-    /// Moves the cursor one codepoint to the left, clearing any selection.
-    pub fn move_left(&mut self) {
-        self.selection = None;
-        self.cursor = clamp_to_char_boundary(&self.text, self.cursor);
-        if self.cursor > 0 {
-            self.cursor = self.text[..self.cursor]
+    /// Returns the previous UTF-8 character boundary before `byte` (or 0 if at start).
+    pub fn prev_char_boundary(&self, byte: usize) -> usize {
+        let clamped = clamp_to_char_boundary(&self.text, byte);
+        if clamped == 0 {
+            0
+        } else {
+            self.text[..clamped]
                 .char_indices()
                 .last()
                 .map(|(idx, _)| idx)
-                .unwrap_or(0);
+                .unwrap_or(0)
         }
+    }
+
+    /// Returns the next UTF-8 character boundary after `byte` (or `self.text.len()` if at end).
+    pub fn next_char_boundary(&self, byte: usize) -> usize {
+        let clamped = clamp_to_char_boundary(&self.text, byte);
+        if clamped >= self.text.len() {
+            self.text.len()
+        } else {
+            self.text[clamped..]
+                .char_indices()
+                .nth(1)
+                .map(|(idx, _)| clamped + idx)
+                .unwrap_or_else(|| self.text.len())
+        }
+    }
+
+    /// Moves the cursor to `next_byte`, either extending selection from `anchor` or clearing it.
+    pub fn move_cursor_with_selection(
+        &mut self,
+        next_byte: usize,
+        extend: bool,
+        anchor: &mut Option<usize>,
+    ) {
+        let clamped_next = clamp_to_char_boundary(&self.text, next_byte);
+        if extend {
+            let start_anchor = anchor.unwrap_or_else(|| clamp_to_char_boundary(&self.text, self.cursor));
+            *anchor = Some(start_anchor);
+            self.cursor = clamped_next;
+            if start_anchor == clamped_next {
+                self.selection = None;
+            } else if start_anchor < clamped_next {
+                self.selection = Some(start_anchor..clamped_next);
+            } else {
+                self.selection = Some(clamped_next..start_anchor);
+            }
+        } else {
+            *anchor = None;
+            self.selection = None;
+            self.cursor = clamped_next;
+        }
+    }
+
+    /// Moves the cursor one codepoint to the left, clearing any selection.
+    pub fn move_left(&mut self) {
+        self.selection = None;
+        self.cursor = self.prev_char_boundary(self.cursor);
     }
 
     /// Moves the cursor one codepoint to the right, clearing any selection.
     pub fn move_right(&mut self) {
         self.selection = None;
-        self.cursor = clamp_to_char_boundary(&self.text, self.cursor);
-        if self.cursor < self.text.len() {
-            self.cursor = self.text[self.cursor..]
-                .char_indices()
-                .nth(1)
-                .map(|(idx, _)| self.cursor + idx)
-                .unwrap_or_else(|| self.text.len());
-        }
+        self.cursor = self.next_char_boundary(self.cursor);
     }
 
     /// Moves cursor to the start of the buffer.

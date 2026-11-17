@@ -99,3 +99,52 @@ fn utf8_boundary_clamp_and_safety() {
     buf.delete();
     assert_eq!(buf.text(), "Rust 🦀 2026");
 }
+
+#[test]
+fn move_cursor_with_selection_extends_and_collapses_cleanly() {
+    let mut buf = TextBuffer::new(true);
+    buf.insert_str("STEAM_COMPAT=1");
+    let mut anchor = None;
+
+    // Shift+Left 2 times from end -> selects "=1"
+    let p1 = buf.prev_char_boundary(buf.cursor_byte());
+    buf.move_cursor_with_selection(p1, true, &mut anchor);
+    let p2 = buf.prev_char_boundary(buf.cursor_byte());
+    buf.move_cursor_with_selection(p2, true, &mut anchor);
+    assert_eq!(buf.selected_text(), "=1");
+    assert_eq!(anchor, Some("STEAM_COMPAT=1".len()));
+
+    // Shift+Home -> selects entire string
+    buf.move_cursor_with_selection(0, true, &mut anchor);
+    assert_eq!(buf.selected_text(), "STEAM_COMPAT=1");
+    assert_eq!(buf.cursor_byte(), 0);
+
+    // Shift+End -> returns to anchor at end -> selection collapses to None
+    let end = buf.text().len();
+    buf.move_cursor_with_selection(end, true, &mut anchor);
+    assert_eq!(buf.selection_range(), None);
+    assert_eq!(buf.selected_text(), "");
+
+    // Non-shift move clears anchor and selection
+    buf.move_cursor_with_selection(0, true, &mut anchor);
+    assert_eq!(buf.selected_text(), "STEAM_COMPAT=1");
+    buf.move_cursor_with_selection(5, false, &mut anchor);
+    assert_eq!(buf.selection_range(), None);
+    assert_eq!(anchor, None);
+    assert_eq!(buf.cursor_byte(), 5);
+}
+
+#[test]
+fn move_cursor_with_selection_respects_utf8_boundaries() {
+    let mut buf = TextBuffer::new(true);
+    buf.insert_str("a🎮b");
+    let mut anchor = None;
+
+    // Move to index 1 (start of 🎮) without selection
+    buf.move_cursor_with_selection(1, false, &mut anchor);
+    // Shift+Right across 4-byte emoji
+    let next = buf.next_char_boundary(buf.cursor_byte());
+    buf.move_cursor_with_selection(next, true, &mut anchor);
+    assert_eq!(buf.selected_text(), "🎮");
+    assert!(buf.text().is_char_boundary(buf.cursor_byte()));
+}

@@ -1,15 +1,26 @@
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
     App, AppContext, Bounds, ClipboardItem, Context, ElementInputHandler, Entity,
     EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseDownEvent, ParentElement, PathPromptOptions, Pixels, Point, Render, SharedString,
-    Styled, Task, UTF16Selection, Window, canvas, div,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, ShapedText, SharedString, Styled, Task, TextRun, UTF16Selection, Window, canvas, div,
+    px,
 };
 
 use crate::button::{Button, ButtonTone};
 use crate::text_buffer::TextBuffer;
 use crate::tokens::ThemeExt;
+
+#[derive(Clone)]
+struct InputLayoutSnapshot {
+    bounds: Bounds<Pixels>,
+    shaped_text: Option<Rc<ShapedText>>,
+    line_height: Pixels,
+    pad_x: f32,
+}
 
 /// Text change callback handler type for `TextInput`.
 pub type TextInputChangeHandler = Box<dyn Fn(&str, &mut Window, &mut Context<TextInput>) + 'static>;
@@ -23,6 +34,10 @@ pub struct TextInput {
     pub cursor_visible: bool,
     pub blink_task: Option<Task<()>>,
     pub on_change: Option<TextInputChangeHandler>,
+    selection_anchor: Option<usize>,
+    is_mouse_selecting: bool,
+    scroll_offset_x: f32,
+    last_layout: Rc<RefCell<Option<InputLayoutSnapshot>>>,
 }
 
 impl TextInput {
@@ -36,6 +51,10 @@ impl TextInput {
             cursor_visible: false,
             blink_task: None,
             on_change: None,
+            selection_anchor: None,
+            is_mouse_selecting: false,
+            scroll_offset_x: 0.0,
+            last_layout: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -68,11 +87,33 @@ impl TextInput {
     /// Sets buffer text.
     pub fn set_text(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
         self.buffer.set_text(text);
+        self.selection_anchor = None;
+        self.scroll_offset_x = 0.0;
         if let Some(ref handler) = self.on_change {
             // Note: will be invoked on caller update
             let _ = handler;
         }
         cx.notify();
+    }
+
+    fn byte_index_for_point(&self, point: Point<Pixels>) -> usize {
+        let layout_guard = self.last_layout.borrow();
+        let Some(snapshot) = layout_guard.as_ref() else {
+            return self.buffer.text().len();
+        };
+        let Some(ref shaped) = snapshot.shaped_text else {
+            return 0;
+        };
+        let local_x =
+            (point.x - snapshot.bounds.left() - px(snapshot.pad_x) + px(self.scroll_offset_x))
+                .max(px(0.0));
+        let idx = match shaped.closest_byte_index_for_pixel_point(
+            gpui::point(local_x, px(0.0)),
+            snapshot.line_height,
+        ) {
+            Ok(i) | Err(i) => i,
+        };
+        idx.min(self.buffer.text().len())
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -88,6 +129,11 @@ impl TextInput {
             match event.keystroke.key.as_str() {
                 "a" => {
                     self.buffer.select_all();
+                    self.selection_anchor = if self.buffer.text().is_empty() {
+                        None
+                    } else {
+                        Some(0)
+                    };
                     cx.stop_propagation();
                     cx.notify();
                     return;
@@ -134,22 +180,43 @@ impl TextInput {
                 self.notify_change(window, cx);
             }
             "left" => {
-                self.buffer.move_left();
+                let target = if !is_shift && self.buffer.selection_range().is_some() {
+                    self.buffer
+                        .selection_range()
+                        .map(|r| r.start)
+                        .unwrap_or_else(|| self.buffer.cursor_byte())
+                } else {
+                    self.buffer.prev_char_boundary(self.buffer.cursor_byte())
+                };
+                self.buffer
+                    .move_cursor_with_selection(target, is_shift, &mut self.selection_anchor);
                 cx.stop_propagation();
                 cx.notify();
             }
             "right" => {
-                self.buffer.move_right();
+                let target = if !is_shift && self.buffer.selection_range().is_some() {
+                    self.buffer
+                        .selection_range()
+                        .map(|r| r.end)
+                        .unwrap_or_else(|| self.buffer.cursor_byte())
+                } else {
+                    self.buffer.next_char_boundary(self.buffer.cursor_byte())
+                };
+                self.buffer
+                    .move_cursor_with_selection(target, is_shift, &mut self.selection_anchor);
                 cx.stop_propagation();
                 cx.notify();
             }
             "home" => {
-                self.buffer.move_to_start();
+                self.buffer
+                    .move_cursor_with_selection(0, is_shift, &mut self.selection_anchor);
                 cx.stop_propagation();
                 cx.notify();
             }
             "end" => {
-                self.buffer.move_to_end();
+                let end = self.buffer.text().len();
+                self.buffer
+                    .move_cursor_with_selection(end, is_shift, &mut self.selection_anchor);
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -161,6 +228,7 @@ impl TextInput {
     }
 
     fn notify_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.selection_anchor = None;
         if let Some(ref handler) = self.on_change {
             let text = self.buffer.text().to_string();
             handler(&text, window, cx);
@@ -265,11 +333,11 @@ impl EntityInputHandler for TextInput {
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(0)
+        Some(self.byte_index_for_point(point))
     }
 }
 
@@ -319,15 +387,64 @@ impl Render for TextInput {
 
         let text_content = self.buffer.text().to_string();
         let cursor_byte = self.buffer.cursor_byte();
+        let selection_range = self.buffer.selection_range();
         let placeholder = self.placeholder.clone();
+        let pad_x = f32::from(t.scale.space_md());
 
-        let before_cursor = text_content[..cursor_byte].to_string();
-        let after_cursor = text_content[cursor_byte..].to_string();
+        let line_height = t.typography.body();
+        let shaped_text = if text_content.is_empty() {
+            None
+        } else {
+            let mut font = window.text_style().font();
+            font.family = t.typography.font_sans.into();
+            let run = TextRun {
+                len: text_content.len(),
+                font,
+                color: t.colors.text_primary,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+                letter_spacing: None,
+            };
+            window
+                .text_system()
+                .shape_text(SharedString::from(text_content.clone()), line_height, &[run], None, None)
+                .ok()
+                .map(Rc::new)
+        };
+
+        if let Some(ref shaped) = shaped_text {
+            let cursor_x = shaped
+                .visual_position_for_byte_index(cursor_byte, line_height)
+                .map(|pt| f32::from(pt.x))
+                .unwrap_or(0.0);
+            let total_width = f32::from(shaped.width());
+            let viewport_width = self
+                .last_layout
+                .borrow()
+                .as_ref()
+                .map(|s| (f32::from(s.bounds.size.width) - pad_x * 2.0).max(1.0))
+                .unwrap_or(total_width.max(1.0));
+            if total_width <= viewport_width {
+                self.scroll_offset_x = 0.0;
+            } else {
+                let max_scroll = (total_width - viewport_width).max(0.0);
+                self.scroll_offset_x = self.scroll_offset_x.clamp(0.0, max_scroll);
+                if cursor_x < self.scroll_offset_x {
+                    self.scroll_offset_x = cursor_x;
+                } else if cursor_x > self.scroll_offset_x + viewport_width - 2.0 {
+                    self.scroll_offset_x = (cursor_x - viewport_width + 2.0).min(max_scroll);
+                }
+            }
+        } else {
+            self.scroll_offset_x = 0.0;
+        }
 
         let mut container = div()
             .relative()
             .flex()
             .items_center()
+            .overflow_hidden()
             .h(t.scale.control_height_md())
             .px(t.scale.space_md())
             .rounded(t.radius.md)
@@ -345,16 +462,45 @@ impl Render for TextInput {
                 .cursor_text()
                 .on_mouse_down(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _event: &MouseDownEvent, window, cx| {
+                    cx.listener(|this, event: &MouseDownEvent, window, cx| {
                         window.focus(&this.focus_handle, cx);
                         this.cursor_visible = true;
+                        this.is_mouse_selecting = true;
+                        let byte_idx = this.byte_index_for_point(event.position);
+                        this.buffer.move_cursor_with_selection(
+                            byte_idx,
+                            event.modifiers.shift,
+                            &mut this.selection_anchor,
+                        );
                         cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _window, cx| {
+                    if this.is_mouse_selecting
+                        && event.pressed_button == Some(gpui::MouseButton::Left)
+                    {
+                        let byte_idx = this.byte_index_for_point(event.position);
+                        this.buffer.move_cursor_with_selection(
+                            byte_idx,
+                            true,
+                            &mut this.selection_anchor,
+                        );
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                        this.is_mouse_selecting = false;
                     }),
                 )
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.handle_key_down(event, window, cx);
                 }));
         }
+
+        let last_layout = self.last_layout.clone();
+        let shaped_for_canvas = shaped_text;
 
         // Native IME / input registration positioned as an absolute overlay to match container bounds
         let input_canvas = div()
@@ -365,6 +511,12 @@ impl Render for TextInput {
                 canvas(
                     |_, _, _| {},
                     move |bounds, _, window, cx| {
+                        *last_layout.borrow_mut() = Some(InputLayoutSnapshot {
+                            bounds,
+                            shaped_text: shaped_for_canvas.clone(),
+                            line_height,
+                            pad_x,
+                        });
                         window.handle_input(
                             &focus_handle,
                             ElementInputHandler::new(bounds, view),
@@ -375,46 +527,94 @@ impl Render for TextInput {
                 .size_full(),
             );
 
-        let content_row = div().flex().items_center().w_full().overflow_hidden();
+        let content_row = div()
+            .flex()
+            .items_center()
+            .w_full()
+            .overflow_hidden()
+            .whitespace_nowrap();
+
+        let make_span = |text: String, selected: bool| {
+            let mut span = div()
+                .whitespace_nowrap()
+                .flex_shrink_0()
+                .text_color(t.colors.text_primary)
+                .child(text);
+            if selected {
+                span = span.bg(t.colors.accent_soft);
+            }
+            span
+        };
+
+        let make_cursor = || {
+            div()
+                .flex_shrink_0()
+                .w(t.scale.border_focus())
+                .h(t.typography.body())
+                .bg(t.colors.accent_primary)
+        };
 
         let display = if text_content.is_empty() && !is_focused {
             content_row.child(
                 div()
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
                     .text_color(t.colors.text_muted)
                     .child(placeholder),
             )
         } else if text_content.is_empty() && is_focused {
             let mut row = content_row;
             if cursor_visible {
-                row = row.child(
-                    div()
-                        .w(t.scale.border_focus())
-                        .h(t.typography.body())
-                        .bg(t.colors.accent_primary),
-                );
+                row = row.child(make_cursor());
             }
             row.child(
                 div()
+                    .whitespace_nowrap()
+                    .flex_shrink_0()
                     .text_color(t.colors.text_muted)
                     .child(placeholder),
             )
         } else {
-            let mut row = content_row;
-            if !before_cursor.is_empty() {
-                row = row.child(div().text_color(t.colors.text_primary).child(before_cursor));
+            let mut row = div().flex().items_center().whitespace_nowrap().flex_shrink_0();
+            if self.scroll_offset_x > 0.0 {
+                row = row.ml(px(-self.scroll_offset_x));
             }
-            if is_focused && cursor_visible {
-                row = row.child(
-                    div()
-                        .w(t.scale.border_focus())
-                        .h(t.typography.body())
-                        .bg(t.colors.accent_primary),
-                );
+            let show_cursor = is_focused && cursor_visible;
+
+            if let Some(sel) = selection_range {
+                let before = &text_content[..sel.start];
+                let selected = &text_content[sel.start..sel.end];
+                let after = &text_content[sel.end..];
+
+                if !before.is_empty() {
+                    row = row.child(make_span(before.to_string(), false));
+                }
+                if show_cursor && cursor_byte == sel.start {
+                    row = row.child(make_cursor());
+                }
+                if !selected.is_empty() {
+                    row = row.child(make_span(selected.to_string(), true));
+                }
+                if show_cursor && cursor_byte == sel.end {
+                    row = row.child(make_cursor());
+                }
+                if !after.is_empty() {
+                    row = row.child(make_span(after.to_string(), false));
+                }
+            } else {
+                let before_cursor = &text_content[..cursor_byte];
+                let after_cursor = &text_content[cursor_byte..];
+                if !before_cursor.is_empty() {
+                    row = row.child(make_span(before_cursor.to_string(), false));
+                }
+                if show_cursor {
+                    row = row.child(make_cursor());
+                }
+                if !after_cursor.is_empty() {
+                    row = row.child(make_span(after_cursor.to_string(), false));
+                }
             }
-            if !after_cursor.is_empty() {
-                row = row.child(div().text_color(t.colors.text_primary).child(after_cursor));
-            }
-            row
+            content_row.child(row)
         };
 
         container.child(input_canvas).child(display)
