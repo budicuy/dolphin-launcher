@@ -42,11 +42,11 @@ pub fn validate_repo_form(url: &str, branch: &str, name: &str) -> Result<AddRepo
     }
 
     let is_valid_url = url_trimmed.starts_with("https://")
-        || url_trimmed.starts_with("http://")
-        || url_trimmed.starts_with("git@");
+        || url_trimmed.starts_with("http://127.0.0.1")
+        || url_trimmed.starts_with("http://localhost");
 
     if !is_valid_url {
-        return Err("Repository URL must use https://, http://, or git@ scheme.".into());
+        return Err("Repository URL must use https:// (or localhost http:// for local dev).".into());
     }
 
     let branch_trimmed = branch.trim();
