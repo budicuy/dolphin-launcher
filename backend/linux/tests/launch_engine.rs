@@ -187,6 +187,8 @@ PWD=$PWD
 WINEPREFIX=$WINEPREFIX
 WINEARCH=$WINEARCH
 STEAM_COMPAT_TOOL_PATHS=$STEAM_COMPAT_TOOL_PATHS
+SteamAppId=$SteamAppId
+SteamGameId=$SteamGameId
 ARGS=$*
 CUSTOM_FOO=$FOO
 CUSTOM_WINEDLLOVERRIDES=$WINEDLLOVERRIDES
@@ -268,6 +270,8 @@ exit 0
     assert!(recorded.contains(&format!("PWD={}", game_dir.display())));
     assert!(recorded.contains(&format!("WINEPREFIX={}", wineprefix.display())));
     assert!(recorded.contains(&format!("STEAM_COMPAT_TOOL_PATHS={}", proton_path.display())));
+    assert!(recorded.contains("SteamAppId=0"));
+    assert!(recorded.contains("SteamGameId=0"));
     assert!(recorded.contains("WINEARCH=win64"));
     assert!(recorded.contains("--verb=waitforexitandrun"));
     assert!(recorded.contains(&format!("{} --windowed --resolution 1920x1080", game_exe.display())));
