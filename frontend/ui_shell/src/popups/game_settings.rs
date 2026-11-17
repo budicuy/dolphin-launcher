@@ -354,8 +354,15 @@ impl GameSettingsModal {
         let Some(preset) = preset else {
             return;
         };
+        let normalized_env = preset
+            .env_vars
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         self.env_vars_input.update(cx, |ti, cx| {
-            ti.set_text(preset.env_vars.clone(), cx);
+            ti.set_text(normalized_env, cx);
         });
         self.launch_args_input.update(cx, |ti, cx| {
             ti.set_text(preset.launch_args.clone(), cx);
@@ -1135,60 +1142,71 @@ impl Render for GameSettingsModal {
                             .gap(t.scale.space_xs())
                             .child(
                                 div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Environment Preset (presets.json)"),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .gap(t.scale.space_sm())
+                                    .gap(t.scale.space_xs())
                                     .child(
                                         div()
-                                            .text_size(t.typography.xs())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .child("Environment Preset (presets.json)"),
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(self.preset_dropdown.clone()),
                                     )
                                     .child(
-                                        Button::secondary("Buka presets.json")
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.open_presets_file(cx);
-                                            })),
-                                    ),
-                            )
-                            .child(self.preset_dropdown.clone())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .flex_wrap()
-                                    .gap(t.scale.space_xs())
-                                    .child(
-                                        Button::primary("Terapkan Preset")
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.apply_selected_preset(cx);
-                                            })),
+                                        div().flex_shrink_0().child(
+                                            Button::primary("Terapkan")
+                                                .size(ButtonSize::Md)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.apply_selected_preset(cx);
+                                                })),
+                                        ),
                                     )
                                     .children(selected_is_custom.then(|| {
-                                        Button::secondary("Hapus Preset")
-                                            .tone(ButtonTone::Danger)
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.delete_selected_preset(cx);
-                                            }))
-                                    })),
+                                        div().flex_shrink_0().child(
+                                            Button::secondary("Hapus")
+                                                .tone(ButtonTone::Danger)
+                                                .size(ButtonSize::Md)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.delete_selected_preset(cx);
+                                                })),
+                                        )
+                                    }))
+                                    .child(
+                                        div().flex_shrink_0().child(
+                                            Button::secondary("Buka presets.json")
+                                                .size(ButtonSize::Md)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.open_presets_file(cx);
+                                                })),
+                                        ),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(div().flex_1().child(self.preset_name_input.clone()))
                                     .child(
-                                        Button::secondary("Simpan Preset")
-                                            .size(ButtonSize::Sm)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_current_as_preset(cx);
-                                            })),
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(self.preset_name_input.clone()),
+                                    )
+                                    .child(
+                                        div().flex_shrink_0().child(
+                                            Button::secondary("Simpan Preset")
+                                                .size(ButtonSize::Sm)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.save_current_as_preset(cx);
+                                                })),
+                                        ),
                                     ),
                             ),
                     )

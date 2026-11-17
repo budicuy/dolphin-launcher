@@ -250,6 +250,8 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
                     .text_color(text_color)
                     .child(current_label),
             )
@@ -356,9 +358,14 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                 .get()
                 .map(|b| b.size.width)
                 .unwrap_or_else(|| t.scale.control_height_lg() * 4.0);
+            let mut anchor = anchored().snap_to_window();
+            if let Some(b) = self.trigger_bounds.get() {
+                anchor = anchor
+                    .anchor(gpui::Anchor::TopLeft)
+                    .position(gpui::point(b.origin.x, b.bottom()));
+            }
             let menu_overlay = deferred(
-                anchored()
-                    .snap_to_window()
+                anchor
                     .child(
                         div()
                             .id("select_dropdown_menu")
