@@ -55,13 +55,28 @@ pub fn render_game_icon(
     corner_radius: Pixels,
     t: &DesignTokens,
 ) -> AnyElement {
+    render_game_icon_with_grayscale(icon_path, fallback_size, corner_radius, false, t)
+}
+
+/// Renders a game icon asset with optional grayscale desaturation (for uninstalled catalog items).
+pub fn render_game_icon_with_grayscale(
+    icon_path: Option<&str>,
+    fallback_size: Pixels,
+    corner_radius: Pixels,
+    grayscale: bool,
+    t: &DesignTokens,
+) -> AnyElement {
     let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/hyperx-logo.svg");
 
     if resolved.ends_with(".svg") {
         svg()
             .path(resolved.to_string())
             .size(fallback_size)
-            .text_color(t.colors.accent_primary)
+            .text_color(if grayscale {
+                t.colors.text_muted
+            } else {
+                t.colors.accent_primary
+            })
             .into_any_element()
     } else {
         // GPUI overflow_hidden() clips only to an axis-aligned rectangle, so rounded corners
@@ -70,6 +85,7 @@ pub fn render_game_icon(
             .size_full()
             .rounded(corner_radius.max(Pixels::ZERO))
             .object_fit(ObjectFit::Cover)
+            .grayscale(grayscale)
             .into_any_element()
     }
 }

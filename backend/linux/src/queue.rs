@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -85,6 +85,7 @@ impl JobControl {
 pub struct QueueCoordinator {
     state: Mutex<QueueSnapshot>,
     controls: Mutex<HashMap<JobId, Arc<JobControl>>>,
+    requeue_on_pause: Mutex<HashSet<JobId>>,
 }
 
 impl QueueCoordinator {
@@ -92,6 +93,7 @@ impl QueueCoordinator {
         Self {
             state: Mutex::new(QueueSnapshot::default()),
             controls: Mutex::new(HashMap::new()),
+            requeue_on_pause: Mutex::new(HashSet::new()),
         }
     }
 
@@ -179,7 +181,7 @@ impl QueueCoordinator {
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Moves a job from `queued` into `running` (or inserts it as `running` if absent) and emits `QueueUpdated`.
+    /// Moves a job from `queued` into `active_jobs` (or inserts it) and emits `QueueUpdated`.
     pub fn start(&self, job: QueueJob, emit: &dyn Fn(BackendEvent)) {
         if let Some(ctrl) = self.get_control(&job.id) {
             ctrl.mark_started();
@@ -189,63 +191,66 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(pos) = guard.queued.iter().position(|q| q.id == job.id) {
-                let mut item = guard.queued.remove(pos);
-                item.progress = 0.0;
-                item.bytes_downloaded = 0;
-                item.speed_bps = 0;
-                guard.running = Some(item);
+            let item = if let Some(pos) = guard.queued.iter().position(|q| q.id == job.id) {
+                let mut q = guard.queued.remove(pos);
+                q.speed_bps = 0;
+                q
             } else {
-                guard.running = Some(job);
+                job
+            };
+            if !guard.active_jobs.iter().any(|a| a.id == item.id) {
+                guard.active_jobs.push(item);
             }
+            guard.running = guard.active_jobs.first().cloned();
             guard.clone()
         };
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Updates the running job's progress telemetry and emits `JobProgress`.
+    /// Updates a running job's progress telemetry and emits `JobProgress`.
     pub fn update_progress(&self, sample: JobProgressSample, emit: &dyn Fn(BackendEvent)) {
         {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(running) = guard.running.as_mut()
-                && running.id == sample.job_id
+            if let Some(active) = guard
+                .active_jobs
+                .iter_mut()
+                .find(|a| a.id == sample.job_id)
             {
-                running.progress = sample.progress.clamp(0.0, 1.0);
-                running.bytes_downloaded = sample.bytes_downloaded;
-                running.total_bytes = sample.total_bytes.max(sample.bytes_downloaded);
-                running.speed_bps = sample.speed_bps;
+                active.progress = sample.progress.clamp(0.0, 1.0);
+                active.bytes_downloaded = sample.bytes_downloaded;
+                active.total_bytes = sample.total_bytes.max(sample.bytes_downloaded);
+                active.speed_bps = sample.speed_bps;
             }
+            guard.running = guard.active_jobs.first().cloned();
         }
         emit(BackendEvent::JobProgress(sample));
     }
 
-    /// Marks `job_id` as completed (moving it from `running` to `completed`) and emits `QueueUpdated`.
+    /// Marks `job_id` as completed (moving it from `active_jobs` to `completed`) and emits `QueueUpdated`.
     pub fn complete(&self, job_id: &JobId, emit: &dyn Fn(BackendEvent)) {
         let snapshot = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(mut running) = guard.running.take() {
-                if &running.id == job_id {
-                    running.progress = 1.0;
-                    running.speed_bps = 0;
-                    guard.completed.retain(|c| &c.id != job_id);
-                    guard.completed.insert(0, running);
-                } else {
-                    guard.running = Some(running);
-                }
+            if let Some(pos) = guard.active_jobs.iter().position(|a| &a.id == job_id) {
+                let mut done = guard.active_jobs.remove(pos);
+                done.progress = 1.0;
+                done.speed_bps = 0;
+                guard.completed.retain(|c| &c.id != job_id);
+                guard.completed.insert(0, done);
             }
+            guard.running = guard.active_jobs.first().cloned();
             guard.queued.retain(|q| &q.id != job_id);
             guard.clone()
         };
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Removes a failed or cancelled job (and any matching IDs) from `running` and `queued`, then emits `QueueUpdated`.
+    /// Removes a failed or cancelled job from `active_jobs`, `queued`, and `paused_jobs`, then emits `QueueUpdated`.
     pub fn fail_or_remove(&self, job_ids: &[JobId], emit: &dyn Fn(BackendEvent)) {
         if job_ids.is_empty() {
             return;
@@ -255,16 +260,100 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(running) = &guard.running
-                && job_ids.contains(&running.id)
-            {
-                guard.running = None;
-            }
+            guard.active_jobs.retain(|a| !job_ids.contains(&a.id));
+            guard.running = guard.active_jobs.first().cloned();
             guard.queued.retain(|q| !job_ids.contains(&q.id));
             guard.paused_jobs.retain(|p| !job_ids.contains(&p.id));
             guard.clone()
         };
         emit(BackendEvent::QueueUpdated(snapshot));
+    }
+
+    /// Attempts to claim an active download slot respecting `max_concurrent` and queue head order.
+    pub fn try_acquire_slot_for_job(
+        &self,
+        job_id: &JobId,
+        fallback_job: &QueueJob,
+        max_concurrent: usize,
+        emit: &dyn Fn(BackendEvent),
+    ) -> bool {
+        let snapshot = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.active_jobs.iter().any(|a| &a.id == job_id) {
+                return true;
+            }
+            if guard.paused_jobs.iter().any(|p| &p.id == job_id) {
+                return false;
+            }
+            if guard.active_jobs.len() >= max_concurrent.max(1) {
+                return false;
+            }
+            if let Some(head) = guard.queued.first()
+                && &head.id != job_id
+                && guard.queued.iter().any(|q| &q.id == job_id)
+            {
+                return false;
+            }
+            let item = if let Some(pos) = guard.queued.iter().position(|q| &q.id == job_id) {
+                let mut q = guard.queued.remove(pos);
+                q.speed_bps = 0;
+                q
+            } else {
+                fallback_job.clone()
+            };
+            guard.active_jobs.push(item);
+            guard.running = guard.active_jobs.first().cloned();
+            guard.clone()
+        };
+        if let Some(ctrl) = self.get_control(job_id) {
+            ctrl.mark_started();
+        }
+        emit(BackendEvent::QueueUpdated(snapshot));
+        true
+    }
+
+    /// Consumes whether `job_id` was paused due to preemption into `queued`.
+    pub fn take_requeue_on_pause(&self, job_id: &JobId) -> bool {
+        self.requeue_on_pause
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(job_id)
+    }
+
+    /// Moves an active job back into `queued` (preemption) and pauses its cooperative control handle.
+    pub fn preempt_oldest_active_to_queued(
+        &self,
+        except_job_id: &JobId,
+        emit: &dyn Fn(BackendEvent),
+    ) -> Option<JobId> {
+        let (preempted_id, snapshot) = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let pos = guard
+                .active_jobs
+                .iter()
+                .position(|a| &a.id != except_job_id)?;
+            let mut job = guard.active_jobs.remove(pos);
+            job.speed_bps = 0;
+            let pid = job.id.clone();
+            guard.running = guard.active_jobs.first().cloned();
+            guard.queued.push(job);
+            (pid, guard.clone())
+        };
+        self.requeue_on_pause
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(preempted_id.clone());
+        if let Some(ctrl) = self.get_control(&preempted_id) {
+            ctrl.set_paused(true);
+        }
+        emit(BackendEvent::QueueUpdated(snapshot));
+        Some(preempted_id)
     }
 
     /// Checks whether a job ID is currently running, queued, or paused.
@@ -273,12 +362,22 @@ impl QueueCoordinator {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard
-            .running
-            .as_ref()
-            .is_some_and(|r| &r.id == job_id)
+        guard.active_jobs.iter().any(|a| &a.id == job_id)
+            || guard
+                .running
+                .as_ref()
+                .is_some_and(|r| &r.id == job_id)
             || guard.queued.iter().any(|q| &q.id == job_id)
             || guard.paused_jobs.iter().any(|p| &p.id == job_id)
+    }
+
+    /// Returns the number of currently active running jobs.
+    pub fn active_count(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_jobs
+            .len()
     }
 
     /// Handles UI queue commands for completed/queued items.
@@ -316,11 +415,11 @@ impl QueueCoordinator {
                     guard.queued = reordered;
                 }
                 QueueCommand::Pause(job_id) => {
-                    if guard.running.as_ref().is_some_and(|r| r.id == job_id) {
-                        if let Some(mut paused) = guard.running.take() {
-                            paused.speed_bps = 0;
-                            guard.paused_jobs.push(paused);
-                        }
+                    if let Some(pos) = guard.active_jobs.iter().position(|a| a.id == job_id) {
+                        let mut paused = guard.active_jobs.remove(pos);
+                        paused.speed_bps = 0;
+                        guard.running = guard.active_jobs.first().cloned();
+                        guard.paused_jobs.push(paused);
                     } else if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
                         let mut paused = guard.queued.remove(pos);
                         paused.speed_bps = 0;
@@ -335,22 +434,23 @@ impl QueueCoordinator {
                     }
                 }
                 QueueCommand::Resume(job_id) => {
-                    let pos = guard
-                        .paused_jobs
-                        .iter()
-                        .position(|j| j.id == job_id)
-                        .ok_or_else(|| {
-                            BackendError::NotFound(format!("Paused job '{job_id}' not found"))
-                        })?;
-                    let job = guard.paused_jobs.remove(pos);
                     let ctrl = self.get_control(&job_id);
                     let is_started = ctrl.as_ref().is_some_and(|c| c.is_started());
-                    if is_started && guard.running.is_none() {
-                        guard.running = Some(job);
-                    } else if is_started {
+                    if let Some(pos) = guard.paused_jobs.iter().position(|j| j.id == job_id) {
+                        let job = guard.paused_jobs.remove(pos);
+                        if is_started && guard.active_jobs.is_empty() {
+                            guard.active_jobs.push(job);
+                            guard.running = guard.active_jobs.first().cloned();
+                        } else {
+                            guard.queued.insert(0, job);
+                        }
+                    } else if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
+                        let job = guard.queued.remove(pos);
                         guard.queued.insert(0, job);
-                    } else {
-                        guard.queued.push(job);
+                    } else if !guard.active_jobs.iter().any(|j| j.id == job_id) {
+                        return Err(BackendError::NotFound(format!(
+                            "Paused or queued job '{job_id}' not found"
+                        )));
                     }
                     if let Some(ctrl) = ctrl {
                         ctrl.set_paused(false);
@@ -358,12 +458,12 @@ impl QueueCoordinator {
                 }
                 QueueCommand::Cancel(job_id) => {
                     let mut found = false;
-                    if let Some(running) = guard.running.as_ref()
-                        && running.id == job_id
-                    {
-                        guard.running = None;
+                    let before_a = guard.active_jobs.len();
+                    guard.active_jobs.retain(|j| j.id != job_id);
+                    if guard.active_jobs.len() != before_a {
                         found = true;
                     }
+                    guard.running = guard.active_jobs.first().cloned();
                     let before_q = guard.queued.len();
                     guard.queued.retain(|j| j.id != job_id);
                     if guard.queued.len() != before_q {

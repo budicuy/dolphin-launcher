@@ -625,6 +625,18 @@ impl NotificationIsland {
         self
     }
 
+    /// Attaches `NavigationEntity` to the embedded `IslandSettingsPanel` so `Manifest Sources` can open `RepoManager`.
+    pub fn with_navigation(
+        self,
+        navigation: Entity<crate::state::navigation::NavigationEntity>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        if let Some(panel) = &self.settings_panel {
+            panel.update(cx, |p, _| p.set_navigation(navigation));
+        }
+        self
+    }
+
     /// Overrides the clipboard writer callback (used by tests).
     pub fn with_clipboard_writer(mut self, writer: ClipboardWriter) -> Self {
         self.clipboard_writer = writer;

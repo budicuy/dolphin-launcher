@@ -114,15 +114,6 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             launch_args: String::new(),
             builtin: true,
         },
-        EnvPreset {
-            id: "endfield".to_string(),
-            name: "Arknights: Endfield (Linux / Proton)".to_string(),
-            game_id: Some("endfield".to_string()),
-            description: "Preset minimal Arknights: Endfield dengan PROTONFIXES_DISABLE=1.".to_string(),
-            env_vars: "PROTONFIXES_DISABLE=1".to_string(),
-            launch_args: String::new(),
-            builtin: true,
-        },
     ]
 }
 

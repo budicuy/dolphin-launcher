@@ -18,10 +18,22 @@ pub struct QueueJob {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct QueueSnapshot {
     pub running: Option<QueueJob>,
+    pub active_jobs: Vec<QueueJob>,
     pub queued: Vec<QueueJob>,
     pub paused_jobs: Vec<QueueJob>,
     pub pausing_installs: Vec<InstallId>,
     pub completed: Vec<QueueJob>,
+}
+
+impl QueueSnapshot {
+    /// Returns all currently active running jobs, falling back to `running` for legacy snapshots.
+    pub fn running_jobs(&self) -> Vec<&QueueJob> {
+        if !self.active_jobs.is_empty() {
+            self.active_jobs.iter().collect()
+        } else {
+            self.running.iter().collect()
+        }
+    }
 }
 
 /// Commands for managing active and queued download jobs.

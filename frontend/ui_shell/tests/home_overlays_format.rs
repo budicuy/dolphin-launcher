@@ -139,6 +139,7 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
             total_bytes: 10_000_000_000,
             speed_bps: 50_000_000,
         }),
+        active_jobs: Vec::new(),
         queued: vec![QueueJob {
             id: "job-2".into(),
             install_id: "zzz".into(),

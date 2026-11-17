@@ -15,7 +15,6 @@ pub const PRESET_AVATAR_PATHS: &[&str] = &[
     "game_icons/hsr.png",
     "game_icons/zzz.png",
     "game_icons/wuwa.png",
-    "game_icons/endfield.png",
 ];
 
 const PROFILE_CONFIG_FILE: &str = "profile.conf";

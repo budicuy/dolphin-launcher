@@ -452,15 +452,15 @@ fn limited_connectivity_ticks_do_not_compound_speed_decay() {
 
 #[test]
 fn backend_syncs_catalog_repositories_and_install_settings_events() {
-    let backend = MockBackend::new(MockScenarioPreset::PopulatedIdle);
+    let backend = MockBackend::new(MockScenarioPreset::EmptyLibrary);
     let rx = backend.subscribe_events();
 
     let custom_runner = "Wine-GE-Proton8-26";
     let imported_id = block_on(backend.add_install(CreateInstallRequest {
-        game_id: "endfield".into(),
-        install_dir: "/home/user/.local/share/hyperx-launcher/games/endfield".into(),
-        executable_path: "/home/user/.local/share/hyperx-launcher/games/endfield/endfield.exe".into(),
-        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
+        game_id: "wuwa".into(),
+        install_dir: "/home/user/.local/share/hyperx-launcher/games/wuwa".into(),
+        executable_path: "/home/user/.local/share/hyperx-launcher/games/wuwa/wuwa.exe".into(),
+        prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/wuwa".into(),
         existing_install: true,
         skip_hash: false,
         runner_version: Some(custom_runner.to_string()),
@@ -480,7 +480,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
     assert!(snap
         .catalog
         .iter()
-        .any(|g| g.id == "endfield" && g.installed));
+        .any(|g| g.id == "wuwa" && g.installed));
 
     let mut saw_install_settings = false;
     let mut saw_catalog_installed = false;
@@ -494,7 +494,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
                 saw_install_settings = true;
             }
             BackendEvent::CatalogSynced(catalog)
-                if catalog.iter().any(|g| g.id == "endfield" && g.installed) =>
+                if catalog.iter().any(|g| g.id == "wuwa" && g.installed) =>
             {
                 saw_catalog_installed = true;
             }
@@ -576,7 +576,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
     let mut saw_catalog_uninstalled = false;
     while let Ok(ev) = rx.try_recv() {
         if let BackendEvent::CatalogSynced(catalog) = ev
-            && catalog.iter().any(|g| g.id == "endfield" && !g.installed)
+            && catalog.iter().any(|g| g.id == "wuwa" && !g.installed)
         {
             saw_catalog_uninstalled = true;
         }

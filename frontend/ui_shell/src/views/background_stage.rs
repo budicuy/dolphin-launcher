@@ -1,5 +1,6 @@
 //! Full-bleed background viewport stage with GPU texture caching, crossfade animations, and hero scrim overlays.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +28,7 @@ pub struct BackgroundStage {
     previous_image: Option<CachedImageHandle>,
     placeholder_image: Option<CachedImageHandle>,
     video_frame: Option<CachedImageHandle>,
+    video_poster_cache: HashMap<String, CachedImageHandle>,
     transition_id: u64,
     video_generation: u64,
     cache: Arc<Mutex<BackgroundCache>>,
@@ -52,6 +54,7 @@ impl BackgroundStage {
             previous_image: None,
             placeholder_image,
             video_frame: None,
+            video_poster_cache: HashMap::new(),
             transition_id: 1,
             video_generation: 0,
             cache,
@@ -81,17 +84,28 @@ impl BackgroundStage {
             self.load_texture(&image_path, cx);
         }
 
-        if video_changed || image_changed {
+        if video_changed || (image_changed && self.video_path != video_path) {
             self.video_path = video_path.clone();
             self.media_mode = mode;
             self.video_generation = self.video_generation.wrapping_add(1);
-            self.video_frame = None;
 
             if mode == BackgroundMediaMode::Video
                 && let Some(vp) = video_path
                 && Path::new(&vp).is_file()
             {
+                // Video ready-first: immediately show cached first frame (if previously decoded)
+                // instead of flashing static image while ffmpeg warms up.
+                self.video_frame = self.video_poster_cache.get(&vp).cloned();
                 self.start_video_loop(vp, self.video_generation, cx);
+            } else {
+                self.video_frame = None;
+            }
+            cx.notify();
+        } else if self.media_mode != mode {
+            self.media_mode = mode;
+            if mode != BackgroundMediaMode::Video {
+                self.video_generation = self.video_generation.wrapping_add(1);
+                self.video_frame = None;
             }
             cx.notify();
         }
@@ -147,15 +161,17 @@ impl BackgroundStage {
         let frame_interval = Duration::from_millis((1000 / VIDEO_FRAME_FPS.max(1)) as u64);
 
         cx.spawn(async move |entity, cx| {
+            let vp_for_spawn = video_path.clone();
             let decoder_res = cx
                 .background_executor()
-                .spawn(async move { FfmpegSidecarDecoder::spawn(&ffmpeg_bin, Path::new(&video_path)) })
+                .spawn(async move { FfmpegSidecarDecoder::spawn(&ffmpeg_bin, Path::new(&vp_for_spawn)) })
                 .await;
 
             let Ok(mut decoder) = decoder_res else {
                 return;
             };
 
+            let mut cached_poster = false;
             loop {
                 let keep_going = entity
                     .read_with(cx, |this, _| this.video_generation == generation)
@@ -175,9 +191,14 @@ impl BackgroundStage {
 
                 match frame_res {
                     Ok(Some(frame)) => {
+                        let vp_key = video_path.clone();
                         let updated = entity
                             .update(cx, |this, cx| {
                                 if this.video_generation == generation {
+                                    if !cached_poster {
+                                        this.video_poster_cache.insert(vp_key, Arc::clone(&frame));
+                                        cached_poster = true;
+                                    }
                                     this.video_frame = Some(frame);
                                     cx.notify();
                                     true

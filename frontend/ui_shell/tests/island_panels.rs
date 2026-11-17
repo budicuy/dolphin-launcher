@@ -75,6 +75,7 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
                                 total_bytes: 1000,
                                 speed_bps: 1024 * 1024,
                             }),
+                            active_jobs: Vec::new(),
                             queued: vec![
                                 QueueJob {
                                     id: "job-q1".into(),

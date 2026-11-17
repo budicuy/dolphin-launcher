@@ -1,7 +1,7 @@
 //! Streaming game downloader with `.hxpart` atomic staging, MD5 verification,
 //! `.hyperx-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -188,31 +188,155 @@ async fn file_matches_size_and_md5(path: &Path, expected_size: u64, expected_md5
         .is_some_and(|actual| actual == expected)
 }
 
-struct SharedRateLimiter {
+struct RateLimiterInner {
     limit_bps: u64,
     start: Instant,
-    bytes_accounted: AtomicU64,
+    bytes_accounted: u64,
+}
+
+/// Global thread-safe download rate limiter whose KB/s ceiling can be updated live.
+pub struct SharedRateLimiter {
+    inner: Mutex<RateLimiterInner>,
 }
 
 impl SharedRateLimiter {
-    fn new(speed_limit_kbps: u64) -> Option<Self> {
-        if speed_limit_kbps == 0 {
-            None
-        } else {
-            Some(Self {
+    pub fn new(speed_limit_kbps: u64) -> Self {
+        Self {
+            inner: Mutex::new(RateLimiterInner {
                 limit_bps: speed_limit_kbps.saturating_mul(1024),
                 start: Instant::now(),
-                bytes_accounted: AtomicU64::new(0),
-            })
+                bytes_accounted: 0,
+            }),
         }
     }
 
-    async fn throttle(&self, bytes: u64) {
-        let total = self.bytes_accounted.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        let expected = Duration::from_secs_f64(total as f64 / self.limit_bps.max(1) as f64);
-        let elapsed = self.start.elapsed();
-        if expected > elapsed {
-            tokio::time::sleep(expected - elapsed).await;
+    /// Updates the global speed limit in KB/s (`0` = unlimited) for all active downloads.
+    pub fn set_speed_limit_kbps(&self, speed_limit_kbps: u64) {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let next_bps = speed_limit_kbps.saturating_mul(1024);
+        if guard.limit_bps != next_bps {
+            guard.limit_bps = next_bps;
+            guard.start = Instant::now();
+            guard.bytes_accounted = 0;
+        }
+    }
+
+    pub async fn throttle(&self, bytes: u64) {
+        let sleep_dur = {
+            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if guard.limit_bps == 0 {
+                return;
+            }
+            guard.bytes_accounted = guard.bytes_accounted.saturating_add(bytes);
+            let expected =
+                Duration::from_secs_f64(guard.bytes_accounted as f64 / guard.limit_bps.max(1) as f64);
+            let elapsed = guard.start.elapsed();
+            expected.checked_sub(elapsed)
+        };
+        if let Some(dur) = sleep_dur {
+            tokio::time::sleep(dur).await;
+        }
+    }
+}
+
+struct FairPoolState {
+    total_workers: usize,
+    in_use: usize,
+    active_jobs: HashMap<String, usize>,
+}
+
+/// Global worker pool (1..=8) distributing download permits fairly across concurrent games.
+pub struct FairWorkerPool {
+    state: Mutex<FairPoolState>,
+    notify: tokio::sync::Notify,
+}
+
+pub struct FairJobGuard {
+    pool: Arc<FairWorkerPool>,
+    job_id: String,
+}
+
+impl Drop for FairJobGuard {
+    fn drop(&mut self) {
+        let mut guard = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.active_jobs.remove(&self.job_id);
+        self.pool.notify.notify_waiters();
+    }
+}
+
+pub struct FairWorkerPermit {
+    pool: Arc<FairWorkerPool>,
+    job_id: String,
+}
+
+impl Drop for FairWorkerPermit {
+    fn drop(&mut self) {
+        let mut guard = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.in_use = guard.in_use.saturating_sub(1);
+        if let Some(held) = guard.active_jobs.get_mut(&self.job_id) {
+            *held = held.saturating_sub(1);
+        }
+        self.pool.notify.notify_waiters();
+    }
+}
+
+impl FairWorkerPool {
+    pub fn new(total_workers: u32) -> Self {
+        Self {
+            state: Mutex::new(FairPoolState {
+                total_workers: total_workers.clamp(1, 8) as usize,
+                in_use: 0,
+                active_jobs: HashMap::new(),
+            }),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    pub fn set_total_workers(&self, total_workers: u32) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.total_workers = total_workers.clamp(1, 8) as usize;
+        self.notify.notify_waiters();
+    }
+
+    pub fn register_job(self: &Arc<Self>, job_id: &str) -> FairJobGuard {
+        {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.active_jobs.entry(job_id.to_string()).or_insert(0);
+        }
+        self.notify.notify_waiters();
+        FairJobGuard {
+            pool: Arc::clone(self),
+            job_id: job_id.to_string(),
+        }
+    }
+
+    pub async fn acquire_permit(self: &Arc<Self>, job_id: &str) -> FairWorkerPermit {
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                let total = guard.total_workers.max(1);
+                if guard.in_use < total {
+                    let num_jobs = guard.active_jobs.len().max(1);
+                    let fair_share = (total / num_jobs).max(1);
+                    let held = guard.active_jobs.get(job_id).copied().unwrap_or(0);
+                    let hungry_others = guard
+                        .active_jobs
+                        .iter()
+                        .filter(|(k, v)| k.as_str() != job_id && **v < fair_share)
+                        .count();
+                    let remaining_after = total.saturating_sub(guard.in_use + 1);
+                    if held < fair_share || remaining_after >= hungry_others {
+                        guard.in_use += 1;
+                        *guard.active_jobs.entry(job_id.to_string()).or_insert(0) += 1;
+                        return FairWorkerPermit {
+                            pool: Arc::clone(self),
+                            job_id: job_id.to_string(),
+                        };
+                    }
+                }
+            }
+            notified.await;
         }
     }
 }
@@ -593,6 +717,43 @@ pub async fn run_game_download_job(
     ctrl: Arc<JobControl>,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<DownloadJobOutcome, BackendError> {
+    let worker_pool = Arc::new(FairWorkerPool::new(concurrency));
+    let rate_limiter = Arc::new(SharedRateLimiter::new(speed_limit_kbps));
+    run_game_download_job_with_shared(
+        http,
+        state_dir,
+        plan,
+        mode,
+        install_id,
+        game_id,
+        selected_components,
+        install_dir,
+        job_id,
+        worker_pool,
+        rate_limiter,
+        ctrl,
+        on_event,
+    )
+    .await
+}
+
+/// Executes a streaming game download using shared global [`FairWorkerPool`] and [`SharedRateLimiter`].
+#[allow(clippy::too_many_arguments)]
+pub async fn run_game_download_job_with_shared(
+    http: reqwest::Client,
+    state_dir: &Path,
+    plan: DownloadPlan,
+    mode: GameDownloadMode,
+    install_id: &str,
+    game_id: &str,
+    selected_components: &[String],
+    install_dir: &Path,
+    job_id: &str,
+    worker_pool: Arc<FairWorkerPool>,
+    rate_limiter: Arc<SharedRateLimiter>,
+    ctrl: Arc<JobControl>,
+    on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
+) -> Result<DownloadJobOutcome, BackendError> {
     if ctrl.is_cancelled() {
         let empty = PersistedDownloadState {
             install_id: install_id.to_string(),
@@ -632,12 +793,11 @@ pub async fn run_game_download_job(
 
     save_state(state_dir, &initial_state)?;
     let state = Arc::new(Mutex::new(initial_state));
-    let rate_limiter = SharedRateLimiter::new(speed_limit_kbps).map(Arc::new);
+    let rate_limiter = Some(rate_limiter);
     let bytes_done = Arc::new(AtomicU64::new(0));
     let total_bytes = plan.total_bytes();
     let started_at = Instant::now();
-    let workers = (concurrency.clamp(1, 8)) as usize;
-    let sem = Arc::new(tokio::sync::Semaphore::new(workers));
+    let _job_guard = worker_pool.register_job(job_id);
     let on_event = Arc::new(on_event);
     let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
 
@@ -651,11 +811,7 @@ pub async fn run_game_download_job(
                 if ctrl.is_cancelled() || ctrl.is_paused() {
                     break;
                 }
-                let permit = sem
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| BackendError::Runtime(e.to_string()))?;
+                let permit = worker_pool.acquire_permit(job_id).await;
                 let http_c = http.clone();
                 let dir_c = install_dir.to_path_buf();
                 let ctrl_c = Arc::clone(&ctrl);
@@ -716,11 +872,7 @@ pub async fn run_game_download_job(
                 if ctrl.is_cancelled() || ctrl.is_paused() {
                     break;
                 }
-                let permit = sem
-                    .clone()
-                    .acquire_owned()
-                    .await
-                    .map_err(|e| BackendError::Runtime(e.to_string()))?;
+                let permit = worker_pool.acquire_permit(job_id).await;
                 let http_c = http.clone();
                 let dir_c = install_dir.to_path_buf();
                 let rel_c = Arc::clone(&rel);

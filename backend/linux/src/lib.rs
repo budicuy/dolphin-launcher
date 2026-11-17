@@ -42,6 +42,32 @@ use hyperx_domain::{
 };
 
 /// Internal shared state of [`LinuxBackend`].
+struct DownloadSlotCoordinator {
+    max_concurrent: std::sync::atomic::AtomicUsize,
+    notify: tokio::sync::Notify,
+}
+
+impl DownloadSlotCoordinator {
+    fn new(max_concurrent: u32) -> Self {
+        Self {
+            max_concurrent: std::sync::atomic::AtomicUsize::new(max_concurrent.max(1) as usize),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn set_max_concurrent(&self, max_concurrent: u32) {
+        self.max_concurrent
+            .store(max_concurrent.max(1) as usize, std::sync::atomic::Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    fn max_concurrent(&self) -> usize {
+        self.max_concurrent
+            .load(std::sync::atomic::Ordering::Acquire)
+            .max(1)
+    }
+}
+
 struct LinuxBackendInner {
     config: LinuxBackendConfig,
     store: LinuxConfigStore,
@@ -59,7 +85,9 @@ struct LinuxBackendInner {
     media_cache: media_cache::MediaCacheService,
     latest_versions: std::sync::Mutex<HashMap<String, String>>,
     runner_download_lock: Arc<tokio::sync::Mutex<()>>,
-    game_download_lock: Arc<tokio::sync::Mutex<()>>,
+    download_slots: Arc<DownloadSlotCoordinator>,
+    worker_pool: Arc<game_downloader::FairWorkerPool>,
+    rate_limiter: Arc<game_downloader::SharedRateLimiter>,
     http: reqwest::Client,
     handle: tokio::runtime::Handle,
 }
@@ -171,6 +199,9 @@ impl LinuxBackend {
         };
 
         let initial_latest_versions = schema.latest_versions.clone();
+        let initial_max_concurrent = schema.global.max_concurrent_downloads;
+        let initial_workers = schema.global.download_workers;
+        let initial_speed_kbps = schema.global.max_download_speed_kbps;
         let inner = Arc::new(LinuxBackendInner {
             config,
             store,
@@ -188,7 +219,9 @@ impl LinuxBackend {
             media_cache,
             latest_versions: std::sync::Mutex::new(initial_latest_versions),
             runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
-            game_download_lock: Arc::new(tokio::sync::Mutex::new(())),
+            download_slots: Arc::new(DownloadSlotCoordinator::new(initial_max_concurrent)),
+            worker_pool: Arc::new(game_downloader::FairWorkerPool::new(initial_workers)),
+            rate_limiter: Arc::new(game_downloader::SharedRateLimiter::new(initial_speed_kbps)),
             http,
             handle: handle.clone(),
         });
@@ -456,6 +489,93 @@ impl LauncherBackend for LinuxBackend {
                     inner_bg.emit(BackendEvent::LibrarySynced(cards));
                     if let Some(details) = selected_details {
                         inner_bg.emit(BackendEvent::InstallSelected(details));
+                    }
+                }
+
+                // (a2) Lightweight latest_version check for installed games (no media fetch, no full manifest)
+                let (installed_game_ids, repos_bg) = {
+                    let guard = inner_bg
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let gids: Vec<String> = guard
+                        .installs
+                        .iter()
+                        .map(|i| i.game_id.clone())
+                        .collect();
+                    (gids, guard.repositories.clone())
+                };
+                if !installed_game_ids.is_empty() {
+                    let registry =
+                        game_manifest::GameManifestRegistry::merge_repositories(&repos_bg);
+                    let mut fetched = HashMap::new();
+                    for gid in installed_game_ids {
+                        if fetched.contains_key(&gid) {
+                            continue;
+                        }
+                        if let Some(spec) = registry.get(&gid)
+                            && let Ok(ver) =
+                                resolve_latest_version_for_spec(&inner_bg.http, spec).await
+                        {
+                            fetched.insert(gid, ver);
+                        }
+                    }
+                    if !fetched.is_empty() {
+                        let (cards, selected_details) = {
+                            let mut lv = inner_bg
+                                .latest_versions
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            lv.extend(fetched);
+                            let lv_clone = lv.clone();
+                            drop(lv);
+
+                            let mut guard = inner_bg
+                                .schema
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            let mut emitted = None;
+                            if guard.latest_versions != lv_clone {
+                                guard.latest_versions = lv_clone.clone();
+                                let _ = inner_bg.store.save_atomic(&guard);
+                                let cards: Vec<_> = guard
+                                    .installs
+                                    .iter()
+                                    .map(|i| {
+                                        let latest = lv_clone
+                                            .get(&i.game_id)
+                                            .cloned()
+                                            .unwrap_or_else(|| i.installed_version.clone());
+                                        let mut c = i.to_card(&latest);
+                                        apply_cached_media_to_card(&mut c, &inner_bg.media_cache);
+                                        c
+                                    })
+                                    .collect();
+                                let details = selected_id.as_ref().and_then(|sid| {
+                                    guard.installs.iter().find(|i| &i.id == sid).map(|i| {
+                                        let latest = lv_clone
+                                            .get(&i.game_id)
+                                            .cloned()
+                                            .unwrap_or_else(|| i.installed_version.clone());
+                                        let mut d = i.to_details(Some(latest));
+                                        apply_cached_media_to_details(
+                                            &mut d,
+                                            &inner_bg.media_cache,
+                                        );
+                                        d
+                                    })
+                                });
+                                emitted = Some((cards, details));
+                            }
+                            emitted
+                        }
+                        .unwrap_or_default();
+                        if !cards.is_empty() {
+                            inner_bg.emit(BackendEvent::LibrarySynced(cards));
+                            if let Some(details) = selected_details {
+                                inner_bg.emit(BackendEvent::InstallSelected(details));
+                            }
+                        }
                     }
                 }
 
@@ -1009,15 +1129,15 @@ impl LauncherBackend for LinuxBackend {
             ) {
                 let job_id = format!("game:{install_id}");
                 return match action {
-                    GameAction::Pause => inner
-                        .queue
-                        .handle_command(QueueCommand::Pause(job_id), &|ev| inner.emit(ev)),
-                    GameAction::Resume => {
-                        inner
+                    GameAction::Pause => {
+                        let res = inner
                             .queue
-                            .handle_command(QueueCommand::Resume(job_id), &|ev| inner.emit(ev))?;
-                        resume_game_job_from_state(&inner, &install_id);
-                        Ok(())
+                            .handle_command(QueueCommand::Pause(job_id), &|ev| inner.emit(ev));
+                        inner.download_slots.notify.notify_waiters();
+                        res
+                    }
+                    GameAction::Resume => {
+                        resume_job_with_preempt(&inner, &job_id, &install_id)
                     }
                     GameAction::Update | GameAction::Download => {
                         let (inst, repos) = {
@@ -1288,6 +1408,7 @@ impl LauncherBackend for LinuxBackend {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
             let inner_for_events = Arc::clone(&inner);
+            let exited_install_id = inst.id.clone();
             let session_file = inner.config.dirs.active_session_file();
             let handle = spawn_and_track_game(
                 inst.id.clone(),
@@ -1308,6 +1429,12 @@ impl LauncherBackend for LinuxBackend {
                         .connectivity
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
+                    if running == RunningState::Idle {
+                        spawn_refresh_install_size_task(
+                            Arc::clone(&inner_for_events),
+                            exited_install_id.clone(),
+                        );
+                    }
                 }
                 inner_for_events.emit(event);
             })?;
@@ -1494,16 +1621,19 @@ impl LauncherBackend for LinuxBackend {
             if let QueueCommand::Resume(ref job_id) = cmd
                 && let Some(install_id) = job_id.strip_prefix("game:")
             {
-                let res = inner
-                    .queue
-                    .handle_command(cmd.clone(), &|ev| inner.emit(ev));
-                res?;
-                resume_game_job_from_state(&inner, install_id);
-                return Ok(());
+                return resume_job_with_preempt(&inner, job_id, install_id);
             }
-            inner
+            let notify_slots = matches!(
+                cmd,
+                QueueCommand::Pause(_) | QueueCommand::Cancel(_) | QueueCommand::Prioritize(_)
+            );
+            let res = inner
                 .queue
-                .handle_command(cmd, &|ev| inner.emit(ev))
+                .handle_command(cmd, &|ev| inner.emit(ev));
+            if notify_slots {
+                inner.download_slots.notify.notify_waiters();
+            }
+            res
         })
     }
 
@@ -1954,6 +2084,13 @@ impl LauncherBackend for LinuxBackend {
                     "Max concurrent downloads must be at least 1".to_string(),
                 ));
             }
+            if let Some(workers) = patch.download_workers
+                && !(1..=8).contains(&workers)
+            {
+                return Err(BackendError::Validation(
+                    "Download workers must be between 1 and 8".to_string(),
+                ));
+            }
             if let Some(ref dir) = patch.default_install_dir
                 && dir.trim().is_empty()
             {
@@ -1984,9 +2121,19 @@ impl LauncherBackend for LinuxBackend {
                 }
                 if let Some(max_concurrent_downloads) = patch.max_concurrent_downloads {
                     guard.global.max_concurrent_downloads = max_concurrent_downloads;
+                    inner
+                        .download_slots
+                        .set_max_concurrent(max_concurrent_downloads);
+                }
+                if let Some(download_workers) = patch.download_workers {
+                    guard.global.download_workers = download_workers;
+                    inner.worker_pool.set_total_workers(download_workers);
                 }
                 if let Some(max_download_speed_kbps) = patch.max_download_speed_kbps {
                     guard.global.max_download_speed_kbps = max_download_speed_kbps;
+                    inner
+                        .rate_limiter
+                        .set_speed_limit_kbps(max_download_speed_kbps);
                 }
                 if let Some(default_install_dir) = patch.default_install_dir {
                     guard.global.default_install_dir = default_install_dir;
@@ -2587,6 +2734,94 @@ async fn resolve_latest_version_for_spec(
     }
 }
 
+fn resume_job_with_preempt(
+    inner: &Arc<LinuxBackendInner>,
+    job_id: &JobId,
+    install_id: &str,
+) -> Result<(), BackendError> {
+    let max_c = inner.download_slots.max_concurrent();
+    if inner.queue.active_count() >= max_c {
+        inner
+            .queue
+            .preempt_oldest_active_to_queued(job_id, &|ev| inner.emit(ev));
+    }
+    inner
+        .queue
+        .handle_command(QueueCommand::Resume(job_id.clone()), &|ev| inner.emit(ev))?;
+    inner.download_slots.notify.notify_waiters();
+    resume_game_job_from_state(inner, install_id);
+    Ok(())
+}
+
+fn spawn_refresh_install_size_task(inner: Arc<LinuxBackendInner>, install_id: String) {
+    let handle = inner.handle.clone();
+    handle.spawn(async move {
+        let install_path = {
+            let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .installs
+                .iter()
+                .find(|i| i.id == install_id)
+                .map(|i| PathBuf::from(&i.install_path))
+        };
+        let Some(path) = install_path else {
+            return;
+        };
+        let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&path))
+            .await
+            .unwrap_or(0);
+        if size == 0 {
+            return;
+        }
+        let (cards, selected_details) = {
+            let mut guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
+                if inst.installed_size_bytes == size {
+                    return;
+                }
+                inst.installed_size_bytes = size;
+            } else {
+                return;
+            }
+            let _ = inner.store.save_atomic(&guard);
+            let lv = inner
+                .latest_versions
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let cards: Vec<_> = guard
+                .installs
+                .iter()
+                .map(|i| {
+                    let latest = lv
+                        .get(&i.game_id)
+                        .cloned()
+                        .unwrap_or_else(|| i.installed_version.clone());
+                    let mut c = i.to_card(&latest);
+                    apply_cached_media_to_card(&mut c, &inner.media_cache);
+                    c
+                })
+                .collect();
+            let selected = guard.selected_install_id.as_ref().and_then(|sid| {
+                guard.installs.iter().find(|i| &i.id == sid).map(|i| {
+                    let latest = lv
+                        .get(&i.game_id)
+                        .cloned()
+                        .unwrap_or_else(|| i.installed_version.clone());
+                    let mut d = i.to_details(Some(latest));
+                    apply_cached_media_to_details(&mut d, &inner.media_cache);
+                    d
+                })
+            });
+            (cards, selected)
+        };
+        inner.emit(BackendEvent::LibrarySynced(cards));
+        if let Some(d) = selected_details {
+            inner.emit(BackendEvent::InstallSelected(d));
+        }
+    });
+}
+
 fn spawn_media_sync_task(
     inner: Arc<LinuxBackendInner>,
     spec: hyperx_domain::GameManifestSpec,
@@ -2681,97 +2916,103 @@ fn spawn_game_download_task(
         };
         inner.queue.enqueue(vec![qjob.clone()], &|ev| inner.emit(ev));
 
-        let _dl_guard = loop {
+        loop {
             if !ctrl.wait_if_paused().await {
                 inner
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
                 return;
             }
-            let guard = inner.game_download_lock.lock().await;
-            if ctrl.is_cancelled() {
-                inner
-                    .queue
-                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-                return;
-            }
-            if !ctrl.is_paused() {
-                break guard;
-            }
-            drop(guard);
-        };
-
-        let (install_dir, concurrency, speed_limit) = {
-            let guard = inner
-                .schema
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let dir = guard
-                .installs
-                .iter()
-                .find(|i| i.id == install_id)
-                .map(|i| PathBuf::from(&i.install_path))
-                .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id));
-            (
-                dir,
-                guard.global.max_concurrent_downloads,
-                guard.global.max_download_speed_kbps,
-            )
-        };
-
-        let plan_res = match spec.provider {
-            hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
-                sophon::resolve_sophon_release(&inner.http, &spec, &selected_components)
-                    .await
-                    .map(game_downloader::DownloadPlan::Sophon)
-            }
-            hyperx_domain::ManifestProviderKind::KuroCdn => {
-                kuro_cdn::resolve_kuro_release(&inner.http, &spec)
-                    .await
-                    .map(game_downloader::DownloadPlan::Kuro)
-            }
-        };
-
-        let plan = match plan_res {
-            Ok(p) => p,
-            Err(err) => {
-                inner
-                    .queue
-                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-                inner.emit(BackendEvent::error_toast(
-                    format!("Failed resolving download for {}", spec.title),
-                    err.to_string(),
-                ));
-                return;
-            }
-        };
-
-        inner.queue.start(qjob, &|ev| inner.emit(ev));
-
-        let inner_ev = Arc::clone(&inner);
-        let state_dir = inner.config.dirs.downloads_state_dir();
-        let outcome = game_downloader::run_game_download_job(
-            inner.http.clone(),
-            &state_dir,
-            plan,
-            mode,
-            &install_id,
-            &spec.game_id,
-            &selected_components,
-            &install_dir,
-            &job_id,
-            concurrency,
-            speed_limit,
-            Arc::clone(&ctrl),
-            move |ev| {
-                if let BackendEvent::JobProgress(sample) = ev {
-                    inner_ev.queue.update_progress(sample, &|e| inner_ev.emit(e));
-                } else {
-                    inner_ev.emit(ev);
+            loop {
+                if ctrl.is_cancelled() {
+                    inner
+                        .queue
+                        .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                    return;
                 }
-            },
-        )
-        .await;
+                if ctrl.is_paused() {
+                    break;
+                }
+                let max_c = inner.download_slots.max_concurrent();
+                if inner
+                    .queue
+                    .try_acquire_slot_for_job(&job_id, &qjob, max_c, &|ev| inner.emit(ev))
+                {
+                    break;
+                }
+                inner.download_slots.notify.notified().await;
+            }
+            if ctrl.is_paused() {
+                continue;
+            }
+
+            let install_dir = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                guard
+                    .installs
+                    .iter()
+                    .find(|i| i.id == install_id)
+                    .map(|i| PathBuf::from(&i.install_path))
+                    .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id))
+            };
+
+            let plan_res = match spec.provider {
+                hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+                    sophon::resolve_sophon_release(&inner.http, &spec, &selected_components)
+                        .await
+                        .map(game_downloader::DownloadPlan::Sophon)
+                }
+                hyperx_domain::ManifestProviderKind::KuroCdn => {
+                    kuro_cdn::resolve_kuro_release(&inner.http, &spec)
+                        .await
+                        .map(game_downloader::DownloadPlan::Kuro)
+                }
+            };
+
+            let plan = match plan_res {
+                Ok(p) => p,
+                Err(err) => {
+                    inner
+                        .queue
+                        .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                    inner.download_slots.notify.notify_waiters();
+                    inner.emit(BackendEvent::error_toast(
+                        format!("Failed resolving download for {}", spec.title),
+                        err.to_string(),
+                    ));
+                    return;
+                }
+            };
+
+            let inner_ev = Arc::clone(&inner);
+            let state_dir = inner.config.dirs.downloads_state_dir();
+            let outcome = game_downloader::run_game_download_job_with_shared(
+                inner.http.clone(),
+                &state_dir,
+                plan,
+                mode,
+                &install_id,
+                &spec.game_id,
+                &selected_components,
+                &install_dir,
+                &job_id,
+                Arc::clone(&inner.worker_pool),
+                Arc::clone(&inner.rate_limiter),
+                Arc::clone(&ctrl),
+                move |ev| {
+                    if let BackendEvent::JobProgress(sample) = ev {
+                        inner_ev.queue.update_progress(sample, &|e| inner_ev.emit(e));
+                    } else {
+                        inner_ev.emit(ev);
+                    }
+                },
+            )
+            .await;
+
+            inner.download_slots.notify.notify_waiters();
 
         match outcome {
             Ok(game_downloader::DownloadJobOutcome::Completed { version, .. }) => {
@@ -2841,9 +3082,13 @@ fn spawn_game_download_task(
                     "{} ({version}) ready",
                     spec.title
                 )));
+                break;
             }
             Ok(game_downloader::DownloadJobOutcome::Paused) => {
-                // Already moved to paused_jobs via QueueCommand::Pause
+                if inner.queue.take_requeue_on_pause(&job_id) {
+                    ctrl.set_paused(false);
+                }
+                continue;
             }
             Ok(game_downloader::DownloadJobOutcome::Cancelled) => {
                 inner
@@ -2876,6 +3121,7 @@ fn spawn_game_download_task(
                     "Cancelled download for {}",
                     spec.title
                 )));
+                break;
             }
             Err(err) => {
                 inner
@@ -2885,7 +3131,9 @@ fn spawn_game_download_task(
                     format!("Download failed for {}", spec.title),
                     err.to_string(),
                 ));
+                break;
             }
+        }
         }
     });
 }

@@ -12,6 +12,14 @@ pub fn validate_concurrent_downloads(val: &str) -> Result<u32, &'static str> {
     }
 }
 
+/// Validates download workers count string (`1..=8`).
+pub fn validate_download_workers(val: &str) -> Result<u32, &'static str> {
+    match val.trim().parse::<u32>() {
+        Ok(n) if (1..=8).contains(&n) => Ok(n),
+        _ => Err("Download workers must be between 1 and 8"),
+    }
+}
+
 /// Validates download bandwidth throttle string (`0` = unlimited, otherwise non-negative KB/s).
 pub fn validate_speed_limit_kbps(val: &str) -> Result<u64, &'static str> {
     let trimmed = val.trim();
@@ -29,6 +37,7 @@ pub fn validate_speed_limit_kbps(val: &str) -> Result<u64, &'static str> {
 pub struct SettingsSyncDiff {
     pub exit_after_launch: Option<bool>,
     pub max_concurrent_downloads: Option<u32>,
+    pub download_workers: Option<u32>,
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
@@ -46,6 +55,8 @@ pub fn compute_settings_sync_diff(
             .then_some(next.exit_after_launch),
         max_concurrent_downloads: (prev.max_concurrent_downloads != next.max_concurrent_downloads)
             .then_some(next.max_concurrent_downloads),
+        download_workers: (prev.download_workers != next.download_workers)
+            .then_some(next.download_workers),
         max_download_speed_kbps: (prev.max_download_speed_kbps != next.max_download_speed_kbps)
             .then_some(next.max_download_speed_kbps),
         default_install_dir: (prev.default_install_dir != next.default_install_dir)

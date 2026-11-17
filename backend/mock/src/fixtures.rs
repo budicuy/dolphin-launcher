@@ -225,6 +225,7 @@ fn build_queue_for_preset(preset: MockScenarioPreset) -> QueueSnapshot {
                 total_bytes: 10_000_000_000,
                 speed_bps: 85_000_000,
             }),
+            active_jobs: Vec::new(),
             queued: vec![
                 QueueJob {
                     id: "job-zzz-update".to_string(),
@@ -267,6 +268,7 @@ fn build_queue_for_preset(preset: MockScenarioPreset) -> QueueSnapshot {
         },
         MockScenarioPreset::LimitedOffline => QueueSnapshot {
             running: None,
+            active_jobs: Vec::new(),
             queued: Vec::new(),
             paused_jobs: vec![QueueJob {
                 id: "job-hsr-paused".to_string(),
@@ -350,6 +352,7 @@ fn default_global_settings() -> GlobalSettings {
         locale: "en_US".to_string(),
         exit_after_launch: false,
         max_concurrent_downloads: 3,
+        download_workers: 6,
         max_download_speed_kbps: 0,
         default_install_dir: format!("{BASE_DATA_DIR}/games"),
         default_prefix_dir: format!("{BASE_DATA_DIR}/prefixes"),
