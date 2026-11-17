@@ -60,7 +60,7 @@ pub struct PresetsFileSchema {
 }
 
 fn default_presets_version() -> u32 {
-    1
+    2
 }
 
 /// Built-in curated environment presets seeded into `presets.json` on first run.
@@ -70,29 +70,29 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "universal-default".to_string(),
             name: "Universal Default (Linux / Proton)".to_string(),
             game_id: None,
-            description: "Fallback universal aman ketika deteksi game otomatis tidak cocok."
+            description: "Fallback universal aman (UMU_RUNTIME_UPDATE=0 dan STORE=none sudah otomatis diatur backend)."
                 .to_string(),
-            env_vars: "UMU_RUNTIME_UPDATE=0\nSTORE=none\nGAMEID=umu-default".to_string(),
+            env_vars: String::new(),
             launch_args: String::new(),
             builtin: true,
         },
         EnvPreset {
             id: "wuwa".to_string(),
-            name: "Wuthering Waves (Linux / UMU)".to_string(),
+            name: "Wuthering Waves (Linux / Proton)".to_string(),
             game_id: Some("wuwa".to_string()),
             description:
-                "Menyetel GAMEID=umu-3513350 dan argumen -krqlv=hd untuk menjalankan Wuthering Waves 3.7/3.8+ tanpa launcher resmi Kuro."
+                "Argumen -krqlv=hd -SkipSplash untuk menjalankan Wuthering Waves tanpa launcher resmi Kuro."
                     .to_string(),
-            env_vars: "GAMEID=umu-3513350\nSTORE=none".to_string(),
+            env_vars: String::new(),
             launch_args: "-krqlv=hd -SkipSplash".to_string(),
             builtin: true,
         },
         EnvPreset {
             id: "genshin".to_string(),
-            name: "Genshin Impact (Linux / UMU)".to_string(),
+            name: "Genshin Impact (Linux / Proton)".to_string(),
             game_id: Some("genshin".to_string()),
-            description: "Preset environment standar Genshin Impact via umu-run.".to_string(),
-            env_vars: "GAMEID=umu-genshin\nSTORE=none".to_string(),
+            description: "Preset minimal Genshin Impact dengan PROTONFIXES_DISABLE=1.".to_string(),
+            env_vars: "PROTONFIXES_DISABLE=1".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
@@ -100,26 +100,26 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "hsr".to_string(),
             name: "Honkai: Star Rail (Linux / DW-Proton)".to_string(),
             game_id: Some("hsr".to_string()),
-            description: "Mengaktifkan STUB_WINTRUST=1, BLOCK_FIRST_REQ=1, SteamOS=1, dan WINEDLLOVERRIDES sesuai TwintailLauncher untuk DW-Proton.".to_string(),
-            env_vars: "STUB_WINTRUST=1\nBLOCK_FIRST_REQ=1\nPROTONFIXES_DISABLE=1\nSteamOS=1\nGAMEID=umu-default\nSTORE=none\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string(),
+            description: "Preset minimal Honkai: Star Rail (STUB_WINTRUST=1, PROTONFIXES_DISABLE=1, WINEDLLOVERRIDES).".to_string(),
+            env_vars: "STUB_WINTRUST=1\nPROTONFIXES_DISABLE=1\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
         EnvPreset {
             id: "zzz".to_string(),
-            name: "Zenless Zone Zero (Linux / UMU)".to_string(),
+            name: "Zenless Zone Zero (Linux / Proton)".to_string(),
             game_id: Some("zzz".to_string()),
-            description: "Preset environment standar Zenless Zone Zero via umu-run.".to_string(),
-            env_vars: "GAMEID=umu-zzz\nSTORE=none".to_string(),
+            description: "Preset minimal Zenless Zone Zero dengan PROTONFIXES_DISABLE=1.".to_string(),
+            env_vars: "PROTONFIXES_DISABLE=1".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
         EnvPreset {
             id: "endfield".to_string(),
-            name: "Arknights: Endfield (Linux / UMU)".to_string(),
+            name: "Arknights: Endfield (Linux / Proton)".to_string(),
             game_id: Some("endfield".to_string()),
-            description: "Preset environment standar Arknights: Endfield via umu-run.".to_string(),
-            env_vars: "GAMEID=umu-endfield\nSTORE=none".to_string(),
+            description: "Preset minimal Arknights: Endfield dengan PROTONFIXES_DISABLE=1.".to_string(),
+            env_vars: "PROTONFIXES_DISABLE=1".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
@@ -177,23 +177,18 @@ impl LinuxPresetsStore {
             && !parsed.presets.is_empty()
         {
             let mut presets: Vec<EnvPreset> = parsed.presets.into_iter().map(Into::into).collect();
-            // Upgrade built-in wuwa/hsr presets from earlier seeds
-            let mut upgraded = false;
-            if let Some(wuwa) = presets.iter_mut().find(|p| p.id == "wuwa" && p.builtin)
-                && wuwa.launch_args.trim().is_empty()
-            {
-                wuwa.launch_args = "-krqlv=hd -SkipSplash".to_string();
-                upgraded = true;
-            }
-            if let Some(hsr) = presets.iter_mut().find(|p| p.id == "hsr" && p.builtin)
-                && !hsr.env_vars.contains("STUB_WINTRUST=1")
-            {
-                hsr.name = "Honkai: Star Rail (Linux / DW-Proton)".to_string();
-                hsr.description = "Mengaktifkan STUB_WINTRUST=1, BLOCK_FIRST_REQ=1, SteamOS=1, dan WINEDLLOVERRIDES sesuai TwintailLauncher untuk DW-Proton.".to_string();
-                hsr.env_vars = "STUB_WINTRUST=1\nBLOCK_FIRST_REQ=1\nPROTONFIXES_DISABLE=1\nSteamOS=1\nGAMEID=umu-default\nSTORE=none\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string();
-                upgraded = true;
-            }
-            if upgraded {
+            if parsed.version < default_presets_version() {
+                let curated = builtin_env_presets();
+                for existing in presets.iter_mut().filter(|p| p.builtin) {
+                    if let Some(fresh) = curated.iter().find(|c| c.id == existing.id) {
+                        *existing = fresh.clone();
+                    }
+                }
+                for fresh in curated {
+                    if !presets.iter().any(|p| p.id == fresh.id) {
+                        presets.push(fresh);
+                    }
+                }
                 let _ = self.save_atomic(&presets);
             }
             return Ok(presets);
@@ -245,8 +240,15 @@ mod tests {
         // Matches WuWa by game_id
         let wuwa = resolve_preset(&presets, "wuwa", None).expect("wuwa preset");
         assert_eq!(wuwa.id, "wuwa");
-        assert!(wuwa.launch_args.contains("-krqlv=hd"));
-        assert!(wuwa.env_vars.contains("GAMEID=umu-3513350"));
+        assert_eq!(wuwa.launch_args, "-krqlv=hd -SkipSplash");
+        assert!(wuwa.env_vars.is_empty());
+
+        // Matches HSR by game_id with minimal Twintail-verified env vars
+        let hsr = resolve_preset(&presets, "hsr", None).expect("hsr preset");
+        assert_eq!(hsr.id, "hsr");
+        assert!(hsr.env_vars.contains("STUB_WINTRUST=1"));
+        assert!(hsr.env_vars.contains("PROTONFIXES_DISABLE=1"));
+        assert!(!hsr.env_vars.contains("BLOCK_FIRST_REQ"));
 
         // Unknown game falls back to universal-default
         let fallback = resolve_preset(&presets, "unknown_game", None).expect("universal fallback");
@@ -255,5 +257,46 @@ mod tests {
         // Explicit manual preset overrides game detection
         let manual = resolve_preset(&presets, "unknown_game", Some("wuwa")).expect("manual preset");
         assert_eq!(manual.id, "wuwa");
+    }
+
+    #[test]
+    fn presets_store_upgrades_v1_builtins_while_preserving_custom_presets() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("presets.json");
+        let v1_json = serde_json::json!({
+            "version": 1,
+            "presets": [
+                {
+                    "id": "hsr",
+                    "name": "Honkai: Star Rail (Old)",
+                    "game_id": "hsr",
+                    "description": "old",
+                    "env_vars": "BLOCK_FIRST_REQ=1\nSteamOS=1",
+                    "launch_args": "",
+                    "builtin": true
+                },
+                {
+                    "id": "my-custom",
+                    "name": "My Custom",
+                    "game_id": null,
+                    "description": "user preset",
+                    "env_vars": "FOO=bar",
+                    "launch_args": "-custom",
+                    "builtin": false
+                }
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&v1_json).unwrap()).unwrap();
+
+        let store = LinuxPresetsStore::new(path);
+        let presets = store.load_or_seed().expect("upgrade v1 presets");
+
+        let hsr = presets.iter().find(|p| p.id == "hsr").unwrap();
+        assert!(!hsr.env_vars.contains("BLOCK_FIRST_REQ"));
+        assert!(hsr.env_vars.contains("STUB_WINTRUST=1"));
+
+        let custom = presets.iter().find(|p| p.id == "my-custom").unwrap();
+        assert_eq!(custom.env_vars, "FOO=bar");
+        assert_eq!(custom.launch_args, "-custom");
     }
 }
