@@ -274,7 +274,10 @@ impl Render for ManifestsDrawer {
         } else {
             for entry in filtered {
                 let entry_id: GameId = entry.id.clone();
-                let is_installed = entry.installed;
+                let is_installed = library_read
+                    .installs
+                    .iter()
+                    .any(|i| i.game_id == entry.id);
 
                 let mut card = div()
                     .id(ElementId::Name(format!("manifest_entry_{}", entry.id).into()))

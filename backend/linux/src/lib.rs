@@ -530,7 +530,9 @@ impl LauncherBackend for LinuxBackend {
                 (id, cards, details)
             };
 
+            let catalog = build_catalog_for_cards(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
+            inner.emit(BackendEvent::CatalogSynced(catalog));
             inner.emit(BackendEvent::InstallSelected(details));
             inner.emit(BackendEvent::info_toast(format!(
                 "Imported {display_name}"
@@ -752,7 +754,9 @@ impl LauncherBackend for LinuxBackend {
                 (target.display_name, cards, next_details)
             };
 
+            let catalog = build_catalog_for_cards(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
+            inner.emit(BackendEvent::CatalogSynced(catalog));
             if let Some(details) = next_details {
                 inner.emit(BackendEvent::InstallSelected(details));
             }
@@ -1262,6 +1266,14 @@ impl LauncherBackend for LinuxBackend {
         subs.push(tx);
         rx
     }
+}
+
+fn build_catalog_for_cards(cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
+    let mut catalog = builtin_catalog_entries();
+    for entry in &mut catalog {
+        entry.installed = cards.iter().any(|c| c.game_id == entry.id);
+    }
+    catalog
 }
 
 async fn install_runner_inner(
