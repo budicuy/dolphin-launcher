@@ -2714,7 +2714,7 @@ async fn resolve_preflight_for_spec(
                 required_disk_bytes: meta.total_size_bytes,
                 available_disk_bytes: available,
                 total_disk_bytes: total,
-                optional_packages: Vec::new(),
+                optional_packages: meta.optional_packages,
             })
         }
     }
@@ -2966,7 +2966,7 @@ fn spawn_game_download_task(
                         .map(game_downloader::DownloadPlan::Sophon)
                 }
                 hyperx_domain::ManifestProviderKind::KuroCdn => {
-                    kuro_cdn::resolve_kuro_release(&inner.http, &spec)
+                    kuro_cdn::resolve_kuro_release(&inner.http, &spec, &selected_components)
                         .await
                         .map(game_downloader::DownloadPlan::Kuro)
                 }
