@@ -710,6 +710,20 @@ impl LauncherBackend for LinuxBackend {
                         exe_path.display()
                     )));
                 }
+                let exe_path = if exe_path.file_name().and_then(|n| n.to_str()) == Some("Wuthering Waves.exe") {
+                    if let Some(ref spec) = spec_opt {
+                        let preferred = install_dir_path.join(&spec.executable_rel_path);
+                        if preferred.is_file() {
+                            preferred
+                        } else {
+                            exe_path
+                        }
+                    } else {
+                        exe_path
+                    }
+                } else {
+                    exe_path
+                };
                 let ver = detect_local_game_version(spec_opt.as_ref(), &install_dir_path)
                     .unwrap_or_else(|| "Imported".to_string());
                 let size = calculate_dir_size_bytes(&install_dir_path);
