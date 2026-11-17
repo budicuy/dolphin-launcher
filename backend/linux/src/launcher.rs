@@ -528,6 +528,8 @@ pub fn spawn_and_track_game(
     cmd.env("WINEARCH", "win64");
     cmd.env("WINEPREFIX", &plan.wineprefix);
     cmd.env("STEAM_COMPAT_APP_ID", "0");
+    cmd.env("SteamAppId", "0");
+    cmd.env("SteamGameId", "0");
     cmd.env("STEAM_COMPAT_DATA_PATH", compat_data_path);
     cmd.env("STEAM_COMPAT_INSTALL_PATH", &plan.working_dir);
     cmd.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", "");
