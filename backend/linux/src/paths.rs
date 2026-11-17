@@ -88,6 +88,8 @@ impl LinuxDirs {
         fs::create_dir_all(self.runners_dir().join("DW-Proton"))?;
         fs::create_dir_all(self.steamrt_dir())?;
         fs::create_dir_all(self.tmp_cache_dir())?;
+        fs::create_dir_all(self.media_cache_dir())?;
+        fs::create_dir_all(self.downloads_state_dir())?;
         Ok(())
     }
 
@@ -105,6 +107,14 @@ impl LinuxDirs {
 
     pub fn tmp_cache_dir(&self) -> PathBuf {
         self.cache_dir.join("tmp")
+    }
+
+    pub fn media_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("media")
+    }
+
+    pub fn downloads_state_dir(&self) -> PathBuf {
+        self.data_dir.join("downloads")
     }
 
     pub fn steamrt_dir(&self) -> PathBuf {

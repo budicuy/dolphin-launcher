@@ -27,7 +27,7 @@ fn default_media_mode_str() -> String {
     "video".into()
 }
 
-fn parse_media_mode(s: &str) -> BackgroundMediaMode {
+pub fn parse_media_mode(s: &str) -> BackgroundMediaMode {
     if s.eq_ignore_ascii_case("image") {
         BackgroundMediaMode::Image
     } else {
@@ -35,7 +35,7 @@ fn parse_media_mode(s: &str) -> BackgroundMediaMode {
     }
 }
 
-fn media_mode_to_str(mode: BackgroundMediaMode) -> String {
+pub fn media_mode_to_str(mode: BackgroundMediaMode) -> String {
     match mode {
         BackgroundMediaMode::Video => "video".into(),
         BackgroundMediaMode::Image => "image".into(),

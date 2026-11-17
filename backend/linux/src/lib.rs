@@ -56,7 +56,10 @@ struct LinuxBackendInner {
     catalog_service: ProtonCatalogService,
     installer: RunnerInstallManager,
     queue: Arc<QueueCoordinator>,
+    media_cache: media_cache::MediaCacheService,
+    latest_versions: std::sync::Mutex<HashMap<String, String>>,
     runner_download_lock: Arc<tokio::sync::Mutex<()>>,
+    game_download_lock: Arc<tokio::sync::Mutex<()>>,
     http: reqwest::Client,
     handle: tokio::runtime::Handle,
 }
@@ -150,6 +153,7 @@ impl LinuxBackend {
         .with_queue(Arc::clone(&queue));
         let catalog_service = ProtonCatalogService::new(config.clone(), http.clone());
         let installer = RunnerInstallManager::new(config.dirs.clone(), http.clone());
+        let media_cache = media_cache::MediaCacheService::new(config.dirs.media_cache_dir());
 
         let session_file = config.dirs.active_session_file();
         let recovered_session = PersistedSessionInfo::load_from_file(&session_file).and_then(|info| {
@@ -180,7 +184,10 @@ impl LinuxBackend {
             catalog_service,
             installer,
             queue,
+            media_cache,
+            latest_versions: std::sync::Mutex::new(HashMap::new()),
             runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
+            game_download_lock: Arc::new(tokio::sync::Mutex::new(())),
             http,
             handle: handle.clone(),
         });
@@ -275,9 +282,20 @@ impl LauncherBackend for LinuxBackend {
 
                 let mut installs = Vec::with_capacity(guard.installs.len());
                 let mut settings_map = HashMap::with_capacity(guard.installs.len());
+                let cached_latest = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
 
                 for inst in &guard.installs {
-                    installs.push(inst.to_card(&inst.installed_version));
+                    let latest = cached_latest
+                        .get(&inst.game_id)
+                        .cloned()
+                        .unwrap_or_else(|| inst.installed_version.clone());
+                    let mut card = inst.to_card(&latest);
+                    apply_cached_media_to_card(&mut card, &inner.media_cache);
+                    installs.push(card);
                     settings_map.insert(
                         inst.id.clone(),
                         inst.settings.to_domain(&inst.id, &inst.executable_path),
@@ -311,6 +329,26 @@ impl LauncherBackend for LinuxBackend {
             let active_install_id = active_id_opt;
 
             let catalog = build_catalog_for_cards_and_repos(&installs, &repo_specs);
+
+            // Restore any interrupted game downloads into paused_jobs (no silent auto-download)
+            let incomplete = game_downloader::load_incomplete_download_states(
+                &inner.config.dirs.downloads_state_dir(),
+            );
+            if !incomplete.is_empty() {
+                let paused_jobs: Vec<QueueJob> = incomplete
+                    .into_iter()
+                    .map(|st| QueueJob {
+                        id: format!("game:{}", st.install_id),
+                        install_id: st.install_id,
+                        title: format!("{} ({})", st.game_id, st.target_version),
+                        progress: 0.0,
+                        bytes_downloaded: 0,
+                        total_bytes: 0,
+                        speed_bps: 0,
+                    })
+                    .collect();
+                inner.queue.restore_paused_jobs(paused_jobs);
+            }
 
             let (runners, _) = inner.catalog_service.load_cached_with_disk();
             let connectivity = *inner
@@ -449,7 +487,16 @@ impl LauncherBackend for LinuxBackend {
                 guard.selected_install_id = Some(id.clone());
                 let _ = inner.store.save_atomic(&guard);
 
-                inst.to_details(Some(inst.installed_version.clone()))
+                let latest = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&inst.game_id)
+                    .cloned()
+                    .or_else(|| Some(inst.installed_version.clone()));
+                let mut details = inst.to_details(latest);
+                apply_cached_media_to_details(&mut details, &inner.media_cache);
+                details
             };
 
             inner.emit(BackendEvent::InstallSelected(details.clone()));
@@ -462,52 +509,82 @@ impl LauncherBackend for LinuxBackend {
         req: CreateInstallRequest,
     ) -> BackendFuture<Result<InstallId, BackendError>> {
         self.bridge(move |inner| async move {
-            // Phase 1: Only importing existing game installations is supported
-            if !req.existing_install {
-                return Err(BackendError::Validation(
-                    "Downloading new games is not implemented in Phase 1; only existing_install is supported".to_string(),
-                ));
-            }
-
-            let game_id = req.game_id.trim();
+            let game_id = req.game_id.trim().to_string();
             if game_id.is_empty() {
                 return Err(BackendError::Validation(
                     "Game ID cannot be empty".to_string(),
                 ));
             }
 
-            let install_dir = req.install_dir.trim();
+            let install_dir = req.install_dir.trim().to_string();
             if install_dir.is_empty() {
                 return Err(BackendError::Validation(
                     "Install directory cannot be empty".to_string(),
                 ));
             }
 
-            let executable_rel = req.executable_path.trim();
-            if executable_rel.is_empty() {
-                return Err(BackendError::Validation(
-                    "Executable path cannot be empty".to_string(),
-                ));
-            }
+            let repos_snapshot = {
+                inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .repositories
+                    .clone()
+            };
+            let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos_snapshot);
+            let spec_opt = registry.get(&game_id).cloned();
 
-            let install_dir_path = PathBuf::from(install_dir);
-            let exe_path = if Path::new(executable_rel).is_absolute() {
-                PathBuf::from(executable_rel)
+            let install_dir_path = PathBuf::from(&install_dir);
+
+            let (exe_path, detected_version, installed_size_bytes) = if req.existing_install {
+                let executable_rel = req.executable_path.trim();
+                if executable_rel.is_empty() {
+                    return Err(BackendError::Validation(
+                        "Executable path cannot be empty".to_string(),
+                    ));
+                }
+                let exe_path = if Path::new(executable_rel).is_absolute() {
+                    PathBuf::from(executable_rel)
+                } else {
+                    install_dir_path.join(executable_rel)
+                };
+                if !exe_path.exists() {
+                    return Err(BackendError::NotFound(format!(
+                        "Executable not found at {}",
+                        exe_path.display()
+                    )));
+                }
+                let ver = detect_local_game_version(spec_opt.as_ref(), &install_dir_path)
+                    .unwrap_or_else(|| "Imported".to_string());
+                let size = calculate_dir_size_bytes(&install_dir_path);
+                (exe_path, ver, size)
             } else {
-                install_dir_path.join(executable_rel)
+                let spec = spec_opt.clone().ok_or_else(|| {
+                    BackendError::Validation(format!(
+                        "Direct download is not supported for '{game_id}'; use Import Existing instead"
+                    ))
+                })?;
+                let preflight =
+                    resolve_preflight_for_spec(&inner.http, &spec, &install_dir_path).await?;
+                let mut required = preflight.required_disk_bytes;
+                for opt in &preflight.optional_packages {
+                    if req.selected_optional_packages.contains(&opt.id) {
+                        required = required.saturating_add(opt.required_disk_bytes);
+                    }
+                }
+                if preflight.available_disk_bytes < required {
+                    return Err(BackendError::Validation(format!(
+                        "Insufficient disk space at {} (required {} bytes, available {} bytes)",
+                        install_dir_path.display(),
+                        required,
+                        preflight.available_disk_bytes
+                    )));
+                }
+                let exe_path = install_dir_path.join(&spec.executable_rel_path);
+                (exe_path, "0.0.0".to_string(), 0u64)
             };
 
-            if !exe_path.exists() {
-                return Err(BackendError::NotFound(format!(
-                    "Executable not found at {}",
-                    exe_path.display()
-                )));
-            }
-
-            let installed_size_bytes = calculate_dir_size_bytes(&install_dir_path);
-
-            // Determine prefix path and create directory on disk
-            let (use_shared_prefix, default_pfx_dir, default_runner) = {
+            let (use_shared_prefix, default_pfx_dir, default_runner, default_bg_mode) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -516,13 +593,14 @@ impl LauncherBackend for LinuxBackend {
                     guard.global.use_shared_prefix,
                     PathBuf::from(&guard.global.default_prefix_dir),
                     guard.global.default_runner.clone(),
+                    guard.global.default_background_mode.clone(),
                 )
             };
 
             let prefix_path = if !req.prefix_dir.trim().is_empty() {
                 PathBuf::from(req.prefix_dir.trim())
             } else {
-                generate_unique_prefix_path(&default_pfx_dir, game_id, use_shared_prefix)
+                generate_unique_prefix_path(&default_pfx_dir, &game_id, use_shared_prefix)
             };
 
             std::fs::create_dir_all(&prefix_path).map_err(|e| {
@@ -532,12 +610,12 @@ impl LauncherBackend for LinuxBackend {
                 ))
             })?;
 
-            // Title, icons, and banner metadata
             let builtin = builtin_catalog_entries();
             let catalog_entry = builtin.into_iter().find(|e| e.id == game_id);
-            let (display_name, icon_path, background_path) = match catalog_entry {
-                Some(entry) => (entry.title, entry.icon_url, entry.banner_url),
-                None => (game_id.to_string(), None, None),
+            let (display_name, icon_path, background_path) = match (&catalog_entry, &spec_opt) {
+                (Some(entry), _) => (entry.title.clone(), entry.icon_url.clone(), entry.banner_url.clone()),
+                (None, Some(spec)) => (spec.title.clone(), spec.icon_url.clone(), spec.banner_url.clone()),
+                (None, None) => (game_id.clone(), None, None),
             };
 
             let runner_version = req
@@ -550,19 +628,18 @@ impl LauncherBackend for LinuxBackend {
                     .presets
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                resolve_preset(&presets_guard, game_id, req.preset_id.as_deref())
+                resolve_preset(&presets_guard, &game_id, req.preset_id.as_deref())
                     .map(|p| (p.env_vars.clone(), p.launch_args.clone()))
                     .unwrap_or_default()
             };
 
-            let (install_id, cards, details, install_settings, prefixes) = {
+            let (install_id, cards, mut details, install_settings, prefixes) = {
                 let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-                // Allocate unique install ID
-                let mut id = game_id.to_string();
+                let mut id = game_id.clone();
                 let mut idx = 1;
                 while guard.installs.iter().any(|i| i.id == id) {
                     id = format!("{game_id}-{idx}");
@@ -571,11 +648,11 @@ impl LauncherBackend for LinuxBackend {
 
                 let install = PersistedInstall {
                     id: id.clone(),
-                    game_id: game_id.to_string(),
+                    game_id: game_id.clone(),
                     display_name: display_name.clone(),
                     icon_path,
                     background_path,
-                    installed_version: "Imported".to_string(),
+                    installed_version: detected_version,
                     sort_order: guard.installs.len(),
                     install_path: install_dir_path.to_string_lossy().to_string(),
                     executable_path: exe_path.to_string_lossy().to_string(),
@@ -585,28 +662,49 @@ impl LauncherBackend for LinuxBackend {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: preset_env_vars,
                         launch_args: preset_launch_args,
+                        background_media_mode: default_bg_mode,
                         ..Default::default()
                     },
                 };
 
                 guard.installs.push(install.clone());
-                if guard.selected_install_id.is_none() {
+                if guard.selected_install_id.is_none() || !req.existing_install {
                     guard.selected_install_id = Some(id.clone());
                 }
                 inner.store.save_atomic(&guard)?;
 
+                let latest_map = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
                 let cards: Vec<_> = guard
                     .installs
                     .iter()
-                    .map(|i| i.to_card(&i.installed_version))
+                    .map(|i| {
+                        let lv = latest_map
+                            .get(&i.game_id)
+                            .cloned()
+                            .unwrap_or_else(|| i.installed_version.clone());
+                        let mut c = i.to_card(&lv);
+                        apply_cached_media_to_card(&mut c, &inner.media_cache);
+                        c
+                    })
                     .collect();
-                let details = install.to_details(Some("Imported".to_string()));
+                let details = install.to_details(
+                    latest_map
+                        .get(&install.game_id)
+                        .cloned()
+                        .or_else(|| Some(install.installed_version.clone())),
+                );
                 let install_settings = install.settings.to_domain(&id, &install.executable_path);
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
                 (id, cards, details, install_settings, prefixes)
             };
 
-            let catalog = build_catalog_for_cards(&cards);
+            apply_cached_media_to_details(&mut details, &inner.media_cache);
+
+            let catalog = build_catalog_for_cards_and_repos(&cards, &repos_snapshot);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             inner.emit(BackendEvent::InstallSelected(details));
@@ -615,9 +713,40 @@ impl LauncherBackend for LinuxBackend {
                 settings: install_settings,
             });
             inner.emit(BackendEvent::PrefixesUpdated(prefixes));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Imported {display_name}"
-            )));
+
+            if let Some(ref spec) = spec_opt {
+                spawn_media_sync_task(Arc::clone(&inner), spec.clone());
+            }
+
+            if !req.existing_install {
+                if let Some(spec) = spec_opt {
+                    spawn_game_download_task(
+                        Arc::clone(&inner),
+                        install_id.clone(),
+                        spec,
+                        game_downloader::GameDownloadMode::FreshInstall,
+                        req.selected_optional_packages,
+                    );
+                }
+                inner.emit(BackendEvent::info_toast(format!(
+                    "Queued download for {display_name}"
+                )));
+            } else {
+                if req.verify_on_import
+                    && let Some(spec) = spec_opt
+                {
+                    spawn_game_download_task(
+                        Arc::clone(&inner),
+                        install_id.clone(),
+                        spec,
+                        game_downloader::GameDownloadMode::VerifyRepair,
+                        req.selected_optional_packages,
+                    );
+                }
+                inner.emit(BackendEvent::info_toast(format!(
+                    "Imported {display_name}"
+                )));
+            }
 
             Ok(install_id)
         })
@@ -713,6 +842,9 @@ impl LauncherBackend for LinuxBackend {
                 }
                 if let Some(p) = patch.xxmi_path {
                     inst.settings.xxmi_path = p;
+                }
+                if let Some(mode) = patch.background_media_mode {
+                    inst.settings.background_media_mode = media_mode_to_str(mode);
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
@@ -853,7 +985,76 @@ impl LauncherBackend for LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
+            if matches!(
+                action,
+                GameAction::Update | GameAction::Download | GameAction::Pause | GameAction::Resume
+            ) {
+                let job_id = format!("game:{install_id}");
+                return match action {
+                    GameAction::Pause => inner
+                        .queue
+                        .handle_command(QueueCommand::Pause(job_id), &|ev| inner.emit(ev)),
+                    GameAction::Resume => {
+                        inner
+                            .queue
+                            .handle_command(QueueCommand::Resume(job_id), &|ev| inner.emit(ev))?;
+                        resume_game_job_from_state(&inner, &install_id);
+                        Ok(())
+                    }
+                    GameAction::Update | GameAction::Download => {
+                        let (inst, repos) = {
+                            let guard = inner
+                                .schema
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            let inst = guard
+                                .installs
+                                .iter()
+                                .find(|i| i.id == install_id)
+                                .cloned()
+                                .ok_or_else(|| {
+                                    BackendError::NotFound(format!("Install '{install_id}' not found"))
+                                })?;
+                            (inst, guard.repositories.clone())
+                        };
+                        let registry =
+                            game_manifest::GameManifestRegistry::merge_repositories(&repos);
+                        let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
+                            BackendError::Validation(format!(
+                                "Update/Download not supported for '{}'",
+                                inst.game_id
+                            ))
+                        })?;
+                        let selected =
+                            game_downloader::load_managed_manifest(Path::new(&inst.install_path))
+                                .map(|m| m.selected_components)
+                                .unwrap_or_default();
+                        let mode = if action == GameAction::Update {
+                            game_downloader::GameDownloadMode::Update
+                        } else {
+                            game_downloader::GameDownloadMode::FreshInstall
+                        };
+                        spawn_media_sync_task(Arc::clone(&inner), spec.clone());
+                        spawn_game_download_task(
+                            Arc::clone(&inner),
+                            install_id,
+                            spec,
+                            mode,
+                            selected,
+                        );
+                        Ok(())
+                    }
+                    _ => Ok(()),
+                };
+            }
+
             if action == GameAction::Cancel {
+                let job_id = format!("game:{install_id}");
+                if inner.queue.is_active(&job_id) {
+                    return inner
+                        .queue
+                        .handle_command(QueueCommand::Cancel(job_id), &|ev| inner.emit(ev));
+                }
                 let active_session = inner
                     .active_launch_handle
                     .lock()
@@ -893,7 +1094,7 @@ impl LauncherBackend for LinuxBackend {
             }
             if action != GameAction::Launch {
                 return Err(BackendError::Validation(format!(
-                    "Game action {action:?} is not supported in Phase 1; only Launch and Cancel (End Session) are available"
+                    "Unsupported game action {action:?}"
                 )));
             }
 
@@ -1104,30 +1305,179 @@ impl LauncherBackend for LinuxBackend {
 
     fn resolve_game_preflight(
         &self,
-        _game_id: &str,
-        _install_dir: &str,
+        game_id: &str,
+        install_dir: &str,
     ) -> BackendFuture<Result<hyperx_domain::GamePreflightInfo, BackendError>> {
-        Box::pin(async {
-            Err(BackendError::Validation(
-                "Game preflight is not wired yet".to_string(),
-            ))
+        let game_id = game_id.trim().to_string();
+        let install_dir = PathBuf::from(install_dir.trim());
+        self.bridge(move |inner| async move {
+            let repos = {
+                inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .repositories
+                    .clone()
+            };
+            let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+            let available = game_downloader::available_disk_bytes(&install_dir).unwrap_or(0);
+            let Some(spec) = registry.get(&game_id).cloned() else {
+                return Ok(hyperx_domain::GamePreflightInfo {
+                    game_id,
+                    latest_version: String::new(),
+                    supports_direct_download: false,
+                    download_size_bytes: 0,
+                    required_disk_bytes: 0,
+                    available_disk_bytes: available,
+                    optional_packages: Vec::new(),
+                });
+            };
+            resolve_preflight_for_spec(&inner.http, &spec, &install_dir).await
         })
     }
 
     fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>> {
-        Box::pin(async { Ok(()) })
+        self.bridge(move |inner| async move {
+            let (repos, specs_to_sync) = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let repos = guard.repositories.clone();
+                let reg = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+                let specs: Vec<_> = reg.all().into_iter().cloned().collect();
+                (repos, specs)
+            };
+
+            let mut updated_versions = HashMap::new();
+            for spec in &specs_to_sync {
+                if let Ok(ver) = resolve_latest_version_for_spec(&inner.http, spec).await {
+                    updated_versions.insert(spec.game_id.clone(), ver);
+                }
+                spawn_media_sync_task(Arc::clone(&inner), spec.clone());
+            }
+
+            {
+                let mut lv = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                lv.extend(updated_versions.clone());
+            }
+
+            let (cards, selected_details) = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let lv = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let cards: Vec<_> = guard
+                    .installs
+                    .iter()
+                    .map(|i| {
+                        let latest = lv
+                            .get(&i.game_id)
+                            .cloned()
+                            .unwrap_or_else(|| i.installed_version.clone());
+                        let mut c = i.to_card(&latest);
+                        apply_cached_media_to_card(&mut c, &inner.media_cache);
+                        c
+                    })
+                    .collect();
+                let sel = guard
+                    .selected_install_id
+                    .as_deref()
+                    .and_then(|aid| guard.installs.iter().find(|i| i.id == aid))
+                    .map(|inst| {
+                        let latest = lv
+                            .get(&inst.game_id)
+                            .cloned()
+                            .or_else(|| Some(inst.installed_version.clone()));
+                        let mut d = inst.to_details(latest);
+                        apply_cached_media_to_details(&mut d, &inner.media_cache);
+                        d
+                    });
+                (cards, sel)
+            };
+
+            let mut catalog = build_catalog_for_cards_and_repos(&cards, &repos);
+            for entry in &mut catalog {
+                if let Some(ver) = updated_versions.get(&entry.id) {
+                    entry.latest_version = ver.clone();
+                }
+            }
+
+            inner.emit(BackendEvent::LibrarySynced(cards));
+            inner.emit(BackendEvent::CatalogSynced(catalog));
+            if let Some(details) = selected_details {
+                inner.emit(BackendEvent::InstallSelected(details));
+            }
+            inner.emit(BackendEvent::info_toast("Checked for game updates"));
+            Ok(())
+        })
     }
 
-    fn verify_install(&self, _install_id: &str) -> BackendFuture<Result<(), BackendError>> {
-        Box::pin(async {
-            Err(BackendError::Validation(
-                "Verify install is not wired yet".to_string(),
-            ))
+    fn verify_install(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        let install_id = install_id.to_string();
+        self.bridge(move |inner| async move {
+            let (inst, repos) = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let inst = guard
+                    .installs
+                    .iter()
+                    .find(|i| i.id == install_id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        BackendError::NotFound(format!("Install '{install_id}' not found"))
+                    })?;
+                (inst, guard.repositories.clone())
+            };
+            let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+            let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
+                BackendError::Validation(format!(
+                    "Verification is not supported for '{}'",
+                    inst.game_id
+                ))
+            })?;
+            let selected_components = game_downloader::load_managed_manifest(Path::new(&inst.install_path))
+                .map(|m| m.selected_components)
+                .unwrap_or_default();
+
+            spawn_media_sync_task(Arc::clone(&inner), spec.clone());
+            spawn_game_download_task(
+                Arc::clone(&inner),
+                install_id,
+                spec,
+                game_downloader::GameDownloadMode::VerifyRepair,
+                selected_components,
+            );
+            inner.emit(BackendEvent::info_toast(format!(
+                "Queued verification for {}",
+                inst.display_name
+            )));
+            Ok(())
         })
     }
 
     fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
         self.bridge(move |inner| async move {
+            if let QueueCommand::Resume(ref job_id) = cmd
+                && let Some(install_id) = job_id.strip_prefix("game:")
+            {
+                let res = inner
+                    .queue
+                    .handle_command(cmd.clone(), &|ev| inner.emit(ev));
+                res?;
+                resume_game_job_from_state(&inner, install_id);
+                return Ok(());
+            }
             inner
                 .queue
                 .handle_command(cmd, &|ev| inner.emit(ev))
@@ -1630,6 +1980,9 @@ impl LauncherBackend for LinuxBackend {
                 if let Some(setup_completed) = patch.setup_completed {
                     guard.global.setup_completed = setup_completed;
                 }
+                if let Some(mode) = patch.default_background_mode {
+                    guard.global.default_background_mode = media_mode_to_str(mode);
+                }
 
                 inner.store.save_atomic(&guard)?;
                 let mut dom = guard
@@ -2112,4 +2465,401 @@ pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
         ],
         _ => &[],
     }
+}
+
+fn apply_cached_media_to_card(
+    card: &mut hyperx_domain::InstallCard,
+    cache: &media_cache::MediaCacheService,
+) {
+    let cached = cache.read_cached(&card.game_id);
+    if let Some(img) = cached.image_path {
+        card.background_path = Some(img.to_string_lossy().into_owned());
+    }
+    if let Some(vid) = cached.video_path {
+        card.background_video_path = Some(vid.to_string_lossy().into_owned());
+    }
+}
+
+fn apply_cached_media_to_details(
+    details: &mut InstallDetails,
+    cache: &media_cache::MediaCacheService,
+) {
+    let cached = cache.read_cached(&details.game_id);
+    if let Some(img) = cached.image_path {
+        details.banner_url = Some(img.to_string_lossy().into_owned());
+    }
+    if let Some(vid) = cached.video_path {
+        details.background_video_path = Some(vid.to_string_lossy().into_owned());
+    }
+}
+
+fn detect_local_game_version(
+    spec: Option<&hyperx_domain::GameManifestSpec>,
+    install_dir: &Path,
+) -> Option<String> {
+    if let Some(mf) = game_downloader::load_managed_manifest(install_dir)
+        && !mf.version.trim().is_empty()
+    {
+        return Some(mf.version);
+    }
+    match spec.map(|s| s.provider) {
+        Some(hyperx_domain::ManifestProviderKind::HoyoverseSophon) => {
+            sophon::read_hoyo_config_ini_version(install_dir)
+        }
+        Some(hyperx_domain::ManifestProviderKind::KuroCdn) => {
+            kuro_cdn::detect_kuro_local_version(install_dir)
+        }
+        None => sophon::read_hoyo_config_ini_version(install_dir)
+            .or_else(|| kuro_cdn::detect_kuro_local_version(install_dir)),
+    }
+}
+
+async fn resolve_preflight_for_spec(
+    http: &reqwest::Client,
+    spec: &hyperx_domain::GameManifestSpec,
+    install_dir: &Path,
+) -> Result<hyperx_domain::GamePreflightInfo, BackendError> {
+    let available = game_downloader::available_disk_bytes(install_dir).unwrap_or(0);
+    match spec.provider {
+        hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+            let meta = sophon::resolve_sophon_preflight(http, spec).await?;
+            Ok(hyperx_domain::GamePreflightInfo {
+                game_id: spec.game_id.clone(),
+                latest_version: meta.latest_version,
+                supports_direct_download: true,
+                download_size_bytes: meta.download_size_bytes,
+                required_disk_bytes: meta.required_disk_bytes,
+                available_disk_bytes: available,
+                optional_packages: meta.optional_packages,
+            })
+        }
+        hyperx_domain::ManifestProviderKind::KuroCdn => {
+            let meta = kuro_cdn::resolve_kuro_preflight(http, spec).await?;
+            Ok(hyperx_domain::GamePreflightInfo {
+                game_id: spec.game_id.clone(),
+                latest_version: meta.latest_version,
+                supports_direct_download: true,
+                download_size_bytes: meta.total_size_bytes,
+                required_disk_bytes: meta.total_size_bytes,
+                available_disk_bytes: available,
+                optional_packages: Vec::new(),
+            })
+        }
+    }
+}
+
+async fn resolve_latest_version_for_spec(
+    http: &reqwest::Client,
+    spec: &hyperx_domain::GameManifestSpec,
+) -> Result<String, BackendError> {
+    match spec.provider {
+        hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+            Ok(sophon::resolve_sophon_preflight(http, spec).await?.latest_version)
+        }
+        hyperx_domain::ManifestProviderKind::KuroCdn => {
+            Ok(kuro_cdn::resolve_kuro_preflight(http, spec).await?.latest_version)
+        }
+    }
+}
+
+fn spawn_media_sync_task(
+    inner: Arc<LinuxBackendInner>,
+    spec: hyperx_domain::GameManifestSpec,
+) {
+    let handle = inner.handle.clone();
+    handle.spawn(async move {
+        let inner_cb = Arc::clone(&inner);
+        let gid = spec.game_id.clone();
+        let _ = inner
+            .media_cache
+            .sync_media_staged(&inner.http, &spec, move |cached| {
+                inner_cb.emit(BackendEvent::MediaCacheUpdated {
+                    game_id: gid.clone(),
+                    image_path: cached
+                        .image_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                    video_path: cached
+                        .video_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
+                });
+            })
+            .await;
+    });
+}
+
+fn resume_game_job_from_state(inner: &Arc<LinuxBackendInner>, install_id: &str) {
+    let states = game_downloader::load_incomplete_download_states(
+        &inner.config.dirs.downloads_state_dir(),
+    );
+    let Some(st) = states.into_iter().find(|s| s.install_id == install_id) else {
+        return;
+    };
+    let repos = {
+        inner
+            .schema
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .repositories
+            .clone()
+    };
+    let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+    if let Some(spec) = registry.get(&st.game_id).cloned() {
+        spawn_game_download_task(
+            Arc::clone(inner),
+            install_id.to_string(),
+            spec,
+            st.mode,
+            st.selected_components,
+        );
+    }
+}
+
+fn spawn_game_download_task(
+    inner: Arc<LinuxBackendInner>,
+    install_id: String,
+    spec: hyperx_domain::GameManifestSpec,
+    mode: game_downloader::GameDownloadMode,
+    selected_components: Vec<String>,
+) {
+    let handle = inner.handle.clone();
+    handle.spawn(async move {
+        let job_id: JobId = format!("game:{install_id}");
+        if inner.queue.is_active(&job_id) {
+            return;
+        }
+        let ctrl = inner.queue.register_control(&job_id);
+        struct CtrlDrop {
+            q: Arc<QueueCoordinator>,
+            id: JobId,
+        }
+        impl Drop for CtrlDrop {
+            fn drop(&mut self) {
+                self.q.unregister_control(&self.id);
+            }
+        }
+        let _ctrl_drop = CtrlDrop {
+            q: Arc::clone(&inner.queue),
+            id: job_id.clone(),
+        };
+
+        let title = format!("{} ({:?})", spec.title, mode);
+        let qjob = QueueJob {
+            id: job_id.clone(),
+            install_id: install_id.clone(),
+            title,
+            progress: 0.0,
+            bytes_downloaded: 0,
+            total_bytes: 0,
+            speed_bps: 0,
+        };
+        inner.queue.enqueue(vec![qjob.clone()], &|ev| inner.emit(ev));
+
+        let _dl_guard = loop {
+            if !ctrl.wait_if_paused().await {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                return;
+            }
+            let guard = inner.game_download_lock.lock().await;
+            if ctrl.is_cancelled() {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                return;
+            }
+            if !ctrl.is_paused() {
+                break guard;
+            }
+            drop(guard);
+        };
+
+        let (install_dir, concurrency, speed_limit) = {
+            let guard = inner
+                .schema
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let dir = guard
+                .installs
+                .iter()
+                .find(|i| i.id == install_id)
+                .map(|i| PathBuf::from(&i.install_path))
+                .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id));
+            (
+                dir,
+                guard.global.max_concurrent_downloads,
+                guard.global.max_download_speed_kbps,
+            )
+        };
+
+        let plan_res = match spec.provider {
+            hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+                sophon::resolve_sophon_release(&inner.http, &spec, &selected_components)
+                    .await
+                    .map(game_downloader::DownloadPlan::Sophon)
+            }
+            hyperx_domain::ManifestProviderKind::KuroCdn => {
+                kuro_cdn::resolve_kuro_release(&inner.http, &spec)
+                    .await
+                    .map(game_downloader::DownloadPlan::Kuro)
+            }
+        };
+
+        let plan = match plan_res {
+            Ok(p) => p,
+            Err(err) => {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.emit(BackendEvent::error_toast(
+                    format!("Failed resolving download for {}", spec.title),
+                    err.to_string(),
+                ));
+                return;
+            }
+        };
+
+        inner.queue.start(qjob, &|ev| inner.emit(ev));
+
+        let inner_ev = Arc::clone(&inner);
+        let state_dir = inner.config.dirs.downloads_state_dir();
+        let outcome = game_downloader::run_game_download_job(
+            inner.http.clone(),
+            &state_dir,
+            plan,
+            mode,
+            &install_id,
+            &spec.game_id,
+            &selected_components,
+            &install_dir,
+            &job_id,
+            concurrency,
+            speed_limit,
+            Arc::clone(&ctrl),
+            move |ev| {
+                if let BackendEvent::JobProgress(sample) = ev {
+                    inner_ev.queue.update_progress(sample, &|e| inner_ev.emit(e));
+                } else {
+                    inner_ev.emit(ev);
+                }
+            },
+        )
+        .await;
+
+        match outcome {
+            Ok(game_downloader::DownloadJobOutcome::Completed { version, .. }) => {
+                if spec.provider == hyperx_domain::ManifestProviderKind::HoyoverseSophon {
+                    let _ = sophon::write_hoyo_config_ini_version(&install_dir, &version);
+                }
+                let size = calculate_dir_size_bytes(&install_dir);
+                {
+                    let mut lv = inner
+                        .latest_versions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    lv.insert(spec.game_id.clone(), version.clone());
+                }
+                let (cards, repos, selected_details) = {
+                    let mut guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
+                        inst.installed_version = version.clone();
+                        inst.installed_size_bytes = size;
+                    }
+                    let _ = inner.store.save_atomic(&guard);
+                    let lv = inner
+                        .latest_versions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .clone();
+                    let cards: Vec<_> = guard
+                        .installs
+                        .iter()
+                        .map(|i| {
+                            let latest = lv
+                                .get(&i.game_id)
+                                .cloned()
+                                .unwrap_or_else(|| i.installed_version.clone());
+                            let mut c = i.to_card(&latest);
+                            apply_cached_media_to_card(&mut c, &inner.media_cache);
+                            c
+                        })
+                        .collect();
+                    let sel = guard
+                        .selected_install_id
+                        .as_deref()
+                        .and_then(|aid| guard.installs.iter().find(|i| i.id == aid))
+                        .map(|inst| {
+                            let latest = lv
+                                .get(&inst.game_id)
+                                .cloned()
+                                .or_else(|| Some(inst.installed_version.clone()));
+                            let mut d = inst.to_details(latest);
+                            apply_cached_media_to_details(&mut d, &inner.media_cache);
+                            d
+                        });
+                    (cards, guard.repositories.clone(), sel)
+                };
+                inner.queue.complete(&job_id, &|ev| inner.emit(ev));
+                let catalog = build_catalog_for_cards_and_repos(&cards, &repos);
+                inner.emit(BackendEvent::LibrarySynced(cards));
+                inner.emit(BackendEvent::CatalogSynced(catalog));
+                if let Some(d) = selected_details {
+                    inner.emit(BackendEvent::InstallSelected(d));
+                }
+                inner.emit(BackendEvent::info_toast(format!(
+                    "{} ({version}) ready",
+                    spec.title
+                )));
+            }
+            Ok(game_downloader::DownloadJobOutcome::Paused) => {
+                // Already moved to paused_jobs via QueueCommand::Pause
+            }
+            Ok(game_downloader::DownloadJobOutcome::Cancelled) => {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                if mode == game_downloader::GameDownloadMode::FreshInstall {
+                    let (cards, repos) = {
+                        let mut guard = inner
+                            .schema
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        guard.installs.retain(|i| i.id != install_id);
+                        if guard.selected_install_id.as_deref() == Some(&install_id) {
+                            guard.selected_install_id =
+                                guard.installs.first().map(|i| i.id.clone());
+                        }
+                        let _ = inner.store.save_atomic(&guard);
+                        let cards: Vec<_> = guard
+                            .installs
+                            .iter()
+                            .map(|i| i.to_card(&i.installed_version))
+                            .collect();
+                        (cards, guard.repositories.clone())
+                    };
+                    let catalog = build_catalog_for_cards_and_repos(&cards, &repos);
+                    inner.emit(BackendEvent::LibrarySynced(cards));
+                    inner.emit(BackendEvent::CatalogSynced(catalog));
+                }
+                inner.emit(BackendEvent::info_toast(format!(
+                    "Cancelled download for {}",
+                    spec.title
+                )));
+            }
+            Err(err) => {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.emit(BackendEvent::error_toast(
+                    format!("Download failed for {}", spec.title),
+                    err.to_string(),
+                ));
+            }
+        }
+    });
 }
