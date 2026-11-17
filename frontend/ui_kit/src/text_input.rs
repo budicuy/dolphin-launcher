@@ -7,7 +7,6 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions, Pixels, Point,
     Render, ShapedText, SharedString, Styled, Task, TextRun, UTF16Selection, Window, canvas, div,
-    px,
 };
 
 use crate::button::{Button, ButtonTone};
@@ -104,11 +103,11 @@ impl TextInput {
         let Some(ref shaped) = snapshot.shaped_text else {
             return 0;
         };
-        let local_x =
-            (point.x - snapshot.bounds.left() - px(snapshot.pad_x) + px(self.scroll_offset_x))
-                .max(px(0.0));
+        let local_x = (point.x - snapshot.bounds.left() - Pixels::from(snapshot.pad_x)
+            + Pixels::from(self.scroll_offset_x))
+        .max(Pixels::from(0.0));
         let idx = match shaped.closest_byte_index_for_pixel_point(
-            gpui::point(local_x, px(0.0)),
+            gpui::point(local_x, Pixels::from(0.0)),
             snapshot.line_height,
         ) {
             Ok(i) | Err(i) => i,
@@ -535,15 +534,19 @@ impl Render for TextInput {
                             cx,
                         );
                         if let Some(ref shaped) = shaped_for_canvas {
-                            let clip_width = (bounds.size.width - px(pad_x * 2.0)).max(px(0.0));
+                            let clip_width = (bounds.size.width - Pixels::from(pad_x * 2.0))
+                                .max(Pixels::from(0.0));
                             let clip_bounds = Bounds::new(
-                                gpui::point(bounds.left() + px(pad_x), bounds.top()),
+                                gpui::point(bounds.left() + Pixels::from(pad_x), bounds.top()),
                                 gpui::size(clip_width, bounds.size.height),
                             );
                             let text_y = bounds.top()
-                                + ((bounds.size.height - line_height) * 0.5).max(px(0.0));
-                            let origin =
-                                gpui::point(bounds.left() + px(pad_x - scroll_offset_x), text_y);
+                                + ((bounds.size.height - line_height) * 0.5)
+                                    .max(Pixels::from(0.0));
+                            let origin = gpui::point(
+                                bounds.left() + Pixels::from(pad_x - scroll_offset_x),
+                                text_y,
+                            );
 
                             window.with_content_mask(
                                 Some(gpui::ContentMask {
@@ -564,9 +567,12 @@ impl Render for TextInput {
                                             window.paint_quad(gpui::PaintQuad {
                                                 background: selection_bg.into(),
                                                 ..gpui::PaintQuad::new(Bounds::new(
-                                                    gpui::point(origin.x + px(sel_start_x), text_y),
+                                                    gpui::point(
+                                                        origin.x + Pixels::from(sel_start_x),
+                                                        text_y,
+                                                    ),
                                                     gpui::size(
-                                                        px(sel_end_x - sel_start_x),
+                                                        Pixels::from(sel_end_x - sel_start_x),
                                                         line_height,
                                                     ),
                                                 ))
@@ -592,7 +598,10 @@ impl Render for TextInput {
                                         window.paint_quad(gpui::PaintQuad {
                                             background: cursor_color.into(),
                                             ..gpui::PaintQuad::new(Bounds::new(
-                                                gpui::point(origin.x + px(cursor_x), text_y),
+                                                gpui::point(
+                                                    origin.x + Pixels::from(cursor_x),
+                                                    text_y,
+                                                ),
                                                 gpui::size(cursor_width, line_height),
                                             ))
                                         });
