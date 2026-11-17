@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
-use hyperx_domain::{BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings};
+use hyperx_domain::{
+    BackendError, BackgroundMediaMode, GlobalSettings, InstallCard, InstallDetails, InstallSettings,
+};
 
 use crate::fs_ops::atomic_write_bytes;
 use crate::paths::LinuxDirs;
@@ -19,6 +21,25 @@ fn default_locale() -> String {
 
 fn default_max_concurrent_downloads() -> u32 {
     2
+}
+
+fn default_media_mode_str() -> String {
+    "video".into()
+}
+
+fn parse_media_mode(s: &str) -> BackgroundMediaMode {
+    if s.eq_ignore_ascii_case("image") {
+        BackgroundMediaMode::Image
+    } else {
+        BackgroundMediaMode::Video
+    }
+}
+
+fn media_mode_to_str(mode: BackgroundMediaMode) -> String {
+    match mode {
+        BackgroundMediaMode::Video => "video".into(),
+        BackgroundMediaMode::Image => "image".into(),
+    }
 }
 
 /// Global launcher settings as serialized in `config.json`.
@@ -42,6 +63,8 @@ pub struct PersistedGlobalSettings {
     pub max_download_speed_kbps: u64,
     #[serde(default)]
     pub setup_completed: bool,
+    #[serde(default = "default_media_mode_str")]
+    pub default_background_mode: String,
 }
 
 impl Default for PersistedGlobalSettings {
@@ -56,6 +79,7 @@ impl Default for PersistedGlobalSettings {
             max_concurrent_downloads: default_max_concurrent_downloads(),
             max_download_speed_kbps: 0,
             setup_completed: false,
+            default_background_mode: default_media_mode_str(),
         }
     }
 }
@@ -72,6 +96,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             max_concurrent_downloads: s.max_concurrent_downloads,
             max_download_speed_kbps: s.max_download_speed_kbps,
             setup_completed: s.setup_completed,
+            default_background_mode: media_mode_to_str(s.default_background_mode),
         }
     }
 }
@@ -90,6 +115,7 @@ impl PersistedGlobalSettings {
             runners_dir: runners_dir.into(),
             setup_completed: self.setup_completed,
             runtime_ready: false,
+            default_background_mode: parse_media_mode(&self.default_background_mode),
         }
     }
 }
@@ -123,6 +149,8 @@ pub struct PersistedInstallSettings {
     pub target_fps: u32,
     #[serde(default)]
     pub xxmi_path: String,
+    #[serde(default = "default_media_mode_str")]
+    pub background_media_mode: String,
 }
 
 impl PersistedInstallSettings {
@@ -142,6 +170,7 @@ impl PersistedInstallSettings {
             target_fps: self.target_fps,
             xxmi_enabled: self.xxmi_enabled,
             xxmi_path: self.xxmi_path.clone(),
+            background_media_mode: parse_media_mode(&self.background_media_mode),
         }
     }
 
@@ -160,6 +189,7 @@ impl PersistedInstallSettings {
             gamescope_args: s.gamescope_args.clone(),
             target_fps: s.target_fps,
             xxmi_path: s.xxmi_path.clone(),
+            background_media_mode: media_mode_to_str(s.background_media_mode),
         }
     }
 }
@@ -195,6 +225,7 @@ impl PersistedInstall {
             display_name: self.display_name.clone(),
             icon_path: self.icon_path.clone(),
             background_path: self.background_path.clone(),
+            background_video_path: None,
             installed_version: self.installed_version.clone(),
             latest_version: latest_version.to_string(),
             sort_order: self.sort_order,
@@ -202,6 +233,10 @@ impl PersistedInstall {
     }
 
     pub fn to_details(&self, latest_version: Option<String>) -> InstallDetails {
+        let trimmed = self.installed_version.trim();
+        let version_synced = !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("imported")
+            && !trimmed.eq_ignore_ascii_case("unknown");
         InstallDetails {
             id: self.id.clone(),
             game_id: self.game_id.clone(),
@@ -210,6 +245,9 @@ impl PersistedInstall {
             latest_version,
             banner_url: self.background_path.clone(),
             icon_url: self.icon_path.clone(),
+            background_video_path: None,
+            media_mode: parse_media_mode(&self.settings.background_media_mode),
+            version_synced,
             install_path: self.install_path.clone(),
             installed_size_bytes: self.installed_size_bytes,
         }

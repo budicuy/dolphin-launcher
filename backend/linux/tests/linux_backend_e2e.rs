@@ -179,6 +179,7 @@ async fn test_e2e_add_install_rejects_download_fase_1() {
         skip_hash: false,
         runner_version: None,
         preset_id: None,
+        ..Default::default()
     };
 
     let result = backend.add_install(req).await;
@@ -219,6 +220,7 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
         skip_hash: false,
         runner_version: None,
         preset_id: None,
+        ..Default::default()
     };
 
     let install_id = backend.add_install(req).await.expect("import install");
@@ -369,6 +371,7 @@ async fn test_e2e_install_runner_and_launch_game() {
             skip_hash: false,
             runner_version: Some("GE-Proton10-20".into()),
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("add install");
@@ -470,6 +473,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("add genshin");
@@ -484,6 +488,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("add hsr");
@@ -561,6 +566,7 @@ async fn test_e2e_reorder_installs() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -575,6 +581,7 @@ async fn test_e2e_reorder_installs() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -811,6 +818,7 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import wuwa");
@@ -832,6 +840,7 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import unknown");
@@ -890,6 +899,7 @@ async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
             skip_hash: false,
             runner_version: Some("dwproton-11.0-5".into()),
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import hsr");
@@ -952,6 +962,7 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import hsr");
@@ -965,6 +976,7 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import zzz");

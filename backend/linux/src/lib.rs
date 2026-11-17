@@ -1080,6 +1080,30 @@ impl LauncherBackend for LinuxBackend {
         })
     }
 
+    fn resolve_game_preflight(
+        &self,
+        _game_id: &str,
+        _install_dir: &str,
+    ) -> BackendFuture<Result<hyperx_domain::GamePreflightInfo, BackendError>> {
+        Box::pin(async {
+            Err(BackendError::Validation(
+                "Game preflight is not wired yet".to_string(),
+            ))
+        })
+    }
+
+    fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn verify_install(&self, _install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(async {
+            Err(BackendError::Validation(
+                "Verify install is not wired yet".to_string(),
+            ))
+        })
+    }
+
     fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
         self.bridge(move |inner| async move {
             inner
