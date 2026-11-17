@@ -945,6 +945,13 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
     fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"dummy").unwrap();
 
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    backend
+        .update_global_settings(hyperx_domain::GlobalSettingsPatch {
+            use_shared_prefix: Some(true),
+            ..Default::default()
+        })
+        .await
+        .expect("enable shared prefix");
     let hsr_id = backend
         .add_install(CreateInstallRequest {
             game_id: "hsr".into(),
@@ -974,7 +981,7 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
         .await
         .expect("import zzz");
 
-    let shared_pfx = config.dirs.prefixes_dir().join("shared").join("pfx/drive_c/users/steamuser");
+    let shared_pfx = config.dirs.prefixes_dir().join("SHARED").join("pfx/drive_c/users/steamuser");
     let hsr_appdata = shared_pfx.join("AppData/LocalLow/Cognosphere/Star Rail");
     let zzz_appdata = shared_pfx.join("AppData/LocalLow/miHoYo/ZenlessZoneZero");
     fs::create_dir_all(&hsr_appdata).unwrap();
@@ -983,12 +990,26 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
     fs::write(zzz_appdata.join("Player.log"), b"zzz").unwrap();
 
     backend
-        .delete_game_data_in_prefix("shared", &zzz_id)
+        .delete_game_data_in_prefix("SHARED", &zzz_id)
         .await
         .expect("delete zzz data inside shared prefix");
 
     assert!(!zzz_appdata.exists(), "ZZZ AppData must be removed");
     assert!(hsr_appdata.exists(), "HSR AppData in shared prefix must remain untouched");
-    let _ = hsr_id;
+
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    let shared_entry = snap
+        .prefixes
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case("shared"))
+        .expect("shared prefix entry");
+    assert!(
+        !shared_entry.used_by_install_ids.contains(&zzz_id),
+        "Deleted ZZZ game data must disappear from shared prefix list"
+    );
+    assert!(
+        shared_entry.used_by_install_ids.contains(&hsr_id),
+        "HSR must remain in shared prefix list"
+    );
 }
 

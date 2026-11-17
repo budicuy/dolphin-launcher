@@ -1819,13 +1819,17 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
                 continue;
             };
             let path_str = path.to_string_lossy().to_string();
-            let used_by_install_ids: Vec<String> = schema
+            let configured_installs: Vec<_> = schema
                 .installs
                 .iter()
                 .filter(|inst| Path::new(&inst.settings.prefix_path) == path)
+                .collect();
+            let is_shared = name.eq_ignore_ascii_case("shared") || configured_installs.len() > 1;
+            let used_by_install_ids: Vec<String> = configured_installs
+                .into_iter()
+                .filter(|inst| !is_shared || has_game_appdata_in_prefix(&path, &inst.game_id))
                 .map(|inst| inst.id.clone())
                 .collect();
-            let is_shared = name == "shared" || used_by_install_ids.len() > 1;
             let size_bytes = calculate_dir_size_bytes(&path);
             entries.push(PrefixEntryInfo {
                 name,
@@ -1838,6 +1842,20 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
     }
     entries.sort_by(|a, b| b.is_shared.cmp(&a.is_shared).then_with(|| a.name.cmp(&b.name)));
     entries
+}
+
+/// Returns `true` if `prefix_dir` currently contains at least one AppData/Temp directory for `game_id`.
+pub fn has_game_appdata_in_prefix(prefix_dir: &Path, game_id: &str) -> bool {
+    let user_roots = [
+        prefix_dir.join("pfx/drive_c/users/steamuser"),
+        prefix_dir.join("drive_c/users/steamuser"),
+    ];
+    user_roots.iter().any(|root| {
+        root.is_dir()
+            && game_appdata_subpaths(game_id)
+                .iter()
+                .any(|rel| root.join(rel).exists())
+    })
 }
 
 /// Relative Wine `users/steamuser` subpaths where per-game AppData/logs live inside a prefix.
