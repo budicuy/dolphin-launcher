@@ -265,6 +265,8 @@ pub struct ConfigFileSchema {
     pub selected_install_id: Option<String>,
     #[serde(default)]
     pub installs: Vec<PersistedInstall>,
+    #[serde(default)]
+    pub repositories: Vec<crate::game_manifest::PersistedRepoSpec>,
 }
 
 impl Default for ConfigFileSchema {
@@ -274,6 +276,7 @@ impl Default for ConfigFileSchema {
             global: PersistedGlobalSettings::default(),
             selected_install_id: None,
             installs: Vec::new(),
+            repositories: Vec::new(),
         }
     }
 }
@@ -290,6 +293,7 @@ impl ConfigFileSchema {
             },
             selected_install_id: None,
             installs: Vec::new(),
+            repositories: Vec::new(),
         }
     }
 }
