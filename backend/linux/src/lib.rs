@@ -526,7 +526,7 @@ impl LauncherBackend for LinuxBackend {
                     .unwrap_or_default()
             };
 
-            let (install_id, cards, details) = {
+            let (install_id, cards, details, install_settings) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -573,13 +573,18 @@ impl LauncherBackend for LinuxBackend {
                     .map(|i| i.to_card(&i.installed_version))
                     .collect();
                 let details = install.to_details(Some("Imported".to_string()));
-                (id, cards, details)
+                let install_settings = install.settings.to_domain(&id, &install.executable_path);
+                (id, cards, details, install_settings)
             };
 
             let catalog = build_catalog_for_cards(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             inner.emit(BackendEvent::InstallSelected(details));
+            inner.emit(BackendEvent::InstallSettingsUpdated {
+                install_id: install_id.clone(),
+                settings: install_settings,
+            });
             inner.emit(BackendEvent::info_toast(format!(
                 "Imported {display_name}"
             )));
