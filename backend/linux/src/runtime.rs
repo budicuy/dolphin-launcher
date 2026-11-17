@@ -185,6 +185,7 @@ impl RuntimeManager {
             let entry = self.dirs.steamrt_entry_point(id);
             if !is_executable_file(&entry) {
                 self.install_unlocked(id, &notify).await?;
+                notify(BackendEvent::SteamRuntimesUpdated(self.list_runtimes()));
             }
         }
         Ok(())

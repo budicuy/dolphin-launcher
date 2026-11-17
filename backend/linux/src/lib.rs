@@ -533,7 +533,7 @@ impl LauncherBackend for LinuxBackend {
                     .unwrap_or_default()
             };
 
-            let (install_id, cards, details, install_settings) = {
+            let (install_id, cards, details, install_settings, prefixes) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -581,7 +581,8 @@ impl LauncherBackend for LinuxBackend {
                     .collect();
                 let details = install.to_details(Some("Imported".to_string()));
                 let install_settings = install.settings.to_domain(&id, &install.executable_path);
-                (id, cards, details, install_settings)
+                let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
+                (id, cards, details, install_settings, prefixes)
             };
 
             let catalog = build_catalog_for_cards(&cards);
@@ -592,6 +593,7 @@ impl LauncherBackend for LinuxBackend {
                 install_id: install_id.clone(),
                 settings: install_settings,
             });
+            inner.emit(BackendEvent::PrefixesUpdated(prefixes));
             inner.emit(BackendEvent::info_toast(format!(
                 "Imported {display_name}"
             )));

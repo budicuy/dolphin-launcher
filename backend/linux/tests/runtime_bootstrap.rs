@@ -103,8 +103,21 @@ async fn test_bootstrap_install_repair_uninstall_and_idempotency() {
     assert!(matches!(manager.status(), RuntimeStatus::NotReadyOffline(_)));
     assert!(manager.resolve_entry_point(true).is_err());
 
-    // First ensure_ready installs steamrt3 & steamrt4
-    manager.ensure_ready(|_| {}).await.expect("ensure_ready");
+    // First ensure_ready installs steamrt3 & steamrt4 and emits SteamRuntimesUpdated
+    let evs = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+    let evs_clone = Arc::clone(&evs);
+    manager
+        .ensure_ready(move |ev| {
+            evs_clone.lock().unwrap().push(ev);
+        })
+        .await
+        .expect("ensure_ready");
+    assert!(
+        evs.lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, BackendEvent::SteamRuntimesUpdated(rts) if rts.iter().all(|r| r.installed && r.entry_point_ok)))
+    );
     assert!(matches!(manager.status(), RuntimeStatus::Ready));
     let entry = manager.resolve_entry_point(true).expect("entry point");
     assert!(entry.is_file());
