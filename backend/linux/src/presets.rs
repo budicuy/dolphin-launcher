@@ -98,10 +98,10 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
         },
         EnvPreset {
             id: "hsr".to_string(),
-            name: "Honkai: Star Rail (Linux / UMU)".to_string(),
+            name: "Honkai: Star Rail (Linux / DW-Proton)".to_string(),
             game_id: Some("hsr".to_string()),
-            description: "Preset environment standar Honkai: Star Rail via umu-run.".to_string(),
-            env_vars: "GAMEID=umu-hsr\nSTORE=none".to_string(),
+            description: "Mengaktifkan STUB_WINTRUST=1, BLOCK_FIRST_REQ=1, SteamOS=1, dan WINEDLLOVERRIDES sesuai TwintailLauncher untuk DW-Proton.".to_string(),
+            env_vars: "STUB_WINTRUST=1\nBLOCK_FIRST_REQ=1\nPROTONFIXES_DISABLE=1\nSteamOS=1\nGAMEID=umu-default\nSTORE=none\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
@@ -177,11 +177,23 @@ impl LinuxPresetsStore {
             && !parsed.presets.is_empty()
         {
             let mut presets: Vec<EnvPreset> = parsed.presets.into_iter().map(Into::into).collect();
-            // Upgrade built-in wuwa preset if it was seeded without -krqlv launch_args
+            // Upgrade built-in wuwa/hsr presets from earlier seeds
+            let mut upgraded = false;
             if let Some(wuwa) = presets.iter_mut().find(|p| p.id == "wuwa" && p.builtin)
                 && wuwa.launch_args.trim().is_empty()
             {
                 wuwa.launch_args = "-krqlv=hd -SkipSplash".to_string();
+                upgraded = true;
+            }
+            if let Some(hsr) = presets.iter_mut().find(|p| p.id == "hsr" && p.builtin)
+                && !hsr.env_vars.contains("STUB_WINTRUST=1")
+            {
+                hsr.name = "Honkai: Star Rail (Linux / DW-Proton)".to_string();
+                hsr.description = "Mengaktifkan STUB_WINTRUST=1, BLOCK_FIRST_REQ=1, SteamOS=1, dan WINEDLLOVERRIDES sesuai TwintailLauncher untuk DW-Proton.".to_string();
+                hsr.env_vars = "STUB_WINTRUST=1\nBLOCK_FIRST_REQ=1\nPROTONFIXES_DISABLE=1\nSteamOS=1\nGAMEID=umu-default\nSTORE=none\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string();
+                upgraded = true;
+            }
+            if upgraded {
                 let _ = self.save_atomic(&presets);
             }
             return Ok(presets);
