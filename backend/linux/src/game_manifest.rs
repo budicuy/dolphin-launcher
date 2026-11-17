@@ -1,9 +1,254 @@
 //! Stable game manifest configuration, built-in seeds for 4 Global titles, and HTTPS JSON repository merging.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use hyperx_domain::{BackendError, GameManifestSpec, ManifestProviderKind, RepoEntry};
 use serde::{Deserialize, Serialize};
+
+const EMBEDDED_INDEX_JSON: &str = include_str!("../../../manifests/index.json");
+const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
+    ("genshin.json", include_str!("../../../manifests/genshin.json")),
+    ("hsr.json", include_str!("../../../manifests/hsr.json")),
+    ("zzz.json", include_str!("../../../manifests/zzz.json")),
+    ("wuwa.json", include_str!("../../../manifests/wuwa.json")),
+];
+
+/// Simple `manifests/index.json` schema pointing to the user's GitHub raw folder and game JSON files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestIndexFile {
+    #[serde(default)]
+    pub github_raw_base: String,
+    #[serde(default)]
+    pub games: Vec<String>,
+}
+
+/// Optional media URLs inside a simple local `<game>.json` manifest file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LocalManifestMedia {
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub video: Option<String>,
+}
+
+/// Simple, human-editable local JSON manifest format stored in `manifests/<game>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalManifestFile {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// `"sophon"` or `"kuro"`.
+    pub provider: String,
+    pub app_id: String,
+    #[serde(default)]
+    pub launcher_id: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub executable: String,
+    #[serde(default)]
+    pub preset: String,
+    pub endpoint: String,
+    #[serde(default)]
+    pub sophon_build: Option<String>,
+    #[serde(default)]
+    pub media_api: Option<String>,
+    #[serde(default)]
+    pub version_file: Option<String>,
+    #[serde(default)]
+    pub minimal_components: Vec<String>,
+    #[serde(default)]
+    pub packs: Vec<String>,
+    #[serde(default)]
+    pub media: Option<LocalManifestMedia>,
+}
+
+impl TryFrom<LocalManifestFile> for GameManifestSpec {
+    type Error = BackendError;
+
+    fn try_from(m: LocalManifestFile) -> Result<Self, Self::Error> {
+        let provider = match m.provider.trim().to_ascii_lowercase().as_str() {
+            "hoyoverse_sophon" | "hoyoverse" | "sophon" => ManifestProviderKind::HoyoverseSophon,
+            "kuro_cdn" | "kuro" => ManifestProviderKind::KuroCdn,
+            other => {
+                return Err(BackendError::Validation(format!(
+                    "Unsupported manifest provider '{other}' for game '{}'",
+                    m.id
+                )))
+            }
+        };
+        let (media_image_url, media_video_url) = match m.media {
+            Some(media) => (media.image, media.video),
+            None => (None, None),
+        };
+        let preset_id = if m.preset.trim().is_empty() {
+            m.id.clone()
+        } else {
+            m.preset
+        };
+        Ok(Self {
+            game_id: m.id,
+            title: m.title,
+            description: m.description,
+            icon_url: None,
+            banner_url: None,
+            provider,
+            global_app_id: m.app_id,
+            launcher_id: m.launcher_id,
+            endpoint_url: m.endpoint,
+            secondary_endpoint_url: m.sophon_build,
+            media_endpoint_url: m.media_api,
+            extra_id: m.branch,
+            executable_rel_path: m.executable,
+            default_preset_id: preset_id,
+            minimal_components: m.minimal_components,
+            exclude_prefixes: Vec::new(),
+            version_marker_file: m.version_file,
+            latest_version: m.version,
+            pack_index_urls: m.packs,
+            media_image_url,
+            media_video_url,
+        })
+    }
+}
+
+/// Ensures `<data_dir>/manifests/` contains the default `index.json` and per-game `.json` files.
+pub fn ensure_local_manifests_seeded(manifests_dir: &Path) -> Result<(), BackendError> {
+    std::fs::create_dir_all(manifests_dir)
+        .map_err(|e| BackendError::Io(format!("Failed creating manifests dir: {e}")))?;
+
+    let index_path = manifests_dir.join("index.json");
+    if !index_path.is_file() {
+        std::fs::write(&index_path, EMBEDDED_INDEX_JSON)
+            .map_err(|e| BackendError::Io(format!("Failed writing manifests/index.json: {e}")))?;
+    }
+
+    for (filename, content) in EMBEDDED_GAME_FILES {
+        let target = manifests_dir.join(filename);
+        if !target.is_file() {
+            std::fs::write(&target, content).map_err(|e| {
+                BackendError::Io(format!("Failed writing manifests/{filename}: {e}"))
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Loads all game manifests from `<data_dir>/manifests/` using `index.json` (falling back to embedded JSON).
+pub fn load_manifests_from_dir(manifests_dir: &Path) -> Vec<GameManifestSpec> {
+    let index_files: Vec<String> = std::fs::read_to_string(manifests_dir.join("index.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<ManifestIndexFile>(&s).ok())
+        .map(|idx| idx.games)
+        .filter(|g| !g.is_empty())
+        .unwrap_or_else(|| {
+            EMBEDDED_GAME_FILES
+                .iter()
+                .map(|(name, _)| (*name).to_string())
+                .collect()
+        });
+
+    let mut specs = Vec::new();
+    for file_name in index_files {
+        let safe_name = Path::new(&file_name)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&file_name);
+        let path = manifests_dir.join(safe_name);
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(parsed) = serde_json::from_str::<LocalManifestFile>(&raw)
+            && let Ok(spec) = GameManifestSpec::try_from(parsed)
+        {
+            specs.push(spec);
+        }
+    }
+
+    if specs.is_empty() {
+        return builtin_game_manifests();
+    }
+    specs
+}
+
+/// Checks `github_raw_base` from local `manifests/index.json` and downloads updated `.json` files
+/// into `<data_dir>/manifests/` when changes exist on GitHub.
+pub async fn sync_manifests_from_github(
+    http: &reqwest::Client,
+    manifests_dir: &Path,
+) -> Result<Vec<String>, BackendError> {
+    let index_path = manifests_dir.join("index.json");
+    let local_index_raw = std::fs::read_to_string(&index_path).unwrap_or_else(|_| EMBEDDED_INDEX_JSON.to_string());
+    let local_index: ManifestIndexFile = serde_json::from_str(&local_index_raw)
+        .map_err(|e| BackendError::Validation(format!("Invalid local manifests/index.json: {e}")))?;
+
+    let base = local_index.github_raw_base.trim().trim_end_matches('/');
+    let is_allowed_scheme = base.starts_with("https://") || base.starts_with("http://127.0.0.1");
+    if base.is_empty() || base.contains("<YOUR_GITHUB_USER>") || !is_allowed_scheme {
+        return Ok(Vec::new());
+    }
+
+    let remote_index_url = format!("{base}/index.json");
+    let remote_index_raw = http
+        .get(&remote_index_url)
+        .send()
+        .await
+        .map_err(|e| BackendError::Network(format!("Failed fetching GitHub manifest index: {e}")))?
+        .error_for_status()
+        .map_err(|e| BackendError::Network(format!("GitHub manifest index HTTP error: {e}")))?
+        .text()
+        .await
+        .map_err(|e| BackendError::Network(format!("Failed reading GitHub manifest index: {e}")))?;
+
+    let remote_index: ManifestIndexFile = serde_json::from_str(&remote_index_raw)
+        .map_err(|e| BackendError::Validation(format!("Invalid remote manifests/index.json: {e}")))?;
+
+    let mut updated = Vec::new();
+    if remote_index_raw != local_index_raw {
+        std::fs::write(&index_path, &remote_index_raw)
+            .map_err(|e| BackendError::Io(format!("Failed updating local index.json: {e}")))?;
+        updated.push("index.json".to_string());
+    }
+
+    for game_file in remote_index.games {
+        let Some(safe_name) = Path::new(&game_file).file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !safe_name.ends_with(".json") {
+            continue;
+        }
+        let remote_url = format!("{base}/{safe_name}");
+        let resp = http
+            .get(&remote_url)
+            .send()
+            .await
+            .map_err(|e| BackendError::Network(format!("Failed fetching {safe_name}: {e}")))?
+            .error_for_status()
+            .map_err(|e| BackendError::Network(format!("GitHub {safe_name} HTTP error: {e}")))?;
+        let remote_raw = resp
+            .text()
+            .await
+            .map_err(|e| BackendError::Network(format!("Failed reading {safe_name}: {e}")))?;
+
+        // Validate JSON schema before writing to local manifests folder
+        let parsed: LocalManifestFile = serde_json::from_str(&remote_raw).map_err(|e| {
+            BackendError::Validation(format!("Invalid manifest JSON in {safe_name}: {e}"))
+        })?;
+        let _ = GameManifestSpec::try_from(parsed)?;
+
+        let local_path = manifests_dir.join(safe_name);
+        let existing_raw = std::fs::read_to_string(&local_path).unwrap_or_default();
+        if existing_raw != remote_raw {
+            std::fs::write(&local_path, &remote_raw).map_err(|e| {
+                BackendError::Io(format!("Failed updating local manifests/{safe_name}: {e}"))
+            })?;
+            updated.push(safe_name.to_string());
+        }
+    }
+
+    Ok(updated)
+}
 
 /// Serializable mirror of [`GameManifestSpec`] persisted inside `config.json` repositories.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -269,112 +514,13 @@ pub async fn fetch_remote_manifest_repo(
     Ok((resolved, repo_name, manifests))
 }
 
-/// Built-in stable manifest specifications for the 4 supported Global server titles.
+/// Loads the built-in game manifests directly from the embedded `manifests/*.json` files.
 pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
-    const HOYO_BRANCHES_BASE: &str =
-        "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches";
-    const HOYO_SOPHON_BUILD: &str =
-        "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild";
-    const HOYO_MEDIA_API: &str =
-        "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo";
-    const HOYO_LAUNCHER_ID: &str = "VYTpXlbWo8";
-
-    vec![
-        GameManifestSpec {
-            game_id: "genshin".into(),
-            title: "Genshin Impact".into(),
-            description: None,
-            icon_url: None,
-            banner_url: None,
-            provider: ManifestProviderKind::HoyoverseSophon,
-            global_app_id: "gopR6Cufr3".into(),
-            launcher_id: Some(HOYO_LAUNCHER_ID.into()),
-            endpoint_url: HOYO_BRANCHES_BASE.into(),
-            secondary_endpoint_url: Some(HOYO_SOPHON_BUILD.into()),
-            media_endpoint_url: Some(HOYO_MEDIA_API.into()),
-            extra_id: Some("main".into()),
-            executable_rel_path: "GenshinImpact.exe".into(),
-            default_preset_id: "genshin".into(),
-            minimal_components: vec!["game".into()],
-            exclude_prefixes: Vec::new(),
-            version_marker_file: Some("config.ini".into()),
-            latest_version: None,
-            pack_index_urls: Vec::new(),
-            media_image_url: None,
-            media_video_url: None,
-        },
-        GameManifestSpec {
-            game_id: "hsr".into(),
-            title: "Honkai: Star Rail".into(),
-            description: None,
-            icon_url: None,
-            banner_url: None,
-            provider: ManifestProviderKind::HoyoverseSophon,
-            global_app_id: "4ziysqXOQ8".into(),
-            launcher_id: Some(HOYO_LAUNCHER_ID.into()),
-            endpoint_url: HOYO_BRANCHES_BASE.into(),
-            secondary_endpoint_url: Some(HOYO_SOPHON_BUILD.into()),
-            media_endpoint_url: Some(HOYO_MEDIA_API.into()),
-            extra_id: Some("main".into()),
-            executable_rel_path: "StarRail.exe".into(),
-            default_preset_id: "hsr".into(),
-            minimal_components: vec!["game".into()],
-            exclude_prefixes: Vec::new(),
-            version_marker_file: Some("config.ini".into()),
-            latest_version: None,
-            pack_index_urls: Vec::new(),
-            media_image_url: None,
-            media_video_url: None,
-        },
-        GameManifestSpec {
-            game_id: "zzz".into(),
-            title: "Zenless Zone Zero".into(),
-            description: None,
-            icon_url: None,
-            banner_url: None,
-            provider: ManifestProviderKind::HoyoverseSophon,
-            global_app_id: "U5hbdsT9W7".into(),
-            launcher_id: Some(HOYO_LAUNCHER_ID.into()),
-            endpoint_url: HOYO_BRANCHES_BASE.into(),
-            secondary_endpoint_url: Some(HOYO_SOPHON_BUILD.into()),
-            media_endpoint_url: Some(HOYO_MEDIA_API.into()),
-            extra_id: Some("main".into()),
-            executable_rel_path: "ZenlessZoneZero.exe".into(),
-            default_preset_id: "zzz".into(),
-            minimal_components: vec!["game".into()],
-            exclude_prefixes: Vec::new(),
-            version_marker_file: Some("config.ini".into()),
-            latest_version: None,
-            pack_index_urls: Vec::new(),
-            media_image_url: None,
-            media_video_url: None,
-        },
-        GameManifestSpec {
-            game_id: "wuwa".into(),
-            title: "Wuthering Waves".into(),
-            description: None,
-            icon_url: None,
-            banner_url: None,
-            provider: ManifestProviderKind::KuroCdn,
-            global_app_id: "G153".into(),
-            launcher_id: None,
-            endpoint_url: "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/zip".into(),
-            secondary_endpoint_url: Some("https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G153/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json".into()),
-            media_endpoint_url: Some("https://prod-alicdn-gamestarter.kurogame.com/launcher/launcher/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/G153/index.json".into()),
-            extra_id: Some("50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c".into()),
-            executable_rel_path: "Client/Binaries/Win64/Client-Win64-Shipping.exe".into(),
-            default_preset_id: "wuwa".into(),
-            minimal_components: Vec::new(),
-            exclude_prefixes: Vec::new(),
-            version_marker_file: None,
-            latest_version: Some("3.8.0".into()),
-            pack_index_urls: vec![
-                "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/common/indexFile.json".into(),
-            ],
-            media_image_url: Some("https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/bbaf7234687942a09b65cd69a2667ce6.webp".into()),
-            media_video_url: Some("https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/ff0934ed0155490ebee95201b758e07a.mp4".into()),
-        },
-    ]
+    EMBEDDED_GAME_FILES
+        .iter()
+        .filter_map(|(_, raw)| serde_json::from_str::<LocalManifestFile>(raw).ok())
+        .filter_map(|m| GameManifestSpec::try_from(m).ok())
+        .collect()
 }
 
 /// Merged view of built-in and enabled repository game manifests.
@@ -387,6 +533,21 @@ pub struct GameManifestRegistry {
 impl GameManifestRegistry {
     pub fn from_builtin() -> Self {
         Self::merge_repositories(&[])
+    }
+
+    pub fn load_from_dir(manifests_dir: &Path, repos: &[PersistedRepoSpec]) -> Self {
+        let mut reg = Self::default();
+        for spec in load_manifests_from_dir(manifests_dir) {
+            reg.insert(spec);
+        }
+        for repo in repos.iter().filter(|r| r.enabled) {
+            for raw in &repo.manifests {
+                if let Ok(spec) = GameManifestSpec::try_from(raw.clone()) {
+                    reg.insert(spec);
+                }
+            }
+        }
+        reg
     }
 
     pub fn merge_repositories(repos: &[PersistedRepoSpec]) -> Self {

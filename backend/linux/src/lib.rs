@@ -137,6 +137,7 @@ impl LinuxBackend {
             .dirs
             .ensure_base_directories()
             .map_err(|e| BackendError::Io(format!("Failed to create base directories: {e}")))?;
+        game_manifest::ensure_local_manifests_seeded(&config.dirs.manifests_dir())?;
 
         // 2. Build internal dedicated multi-thread Tokio runtime
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -506,8 +507,22 @@ impl LauncherBackend for LinuxBackend {
                     (gids, guard.repositories.clone())
                 };
                 if !installed_game_ids.is_empty() {
-                    let registry =
-                        game_manifest::GameManifestRegistry::merge_repositories(&repos_bg);
+                    if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
+                        &inner_bg.http,
+                        &inner_bg.config.dirs.manifests_dir(),
+                    )
+                    .await
+                        && !updated_files.is_empty()
+                    {
+                        inner_bg.emit(BackendEvent::info_toast(format!(
+                            "Manifest source updated from GitHub: {}",
+                            updated_files.join(", ")
+                        )));
+                    }
+                    let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                        &inner_bg.config.dirs.manifests_dir(),
+                        &repos_bg,
+                    );
                     let mut fetched = HashMap::new();
                     for gid in installed_game_ids {
                         if fetched.contains_key(&gid) {
@@ -669,7 +684,10 @@ impl LauncherBackend for LinuxBackend {
                     .repositories
                     .clone()
             };
-            let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos_snapshot);
+            let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                &inner.config.dirs.manifests_dir(),
+                &repos_snapshot,
+            );
             let spec_opt = registry.get(&game_id).cloned();
 
             let install_dir_path = PathBuf::from(&install_dir);
@@ -1156,7 +1174,10 @@ impl LauncherBackend for LinuxBackend {
                             (inst, guard.repositories.clone())
                         };
                         let registry =
-                            game_manifest::GameManifestRegistry::merge_repositories(&repos);
+                            game_manifest::GameManifestRegistry::load_from_dir(
+                                &inner.config.dirs.manifests_dir(),
+                                &repos,
+                            );
                         let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
                             BackendError::Validation(format!(
                                 "Update/Download not supported for '{}'",
@@ -1464,7 +1485,10 @@ impl LauncherBackend for LinuxBackend {
                     .repositories
                     .clone()
             };
-            let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+            let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                &inner.config.dirs.manifests_dir(),
+                &repos,
+            );
             let (available, total) = game_downloader::disk_space_for_path(&install_dir).unwrap_or((0, 0));
             let Some(spec) = registry.get(&game_id).cloned() else {
                 return Ok(hyperx_domain::GamePreflightInfo {
@@ -1484,13 +1508,28 @@ impl LauncherBackend for LinuxBackend {
 
     fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>> {
         self.bridge(move |inner| async move {
+            if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
+                &inner.http,
+                &inner.config.dirs.manifests_dir(),
+            )
+            .await
+                && !updated_files.is_empty()
+            {
+                inner.emit(BackendEvent::info_toast(format!(
+                    "Manifest source updated from GitHub: {}",
+                    updated_files.join(", ")
+                )));
+            }
             let (repos, specs_to_sync) = {
                 let guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
                 let repos = guard.repositories.clone();
-                let reg = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+                let reg = game_manifest::GameManifestRegistry::load_from_dir(
+                    &inner.config.dirs.manifests_dir(),
+                    &repos,
+                );
                 let specs: Vec<_> = reg.all().into_iter().cloned().collect();
                 (repos, specs)
             };
@@ -1589,7 +1628,10 @@ impl LauncherBackend for LinuxBackend {
                     })?;
                 (inst, guard.repositories.clone())
             };
-            let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+            let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                &inner.config.dirs.manifests_dir(),
+                &repos,
+            );
             let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
                 BackendError::Validation(format!(
                     "Verification is not supported for '{}'",
@@ -2864,7 +2906,10 @@ fn resume_game_job_from_state(inner: &Arc<LinuxBackendInner>, install_id: &str) 
             .repositories
             .clone()
     };
-    let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
+    let registry = game_manifest::GameManifestRegistry::load_from_dir(
+        &inner.config.dirs.manifests_dir(),
+        &repos,
+    );
     if let Some(spec) = registry.get(&st.game_id).cloned() {
         spawn_game_download_task(
             Arc::clone(inner),

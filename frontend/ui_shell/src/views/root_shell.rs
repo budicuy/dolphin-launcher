@@ -128,9 +128,7 @@ impl RootShell {
         });
 
         let notification_island = cx.new(|cx| {
-            NotificationIsland::new(island_session, profile_store, cx)
-                .with_hub_deps(hub_deps, cx)
-                .with_navigation(navigation.clone(), cx)
+            NotificationIsland::new(island_session, profile_store, cx).with_hub_deps(hub_deps, cx)
         });
 
         // Layer 4: Floating Install Context Menu

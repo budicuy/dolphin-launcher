@@ -90,6 +90,7 @@ impl LinuxDirs {
         fs::create_dir_all(self.tmp_cache_dir())?;
         fs::create_dir_all(self.media_cache_dir())?;
         fs::create_dir_all(self.downloads_state_dir())?;
+        fs::create_dir_all(self.manifests_dir())?;
         Ok(())
     }
 
@@ -115,6 +116,10 @@ impl LinuxDirs {
 
     pub fn downloads_state_dir(&self) -> PathBuf {
         self.data_dir.join("downloads")
+    }
+
+    pub fn manifests_dir(&self) -> PathBuf {
+        self.data_dir.join("manifests")
     }
 
     pub fn steamrt_dir(&self) -> PathBuf {
