@@ -316,13 +316,9 @@ impl GameSettingsModal {
         let game_id = self.active_game_id(cx);
         let presets = self.session.read(cx).env_presets.clone();
         let options = build_preset_dropdown_options(&presets, &game_id, false);
-        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let cur_env = norm(self.env_vars_input.read(cx).text());
-        let cur_args = norm(self.launch_args_input.read(cx).text());
-        let matched_id = presets
-            .iter()
-            .find(|p| norm(&p.env_vars) == cur_env && norm(&p.launch_args) == cur_args)
-            .map(|p| p.id.clone());
+        let cur_env = self.env_vars_input.read(cx).text().to_string();
+        let cur_args = self.launch_args_input.read(cx).text().to_string();
+        let matched_id = match_preset_id_for_settings(&presets, &game_id, &cur_env, &cur_args);
 
         self.preset_dropdown.update(cx, |dd, cx| {
             dd.items = options;
@@ -1893,5 +1889,71 @@ impl Render for GameSettingsModal {
                     });
                 }),
             )
+    }
+}
+
+/// Matches the active `env_vars` + `launch_args` back to a preset id, prioritizing presets
+/// scoped to `game_id` before falling back to other presets with identical values.
+pub fn match_preset_id_for_settings(
+    presets: &[EnvPreset],
+    game_id: &str,
+    env_vars: &str,
+    launch_args: &str,
+) -> Option<String> {
+    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cur_env = norm(env_vars);
+    let cur_args = norm(launch_args);
+
+    presets
+        .iter()
+        .find(|p| {
+            p.game_id.as_deref() == Some(game_id)
+                && norm(&p.env_vars) == cur_env
+                && norm(&p.launch_args) == cur_args
+        })
+        .or_else(|| {
+            presets
+                .iter()
+                .find(|p| norm(&p.env_vars) == cur_env && norm(&p.launch_args) == cur_args)
+        })
+        .map(|p| p.id.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::match_preset_id_for_settings;
+    use hyperx_domain::EnvPreset;
+
+    #[test]
+    fn match_preset_prefers_game_scoped_preset_when_env_and_args_tie() {
+        let presets = vec![
+            EnvPreset {
+                id: "genshin".into(),
+                name: "Genshin Impact".into(),
+                game_id: Some("genshin".into()),
+                description: String::new(),
+                env_vars: "PROTONFIXES_DISABLE=1".into(),
+                launch_args: String::new(),
+                builtin: true,
+            },
+            EnvPreset {
+                id: "zzz".into(),
+                name: "Zenless Zone Zero".into(),
+                game_id: Some("zzz".into()),
+                description: String::new(),
+                env_vars: "PROTONFIXES_DISABLE=1".into(),
+                launch_args: String::new(),
+                builtin: true,
+            },
+        ];
+
+        assert_eq!(
+            match_preset_id_for_settings(&presets, "zzz", "PROTONFIXES_DISABLE=1", ""),
+            Some("zzz".into())
+        );
+        assert_eq!(
+            match_preset_id_for_settings(&presets, "genshin", "PROTONFIXES_DISABLE=1", ""),
+            Some("genshin".into())
+        );
     }
 }
