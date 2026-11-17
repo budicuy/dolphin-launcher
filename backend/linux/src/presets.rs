@@ -60,7 +60,7 @@ pub struct PresetsFileSchema {
 }
 
 fn default_presets_version() -> u32 {
-    2
+    3
 }
 
 /// Built-in curated environment presets seeded into `presets.json` on first run.
@@ -109,8 +109,8 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "zzz".to_string(),
             name: "Zenless Zone Zero (Linux / Proton)".to_string(),
             game_id: Some("zzz".to_string()),
-            description: "Preset minimal Zenless Zone Zero dengan PROTONFIXES_DISABLE=1.".to_string(),
-            env_vars: "PROTONFIXES_DISABLE=1".to_string(),
+            description: "Preset Zenless Zone Zero sesuai manifest third-party launcher (PROTONFIXES_DISABLE=1, SteamOS=1, STEAM_COMPAT_CONFIG=noxalia,gamedrive, WINEDLLOVERRIDES).".to_string(),
+            env_vars: "PROTONFIXES_DISABLE=1\nSteamOS=1\nSTEAM_COMPAT_CONFIG=noxalia,gamedrive\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d\"".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
