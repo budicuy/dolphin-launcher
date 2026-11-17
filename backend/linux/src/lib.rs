@@ -1695,8 +1695,23 @@ async fn install_runner_inner(
         BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
     })?;
 
+    let control = inner.queue.register_control(&job_id);
+    struct ControlCleanup {
+        queue: Arc<queue::QueueCoordinator>,
+        job_id: JobId,
+    }
+    impl Drop for ControlCleanup {
+        fn drop(&mut self) {
+            self.queue.unregister_control(&self.job_id);
+        }
+    }
+    let _control_cleanup = ControlCleanup {
+        queue: Arc::clone(&inner.queue),
+        job_id: job_id.clone(),
+    };
+
     // Enqueue Proton runner immediately so the user sees it queued behind
-    // umu-run, steamrt3, and steamrt4 in the Downloads progress view.
+    // steamrt3 and steamrt4 in the Downloads progress view.
     let runner_job = QueueJob {
         id: job_id.clone(),
         install_id: format!("runner:{version}"),
@@ -1710,9 +1725,33 @@ async fn install_runner_inner(
         .queue
         .enqueue(vec![runner_job.clone()], &|ev| inner.emit(ev));
 
-    let _runner_guard = inner.runner_download_lock.lock().await;
+    let _runner_guard = loop {
+        if !control.wait_if_paused().await {
+            inner
+                .queue
+                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Runner {version} download cancelled"
+            )));
+            return Ok(());
+        }
+        let guard = inner.runner_download_lock.lock().await;
+        if control.is_cancelled() {
+            inner
+                .queue
+                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Runner {version} download cancelled"
+            )));
+            return Ok(());
+        }
+        if !control.is_paused() {
+            break guard;
+        }
+        drop(guard);
+    };
 
-    // Ensure umu-run, steamrt3, and steamrt4 finish before downloading Proton.
+    // Ensure steamrt3 and steamrt4 finish before downloading Proton.
     let inner_rt = Arc::clone(&inner);
     if let Err(err) = inner
         .runtime_manager
@@ -1723,6 +1762,16 @@ async fn install_runner_inner(
             .queue
             .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
         return Err(err);
+    }
+
+    if !control.wait_if_paused().await {
+        inner
+            .queue
+            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+        inner.emit(BackendEvent::info_toast(format!(
+            "Runner {version} download cancelled"
+        )));
+        return Ok(());
     }
 
     inner.queue.start(runner_job, &|ev| inner.emit(ev));
@@ -1737,22 +1786,40 @@ async fn install_runner_inner(
     let inner_notify = Arc::clone(&inner);
     let install_res = inner
         .installer
-        .install_with_job(&meta, speed_limit, Some(&job_id), move |ev| {
-            if let BackendEvent::JobProgress(sample) = ev {
-                inner_notify
-                    .queue
-                    .update_progress(sample, &|e| inner_notify.emit(e));
-            } else {
-                inner_notify.emit(ev);
-            }
-        })
+        .install_with_job_and_control(
+            &meta,
+            speed_limit,
+            Some(&job_id),
+            Some(Arc::clone(&control)),
+            move |ev| {
+                if let BackendEvent::JobProgress(sample) = ev {
+                    inner_notify
+                        .queue
+                        .update_progress(sample, &|e| inner_notify.emit(e));
+                } else {
+                    inner_notify.emit(ev);
+                }
+            },
+        )
         .await;
 
-    if let Err(err) = install_res {
-        inner
-            .queue
-            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-        return Err(err);
+    match install_res {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            inner
+                .queue
+                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Runner {version} download cancelled"
+            )));
+            return Ok(());
+        }
+        Err(err) => {
+            inner
+                .queue
+                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+            return Err(err);
+        }
     }
 
     inner.queue.complete(&job_id, &|ev| inner.emit(ev));

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use hyperx_domain::{BackendError, BackendEvent, JobId, JobProgressSample};
 use crate::paths::LinuxDirs;
 use crate::proton_catalog::{ArchiveKind, RunnerArtifactMeta};
+use crate::queue::JobControl;
 
 /// Validates that a runner path segment (such as `group` or `version`) is a single, safe
 /// path component containing no directory separators, traversal segments (`.`, `..`), or non-normal path components.
@@ -111,6 +112,30 @@ impl RunnerInstallManager {
         job_id: Option<&JobId>,
         on_progress: impl Fn(BackendEvent) + Send + Sync,
     ) -> Result<PathBuf, BackendError> {
+        match self
+            .install_with_job_and_control(meta, speed_limit_kbps, job_id, None, on_progress)
+            .await?
+        {
+            Some(path) => Ok(path),
+            None => Err(BackendError::Validation(format!(
+                "Runner download for '{}' was cancelled",
+                meta.version
+            ))),
+        }
+    }
+
+    /// Downloads, verifies, extracts, and installs a Proton runner with optional download-queue
+    /// [`JobId`] telemetry and cooperative pause/cancel [`JobControl`].
+    ///
+    /// Returns `Ok(None)` if the download was cancelled via `control`.
+    pub async fn install_with_job_and_control(
+        &self,
+        meta: &RunnerArtifactMeta,
+        speed_limit_kbps: u64,
+        job_id: Option<&JobId>,
+        control: Option<Arc<JobControl>>,
+        on_progress: impl Fn(BackendEvent) + Send + Sync,
+    ) -> Result<Option<PathBuf>, BackendError> {
         // 0. Validate runner group and version path components
         validate_runner_segment(&meta.group, "group")?;
         validate_runner_segment(&meta.version, "version")?;
@@ -140,8 +165,20 @@ impl RunnerInstallManager {
             installed: false,
         });
 
+        if let Some(ctrl) = &control
+            && !ctrl.wait_if_paused().await
+        {
+            return Ok(None);
+        }
+
         // 2. Resolve expected checksum (if available)
         let expected_hash = self.resolve_expected_checksum(meta).await?;
+
+        if let Some(ctrl) = &control
+            && !ctrl.wait_if_paused().await
+        {
+            return Ok(None);
+        }
 
         // 3. Download streaming
         let tmp_dir = self.dirs.tmp_cache_dir();
@@ -152,9 +189,27 @@ impl RunnerInstallManager {
         let safe_filename = format!("{}.part", meta.version.replace(['/', '\\', ' '], "_"));
         let part_path = tmp_dir.join(safe_filename);
 
-        let response = self.http.get(&meta.download_url).send().await.map_err(|e| {
-            BackendError::Network(format!("Failed to connect to {}: {e}", meta.download_url))
-        })?;
+        let response = if let Some(ctrl) = &control {
+            tokio::select! {
+                _ = ctrl.cancelled() => {
+                    on_progress(BackendEvent::RunnerProgress {
+                        version: meta.version.clone(),
+                        progress: 0.0,
+                        installed: false,
+                    });
+                    return Ok(None);
+                }
+                res = self.http.get(&meta.download_url).send() => {
+                    res.map_err(|e| {
+                        BackendError::Network(format!("Failed to connect to {}: {e}", meta.download_url))
+                    })?
+                }
+            }
+        } else {
+            self.http.get(&meta.download_url).send().await.map_err(|e| {
+                BackendError::Network(format!("Failed to connect to {}: {e}", meta.download_url))
+            })?
+        };
 
         if !response.status().is_success() {
             let status = response.status();
@@ -186,13 +241,73 @@ impl RunnerInstallManager {
         let mut downloaded_bytes: u64 = 0;
         let mut last_emitted_progress: f32 = 0.0;
         let mut last_emitted_time = Instant::now();
-        let download_start_time = Instant::now();
+        let mut download_start_time = Instant::now();
 
         use tokio::io::AsyncWriteExt;
         let mut response = response;
-        while let Some(chunk) = response.chunk().await.map_err(|e| {
-            BackendError::Network(format!("Error reading download stream: {e}"))
-        })? {
+        loop {
+            if let Some(ctrl) = &control {
+                if ctrl.is_paused() {
+                    if let Some(jid) = job_id {
+                        let total = content_length.unwrap_or(downloaded_bytes).max(downloaded_bytes);
+                        on_progress(BackendEvent::JobProgress(JobProgressSample {
+                            job_id: jid.clone(),
+                            progress: last_emitted_progress,
+                            bytes_downloaded: downloaded_bytes,
+                            total_bytes: total,
+                            speed_bps: 0,
+                        }));
+                    }
+                    if !ctrl.wait_if_paused().await {
+                        drop(part_file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        on_progress(BackendEvent::RunnerProgress {
+                            version: meta.version.clone(),
+                            progress: 0.0,
+                            installed: false,
+                        });
+                        return Ok(None);
+                    }
+                    download_start_time = Instant::now();
+                } else if ctrl.is_cancelled() {
+                    drop(part_file);
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    on_progress(BackendEvent::RunnerProgress {
+                        version: meta.version.clone(),
+                        progress: 0.0,
+                        installed: false,
+                    });
+                    return Ok(None);
+                }
+            }
+
+            let next_chunk = if let Some(ctrl) = &control {
+                tokio::select! {
+                    _ = ctrl.cancelled() => {
+                        drop(part_file);
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        on_progress(BackendEvent::RunnerProgress {
+                            version: meta.version.clone(),
+                            progress: 0.0,
+                            installed: false,
+                        });
+                        return Ok(None);
+                    }
+                    chunk = response.chunk() => {
+                        chunk.map_err(|e| {
+                            BackendError::Network(format!("Error reading download stream: {e}"))
+                        })?
+                    }
+                }
+            } else {
+                response.chunk().await.map_err(|e| {
+                    BackendError::Network(format!("Error reading download stream: {e}"))
+                })?
+            };
+
+            let Some(chunk) = next_chunk else {
+                break;
+            };
             part_file.write_all(&chunk).await.map_err(|e| {
                 BackendError::Io(format!("Failed writing chunk to part file: {e}"))
             })?;
@@ -465,7 +580,7 @@ impl RunnerInstallManager {
                     progress: 1.0,
                     installed: true,
                 });
-                Ok(target_dir)
+                Ok(Some(target_dir))
             }
             Err(err) => {
                 let _ = tokio::fs::remove_file(&part_path).await;
