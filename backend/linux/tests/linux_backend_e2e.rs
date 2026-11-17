@@ -866,7 +866,8 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
     let snap2 = backend.bootstrap().await.expect("bootstrap 2");
     let wuwa_settings = snap2.install_settings.get(&wuwa_id).expect("wuwa settings");
     assert!(wuwa_settings.launch_args.contains("-krqlv=hd"));
-    assert!(wuwa_settings.env_vars.contains("GAMEID=umu-3513350"));
+    assert!(wuwa_settings.launch_args.contains("-SkipSplash"));
+    assert!(wuwa_settings.env_vars.trim().is_empty());
 
     // 2. Fallback to universal-default for unknown game
     let unknown_id = backend
@@ -886,7 +887,7 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
 
     let snap3 = backend.bootstrap().await.expect("bootstrap 3");
     let unk_settings = snap3.install_settings.get(&unknown_id).expect("unknown settings");
-    assert!(unk_settings.env_vars.contains("GAMEID=umu-default"));
+    assert!(unk_settings.env_vars.trim().is_empty());
 
     // 3. Save & delete custom preset; built-in deletion must fail
     let custom = hyperx_domain::EnvPreset {
