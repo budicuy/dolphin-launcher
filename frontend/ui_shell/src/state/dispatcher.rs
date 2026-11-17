@@ -103,6 +103,14 @@ pub fn dispatch_backend_event_sync(
             session.set_env_presets(presets);
             DispatchTarget::Session
         }
+        BackendEvent::SteamRuntimesUpdated(runtimes) => {
+            session.set_steam_runtimes(runtimes);
+            DispatchTarget::Session
+        }
+        BackendEvent::PrefixesUpdated(prefixes) => {
+            session.set_prefixes(prefixes);
+            DispatchTarget::Session
+        }
         BackendEvent::ExitRequested => DispatchTarget::Exit,
     }
 }
@@ -206,6 +214,18 @@ pub fn spawn_event_dispatcher(
                 BackendEvent::GlobalSettingsUpdated(settings) => {
                     session.update(cx, |s, cx| {
                         s.set_global_settings(settings);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::SteamRuntimesUpdated(runtimes) => {
+                    session.update(cx, |s, cx| {
+                        s.set_steam_runtimes(runtimes);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::PrefixesUpdated(prefixes) => {
+                    session.update(cx, |s, cx| {
+                        s.set_prefixes(prefixes);
                         cx.notify();
                     });
                 }
