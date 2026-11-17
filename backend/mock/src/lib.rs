@@ -742,6 +742,99 @@ impl LauncherBackend for MockBackend {
         })
     }
 
+    fn install_steam_runtime(
+        &self,
+        id: hyperx_domain::SteamRuntimeId,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.mutate(move |state| {
+            if let Some(rt) = state.steam_runtimes.iter_mut().find(|r| r.id == id) {
+                rt.installed = true;
+                rt.entry_point_ok = true;
+                rt.size_bytes = 320_000_000;
+            }
+            let runtimes = state.steam_runtimes.clone();
+            Ok((
+                (),
+                vec![
+                    BackendEvent::SteamRuntimesUpdated(runtimes),
+                    BackendEvent::info_toast(format!("Installed {}", id.display_name())),
+                ],
+            ))
+        })
+    }
+
+    fn repair_steam_runtime(
+        &self,
+        id: hyperx_domain::SteamRuntimeId,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.mutate(move |state| {
+            if let Some(rt) = state.steam_runtimes.iter_mut().find(|r| r.id == id) {
+                rt.installed = true;
+                rt.entry_point_ok = true;
+            }
+            let runtimes = state.steam_runtimes.clone();
+            Ok((
+                (),
+                vec![
+                    BackendEvent::SteamRuntimesUpdated(runtimes),
+                    BackendEvent::info_toast(format!("Repaired {}", id.display_name())),
+                ],
+            ))
+        })
+    }
+
+    fn uninstall_steam_runtime(
+        &self,
+        id: hyperx_domain::SteamRuntimeId,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.mutate(move |state| {
+            if state.running_state != RunningState::Idle {
+                return Err(BackendError::Validation(
+                    "Cannot uninstall Steam Runtime while a game is running".to_string(),
+                ));
+            }
+            if let Some(rt) = state.steam_runtimes.iter_mut().find(|r| r.id == id) {
+                rt.installed = false;
+                rt.entry_point_ok = false;
+                rt.size_bytes = 0;
+            }
+            let runtimes = state.steam_runtimes.clone();
+            Ok((
+                (),
+                vec![
+                    BackendEvent::SteamRuntimesUpdated(runtimes),
+                    BackendEvent::info_toast(format!("Uninstalled {}", id.display_name())),
+                ],
+            ))
+        })
+    }
+
+    fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
+        let prefix_name = prefix_name.to_string();
+        self.mutate(move |state| {
+            if state.running_state != RunningState::Idle {
+                return Err(BackendError::Validation(
+                    "Cannot delete prefix while a game is running".to_string(),
+                ));
+            }
+            let before = state.prefixes.len();
+            state.prefixes.retain(|p| p.name != prefix_name);
+            if state.prefixes.len() == before {
+                return Err(BackendError::NotFound(format!(
+                    "Prefix '{prefix_name}' not found"
+                )));
+            }
+            let prefixes = state.prefixes.clone();
+            Ok((
+                (),
+                vec![
+                    BackendEvent::PrefixesUpdated(prefixes),
+                    BackendEvent::info_toast(format!("Deleted prefix {prefix_name}")),
+                ],
+            ))
+        })
+    }
+
     fn add_repository(&self, req: AddRepoRequest) -> BackendFuture<Result<RepoInfo, BackendError>> {
         self.mutate(move |state| {
             let url = validate_repo_url(&req.url)?;

@@ -4,8 +4,9 @@ use std::collections::HashMap;
 
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, EnvPreset, GameEntry, GlobalSettings, InstallCard,
-    InstallDetails, InstallId, InstallSettings, MockScenarioPreset, QueueJob, QueueSnapshot,
-    RepoEntry, RunnerGroup, RunnerVersion, RunningState, BUILTIN_CATALOG_SEEDS,
+    InstallDetails, InstallId, InstallSettings, MockScenarioPreset, PrefixEntryInfo, QueueJob,
+    QueueSnapshot, RepoEntry, RunnerGroup, RunnerVersion, RunningState, SteamRuntimeId,
+    SteamRuntimeInfo, BUILTIN_CATALOG_SEEDS,
 };
 
 pub(crate) const DEFAULT_MOCK_SPEED_BPS: u64 = 92_000_000;
@@ -30,6 +31,8 @@ pub(crate) struct MockState {
     pub repositories: Vec<RepoEntry>,
     pub global_settings: GlobalSettings,
     pub presets: Vec<EnvPreset>,
+    pub steam_runtimes: Vec<SteamRuntimeInfo>,
+    pub prefixes: Vec<PrefixEntryInfo>,
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
     pub active_launch: Option<LaunchProgress>,
@@ -141,6 +144,8 @@ impl MockState {
             _ => ConnectivityStatus::Online,
         };
 
+        let used_by_install_ids: Vec<_> = installs.iter().map(|i| i.id.clone()).collect();
+
         Self {
             preset,
             installs,
@@ -153,6 +158,31 @@ impl MockState {
             repositories: default_repositories(),
             global_settings: default_global_settings(),
             presets: default_env_presets(),
+            steam_runtimes: vec![
+                SteamRuntimeInfo {
+                    id: SteamRuntimeId::SteamRt3,
+                    name: SteamRuntimeId::SteamRt3.display_name().to_string(),
+                    installed: true,
+                    entry_point_ok: true,
+                    size_bytes: 310_000_000,
+                    version: Some("3.0.20261110".to_string()),
+                },
+                SteamRuntimeInfo {
+                    id: SteamRuntimeId::SteamRt4,
+                    name: SteamRuntimeId::SteamRt4.display_name().to_string(),
+                    installed: true,
+                    entry_point_ok: true,
+                    size_bytes: 340_000_000,
+                    version: Some("4.0.20261110".to_string()),
+                },
+            ],
+            prefixes: vec![PrefixEntryInfo {
+                name: "shared".to_string(),
+                path: format!("{BASE_DATA_DIR}/prefixes/shared"),
+                size_bytes: 1_200_000_000,
+                is_shared: true,
+                used_by_install_ids,
+            }],
             connectivity,
             running_state: RunningState::Idle,
             active_launch: None,
@@ -172,6 +202,8 @@ impl MockState {
             install_settings: self.install_settings.clone(),
             global_settings: self.global_settings.clone(),
             presets: self.presets.clone(),
+            steam_runtimes: self.steam_runtimes.clone(),
+            prefixes: self.prefixes.clone(),
             connectivity: self.connectivity,
             running_state: self.running_state,
         }
