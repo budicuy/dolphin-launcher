@@ -117,6 +117,10 @@ impl LinuxDirs {
     pub fn presets_file(&self) -> PathBuf {
         self.config_dir.join("presets.json")
     }
+
+    pub fn active_session_file(&self) -> PathBuf {
+        self.data_dir.join("active-session.json")
+    }
 }
 
 /// Linux backend runtime configuration including API endpoints, directory layout, and TTLs.
