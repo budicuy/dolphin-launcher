@@ -1338,7 +1338,7 @@ impl LauncherBackend for LinuxBackend {
                     .clone()
             };
             let registry = game_manifest::GameManifestRegistry::merge_repositories(&repos);
-            let available = game_downloader::available_disk_bytes(&install_dir).unwrap_or(0);
+            let (available, total) = game_downloader::disk_space_for_path(&install_dir).unwrap_or((0, 0));
             let Some(spec) = registry.get(&game_id).cloned() else {
                 return Ok(hyperx_domain::GamePreflightInfo {
                     game_id,
@@ -1347,6 +1347,7 @@ impl LauncherBackend for LinuxBackend {
                     download_size_bytes: 0,
                     required_disk_bytes: 0,
                     available_disk_bytes: available,
+                    total_disk_bytes: total,
                     optional_packages: Vec::new(),
                 });
             };
@@ -2541,7 +2542,7 @@ async fn resolve_preflight_for_spec(
     spec: &hyperx_domain::GameManifestSpec,
     install_dir: &Path,
 ) -> Result<hyperx_domain::GamePreflightInfo, BackendError> {
-    let available = game_downloader::available_disk_bytes(install_dir).unwrap_or(0);
+    let (available, total) = game_downloader::disk_space_for_path(install_dir).unwrap_or((0, 0));
     match spec.provider {
         hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
             let meta = sophon::resolve_sophon_preflight(http, spec).await?;
@@ -2552,6 +2553,7 @@ async fn resolve_preflight_for_spec(
                 download_size_bytes: meta.download_size_bytes,
                 required_disk_bytes: meta.required_disk_bytes,
                 available_disk_bytes: available,
+                total_disk_bytes: total,
                 optional_packages: meta.optional_packages,
             })
         }
@@ -2564,6 +2566,7 @@ async fn resolve_preflight_for_spec(
                 download_size_bytes: meta.total_size_bytes,
                 required_disk_bytes: meta.total_size_bytes,
                 available_disk_bytes: available,
+                total_disk_bytes: total,
                 optional_packages: Vec::new(),
             })
         }

@@ -7,7 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseButton, ParentElement, Render, Styled, Window, div, relative,
+    KeyDownEvent, MouseButton, ParentElement, Render, Styled, Window, div,
+    prelude::FluentBuilder, relative,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{format_prefix_folder_name, DiskSpaceEstimate, GamePreflightInfo};
@@ -384,8 +385,11 @@ impl DownloadGameModal {
                 modal.is_loading_preflight = false;
                 match res {
                     Ok(info) => {
+                        let used = info
+                            .total_disk_bytes
+                            .saturating_sub(info.available_disk_bytes);
                         modal.disk_estimate = DiskSpaceEstimate {
-                            used_bytes: 0,
+                            used_bytes: used,
                             required_bytes: info.required_disk_bytes,
                             free_bytes: info.available_disk_bytes,
                         };
@@ -894,8 +898,9 @@ impl Render for DownloadGameModal {
             let req_bytes = self.effective_required_bytes();
             let dl_bytes = self.effective_download_bytes();
             let free_bytes = self.disk_estimate.free_bytes;
-            let total_est = (req_bytes + free_bytes).max(1);
-            let ratio = (req_bytes as f32 / total_est as f32).clamp(0.05, 0.95);
+            let used_bytes = self.disk_estimate.used_bytes;
+            let insufficient_space = req_bytes > free_bytes;
+            let deficit_bytes = req_bytes.saturating_sub(free_bytes);
 
             let req_label = if dl_bytes > 0 {
                 format!(
@@ -907,11 +912,56 @@ impl Render for DownloadGameModal {
                 format!("Required: {}", format_bytes(req_bytes))
             };
 
-            let disk_section = div()
+            let bar_element = if insufficient_space {
+                div()
+                    .w_full()
+                    .h(t.scale.disk_bar_height())
+                    .bg(t.colors.danger)
+                    .rounded(t.radius.xs)
+                    .overflow_hidden()
+            } else {
+                let total_disk = if used_bytes > 0 {
+                    used_bytes.saturating_add(free_bytes).max(req_bytes).max(1)
+                } else {
+                    req_bytes.saturating_add(free_bytes).max(1)
+                };
+                let used_ratio = (used_bytes as f32 / total_disk as f32).clamp(0.0, 1.0);
+                let game_ratio = (req_bytes as f32 / total_disk as f32)
+                    .clamp(0.02, (1.0 - used_ratio).max(0.02));
+
+                div()
+                    .w_full()
+                    .h(t.scale.disk_bar_height())
+                    .bg(t.colors.bg_surface_elevated)
+                    .rounded(t.radius.xs)
+                    .overflow_hidden()
+                    .flex()
+                    .flex_row()
+                    .when(used_bytes > 0, |el| {
+                        el.child(
+                            div()
+                                .h_full()
+                                .w(relative(used_ratio))
+                                .bg(t.colors.info),
+                        )
+                    })
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(game_ratio))
+                            .bg(t.colors.success),
+                    )
+            };
+
+            let mut disk_section = div()
                 .p(t.scale.space_md())
                 .bg(t.colors.bg_surface)
                 .border_1()
-                .border_color(t.colors.border_subtle)
+                .border_color(if insufficient_space {
+                    t.colors.danger
+                } else {
+                    t.colors.border_subtle
+                })
                 .rounded(t.radius.md)
                 .flex()
                 .flex_col()
@@ -923,36 +973,116 @@ impl Render for DownloadGameModal {
                         .justify_between()
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xs())
+                                .when(insufficient_space, |el| {
+                                    el.child(
+                                        div()
+                                            .px(t.scale.space_xxs())
+                                            .rounded(t.radius.xs)
+                                            .bg(t.colors.danger)
+                                            .text_size(t.typography.xs())
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.colors.text_on_accent)
+                                            .child("!"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(if insufficient_space {
+                                            t.colors.danger
+                                        } else {
+                                            t.colors.text_secondary
+                                        })
+                                        .child(req_label),
+                                ),
+                        )
+                        .child(
+                            div()
                                 .text_size(t.typography.xs())
-                                .text_color(t.colors.text_secondary)
-                                .child(req_label),
+                                .text_color(if insufficient_space {
+                                    t.colors.danger
+                                } else {
+                                    t.colors.text_muted
+                                })
+                                .child(format!("Available: {}", format_bytes(free_bytes))),
+                        ),
+                )
+                .child(bar_element);
+
+            if insufficient_space {
+                disk_section = disk_section.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.danger)
+                        .child(format!(
+                            "! Insufficient disk space: need {} more to install.",
+                            format_bytes(deficit_bytes)
+                        )),
+                );
+            } else {
+                let remaining_free = free_bytes.saturating_sub(req_bytes);
+                disk_section = disk_section.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_sm())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_sm())
+                                .when(used_bytes > 0, |el| {
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_xxs())
+                                            .child(
+                                                div()
+                                                    .size(t.scale.space_xs())
+                                                    .rounded(t.radius.xs)
+                                                    .bg(t.colors.info),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(t.typography.xs())
+                                                    .text_color(t.colors.text_muted)
+                                                    .child(format!("Used: {}", format_bytes(used_bytes))),
+                                            ),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(t.scale.space_xxs())
+                                        .child(
+                                            div()
+                                                .size(t.scale.space_xs())
+                                                .rounded(t.radius.xs)
+                                                .bg(t.colors.success),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(t.typography.xs())
+                                                .text_color(t.colors.text_muted)
+                                                .child(format!("Game: {}", format_bytes(req_bytes))),
+                                        ),
+                                ),
                         )
                         .child(
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_muted)
-                                .child(format!(
-                                    "Available: {}",
-                                    format_bytes(free_bytes)
-                                )),
-                        ),
-                )
-                .child(
-                    // Usage ratio bar
-                    div()
-                        .w_full()
-                        .h(t.scale.disk_bar_height())
-                        .bg(t.colors.bg_surface_elevated)
-                        .rounded(t.radius.xs)
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .w(relative(ratio))
-                                .rounded(t.radius.xs)
-                                .bg(t.colors.accent_primary),
+                                .child(format!("After install: {} free", format_bytes(remaining_free))),
                         ),
                 );
+            }
 
             body = body.child(disk_section);
         }
@@ -988,6 +1118,8 @@ impl Render for DownloadGameModal {
                 .preflight
                 .as_ref()
                 .is_some_and(|p| !p.supports_direct_download);
+        let insufficient_space =
+            !existing_install && self.effective_required_bytes() > self.disk_estimate.free_bytes;
 
         let entity = cx.entity().clone();
         let submit_btn = focusable_button(
@@ -995,7 +1127,7 @@ impl Render for DownloadGameModal {
             &self.submit_button_focus,
             Button::primary(submit_label)
                 .size(ButtonSize::Sm)
-                .disabled(is_submitting || direct_unsupported)
+                .disabled(is_submitting || direct_unsupported || insufficient_space)
                 .tone(if existing_install {
                     ButtonTone::Primary
                 } else {
@@ -1004,7 +1136,7 @@ impl Render for DownloadGameModal {
             window,
             cx,
             move |_window, cx| {
-                if direct_unsupported {
+                if direct_unsupported || insufficient_space {
                     return;
                 }
                 entity.update(cx, |this, cx| {

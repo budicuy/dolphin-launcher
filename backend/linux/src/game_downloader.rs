@@ -86,8 +86,8 @@ pub enum DownloadJobOutcome {
     Cancelled,
 }
 
-/// Returns available disk space in bytes for `path` (walking up to the nearest existing ancestor).
-pub fn available_disk_bytes(path: &Path) -> Result<u64, BackendError> {
+/// Returns `(available_bytes, total_bytes)` for `path` (walking up to the nearest existing ancestor).
+pub fn disk_space_for_path(path: &Path) -> Result<(u64, u64), BackendError> {
     let mut probe = path.to_path_buf();
     while !probe.exists() {
         if let Some(parent) = probe.parent() {
@@ -108,7 +108,17 @@ pub fn available_disk_bytes(path: &Path) -> Result<u64, BackendError> {
         )));
     }
     #[allow(clippy::unnecessary_cast)]
-    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    let frsize = stat.f_frsize as u64;
+    #[allow(clippy::unnecessary_cast)]
+    let available = (stat.f_bavail as u64).saturating_mul(frsize);
+    #[allow(clippy::unnecessary_cast)]
+    let total = (stat.f_blocks as u64).saturating_mul(frsize);
+    Ok((available, total))
+}
+
+/// Returns available disk space in bytes for `path` (walking up to the nearest existing ancestor).
+pub fn available_disk_bytes(path: &Path) -> Result<u64, BackendError> {
+    disk_space_for_path(path).map(|(available, _)| available)
 }
 
 /// Loads all incomplete download state JSON files from `<state_dir>/*.json`.
