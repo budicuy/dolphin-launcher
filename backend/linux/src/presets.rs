@@ -78,13 +78,13 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
         },
         EnvPreset {
             id: "wuwa".to_string(),
-            name: "Wuthering Waves (Linux / SteamDeck)".to_string(),
+            name: "Wuthering Waves (Linux / UMU)".to_string(),
             game_id: Some("wuwa".to_string()),
             description:
-                "Menyetel SteamDeck=1, SteamOS=1, dan GAMEID UMU untuk bypass error launcher Kuro."
+                "Menyetel GAMEID=umu-3513350 dan argumen -krqlv=hd untuk menjalankan Wuthering Waves 3.7/3.8+ tanpa launcher resmi Kuro."
                     .to_string(),
-            env_vars: "SteamDeck=1\nSteamOS=1\nGAMEID=umu-3513350\nSTORE=none".to_string(),
-            launch_args: String::new(),
+            env_vars: "GAMEID=umu-3513350\nSTORE=none".to_string(),
+            launch_args: "-krqlv=hd -SkipSplash".to_string(),
             builtin: true,
         },
         EnvPreset {
@@ -176,7 +176,15 @@ impl LinuxPresetsStore {
             && let Ok(parsed) = serde_json::from_slice::<PresetsFileSchema>(&bytes)
             && !parsed.presets.is_empty()
         {
-            return Ok(parsed.presets.into_iter().map(Into::into).collect());
+            let mut presets: Vec<EnvPreset> = parsed.presets.into_iter().map(Into::into).collect();
+            // Upgrade built-in wuwa preset if it was seeded without -krqlv launch_args
+            if let Some(wuwa) = presets.iter_mut().find(|p| p.id == "wuwa" && p.builtin)
+                && wuwa.launch_args.trim().is_empty()
+            {
+                wuwa.launch_args = "-krqlv=hd -SkipSplash".to_string();
+                let _ = self.save_atomic(&presets);
+            }
+            return Ok(presets);
         }
 
         let bak = self.backup_path();
@@ -225,7 +233,7 @@ mod tests {
         // Matches WuWa by game_id
         let wuwa = resolve_preset(&presets, "wuwa", None).expect("wuwa preset");
         assert_eq!(wuwa.id, "wuwa");
-        assert!(wuwa.env_vars.contains("SteamDeck=1"));
+        assert!(wuwa.launch_args.contains("-krqlv=hd"));
         assert!(wuwa.env_vars.contains("GAMEID=umu-3513350"));
 
         // Unknown game falls back to universal-default
