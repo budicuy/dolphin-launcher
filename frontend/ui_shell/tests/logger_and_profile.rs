@@ -262,6 +262,8 @@ fn session_state_separates_active_and_history_preserves_across_bootstrap_and_for
         install_settings: Default::default(),
         global_settings: GlobalSettings::default(),
         presets: Vec::new(),
+        steam_runtimes: Vec::new(),
+        prefixes: Vec::new(),
         connectivity: ConnectivityStatus::Online,
         running_state: RunningState::Idle,
     };

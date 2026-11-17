@@ -10,7 +10,8 @@ use std::pin::Pin;
 use hyperx_domain::{
     AddRepoRequest, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
     CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GlobalSettingsPatch,
-    InstallDetails, InstallId, InstallSettingPatch, QueueCommand, RepoInfo, UninstallOptions,
+    InstallDetails, InstallId, InstallSettingPatch, QueueCommand, RepoInfo, SteamRuntimeId,
+    UninstallOptions,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -50,9 +51,13 @@ pub trait LauncherBackend: Send + Sync {
     ) -> BackendFuture<Result<(), BackendError>>;
     fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>>;
 
-    // Runners, Repos, Global Settings, & Utility
+    // Runners, Steam Runtime, Prefixes, Repos, Global Settings, & Utility
     fn install_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>>;
     fn remove_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>>;
+    fn install_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
+    fn repair_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
+    fn uninstall_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
+    fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>>;
     fn add_repository(&self, req: AddRepoRequest) -> BackendFuture<Result<RepoInfo, BackendError>>;
     fn toggle_manifest(
         &self,

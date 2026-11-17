@@ -338,6 +338,8 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
         install_settings: HashMap::new(),
         global_settings: GlobalSettings::default(),
         presets: Vec::new(),
+        steam_runtimes: Vec::new(),
+        prefixes: Vec::new(),
         connectivity: ConnectivityStatus::Online,
         running_state: RunningState::Idle,
     };
