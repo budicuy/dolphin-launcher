@@ -370,7 +370,6 @@ pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
             latest_version: Some("3.8.0".into()),
             pack_index_urls: vec![
                 "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/common/indexFile.json".into(),
-                "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/hd/indexFile.json".into(),
             ],
             media_image_url: Some("https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/bbaf7234687942a09b65cd69a2667ce6.webp".into()),
             media_video_url: Some("https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/ff0934ed0155490ebee95201b758e07a.mp4".into()),

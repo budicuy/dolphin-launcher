@@ -812,7 +812,7 @@ impl Render for DownloadGameModal {
                                 .text_size(t.typography.xs())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.colors.text_secondary)
-                                .child("Optional Audio Packs"),
+                                .child("Optional Packs (Audio / Quality)"),
                         );
 
                     for (idx, pkg) in pf.optional_packages.iter().enumerate() {

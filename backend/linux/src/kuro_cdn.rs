@@ -5,7 +5,7 @@ use std::io::Read;
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use hyperx_domain::{BackendError, GameManifestSpec, MediaAssetInfo};
+use hyperx_domain::{BackendError, GameManifestSpec, MediaAssetInfo, OptionalPackageInfo};
 use serde::Deserialize;
 
 use crate::sophon::validate_safe_relative_path;
@@ -21,6 +21,7 @@ pub struct KuroFilePlan {
 pub struct KuroPreflightMetadata {
     pub latest_version: String,
     pub total_size_bytes: u64,
+    pub optional_packages: Vec<OptionalPackageInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,7 +181,41 @@ fn build_multipack_cdns(origin: &str) -> Vec<String> {
     cdns
 }
 
-/// Resolves latest version and total size from Kuro `pack_index_urls` (multi-pack) or `index.json`.
+fn derive_quality_pack_urls(pack_index_urls: &[String]) -> Vec<(&'static str, &'static str, String)> {
+    let Some(common_url) = pack_index_urls
+        .iter()
+        .find(|u| u.ends_with("/common/indexFile.json"))
+    else {
+        return Vec::new();
+    };
+    let prefix = common_url.trim_end_matches("/common/indexFile.json");
+    vec![
+        ("sd", "SD Quality Pack", format!("{prefix}/sd/indexFile.json")),
+        ("hd", "HD Quality Pack", format!("{prefix}/hd/indexFile.json")),
+        ("uhd", "UHD Quality Pack", format!("{prefix}/uhd/indexFile.json")),
+    ]
+}
+
+async fn sum_kuro_pack_bytes(
+    http: &reqwest::Client,
+    url: &str,
+    exclude_prefixes: &[String],
+) -> Result<u64, BackendError> {
+    let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, url).await?;
+    let mut total = 0u64;
+    for item in payload.resource {
+        if exclude_prefixes
+            .iter()
+            .any(|p| !p.is_empty() && item.dest.starts_with(p))
+        {
+            continue;
+        }
+        total = total.saturating_add(item.size);
+    }
+    Ok(total)
+}
+
+/// Resolves latest version, core `common` size, and optional `SD`/`HD`/`UHD` quality packs.
 pub async fn resolve_kuro_preflight(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
@@ -188,18 +223,40 @@ pub async fn resolve_kuro_preflight(
     if !spec.pack_index_urls.is_empty() {
         let mut total_size = 0u64;
         for pack_url in &spec.pack_index_urls {
-            let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, pack_url).await?;
-            for item in payload.resource {
-                if spec
-                    .exclude_prefixes
-                    .iter()
-                    .any(|p| !p.is_empty() && item.dest.starts_with(p))
+            total_size = total_size.saturating_add(
+                sum_kuro_pack_bytes(http, pack_url, &spec.exclude_prefixes).await?,
+            );
+        }
+
+        let mut optional_packages = Vec::new();
+        let quality_candidates = derive_quality_pack_urls(&spec.pack_index_urls);
+        if quality_candidates.len() == 3 {
+            let (id0, lbl0, u0) = &quality_candidates[0];
+            let (id1, lbl1, u1) = &quality_candidates[1];
+            let (id2, lbl2, u2) = &quality_candidates[2];
+            let (sz0, sz1, sz2) = tokio::join!(
+                sum_kuro_pack_bytes(http, u0, &spec.exclude_prefixes),
+                sum_kuro_pack_bytes(http, u1, &spec.exclude_prefixes),
+                sum_kuro_pack_bytes(http, u2, &spec.exclude_prefixes),
+            );
+            for (id, label, sz_res) in [
+                (*id0, *lbl0, sz0),
+                (*id1, *lbl1, sz1),
+                (*id2, *lbl2, sz2),
+            ] {
+                if let Ok(sz) = sz_res
+                    && sz > 0
                 {
-                    continue;
+                    optional_packages.push(OptionalPackageInfo {
+                        id: id.to_string(),
+                        label: label.to_string(),
+                        download_size_bytes: sz,
+                        required_disk_bytes: sz,
+                    });
                 }
-                total_size = total_size.saturating_add(item.size);
             }
         }
+
         let version = spec
             .latest_version
             .clone()
@@ -208,6 +265,7 @@ pub async fn resolve_kuro_preflight(
         return Ok(KuroPreflightMetadata {
             latest_version: version,
             total_size_bytes: total_size,
+            optional_packages,
         });
     }
 
@@ -215,21 +273,34 @@ pub async fn resolve_kuro_preflight(
     Ok(KuroPreflightMetadata {
         latest_version: def.version,
         total_size_bytes: def.config.size,
+        optional_packages: Vec::new(),
     })
 }
 
-/// Resolves the full file list from Kuro multi-pack `pack_index_urls` or `index.json` -> `indexFile.json` with CDN fallback.
+/// Resolves the full file list from Kuro multi-pack `pack_index_urls` (+ selected quality packs) or `index.json`.
 pub async fn resolve_kuro_release(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
+    selected_components: &[String],
 ) -> Result<KuroResolvedRelease, BackendError> {
     if !spec.pack_index_urls.is_empty() {
         let (origin, base_path) = split_origin_and_base_path(&spec.endpoint_url);
         let cdns = build_multipack_cdns(&origin);
+        let mut urls_to_fetch = spec.pack_index_urls.clone();
+        for (id, _, url) in derive_quality_pack_urls(&spec.pack_index_urls) {
+            if selected_components
+                .iter()
+                .any(|c| c.eq_ignore_ascii_case(id))
+                && !urls_to_fetch.contains(&url)
+            {
+                urls_to_fetch.push(url);
+            }
+        }
+
         let mut files = Vec::new();
         let mut total_size = 0u64;
 
-        for pack_url in &spec.pack_index_urls {
+        for pack_url in &urls_to_fetch {
             let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, pack_url).await?;
             for item in payload.resource {
                 let _ = validate_safe_relative_path(&item.dest)?;

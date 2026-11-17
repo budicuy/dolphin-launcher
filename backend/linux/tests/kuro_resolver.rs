@@ -106,7 +106,7 @@ async fn test_kuro_cdn_priority_gzip_and_fallback() {
     assert_eq!(pre.latest_version, "3.7.1");
     assert_eq!(pre.total_size_bytes, 123456);
 
-    let rel = resolve_kuro_release(&http, &spec).await.unwrap();
+    let rel = resolve_kuro_release(&http, &spec, &[]).await.unwrap();
     assert_eq!(rel.version, "3.7.1");
     assert_eq!(rel.cdn_base_urls[0], format!("{base}/cdn_primary"));
     assert_eq!(rel.cdn_base_urls[1], format!("{base}/cdn_backup"));
@@ -170,7 +170,7 @@ async fn test_kuro_rejects_path_traversal_dest() {
     spec.endpoint_url = format!("{base}/index.json");
     spec.pack_index_urls.clear();
 
-    let err = resolve_kuro_release(&reqwest::Client::new(), &spec)
+    let err = resolve_kuro_release(&reqwest::Client::new(), &spec, &[])
         .await
         .unwrap_err();
     assert!(matches!(err, BackendError::Validation(_)));
@@ -286,8 +286,8 @@ async fn test_kuro_multipack_index_files_combines_common_and_hd() {
         .unwrap(),
     );
 
-    tokio::spawn(async move {
-        for _ in 0..4 {
+    let srv = tokio::spawn(async move {
+        loop {
             let Ok((mut stream, _)) = listener.accept().await else {
                 break;
             };
@@ -299,13 +299,20 @@ async fn test_kuro_multipack_index_files_combines_common_and_hd() {
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let body = if req.contains("/common/indexFile.json") {
                     common.as_slice()
-                } else {
+                } else if req.contains("/hd/indexFile.json") {
                     hd.as_slice()
+                } else {
+                    b""
                 };
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
+                let resp = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                };
                 let _ = stream.write_all(resp.as_bytes()).await;
                 let _ = stream.write_all(body).await;
             });
@@ -318,19 +325,23 @@ async fn test_kuro_multipack_index_files_combines_common_and_hd() {
         .unwrap();
     spec.latest_version = Some("3.8.0".into());
     spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
-    spec.pack_index_urls = vec![
-        format!("{base}/common/indexFile.json"),
-        format!("{base}/hd/indexFile.json"),
-    ];
+    spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
 
     let http = reqwest::Client::new();
     let preflight = resolve_kuro_preflight(&http, &spec).await.unwrap();
     assert_eq!(preflight.latest_version, "3.8.0");
-    assert_eq!(preflight.total_size_bytes, 3500);
+    assert_eq!(preflight.total_size_bytes, 1000);
+    assert!(preflight
+        .optional_packages
+        .iter()
+        .any(|p| p.id == "hd" && p.download_size_bytes == 2500));
 
-    let release = resolve_kuro_release(&http, &spec).await.unwrap();
+    let release = resolve_kuro_release(&http, &spec, &["hd".to_string()])
+        .await
+        .unwrap();
     assert_eq!(release.version, "3.8.0");
     assert_eq!(release.total_size_bytes, 3500);
     assert_eq!(release.files.len(), 2);
     assert_eq!(release.resources_base_path, "launcher/game/G153/50004/3.8.0/hash/zip");
+    srv.abort();
 }
