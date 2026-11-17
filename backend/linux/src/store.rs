@@ -267,6 +267,8 @@ pub struct ConfigFileSchema {
     pub installs: Vec<PersistedInstall>,
     #[serde(default)]
     pub repositories: Vec<crate::game_manifest::PersistedRepoSpec>,
+    #[serde(default)]
+    pub latest_versions: std::collections::HashMap<String, String>,
 }
 
 impl Default for ConfigFileSchema {
@@ -277,6 +279,7 @@ impl Default for ConfigFileSchema {
             selected_install_id: None,
             installs: Vec::new(),
             repositories: Vec::new(),
+            latest_versions: std::collections::HashMap::new(),
         }
     }
 }
@@ -294,6 +297,7 @@ impl ConfigFileSchema {
             selected_install_id: None,
             installs: Vec::new(),
             repositories: Vec::new(),
+            latest_versions: std::collections::HashMap::new(),
         }
     }
 }

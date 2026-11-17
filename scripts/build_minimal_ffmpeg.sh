@@ -38,7 +38,7 @@ pushd "$FFMPEG_SRC" >/dev/null
     --enable-demuxer=mov,mp4,matroska,webm \
     --enable-decoder=vp9,vp8,h264,av1 \
     --enable-parser=vp9,h264 \
-    --enable-filter=scale,fps,format \
+    --enable-filter=scale,crop,fps,format \
     --enable-protocol=file,pipe \
     --enable-muxer=rawvideo \
     --enable-encoder=rawvideo
