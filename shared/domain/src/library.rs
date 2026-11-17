@@ -57,7 +57,6 @@ pub struct InstallDetails {
     pub latest_version: Option<String>,
     pub banner_url: Option<String>,
     pub icon_url: Option<String>,
-    pub ignore_updates: bool,
     pub install_path: String,
     pub installed_size_bytes: u64,
 }
@@ -91,7 +90,6 @@ pub struct ButtonDetermineInput<'a> {
     pub has_install: bool,
     pub installed_version: Option<&'a str>,
     pub latest_version: Option<&'a str>,
-    pub ignore_updates: bool,
     pub has_resume_state: bool,
     pub is_updating_resume: bool,
     pub is_downloading: bool,
@@ -102,7 +100,7 @@ pub struct ButtonDetermineInput<'a> {
 /// 1. `Pause` if `is_downloading`
 /// 2. `Queued` if `is_queued`
 /// 3. `Download` if `!has_install`
-/// 4. `Update` if updates not ignored and an update is needed, unless update is currently paused (`is_updating_resume`)
+/// 4. `Update` if an update is needed, unless update is currently paused (`is_updating_resume`)
 /// 5. `Resume` if paused (`has_resume_state` or `is_updating_resume`)
 /// 6. `Launch` otherwise
 pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
@@ -116,12 +114,11 @@ pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
         return ButtonType::Download;
     }
 
-    let update_needed = !input.ignore_updates
-        && match (input.installed_version, input.latest_version) {
-            (Some(installed), Some(latest)) => installed != latest,
-            (None, Some(_)) => true,
-            _ => false,
-        };
+    let update_needed = match (input.installed_version, input.latest_version) {
+        (Some(installed), Some(latest)) => installed != latest,
+        (None, Some(_)) => true,
+        _ => false,
+    };
 
     if update_needed && !input.is_updating_resume {
         ButtonType::Update
@@ -141,7 +138,6 @@ pub struct CreateInstallRequest {
     pub prefix_dir: String,
     pub existing_install: bool,
     pub skip_hash: bool,
-    pub ignore_updates: bool,
     pub runner_version: Option<String>,
     pub preset_id: Option<String>,
 }

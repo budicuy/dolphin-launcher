@@ -79,7 +79,6 @@ pub fn build_download_request(
     prefix_dir: &str,
     existing_install: bool,
     skip_hash: bool,
-    ignore_updates: bool,
     runner_version: Option<&str>,
 ) -> CreateInstallRequest {
     CreateInstallRequest {
@@ -89,7 +88,6 @@ pub fn build_download_request(
         prefix_dir: prefix_dir.trim().to_string(),
         existing_install,
         skip_hash,
-        ignore_updates,
         runner_version: runner_version
             .map(str::trim)
             .filter(|s| !s.is_empty())

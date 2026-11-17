@@ -83,7 +83,6 @@ impl MockState {
                     latest_version: Some(seed.latest_version.to_string()),
                     banner_url: Some(seed.banner.to_string()),
                     icon_url: Some(seed.icon.to_string()),
-                    ignore_updates: false,
                     install_path: install_path.clone(),
                     installed_size_bytes: seed.installed_size_bytes,
                 },
@@ -106,7 +105,6 @@ impl MockState {
                     target_fps: 120,
                     xxmi_enabled: false,
                     xxmi_path: format!("{BASE_DATA_DIR}/xxmi/{}", seed.id),
-                    ignore_updates: false,
                 },
             );
         }

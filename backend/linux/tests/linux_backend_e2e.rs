@@ -177,7 +177,6 @@ async fn test_e2e_add_install_rejects_download_fase_1() {
         prefix_dir: "".into(),
         existing_install: false,
         skip_hash: false,
-        ignore_updates: false,
         runner_version: None,
         preset_id: None,
     };
@@ -218,7 +217,6 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
         prefix_dir: "".into(),
         existing_install: true,
         skip_hash: false,
-        ignore_updates: false,
         runner_version: None,
         preset_id: None,
     };
@@ -369,7 +367,6 @@ async fn test_e2e_install_runner_and_launch_game() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: Some("GE-Proton10-20".into()),
             preset_id: None,
         })
@@ -471,7 +468,6 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -486,7 +482,6 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -564,7 +559,6 @@ async fn test_e2e_reorder_installs() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -579,7 +573,6 @@ async fn test_e2e_reorder_installs() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -816,7 +809,6 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -838,7 +830,6 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -897,7 +888,6 @@ async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: Some("dwproton-11.0-5".into()),
             preset_id: None,
         })
@@ -960,7 +950,6 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })
@@ -974,7 +963,6 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            ignore_updates: false,
             runner_version: None,
             preset_id: None,
         })

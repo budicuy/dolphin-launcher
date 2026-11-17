@@ -111,7 +111,6 @@ fn prefix_folder_naming_and_imported_button_type() {
         has_install: true,
         installed_version: Some("Imported"),
         latest_version: Some("Imported"),
-        ignore_updates: false,
         has_resume_state: false,
         is_updating_resume: false,
         is_downloading: false,

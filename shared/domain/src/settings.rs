@@ -19,7 +19,6 @@ pub struct InstallSettings {
     pub target_fps: u32,
     pub xxmi_enabled: bool,
     pub xxmi_path: String,
-    pub ignore_updates: bool,
 }
 
 /// Patch structure for updating individual install settings fields.
@@ -38,7 +37,6 @@ pub struct InstallSettingPatch {
     pub target_fps: Option<u32>,
     pub xxmi_enabled: Option<bool>,
     pub xxmi_path: Option<String>,
-    pub ignore_updates: Option<bool>,
 }
 
 /// Application-wide global settings.

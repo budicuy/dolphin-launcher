@@ -1,6 +1,6 @@
 use hyperx_domain::{
-    ButtonType, ConnectivityStatus, GameAction, InstallCard, InstallDetails, InstallSettings,
-    JobProgressSample, QueueJob, QueueSnapshot, RunningState,
+    ButtonType, ConnectivityStatus, GameAction, InstallCard, InstallDetails, JobProgressSample,
+    QueueJob, QueueSnapshot, RunningState,
 };
 use hyperx_ui_kit::button::ButtonTone;
 use hyperx_ui_shell::state::QueueState;
@@ -127,15 +127,6 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
     assert_eq!(update_state.progress, None);
     assert!(!update_state.is_pausing);
 
-    let ignored_settings = InstallSettings {
-        install_id: "hsr".into(),
-        ignore_updates: true,
-        ..InstallSettings::default()
-    };
-    let launch_when_ignored =
-        resolve_active_action_state(&card, None, Some(&ignored_settings), &empty_queue);
-    assert_eq!(launch_when_ignored.button_type, ButtonType::Launch);
-
     let mut live_queue = QueueState::default();
     live_queue.update_snapshot(QueueSnapshot {
         running: Some(QueueJob {
@@ -186,7 +177,6 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         latest_version: Some("4.7.0".into()),
         banner_url: None,
         icon_url: None,
-        ignore_updates: false,
         install_path: "/games/hsr".into(),
         installed_size_bytes: 0,
     };

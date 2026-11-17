@@ -36,7 +36,6 @@ fn test_config_store_roundtrip_and_backup_creation() {
         install_path: "/tmp/games/hsr".into(),
         executable_path: "/tmp/games/hsr/StarRail.exe".into(),
         installed_size_bytes: 1024,
-        ignore_updates: false,
         settings: PersistedInstallSettings::default(),
     });
 

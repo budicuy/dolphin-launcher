@@ -294,7 +294,6 @@ impl LauncherBackend for MockBackend {
                 latest_version: Some(latest_version.clone()),
                 banner_url,
                 icon_url,
-                ignore_updates: req.ignore_updates,
                 install_path: install_dir.to_string(),
                 installed_size_bytes,
             };
@@ -335,7 +334,6 @@ impl LauncherBackend for MockBackend {
                 prefix_path: prefix_dir.to_string(),
                 enable_gamemode: true,
                 target_fps: 120,
-                ignore_updates: req.ignore_updates,
                 ..InstallSettings::default()
             };
 
@@ -423,14 +421,6 @@ impl LauncherBackend for MockBackend {
                 install_id: id.clone(),
                 settings: updated_settings,
             }];
-            if let Some(ignore) = patch.ignore_updates
-                && let Some(details) = state.details.get_mut(&id)
-            {
-                details.ignore_updates = ignore;
-                if state.active_install_id.as_deref() == Some(id.as_str()) {
-                    events.push(BackendEvent::InstallSelected(details.clone()));
-                }
-            }
 
             events.push(BackendEvent::info_toast("Installation settings saved"));
             Ok(((), events))
@@ -1498,9 +1488,6 @@ fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &InstallSe
     }
     if let Some(ref xxmi_path) = patch.xxmi_path {
         settings.xxmi_path = xxmi_path.clone();
-    }
-    if let Some(ignore_updates) = patch.ignore_updates {
-        settings.ignore_updates = ignore_updates;
     }
 }
 

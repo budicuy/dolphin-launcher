@@ -558,7 +558,6 @@ impl LauncherBackend for LinuxBackend {
                     install_path: install_dir_path.to_string_lossy().to_string(),
                     executable_path: exe_path.to_string_lossy().to_string(),
                     installed_size_bytes,
-                    ignore_updates: req.ignore_updates,
                     settings: PersistedInstallSettings {
                         runner_version,
                         prefix_path: prefix_path.to_string_lossy().to_string(),
@@ -692,9 +691,6 @@ impl LauncherBackend for LinuxBackend {
                 }
                 if let Some(p) = patch.xxmi_path {
                     inst.settings.xxmi_path = p;
-                }
-                if let Some(b) = patch.ignore_updates {
-                    inst.ignore_updates = b;
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
