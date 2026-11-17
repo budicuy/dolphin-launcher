@@ -3,11 +3,11 @@
 use std::sync::{Arc, Mutex};
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Window, div,
+    Animation, AnimationExt as _, AppContext, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Styled, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::ActivePopup;
+use hyperx_domain::{ActivePopup, RunningState};
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
 use crate::assets::BackgroundCache;
@@ -509,6 +509,32 @@ impl Render for RootShell {
 
         // Layer 0: Background Stage
         root = root.child(self.background_stage.clone());
+
+        // Layer 0.5: Animated Frosted Glass Effect while a game session is running
+        if self._session.read(cx).running_state != RunningState::Idle {
+            let glass_tint = t.colors.bg_hud_pill;
+            let glass_glow = t.colors.accent_soft;
+            let glass_overlay = div()
+                .id("session_running_glass_layer")
+                .size_full()
+                .absolute()
+                .inset_0()
+                .bg(glass_tint)
+                .child(
+                    div()
+                        .size_full()
+                        .bg(glass_glow)
+                        .with_animation(
+                            "session_glass_breathe",
+                            Animation::new(std::time::Duration::from_millis(2400)).repeat(),
+                            move |el, delta| {
+                                let wave = (delta * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+                                el.opacity(0.18 + wave * 0.32)
+                            },
+                        ),
+                );
+            root = root.child(glass_overlay);
+        }
 
         // Layer 1: HomeStage
         let home_stage = div()

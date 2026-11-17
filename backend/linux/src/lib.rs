@@ -45,7 +45,7 @@ struct LinuxBackendInner {
     subscribers: std::sync::Mutex<Vec<async_channel::Sender<BackendEvent>>>,
     running_state: std::sync::Mutex<RunningState>,
     connectivity: std::sync::Mutex<hyperx_domain::ConnectivityStatus>,
-    active_launch_handle: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
+    active_launch_handle: std::sync::Mutex<Option<RunningProcessSession>>,
     runtime_manager: RuntimeManager,
     catalog_service: ProtonCatalogService,
     installer: RunnerInstallManager,
@@ -775,9 +775,36 @@ impl LauncherBackend for LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
+            if action == GameAction::Cancel {
+                if let Some(mut session) = inner
+                    .active_launch_handle
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    session.terminate();
+                    *inner
+                        .running_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = RunningState::Idle;
+                    let connectivity = *inner
+                        .connectivity
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inner.emit(BackendEvent::SessionChanged {
+                        connectivity,
+                        running: RunningState::Idle,
+                    });
+                    inner.emit(BackendEvent::info_toast("Game session ended"));
+                    return Ok(());
+                }
+                return Err(BackendError::Validation(
+                    "No active game session to end".to_string(),
+                ));
+            }
             if action != GameAction::Launch {
                 return Err(BackendError::Validation(format!(
-                    "Game action {action:?} is not supported in Phase 1; only Launch is available"
+                    "Game action {action:?} is not supported in Phase 1; only Launch and Cancel (End Session) are available"
                 )));
             }
 

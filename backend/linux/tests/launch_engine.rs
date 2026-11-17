@@ -220,11 +220,11 @@ exit 0
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let handle = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
+    let session = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
         let _ = tx.send_blocking(ev);
     }).expect("spawn_and_track_game should succeed");
 
-    handle.await.expect("join handle should finish");
+    session.handle.await.expect("join handle should finish");
 
     // Collect all events
     let mut events = Vec::new();
@@ -299,11 +299,11 @@ exit 0
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let handle = spawn_and_track_game(plan, ConnectivityStatus::Slow, move |ev| {
+    let session = spawn_and_track_game(plan, ConnectivityStatus::Slow, move |ev| {
         let _ = tx.send_blocking(ev);
     }).expect("spawn_and_track_game should succeed");
 
-    handle.await.expect("join handle should finish");
+    session.handle.await.expect("join handle should finish");
 
     let mut events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
@@ -370,11 +370,11 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let handle = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
+    let session = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
         let _ = tx.send_blocking(ev);
     }).expect("spawn_and_track_game should succeed");
 
-    handle.await.expect("join handle should finish");
+    session.handle.await.expect("join handle should finish");
 
     let mut events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
@@ -398,5 +398,62 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     assert!(
         running_idx.unwrap() < exit_idx.unwrap(),
         "Running should precede ExitRequested"
+    );
+}
+
+#[tokio::test]
+async fn test_terminate_running_process_session() {
+    let tmp = tempfile::tempdir().unwrap();
+    let umu_run = tmp.path().join("umu-run");
+    let exe = tmp.path().join("game.exe");
+    let prefix = tmp.path().join("pfx");
+    let proton = tmp.path().join("proton");
+    std::fs::create_dir_all(&prefix).unwrap();
+    std::fs::create_dir_all(&proton).unwrap();
+    std::fs::write(proton.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(&exe, "MZ").unwrap();
+    std::fs::write(&umu_run, "#!/bin/sh\nsleep 30\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&umu_run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(proton.join("proton"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let plan = LaunchPlan {
+        umu_run,
+        executable: exe,
+        working_dir: tmp.path().to_path_buf(),
+        wineprefix: prefix,
+        proton_path: proton,
+        args: Vec::new(),
+        env_pairs: Vec::new(),
+        exit_after_launch: false,
+    };
+
+    let (tx, rx) = async_channel::unbounded();
+    let mut session = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
+        let _ = tx.send_blocking(ev);
+    })
+    .expect("spawn_and_track_game should succeed");
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    session.terminate();
+    session.handle.await.expect("terminated session handle should finish quickly");
+
+    let mut events = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        events.push(ev);
+    }
+    assert!(events.iter().any(|e| matches!(
+        e,
+        BackendEvent::SessionChanged {
+            running: RunningState::Idle,
+            ..
+        }
+    )));
+    assert!(
+        !events.iter().any(|e| matches!(e, BackendEvent::Toast { is_error: true, .. })),
+        "Terminating a session intentionally must not emit an error toast"
     );
 }
