@@ -891,6 +891,27 @@ impl LauncherBackend for LinuxBackend {
             env_map.insert("UMU_RUNTIME_UPDATE".to_string(), "0".to_string());
             env_map.insert("STORE".to_string(), "none".to_string());
 
+            // Auto-mount game directory in steamrt container when located outside $HOME (e.g. /mnt/...)
+            let exe_path_obj = Path::new(&inst.executable_path);
+            if let Some(game_parent) = exe_path_obj.parent() {
+                let in_home = std::env::var_os("HOME")
+                    .filter(|h| !h.is_empty())
+                    .map(PathBuf::from)
+                    .is_some_and(|home| game_parent.starts_with(&home));
+                if !in_home {
+                    let mount_target = Path::new(&inst.install_path);
+                    let mount_path = if mount_target.exists() {
+                        mount_target
+                    } else {
+                        game_parent
+                    };
+                    env_map.insert(
+                        "STEAM_COMPAT_MOUNTS".to_string(),
+                        mount_path.to_string_lossy().to_string(),
+                    );
+                }
+            }
+
             if inst.settings.mangohud {
                 env_map.insert("MANGOHUD".to_string(), "1".to_string());
             }
