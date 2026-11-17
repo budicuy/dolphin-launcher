@@ -60,7 +60,7 @@ pub struct PresetsFileSchema {
 }
 
 fn default_presets_version() -> u32 {
-    3
+    4
 }
 
 /// Built-in curated environment presets seeded into `presets.json` on first run.
