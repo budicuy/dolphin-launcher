@@ -151,6 +151,11 @@ pub enum BackendEvent {
         progress: f32,
         installed: bool,
     },
+    MediaCacheUpdated {
+        game_id: String,
+        image_path: Option<String>,
+        video_path: Option<String>,
+    },
     SessionChanged {
         connectivity: ConnectivityStatus,
         running: RunningState,

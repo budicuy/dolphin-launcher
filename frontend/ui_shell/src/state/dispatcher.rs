@@ -75,6 +75,33 @@ pub fn dispatch_backend_event_sync(
             runners.update_progress(&version, progress, installed);
             DispatchTarget::Runners
         }
+        BackendEvent::MediaCacheUpdated {
+            game_id,
+            image_path,
+            video_path,
+        } => {
+            for card in &mut library.installs {
+                if card.game_id == game_id {
+                    if let Some(ref img) = image_path {
+                        card.background_path = Some(img.clone());
+                    }
+                    if let Some(ref vid) = video_path {
+                        card.background_video_path = Some(vid.clone());
+                    }
+                }
+            }
+            for details in library.details.values_mut() {
+                if details.game_id == game_id {
+                    if let Some(ref img) = image_path {
+                        details.banner_url = Some(img.clone());
+                    }
+                    if let Some(ref vid) = video_path {
+                        details.background_video_path = Some(vid.clone());
+                    }
+                }
+            }
+            DispatchTarget::Library
+        }
         BackendEvent::SessionChanged {
             connectivity,
             running,
@@ -182,6 +209,35 @@ pub fn spawn_event_dispatcher(
                 } => {
                     runners.update(cx, |r, cx| {
                         r.update_progress(&version, progress, installed);
+                        cx.notify();
+                    });
+                }
+                BackendEvent::MediaCacheUpdated {
+                    game_id,
+                    image_path,
+                    video_path,
+                } => {
+                    library.update(cx, |lib, cx| {
+                        for card in &mut lib.installs {
+                            if card.game_id == game_id {
+                                if let Some(ref img) = image_path {
+                                    card.background_path = Some(img.clone());
+                                }
+                                if let Some(ref vid) = video_path {
+                                    card.background_video_path = Some(vid.clone());
+                                }
+                            }
+                        }
+                        for details in lib.details.values_mut() {
+                            if details.game_id == game_id {
+                                if let Some(ref img) = image_path {
+                                    details.banner_url = Some(img.clone());
+                                }
+                                if let Some(ref vid) = video_path {
+                                    details.background_video_path = Some(vid.clone());
+                                }
+                            }
+                        }
                         cx.notify();
                     });
                 }

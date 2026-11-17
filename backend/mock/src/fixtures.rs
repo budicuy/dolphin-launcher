@@ -68,6 +68,7 @@ impl MockState {
                 display_name: seed.title.to_string(),
                 icon_path: Some(seed.icon.to_string()),
                 background_path: Some(seed.banner.to_string()),
+                background_video_path: None,
                 installed_version: seed.installed_version.to_string(),
                 latest_version: seed.latest_version.to_string(),
                 sort_order: idx,
@@ -83,6 +84,9 @@ impl MockState {
                     latest_version: Some(seed.latest_version.to_string()),
                     banner_url: Some(seed.banner.to_string()),
                     icon_url: Some(seed.icon.to_string()),
+                    background_video_path: None,
+                    media_mode: hyperx_domain::BackgroundMediaMode::Video,
+                    version_synced: true,
                     install_path: install_path.clone(),
                     installed_size_bytes: seed.installed_size_bytes,
                 },
@@ -105,6 +109,7 @@ impl MockState {
                     target_fps: 120,
                     xxmi_enabled: false,
                     xxmi_path: format!("{BASE_DATA_DIR}/xxmi/{}", seed.id),
+                    background_media_mode: hyperx_domain::BackgroundMediaMode::Video,
                 },
             );
         }
@@ -353,6 +358,7 @@ fn default_global_settings() -> GlobalSettings {
         runners_dir: format!("{BASE_DATA_DIR}/runners"),
         setup_completed: true,
         runtime_ready: true,
+        default_background_mode: hyperx_domain::BackgroundMediaMode::Video,
     }
 }
 

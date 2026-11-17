@@ -1,23 +1,34 @@
 //! Full-bleed background viewport stage with GPU texture caching, crossfade animations, and hero scrim overlays.
 
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Window, div, img, linear_color_stop, linear_gradient,
 };
+use hyperx_domain::BackgroundMediaMode;
 use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_kit::ThemeExt;
 
 use crate::assets::{decode_and_downscale_image, BackgroundCache, CachedImageHandle, HyperxAssets};
 use crate::views::resolve_background_asset_path;
+use crate::views::video_decoder::{
+    FfmpegSidecarDecoder, VIDEO_FRAME_FPS, VideoFrameSource, find_ffmpeg_binary,
+};
 
 /// Full-bleed background view implementing Layer 0 of the launcher Z-stack.
 pub struct BackgroundStage {
     current_path: String,
+    video_path: Option<String>,
+    media_mode: BackgroundMediaMode,
     cached_image: Option<CachedImageHandle>,
     previous_image: Option<CachedImageHandle>,
+    placeholder_image: Option<CachedImageHandle>,
+    video_frame: Option<CachedImageHandle>,
     transition_id: u64,
+    video_generation: u64,
     cache: Arc<Mutex<BackgroundCache>>,
 }
 
@@ -31,11 +42,18 @@ impl BackgroundStage {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         let path = initial_path.unwrap_or_else(|| resolve_background_asset_path(None, None));
+        let placeholder_image = HyperxAssets::get("dev_bg/preview_01.webp")
+            .and_then(|f| decode_and_downscale_image(&f.data).ok());
         let mut this = Self {
             current_path: path.clone(),
+            video_path: None,
+            media_mode: BackgroundMediaMode::Video,
             cached_image: None,
             previous_image: None,
+            placeholder_image,
+            video_frame: None,
             transition_id: 1,
+            video_generation: 0,
             cache,
         };
         this.load_texture(&path, cx);
@@ -44,15 +62,54 @@ impl BackgroundStage {
 
     /// Sets or updates the active background image path and triggers async loading.
     pub fn set_background(&mut self, path: String, cx: &mut Context<Self>) {
-        if self.current_path != path {
-            self.current_path = path.clone();
-            self.load_texture(&path, cx);
+        self.set_background_media(path, None, BackgroundMediaMode::Image, cx);
+    }
+
+    /// Sets or updates both image and optional video background with progressive fallback.
+    pub fn set_background_media(
+        &mut self,
+        image_path: String,
+        video_path: Option<String>,
+        mode: BackgroundMediaMode,
+        cx: &mut Context<Self>,
+    ) {
+        let image_changed = self.current_path != image_path;
+        let video_changed = self.video_path != video_path || self.media_mode != mode;
+
+        if image_changed {
+            self.current_path = image_path.clone();
+            self.load_texture(&image_path, cx);
+        }
+
+        if video_changed || image_changed {
+            self.video_path = video_path.clone();
+            self.media_mode = mode;
+            self.video_generation = self.video_generation.wrapping_add(1);
+            self.video_frame = None;
+
+            if mode == BackgroundMediaMode::Video
+                && let Some(vp) = video_path
+                && Path::new(&vp).is_file()
+            {
+                self.start_video_loop(vp, self.video_generation, cx);
+            }
+            cx.notify();
         }
     }
 
     /// Returns the currently active asset path key.
     pub fn current_path(&self) -> &str {
         &self.current_path
+    }
+
+    /// Returns the currently configured video path, if any.
+    pub fn video_path(&self) -> Option<&str> {
+        self.video_path.as_deref()
+    }
+
+    /// Returns the active background media mode.
+    pub fn media_mode(&self) -> BackgroundMediaMode {
+        self.media_mode
     }
 
     /// Monotonic generation counter tracking background crossfade transitions.
@@ -65,7 +122,92 @@ impl BackgroundStage {
         self.previous_image.is_some()
     }
 
-    /// Loads image bytes from cache or embedded assets asynchronously without blocking the UI thread.
+    /// Returns whether a decoded video frame is currently active.
+    pub fn has_video_frame(&self) -> bool {
+        self.video_frame.is_some()
+    }
+
+    /// Returns whether a decoded image handle is currently cached.
+    pub fn has_cached_image(&self) -> bool {
+        self.cached_image.is_some()
+    }
+
+    /// Starts looping video playback via the sidecar `ffmpeg` decoder, falling back
+    /// automatically to the static image if `ffmpeg` is missing or decoding fails.
+    fn start_video_loop(
+        &mut self,
+        video_path: String,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ffmpeg_bin) = find_ffmpeg_binary() else {
+            return;
+        };
+
+        let frame_interval = Duration::from_millis((1000 / VIDEO_FRAME_FPS.max(1)) as u64);
+
+        cx.spawn(async move |entity, cx| {
+            let decoder_res = cx
+                .background_executor()
+                .spawn(async move { FfmpegSidecarDecoder::spawn(&ffmpeg_bin, Path::new(&video_path)) })
+                .await;
+
+            let Ok(mut decoder) = decoder_res else {
+                return;
+            };
+
+            loop {
+                let keep_going = entity
+                    .read_with(cx, |this, _| this.video_generation == generation)
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+
+                let (dec, frame_res) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let res = decoder.next_frame();
+                        (decoder, res)
+                    })
+                    .await;
+                decoder = dec;
+
+                match frame_res {
+                    Ok(Some(frame)) => {
+                        let updated = entity
+                            .update(cx, |this, cx| {
+                                if this.video_generation == generation {
+                                    this.video_frame = Some(frame);
+                                    cx.notify();
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if !updated {
+                            break;
+                        }
+                    }
+                    Ok(None) | Err(_) => {
+                        let _ = entity.update(cx, |this, cx| {
+                            if this.video_generation == generation {
+                                this.video_frame = None;
+                                cx.notify();
+                            }
+                        });
+                        break;
+                    }
+                }
+
+                cx.background_executor().timer(frame_interval).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Loads image bytes from cache, local disk path, or embedded assets asynchronously.
     fn load_texture(&mut self, path: &str, cx: &mut Context<Self>) {
         // Fast path: check in-memory LRU cache
         if let Ok(mut cache_lock) = self.cache.lock()
@@ -84,13 +226,23 @@ impl BackgroundStage {
         let cache = Arc::clone(&self.cache);
 
         cx.spawn(async move |entity, cx| {
-            let clean = path_owned.strip_prefix('/').unwrap_or(&path_owned);
-            let bytes_opt = HyperxAssets::get(clean)
-                .map(|f| f.data.to_vec())
-                .or_else(|| {
-                    let stripped = clean.strip_prefix("assets/").unwrap_or(clean);
-                    HyperxAssets::get(stripped).map(|f| f.data.to_vec())
-                });
+            let path_for_io = path_owned.clone();
+            let bytes_opt = cx
+                .background_executor()
+                .spawn(async move {
+                    let disk_path = Path::new(&path_for_io);
+                    if disk_path.is_file() {
+                        return std::fs::read(disk_path).ok();
+                    }
+                    let clean = path_for_io.strip_prefix('/').unwrap_or(&path_for_io);
+                    HyperxAssets::get(clean)
+                        .map(|f| f.data.to_vec())
+                        .or_else(|| {
+                            let stripped = clean.strip_prefix("assets/").unwrap_or(clean);
+                            HyperxAssets::get(stripped).map(|f| f.data.to_vec())
+                        })
+                })
+                .await;
 
             if let Some(bytes) = bytes_opt {
                 // Decode/downscale off the UI thread without holding the cache mutex.
@@ -136,6 +288,22 @@ impl Render for BackgroundStage {
                 linear_color_stop(t.colors.bg_fallback_end, 1.0),
             ));
 
+        // Tier 1: immediate soft-blur / fallback placeholder while external media loads
+        if self.cached_image.is_none()
+            && self.video_frame.is_none()
+            && let Some(placeholder) = self.placeholder_image.clone()
+        {
+            root = root.child(
+                div()
+                    .id("background_placeholder_layer")
+                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .opacity(0.65)
+                    .child(img(ImageSource::Render(placeholder)).size_full()),
+            );
+        }
+
         // Layer underneath: previous image (if any) during crossfade
         if let Some(prev_handle) = self.previous_image.clone() {
             root = root.child(
@@ -166,6 +334,18 @@ impl Render for BackgroundStage {
                 );
 
             root = root.child(foreground_layer);
+        }
+
+        // Tier 3: live decoded video frame loop (overlaid smoothly above cached static image)
+        if let Some(video_handle) = self.video_frame.clone() {
+            root = root.child(
+                div()
+                    .id("background_video_layer")
+                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .child(img(ImageSource::Render(video_handle)).size_full()),
+            );
         }
 
         // Hero scrim overlays for depth, contrast, and readability

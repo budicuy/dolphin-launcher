@@ -111,6 +111,7 @@ fn make_card(id: &str, name: &str, installed_version: &str, latest_version: &str
         display_name: name.into(),
         icon_path: None,
         background_path: None,
+        background_video_path: None,
         installed_version: installed_version.into(),
         latest_version: latest_version.into(),
         sort_order: 0,
@@ -177,6 +178,9 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         latest_version: Some("4.7.0".into()),
         banner_url: None,
         icon_url: None,
+        background_video_path: None,
+        media_mode: hyperx_domain::BackgroundMediaMode::Video,
+        version_synced: true,
         install_path: "/games/hsr".into(),
         installed_size_bytes: 0,
     };

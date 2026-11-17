@@ -282,6 +282,7 @@ impl LauncherBackend for MockBackend {
                 display_name: title.clone(),
                 icon_path: icon_url.clone(),
                 background_path: banner_url.clone(),
+                background_video_path: None,
                 installed_version: installed_version.clone(),
                 latest_version: latest_version.clone(),
                 sort_order: state.installs.len(),
@@ -294,6 +295,9 @@ impl LauncherBackend for MockBackend {
                 latest_version: Some(latest_version.clone()),
                 banner_url,
                 icon_url,
+                background_video_path: None,
+                media_mode: hyperx_domain::BackgroundMediaMode::Video,
+                version_synced: req.existing_install,
                 install_path: install_dir.to_string(),
                 installed_size_bytes,
             };
@@ -509,6 +513,81 @@ impl LauncherBackend for MockBackend {
                 removed.display_name, suffix
             )));
             Ok(((), events))
+        })
+    }
+
+    fn resolve_game_preflight(
+        &self,
+        game_id: &str,
+        _install_dir: &str,
+    ) -> BackendFuture<Result<hyperx_domain::GamePreflightInfo, BackendError>> {
+        let game_id = game_id.to_string();
+        let state_arc = Arc::clone(&self.state);
+        Box::pin(async move {
+            let guard = state_arc.lock().expect("mock state lock");
+            let entry = guard
+                .catalog
+                .iter()
+                .find(|g| g.id == game_id)
+                .ok_or_else(|| BackendError::NotFound(format!("Game '{game_id}' not found")))?;
+            let supports_direct_download = matches!(
+                game_id.as_str(),
+                "genshin" | "hsr" | "zzz" | "wuwa"
+            );
+            let optional_packages = if matches!(game_id.as_str(), "genshin" | "hsr" | "zzz") {
+                vec![
+                    hyperx_domain::OptionalPackageInfo {
+                        id: "en-us".into(),
+                        label: "English (US)".into(),
+                        download_size_bytes: 5 * 1024 * 1024 * 1024,
+                        required_disk_bytes: 5 * 1024 * 1024 * 1024,
+                    },
+                    hyperx_domain::OptionalPackageInfo {
+                        id: "ja-jp".into(),
+                        label: "Japanese".into(),
+                        download_size_bytes: 5 * 1024 * 1024 * 1024,
+                        required_disk_bytes: 5 * 1024 * 1024 * 1024,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            Ok(hyperx_domain::GamePreflightInfo {
+                game_id: entry.id.clone(),
+                latest_version: entry.latest_version.clone(),
+                supports_direct_download,
+                download_size_bytes: entry.download_size_bytes,
+                required_disk_bytes: entry.installed_size_bytes,
+                available_disk_bytes: 500 * 1024 * 1024 * 1024,
+                optional_packages,
+            })
+        })
+    }
+
+    fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>> {
+        self.mutate(move |state| {
+            let events = vec![
+                BackendEvent::CatalogSynced(state.catalog.clone()),
+                BackendEvent::LibrarySynced(state.installs.clone()),
+                BackendEvent::info_toast("Checked for game updates (mock)"),
+            ];
+            Ok(((), events))
+        })
+    }
+
+    fn verify_install(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        let install_id = install_id.to_string();
+        self.mutate(move |state| {
+            let details = state.details.get(&install_id).cloned().ok_or_else(|| {
+                BackendError::NotFound(format!("Install '{install_id}' not found"))
+            })?;
+            Ok((
+                (),
+                vec![BackendEvent::info_toast(format!(
+                    "Verified files for {}",
+                    details.display_name
+                ))],
+            ))
         })
     }
 
