@@ -143,14 +143,29 @@ impl LinuxBackend {
         let catalog_service = ProtonCatalogService::new(config.clone(), http.clone());
         let installer = RunnerInstallManager::new(config.dirs.clone(), http);
 
-        let inner = LinuxBackendInner {
+        let session_file = config.dirs.active_session_file();
+        let recovered_session = PersistedSessionInfo::load_from_file(&session_file).and_then(|info| {
+            if is_session_alive(&info) {
+                Some(info)
+            } else {
+                PersistedSessionInfo::remove_file(&session_file);
+                None
+            }
+        });
+        let initial_running_state = if recovered_session.is_some() {
+            RunningState::Running
+        } else {
+            RunningState::Idle
+        };
+
+        let inner = Arc::new(LinuxBackendInner {
             config,
             store,
             presets_store,
             schema: std::sync::Mutex::new(schema),
             presets: std::sync::Mutex::new(initial_presets),
             subscribers: std::sync::Mutex::new(Vec::new()),
-            running_state: std::sync::Mutex::new(RunningState::Idle),
+            running_state: std::sync::Mutex::new(initial_running_state),
             connectivity: std::sync::Mutex::new(hyperx_domain::ConnectivityStatus::Online),
             active_launch_handle: std::sync::Mutex::new(None),
             runtime_manager,
@@ -158,11 +173,42 @@ impl LinuxBackend {
             installer,
             queue,
             runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
-            handle,
-        };
+            handle: handle.clone(),
+        });
+
+        if let Some(info) = recovered_session {
+            let inner_for_events = Arc::clone(&inner);
+            let _guard = handle.enter();
+            let session = attach_persisted_session(
+                info,
+                session_file,
+                hyperx_domain::ConnectivityStatus::Online,
+                move |event| {
+                    if let BackendEvent::SessionChanged {
+                        running,
+                        connectivity,
+                    } = event
+                    {
+                        *inner_for_events
+                            .running_state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = running;
+                        *inner_for_events
+                            .connectivity
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
+                    }
+                    inner_for_events.emit(event);
+                },
+            );
+            *inner
+                .active_launch_handle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session);
+        }
 
         Ok(Self {
-            inner: Arc::new(inner),
+            inner,
             runtime: Some(runtime),
         })
     }
@@ -776,13 +822,24 @@ impl LauncherBackend for LinuxBackend {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
             if action == GameAction::Cancel {
-                if let Some(mut session) = inner
+                let active_session = inner
                     .active_launch_handle
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take()
-                {
+                    .take();
+                let session_file = inner.config.dirs.active_session_file();
+                let had_session = if let Some(mut session) = active_session {
                     session.terminate();
+                    true
+                } else if let Some(info) = PersistedSessionInfo::load_from_file(&session_file) {
+                    terminate_session_processes(&info);
+                    PersistedSessionInfo::remove_file(&session_file);
+                    true
+                } else {
+                    false
+                };
+
+                if had_session {
                     *inner
                         .running_state
                         .lock()
@@ -984,7 +1041,13 @@ impl LauncherBackend for LinuxBackend {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
             let inner_for_events = Arc::clone(&inner);
-            let handle = spawn_and_track_game(plan, connectivity, move |event| {
+            let session_file = inner.config.dirs.active_session_file();
+            let handle = spawn_and_track_game(
+                inst.id.clone(),
+                session_file,
+                plan,
+                connectivity,
+                move |event| {
                 if let BackendEvent::SessionChanged {
                     running,
                     connectivity,

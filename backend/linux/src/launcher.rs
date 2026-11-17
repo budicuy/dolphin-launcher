@@ -1,9 +1,11 @@
 //! Game execution engine using `umu-run`, env/args parsing, and process lifecycle monitoring.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use serde::{Deserialize, Serialize};
 use tokio::io::AsyncBufReadExt;
 
 use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
@@ -202,29 +204,263 @@ impl LogTailBuffer {
     }
 }
 
-/// Handle for a launched foreground game session that supports clean termination.
-#[derive(Debug)]
-pub struct RunningProcessSession {
-    pub handle: tokio::task::JoinHandle<()>,
-    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
-    pgid: Option<u32>,
+/// Persisted metadata for an active game session so it survives launcher restarts
+/// and can be reliably terminated across `umu-run` / `steamrt` / Wine process groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedSessionInfo {
+    pub install_id: String,
+    pub session_token: String,
+    pub pgid: Option<u32>,
+    pub wineprefix: String,
+    pub proton_path: String,
+    pub executable: String,
 }
 
-impl RunningProcessSession {
-    /// Terminates the running game process group cleanly.
-    pub fn terminate(&mut self) {
-        if let Some(tx) = self.kill_tx.take() {
-            let _ = tx.send(());
+impl PersistedSessionInfo {
+    pub fn save_to_file(&self, path: &Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
         }
-        #[cfg(unix)]
-        if let Some(pgid) = self.pgid {
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    pub fn load_from_file(path: &Path) -> Option<Self> {
+        let content = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str(&content).ok()
+    }
+
+    pub fn remove_file(path: &Path) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// Collects all descendant PIDs of `root_pid` (including `root_pid` if present) from `(pid, ppid)` pairs.
+pub fn collect_descendants(root_pid: u32, pid_ppid_pairs: &[(u32, u32)]) -> Vec<u32> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    let mut queue = VecDeque::new();
+    seen.insert(root_pid);
+    queue.push_back(root_pid);
+
+    while let Some(current) = queue.pop_front() {
+        result.push(current);
+        for &(pid, ppid) in pid_ppid_pairs {
+            if ppid == current && seen.insert(pid) {
+                queue.push_back(pid);
+            }
+        }
+    }
+    result
+}
+
+/// Returns true if a `/proc/<pid>/environ` NUL-delimited byte slice belongs to `info`.
+pub fn environ_matches_session(environ_bytes: &[u8], info: &PersistedSessionInfo) -> bool {
+    let token_entry = format!("HYPERX_SESSION_ID={}", info.session_token);
+    let prefix_entry = (!info.wineprefix.is_empty()).then(|| format!("WINEPREFIX={}", info.wineprefix));
+    let compat_entry =
+        (!info.wineprefix.is_empty()).then(|| format!("STEAM_COMPAT_DATA_PATH={}", info.wineprefix));
+
+    for entry in environ_bytes.split(|&b| b == 0) {
+        let Ok(s) = std::str::from_utf8(entry) else {
+            continue;
+        };
+        if s == token_entry {
+            return true;
+        }
+        if let Some(ref p) = prefix_entry
+            && s == p
+        {
+            return true;
+        }
+        if let Some(ref c) = compat_entry
+            && s == c
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Scans `/proc` for all live PIDs belonging to `info` (descendants of `pgid` + env-matched Wine/Proton processes).
+pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
+    let self_pid = std::process::id();
+    let mut pids = HashSet::new();
+    let mut pid_ppid_pairs = Vec::new();
+    let mut live_pids = HashSet::new();
+
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        live_pids.insert(pid);
+
+        if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+            for line in status.lines() {
+                if let Some(rest) = line.strip_prefix("PPid:")
+                    && let Ok(ppid) = rest.trim().parse::<u32>()
+                {
+                    pid_ppid_pairs.push((pid, ppid));
+                    break;
+                }
+            }
+        }
+
+        if let Ok(environ) = std::fs::read(entry.path().join("environ"))
+            && environ_matches_session(&environ, info)
+        {
+            pids.insert(pid);
+        }
+    }
+
+    if let Some(pgid) = info.pgid {
+        for desc in collect_descendants(pgid, &pid_ppid_pairs) {
+            if desc != self_pid && live_pids.contains(&desc) {
+                pids.insert(desc);
+            }
+        }
+    }
+
+    let mut out: Vec<u32> = pids.into_iter().collect();
+    out.sort_unstable();
+    out
+}
+
+/// Returns `true` if any process belonging to `info` is still running.
+pub fn is_session_alive(info: &PersistedSessionInfo) -> bool {
+    !find_session_pids(info).is_empty()
+}
+
+fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
+    #[cfg(unix)]
+    {
+        if let Some(pgid) = pgid {
             let _ = std::process::Command::new("kill")
-                .args(["-TERM", &format!("-{pgid}")])
+                .args([signal, &format!("-{pgid}")])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
         }
+        for &pid in pids {
+            let _ = std::process::Command::new("kill")
+                .args([signal, &pid.to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (signal, pgid, pids);
+    }
+}
+
+/// Reliably terminates all processes associated with `info` (`umu-run`, `steamrt`/`bwrap`, `wineserver`, and the game `.exe`).
+pub fn terminate_session_processes(info: &PersistedSessionInfo) {
+    let initial_pids = find_session_pids(info);
+    send_signal_to_targets("-TERM", info.pgid, &initial_pids);
+
+    if !info.proton_path.is_empty() && !info.wineprefix.is_empty() {
+        for rel in ["files/bin/wineserver", "dist/bin/wineserver"] {
+            let wineserver = Path::new(&info.proton_path).join(rel);
+            if wineserver.exists() {
+                let _ = std::process::Command::new(wineserver)
+                    .arg("-k")
+                    .env("WINEPREFIX", &info.wineprefix)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                break;
+            }
+        }
+    }
+
+    std::thread::sleep(Duration::from_millis(150));
+    let remaining = find_session_pids(info);
+    if !remaining.is_empty() || info.pgid.is_some() {
+        send_signal_to_targets("-KILL", info.pgid, &remaining);
+    }
+}
+
+/// Handle for a launched foreground game session that supports clean termination.
+#[derive(Debug)]
+pub struct RunningProcessSession {
+    pub handle: tokio::task::JoinHandle<()>,
+    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    session_info: Option<PersistedSessionInfo>,
+    session_file: Option<PathBuf>,
+}
+
+impl RunningProcessSession {
+    /// Terminates the running game process tree cleanly and clears persisted session state.
+    pub fn terminate(&mut self) {
+        if let Some(ref info) = self.session_info {
+            terminate_session_processes(info);
+        }
+        if let Some(tx) = self.kill_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(ref path) = self.session_file {
+            PersistedSessionInfo::remove_file(path);
+        }
+    }
+}
+
+/// Attaches a monitor to a session recovered from disk after a launcher restart.
+pub fn attach_persisted_session(
+    info: PersistedSessionInfo,
+    session_file: PathBuf,
+    connectivity: ConnectivityStatus,
+    on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
+) -> RunningProcessSession {
+    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
+    let info_clone = info.clone();
+    let file_clone = session_file.clone();
+
+    let handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut kill_rx => {
+                    PersistedSessionInfo::remove_file(&file_clone);
+                    return;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                    let check_info = info_clone.clone();
+                    let alive = tokio::task::spawn_blocking(move || is_session_alive(&check_info))
+                        .await
+                        .unwrap_or(false);
+                    if !alive {
+                        PersistedSessionInfo::remove_file(&file_clone);
+                        on_event(BackendEvent::SessionChanged {
+                            connectivity,
+                            running: RunningState::Idle,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+    });
+
+    RunningProcessSession {
+        handle,
+        kill_tx: Some(kill_tx),
+        session_info: Some(info),
+        session_file: Some(session_file),
     }
 }
 
@@ -239,6 +475,8 @@ impl RunningProcessSession {
 /// - When `exit_after_launch == false`: pipes stdio, collects tail stdout/stderr (up to 64 KiB / 200 lines),
 ///   awaits completion, returns to `RunningState::Idle`, and emits `BackendEvent::Toast` if exit code is non-zero.
 pub fn spawn_and_track_game(
+    install_id: String,
+    session_file: PathBuf,
     plan: LaunchPlan,
     connectivity: ConnectivityStatus,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
@@ -257,12 +495,19 @@ pub fn spawn_and_track_game(
     cmd.args(&plan.args);
     cmd.current_dir(&plan.working_dir);
 
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let session_token = format!("hx-{}-{nanos}", std::process::id());
+
     cmd.env("WINEPREFIX", &plan.wineprefix);
     cmd.env("PROTONPATH", &plan.proton_path);
     cmd.env("GAMEID", "umu-default");
     for (k, v) in &plan.env_pairs {
         cmd.env(k, v);
     }
+    cmd.env("HYPERX_SESSION_ID", &session_token);
 
     // 3. Launching transition
     on_event(BackendEvent::SessionChanged {
@@ -274,10 +519,20 @@ pub fn spawn_and_track_game(
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::null());
         cmd.stderr(Stdio::null());
+        #[cfg(unix)]
         cmd.process_group(0);
 
         match cmd.spawn() {
-            Ok(_child) => {
+            Ok(child) => {
+                let info = PersistedSessionInfo {
+                    install_id,
+                    session_token,
+                    pgid: child.id(),
+                    wineprefix: plan.wineprefix.to_string_lossy().to_string(),
+                    proton_path: plan.proton_path.to_string_lossy().to_string(),
+                    executable: plan.executable.to_string_lossy().to_string(),
+                };
+                info.save_to_file(&session_file);
                 on_event(BackendEvent::SessionChanged {
                     connectivity,
                     running: RunningState::Running,
@@ -286,7 +541,8 @@ pub fn spawn_and_track_game(
                 Ok(RunningProcessSession {
                     handle: tokio::spawn(async {}),
                     kill_tx: None,
-                    pgid: None,
+                    session_info: Some(info),
+                    session_file: Some(session_file),
                 })
             }
             Err(e) => {
@@ -328,6 +584,16 @@ pub fn spawn_and_track_game(
         };
 
         let pgid = child.id();
+        let session_info = PersistedSessionInfo {
+            install_id,
+            session_token,
+            pgid,
+            wineprefix: plan.wineprefix.to_string_lossy().to_string(),
+            proton_path: plan.proton_path.to_string_lossy().to_string(),
+            executable: plan.executable.to_string_lossy().to_string(),
+        };
+        session_info.save_to_file(&session_file);
+        let session_file_for_task = session_file.clone();
         let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
 
         on_event(BackendEvent::SessionChanged {
@@ -371,6 +637,7 @@ pub fn spawn_and_track_game(
             };
             let (_stdout_log, stderr_log) = tokio::join!(stdout_task, stderr_task);
             let stderr_text = stderr_log.unwrap_or_default();
+            PersistedSessionInfo::remove_file(&session_file_for_task);
 
             on_event(BackendEvent::SessionChanged {
                 connectivity,
@@ -411,7 +678,8 @@ pub fn spawn_and_track_game(
         Ok(RunningProcessSession {
             handle,
             kill_tx: Some(kill_tx),
-            pgid,
+            session_info: Some(session_info),
+            session_file: Some(session_file),
         })
     }
 }

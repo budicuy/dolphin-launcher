@@ -220,9 +220,16 @@ exit 0
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let session = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
-        let _ = tx.send_blocking(ev);
-    }).expect("spawn_and_track_game should succeed");
+    let session = spawn_and_track_game(
+        "test-game".to_string(),
+        base.join("active-session.json"),
+        plan,
+        ConnectivityStatus::Online,
+        move |ev| {
+            let _ = tx.send_blocking(ev);
+        },
+    )
+    .expect("spawn_and_track_game should succeed");
 
     session.handle.await.expect("join handle should finish");
 
@@ -299,9 +306,16 @@ exit 0
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let session = spawn_and_track_game(plan, ConnectivityStatus::Slow, move |ev| {
-        let _ = tx.send_blocking(ev);
-    }).expect("spawn_and_track_game should succeed");
+    let session = spawn_and_track_game(
+        "test-game".to_string(),
+        base.join("active-session.json"),
+        plan,
+        ConnectivityStatus::Slow,
+        move |ev| {
+            let _ = tx.send_blocking(ev);
+        },
+    )
+    .expect("spawn_and_track_game should succeed");
 
     session.handle.await.expect("join handle should finish");
 
@@ -370,9 +384,16 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let session = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
-        let _ = tx.send_blocking(ev);
-    }).expect("spawn_and_track_game should succeed");
+    let session = spawn_and_track_game(
+        "test-game".to_string(),
+        base.join("active-session.json"),
+        plan,
+        ConnectivityStatus::Online,
+        move |ev| {
+            let _ = tx.send_blocking(ev);
+        },
+    )
+    .expect("spawn_and_track_game should succeed");
 
     session.handle.await.expect("join handle should finish");
 
@@ -432,14 +453,23 @@ async fn test_terminate_running_process_session() {
     };
 
     let (tx, rx) = async_channel::unbounded();
-    let mut session = spawn_and_track_game(plan, ConnectivityStatus::Online, move |ev| {
-        let _ = tx.send_blocking(ev);
-    })
+    let session_file = tmp.path().join("active-session.json");
+    let mut session = spawn_and_track_game(
+        "test-game".to_string(),
+        session_file.clone(),
+        plan,
+        ConnectivityStatus::Online,
+        move |ev| {
+            let _ = tx.send_blocking(ev);
+        },
+    )
     .expect("spawn_and_track_game should succeed");
 
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(session_file.exists(), "active-session.json should exist while running");
     session.terminate();
     session.handle.await.expect("terminated session handle should finish quickly");
+    assert!(!session_file.exists(), "active-session.json should be removed on terminate");
 
     let mut events = Vec::new();
     while let Ok(ev) = rx.try_recv() {
@@ -456,4 +486,93 @@ async fn test_terminate_running_process_session() {
         !events.iter().any(|e| matches!(e, BackendEvent::Toast { is_error: true, .. })),
         "Terminating a session intentionally must not emit an error toast"
     );
+}
+
+#[test]
+fn test_collect_descendants_and_environ_matching() {
+    use hyperx_backend_linux::{collect_descendants, environ_matches_session, PersistedSessionInfo};
+
+    let pairs = vec![(101, 100), (102, 101), (103, 101), (200, 1)];
+    let mut desc = collect_descendants(100, &pairs);
+    desc.sort_unstable();
+    assert_eq!(desc, vec![100, 101, 102, 103]);
+
+    let info = PersistedSessionInfo {
+        install_id: "hsr".to_string(),
+        session_token: "hx-999-123".to_string(),
+        pgid: Some(100),
+        wineprefix: "/tmp/pfx/hsr".to_string(),
+        proton_path: "/tmp/proton".to_string(),
+        executable: "/tmp/StarRail.exe".to_string(),
+    };
+
+    assert!(environ_matches_session(
+        b"PATH=/usr/bin\0HYPERX_SESSION_ID=hx-999-123\0",
+        &info
+    ));
+    assert!(environ_matches_session(
+        b"WINEPREFIX=/tmp/pfx/hsr\0HOME=/home/user\0",
+        &info
+    ));
+    assert!(!environ_matches_session(
+        b"WINEPREFIX=/tmp/pfx/other\0HYPERX_SESSION_ID=other\0",
+        &info
+    ));
+}
+
+#[tokio::test]
+async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
+    use hyperx_backend_api::LauncherBackend;
+    use hyperx_backend_linux::{
+        is_session_alive, LinuxBackend, LinuxBackendConfig, LinuxDirs, PersistedSessionInfo,
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = LinuxDirs {
+        config_dir: tmp.path().join("config"),
+        data_dir: tmp.path().join("data"),
+        cache_dir: tmp.path().join("cache"),
+        umu_data_dir: tmp.path().join("umu"),
+    };
+    dirs.ensure_base_directories().unwrap();
+    let session_file = dirs.active_session_file();
+
+    // Spawn a child process in its own session (`setsid`) that ignores SIGTERM (simulating Wine/bwrap)
+    // and carries the session env token.
+    let token = "hx-test-detached-12345".to_string();
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "trap '' TERM; setsid sleep 30 & wait"])
+        .env("HYPERX_SESSION_ID", &token)
+        .env("WINEPREFIX", tmp.path().join("pfx"))
+        .spawn()
+        .expect("spawn dummy detached game");
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    let info = PersistedSessionInfo {
+        install_id: "hsr".to_string(),
+        session_token: token,
+        pgid: Some(child.id()),
+        wineprefix: tmp.path().join("pfx").to_string_lossy().to_string(),
+        proton_path: String::new(),
+        executable: "/tmp/StarRail.exe".to_string(),
+    };
+    info.save_to_file(&session_file);
+    assert!(is_session_alive(&info));
+
+    // Simulate launcher restart: new LinuxBackend should detect the running session
+    let config = LinuxBackendConfig::with_dirs(dirs);
+    let backend = LinuxBackend::with_config(config).expect("LinuxBackend::with_config");
+    let snapshot = backend.bootstrap().await.expect("bootstrap");
+    assert_eq!(snapshot.running_state, RunningState::Running);
+
+    // Triggering Cancel (End Session) must kill the detached process tree (including SIGTERM-ignoring sh/sleep)
+    backend
+        .trigger_game_action("hsr", hyperx_domain::GameAction::Cancel)
+        .await
+        .expect("End Session should succeed");
+
+    let _ = child.wait();
+    assert!(!is_session_alive(&info), "All session processes must be terminated");
+    assert!(!session_file.exists(), "active-session.json must be removed");
 }
