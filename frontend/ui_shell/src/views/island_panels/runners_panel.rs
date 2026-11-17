@@ -1,5 +1,6 @@
 //! Compact Proton / Wine Runner Manager panel for the Dynamic Island Menu.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
@@ -29,6 +30,7 @@ pub struct IslandRunnersPanel {
     selected_group_index: usize,
     last_synced_runner_names: Vec<String>,
     last_synced_default_runner: String,
+    pending_installs: HashSet<String>,
 }
 
 impl IslandRunnersPanel {
@@ -110,6 +112,7 @@ impl IslandRunnersPanel {
             selected_group_index: 0,
             last_synced_runner_names: initial_runner_names,
             last_synced_default_runner: initial_default_runner,
+            pending_installs: HashSet::new(),
         }
     }
 
@@ -200,11 +203,22 @@ impl IslandRunnersPanel {
         ]
     }
 
-    fn install_runner(&self, version: String, cx: &mut App) {
+    fn install_runner(&mut self, version: String, cx: &mut Context<Self>) {
+        if !self.pending_installs.insert(version.clone()) {
+            return;
+        }
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
-        cx.spawn(async move |cx| {
-            if let Err(err) = backend.install_runner(&version).await {
+        let version_done = version.clone();
+        cx.spawn(async move |this, cx| {
+            let res = backend.install_runner(&version).await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.pending_installs.remove(&version_done);
+                cx.notify();
+            });
+            if let Err(err) = res {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Runner install failed",
@@ -401,12 +415,15 @@ impl Render for IslandRunnersPanel {
                     let version = rv.version.clone();
                     let install_ver = version.clone();
                     let remove_ver = version.clone();
+                    let is_pending = self.pending_installs.contains(&version);
                     let pct = (rv.progress.clamp(0.0, 1.0) * 100.0) as u32;
 
                     let status_text: SharedString = if rv.installed {
                         "Installed".into()
                     } else if rv.downloading {
                         format!("Downloading {pct}%").into()
+                    } else if is_pending {
+                        "Queued...".into()
                     } else {
                         "Available".into()
                     };
@@ -426,6 +443,14 @@ impl Render for IslandRunnersPanel {
                         actions = actions.child(
                             Button::new("Downloading...")
                                 .id(("island_runner_downloading", idx))
+                                .tone(ButtonTone::Secondary)
+                                .size(ButtonSize::Sm)
+                                .disabled(true),
+                        );
+                    } else if is_pending {
+                        actions = actions.child(
+                            Button::new("Queued...")
+                                .id(("island_runner_queued", idx))
                                 .tone(ButtonTone::Secondary)
                                 .size(ButtonSize::Sm)
                                 .disabled(true),

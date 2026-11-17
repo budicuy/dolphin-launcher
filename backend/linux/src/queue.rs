@@ -1,20 +1,126 @@
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use hyperx_domain::{
     BackendError, BackendEvent, JobId, JobProgressSample, QueueCommand, QueueJob, QueueSnapshot,
 };
 
+/// Cooperative pause/resume/cancel control handle for an active or queued download job.
+#[derive(Debug, Default)]
+pub struct JobControl {
+    paused: AtomicBool,
+    cancelled: AtomicBool,
+    started: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl JobControl {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+
+    pub fn is_started(&self) -> bool {
+        self.started.load(Ordering::Acquire)
+    }
+
+    pub fn mark_started(&self) {
+        self.started.store(true, Ordering::Release);
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        self.paused.store(paused, Ordering::Release);
+        if !paused {
+            self.notify.notify_waiters();
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    /// Waits while the job is paused. Returns `false` if cancelled, `true` if active/resumed.
+    pub async fn wait_if_paused(&self) -> bool {
+        loop {
+            if self.is_cancelled() {
+                return false;
+            }
+            if !self.is_paused() {
+                return true;
+            }
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return false;
+            }
+            if !self.is_paused() {
+                return true;
+            }
+            notified.await;
+        }
+    }
+
+    /// Resolves once the job is cancelled.
+    pub async fn cancelled(&self) {
+        loop {
+            if self.is_cancelled() {
+                return;
+            }
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 /// Thread-safe coordinator for runtime bootstrap and Proton runner download queue state.
 #[derive(Debug, Default)]
 pub struct QueueCoordinator {
     state: Mutex<QueueSnapshot>,
+    controls: Mutex<HashMap<JobId, Arc<JobControl>>>,
 }
 
 impl QueueCoordinator {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(QueueSnapshot::default()),
+            controls: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Registers and returns a `JobControl` handle for `job_id`.
+    pub fn register_control(&self, job_id: &JobId) -> Arc<JobControl> {
+        let mut controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ctrl = Arc::new(JobControl::default());
+        controls.insert(job_id.clone(), Arc::clone(&ctrl));
+        ctrl
+    }
+
+    /// Unregisters the `JobControl` handle for `job_id`.
+    pub fn unregister_control(&self, job_id: &JobId) {
+        let mut controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        controls.remove(job_id);
+    }
+
+    fn get_control(&self, job_id: &JobId) -> Option<Arc<JobControl>> {
+        self.controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(job_id)
+            .cloned()
     }
 
     pub fn snapshot(&self) -> QueueSnapshot {
@@ -56,6 +162,9 @@ impl QueueCoordinator {
 
     /// Moves a job from `queued` into `running` (or inserts it as `running` if absent) and emits `QueueUpdated`.
     pub fn start(&self, job: QueueJob, emit: &dyn Fn(BackendEvent)) {
+        if let Some(ctrl) = self.get_control(&job.id) {
+            ctrl.mark_started();
+        }
         let snapshot = {
             let mut guard = self
                 .state
@@ -133,12 +242,13 @@ impl QueueCoordinator {
                 guard.running = None;
             }
             guard.queued.retain(|q| !job_ids.contains(&q.id));
+            guard.paused_jobs.retain(|p| !job_ids.contains(&p.id));
             guard.clone()
         };
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Checks whether a job ID is currently running or queued.
+    /// Checks whether a job ID is currently running, queued, or paused.
     pub fn is_active(&self, job_id: &JobId) -> bool {
         let guard = self
             .state
@@ -149,6 +259,7 @@ impl QueueCoordinator {
             .as_ref()
             .is_some_and(|r| &r.id == job_id)
             || guard.queued.iter().any(|q| &q.id == job_id)
+            || guard.paused_jobs.iter().any(|p| &p.id == job_id)
     }
 
     /// Handles UI queue commands for completed/queued items.
@@ -185,11 +296,72 @@ impl QueueCoordinator {
                     reordered.append(&mut guard.queued);
                     guard.queued = reordered;
                 }
-                QueueCommand::Pause(_) | QueueCommand::Resume(_) | QueueCommand::Cancel(_) => {
-                    return Err(BackendError::Validation(
-                        "Pause/Resume/Cancel of active jobs is not supported in Phase 1"
-                            .to_string(),
-                    ));
+                QueueCommand::Pause(job_id) => {
+                    if guard.running.as_ref().is_some_and(|r| r.id == job_id) {
+                        if let Some(mut paused) = guard.running.take() {
+                            paused.speed_bps = 0;
+                            guard.paused_jobs.push(paused);
+                        }
+                    } else if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
+                        let mut paused = guard.queued.remove(pos);
+                        paused.speed_bps = 0;
+                        guard.paused_jobs.push(paused);
+                    } else if !guard.paused_jobs.iter().any(|j| j.id == job_id) {
+                        return Err(BackendError::NotFound(format!(
+                            "Active or queued job '{job_id}' not found"
+                        )));
+                    }
+                    if let Some(ctrl) = self.get_control(&job_id) {
+                        ctrl.set_paused(true);
+                    }
+                }
+                QueueCommand::Resume(job_id) => {
+                    let pos = guard
+                        .paused_jobs
+                        .iter()
+                        .position(|j| j.id == job_id)
+                        .ok_or_else(|| {
+                            BackendError::NotFound(format!("Paused job '{job_id}' not found"))
+                        })?;
+                    let job = guard.paused_jobs.remove(pos);
+                    let ctrl = self.get_control(&job_id);
+                    let is_started = ctrl.as_ref().is_some_and(|c| c.is_started());
+                    if is_started && guard.running.is_none() {
+                        guard.running = Some(job);
+                    } else if is_started {
+                        guard.queued.insert(0, job);
+                    } else {
+                        guard.queued.push(job);
+                    }
+                    if let Some(ctrl) = ctrl {
+                        ctrl.set_paused(false);
+                    }
+                }
+                QueueCommand::Cancel(job_id) => {
+                    let mut found = false;
+                    if let Some(running) = guard.running.as_ref()
+                        && running.id == job_id
+                    {
+                        guard.running = None;
+                        found = true;
+                    }
+                    let before_q = guard.queued.len();
+                    guard.queued.retain(|j| j.id != job_id);
+                    if guard.queued.len() != before_q {
+                        found = true;
+                    }
+                    let before_p = guard.paused_jobs.len();
+                    guard.paused_jobs.retain(|j| j.id != job_id);
+                    if guard.paused_jobs.len() != before_p {
+                        found = true;
+                    }
+                    if let Some(ctrl) = self.get_control(&job_id) {
+                        ctrl.cancel();
+                        found = true;
+                    }
+                    if !found {
+                        return Err(BackendError::NotFound(format!("Job '{job_id}' not found")));
+                    }
                 }
             }
             guard.clone()

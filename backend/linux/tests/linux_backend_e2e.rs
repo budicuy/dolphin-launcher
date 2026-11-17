@@ -601,11 +601,11 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
 
     let backend = LinuxBackend::with_config(config).expect("init backend");
 
-    // queue_command (Pause/Resume/Cancel remain unsupported in Phase 1)
+    // queue_command on unknown job returns NotFound
     let err_queue = backend
         .queue_command(QueueCommand::Pause("job-1".to_string()))
         .await;
-    assert!(matches!(err_queue, Err(BackendError::Validation(_))));
+    assert!(matches!(err_queue, Err(BackendError::NotFound(_))));
 
     // add_repository
     let err_repo = backend
@@ -999,5 +999,161 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
         shared_entry.used_by_install_ids.contains(&hsr_id),
         "HSR must remain in shared prefix list"
     );
+}
+
+#[tokio::test]
+async fn test_e2e_queue_pause_resume_and_cancel_active_runner() {
+    use hyperx_domain::QueueCommand;
+    use tokio::io::AsyncWriteExt;
+
+    let tmp = tempdir().expect("tempdir");
+
+    // Start a slow streaming server that sends headers immediately and drips bytes slowly
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let rt3_tar = Arc::new(create_tar_gz(&[(
+        "SteamLinuxRuntime_sniper/_v2-entry-point",
+        b"#!/bin/sh\nexit 0\n",
+        0o755,
+    )]));
+    let rt4_tar = Arc::new(create_tar_gz(&[(
+        "SteamLinuxRuntime_4/_v2-entry-point",
+        b"#!/bin/sh\nexit 0\n",
+        0o755,
+    )]));
+
+    let server_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let rt3_tar = Arc::clone(&rt3_tar);
+            let rt4_tar = Arc::clone(&rt4_tar);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = tokio::io::AsyncReadExt::read(&mut socket, &mut buf)
+                    .await
+                    .unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.contains("/proton-ge-releases") {
+                    let body = format!(
+                        r#"[{{"tag_name":"GE-Proton10-99","name":"GE-Proton10-99","assets":[{{"name":"GE-Proton10-99.tar.gz","browser_download_url":"http://{addr}/GE-Proton10-99.tar.gz"}}] }}]"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else if req.contains("-releases") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else if req.contains("/steamrt3.tar.gz") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        rt3_tar.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&rt3_tar).await;
+                } else if req.contains("/steamrt4.tar.gz") {
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        rt4_tar.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let _ = socket.write_all(&rt4_tar).await;
+                } else if req.contains("GE-Proton10-99.tar.gz") {
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                    let chunk = vec![0u8; 1024];
+                    for _ in 0..1024 {
+                        if socket.write_all(&chunk).await.is_err() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                } else {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let config = create_test_config(&tmp, &base_url);
+    for id in [
+        hyperx_domain::SteamRuntimeId::SteamRt3,
+        hyperx_domain::SteamRuntimeId::SteamRt4,
+    ] {
+        let dir = config.dirs.steamrt_variant_dir(id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("_v2-entry-point"), b"#!/bin/sh\n").unwrap();
+    }
+
+    let backend = Arc::new(LinuxBackend::with_config(config.clone()).expect("init backend"));
+    let _snap = backend.bootstrap().await.expect("bootstrap");
+
+    let backend_dl = Arc::clone(&backend);
+    let dl_task = tokio::spawn(async move { backend_dl.install_runner("GE-Proton10-99").await });
+
+    let job_id = "runner:GE-Proton10-99".to_string();
+    // Wait until the job becomes running in queue
+    let mut started = false;
+    for _ in 0..80 {
+        if dl_task.is_finished() {
+            let early = dl_task.await.unwrap();
+            panic!("dl_task finished early before entering running state: {early:?}");
+        }
+        let q = backend.bootstrap().await.expect("boot").queue;
+        if q.running.as_ref().is_some_and(|r| r.id == job_id) {
+            started = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(started, "runner download should enter running queue state");
+
+    // Pause
+    backend
+        .queue_command(QueueCommand::Pause(job_id.clone()))
+        .await
+        .expect("pause running job");
+    let q_paused = backend.bootstrap().await.expect("boot").queue;
+    assert!(q_paused.running.is_none());
+    assert!(q_paused.paused_jobs.iter().any(|p| p.id == job_id));
+
+    // Resume
+    backend
+        .queue_command(QueueCommand::Resume(job_id.clone()))
+        .await
+        .expect("resume paused job");
+    let q_resumed = backend.bootstrap().await.expect("boot").queue;
+    assert!(q_resumed.running.as_ref().is_some_and(|r| r.id == job_id));
+    assert!(q_resumed.paused_jobs.is_empty());
+
+    // Cancel
+    backend
+        .queue_command(QueueCommand::Cancel(job_id.clone()))
+        .await
+        .expect("cancel active job");
+
+    let res = dl_task.await.expect("join dl_task");
+    assert!(res.is_ok(), "cancelled download should resolve cleanly: {res:?}");
+
+    let q_after = backend.bootstrap().await.expect("boot").queue;
+    assert!(q_after.running.is_none());
+    assert!(q_after.paused_jobs.is_empty());
+    assert!(q_after.queued.is_empty());
+    assert!(
+        !config.dirs.tmp_cache_dir().join("GE-Proton10-99.part").exists(),
+        ".part file must be cleaned up after cancel"
+    );
+
+    server_handle.abort();
 }
 
