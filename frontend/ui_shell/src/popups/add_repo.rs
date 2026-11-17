@@ -53,7 +53,7 @@ impl AddRepoModal {
 
         let url_input = cx.new(|cx| {
             let mut ti = TextInput::new(cx);
-            ti.placeholder = "https://github.com/... or git@...".into();
+            ti.placeholder = "https://github.com/... or https://.../manifest.json".into();
             ti
         });
 

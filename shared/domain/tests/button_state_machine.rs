@@ -50,3 +50,42 @@ fn updating_resume_returns_resume_when_update_available() {
     };
     assert_eq!(determine_button_type(update_paused), ButtonType::Resume);
 }
+
+#[test]
+fn imported_unknown_version_allows_launch_even_with_latest() {
+    let imported = ButtonDetermineInput {
+        has_install: true,
+        installed_version: Some("Imported"),
+        latest_version: Some("3.7.1"),
+        has_resume_state: false,
+        is_updating_resume: false,
+        is_downloading: false,
+        is_queued: false,
+    };
+    assert_eq!(determine_button_type(imported), ButtonType::Launch);
+
+    let unknown = ButtonDetermineInput {
+        has_install: true,
+        installed_version: Some("Unknown"),
+        latest_version: Some("3.7.1"),
+        has_resume_state: false,
+        is_updating_resume: false,
+        is_downloading: false,
+        is_queued: false,
+    };
+    assert_eq!(determine_button_type(unknown), ButtonType::Launch);
+}
+
+#[test]
+fn validated_outdated_version_forces_update() {
+    let outdated = ButtonDetermineInput {
+        has_install: true,
+        installed_version: Some("3.7.0"),
+        latest_version: Some("3.7.1"),
+        has_resume_state: false,
+        is_updating_resume: false,
+        is_downloading: false,
+        is_queued: false,
+    };
+    assert_eq!(determine_button_type(outdated), ButtonType::Update);
+}

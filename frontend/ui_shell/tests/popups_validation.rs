@@ -22,9 +22,13 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
     assert_eq!(req.branch.as_deref(), Some("main"));
     assert_eq!(req.name.as_deref(), Some("Community"));
 
-    // Optional branch and name
-    let req_minimal = validate_repo_form("git@github.com:example/repo.git", "  ", "").unwrap();
-    assert_eq!(req_minimal.url, "git@github.com:example/repo.git");
+    // Reject git@ and public http:// URLs; allow https:// and optional branch/name
+    assert!(validate_repo_form("git@github.com:example/repo.git", "  ", "").is_err());
+    assert!(validate_repo_form("http://example.com/manifest.json", "  ", "").is_err());
+
+    let req_minimal =
+        validate_repo_form("https://example.com/manifest.json", "  ", "").unwrap();
+    assert_eq!(req_minimal.url, "https://example.com/manifest.json");
     assert_eq!(req_minimal.branch, None);
     assert_eq!(req_minimal.name, None);
 

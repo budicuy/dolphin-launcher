@@ -1,15 +1,16 @@
 //! Download / Import Existing game installation modal dialog for Linux.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Window, div, relative,
+    KeyDownEvent, MouseButton, ParentElement, Render, Styled, Window, div, relative,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{format_prefix_folder_name, DiskSpaceEstimate};
+use hyperx_domain::{format_prefix_folder_name, DiskSpaceEstimate, GamePreflightInfo};
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
@@ -66,11 +67,18 @@ pub struct DownloadGameModal {
     preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
     existing_install_toggle: Entity<ToggleSwitch>,
     skip_hash_toggle: Entity<ToggleSwitch>,
+    verify_on_import_toggle: Entity<ToggleSwitch>,
     disk_estimate: DiskSpaceEstimate,
+    preflight: Option<GamePreflightInfo>,
+    is_loading_preflight: bool,
+    preflight_error: Option<String>,
+    selected_optional_packages: HashSet<String>,
+    preflight_generation: u64,
     is_submitting: bool,
     focus_handle: FocusHandle,
     existing_install_toggle_focus: FocusHandle,
     skip_hash_toggle_focus: FocusHandle,
+    verify_on_import_toggle_focus: FocusHandle,
     cancel_button_focus: FocusHandle,
     submit_button_focus: FocusHandle,
     focused_control_idx: Option<usize>,
@@ -160,8 +168,10 @@ impl DownloadGameModal {
 
         let existing_install_toggle_focus = cx.focus_handle();
         let skip_hash_toggle_focus = cx.focus_handle();
+        let verify_on_import_toggle_focus = cx.focus_handle();
         let cancel_button_focus = cx.focus_handle();
         let submit_button_focus = cx.focus_handle();
+        let verify_on_import_toggle = cx.new(|_| ToggleSwitch::new(false));
 
         Self {
             backend,
@@ -177,11 +187,18 @@ impl DownloadGameModal {
             preset_dropdown,
             existing_install_toggle,
             skip_hash_toggle,
+            verify_on_import_toggle,
             disk_estimate,
+            preflight: None,
+            is_loading_preflight: false,
+            preflight_error: None,
+            selected_optional_packages: HashSet::new(),
+            preflight_generation: 0,
             is_submitting: false,
             focus_handle,
             existing_install_toggle_focus,
             skip_hash_toggle_focus,
+            verify_on_import_toggle_focus,
             cancel_button_focus,
             submit_button_focus,
             focused_control_idx: None,
@@ -331,7 +348,94 @@ impl DownloadGameModal {
             t.checked = false;
             cx.notify();
         });
+        self.verify_on_import_toggle.update(cx, |t, cx| {
+            t.checked = false;
+            cx.notify();
+        });
+        self.selected_optional_packages.clear();
+        self.preflight = None;
+        self.preflight_error = None;
+        self.fetch_preflight(cx);
 
+        cx.notify();
+    }
+
+    /// Fetches direct-download preflight sizing and optional audio packs for the active game.
+    pub fn fetch_preflight(&mut self, cx: &mut Context<Self>) {
+        self.preflight_generation = self.preflight_generation.wrapping_add(1);
+        let generation = self.preflight_generation;
+        self.is_loading_preflight = true;
+        self.preflight_error = None;
+
+        let backend = Arc::clone(&self.backend);
+        let game_id = self.game_id.clone();
+        let install_dir = self.install_dir_input.read(cx).path(cx).to_string();
+
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.resolve_game_preflight(&game_id, &install_dir).await });
+
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |modal, cx| {
+                if modal.preflight_generation != generation {
+                    return;
+                }
+                modal.is_loading_preflight = false;
+                match res {
+                    Ok(info) => {
+                        modal.disk_estimate = DiskSpaceEstimate {
+                            used_bytes: 0,
+                            required_bytes: info.required_disk_bytes,
+                            free_bytes: info.available_disk_bytes,
+                        };
+                        modal.preflight = Some(info);
+                        modal.preflight_error = None;
+                    }
+                    Err(err) => {
+                        modal.preflight = None;
+                        modal.preflight_error = Some(err.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Computes total required disk space including selected optional audio packs.
+    pub fn effective_required_bytes(&self) -> u64 {
+        let Some(pf) = &self.preflight else {
+            return self.disk_estimate.required_bytes;
+        };
+        let extra: u64 = pf
+            .optional_packages
+            .iter()
+            .filter(|p| self.selected_optional_packages.contains(&p.id))
+            .map(|p| p.required_disk_bytes)
+            .sum();
+        pf.required_disk_bytes.saturating_add(extra)
+    }
+
+    /// Computes total network download size including selected optional audio packs.
+    pub fn effective_download_bytes(&self) -> u64 {
+        let Some(pf) = &self.preflight else {
+            return 0;
+        };
+        let extra: u64 = pf
+            .optional_packages
+            .iter()
+            .filter(|p| self.selected_optional_packages.contains(&p.id))
+            .map(|p| p.download_size_bytes)
+            .sum();
+        pf.download_size_bytes.saturating_add(extra)
+    }
+
+    /// Toggles selection of an optional audio package.
+    pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
+        if !self.selected_optional_packages.remove(pkg_id) {
+            self.selected_optional_packages.insert(pkg_id.to_string());
+        }
         cx.notify();
     }
 
@@ -366,6 +470,12 @@ impl DownloadGameModal {
             .read(cx)
             .selected_item()
             .and_then(|o| o.id.clone());
+        req.verify_on_import = existing && self.verify_on_import_toggle.read(cx).checked;
+        req.selected_optional_packages = if existing {
+            Vec::new()
+        } else {
+            self.selected_optional_packages.iter().cloned().collect()
+        };
 
         self.is_submitting = true;
         cx.notify();
@@ -596,7 +706,7 @@ impl Render for DownloadGameModal {
 
         body = body.child(runner_row);
 
-        // 4.5 Environment Preset Selector (when existing_install is true)
+        // 4.5 Environment Preset Selector & Verify Toggle (when existing_install is true)
         if existing_install {
             body = body.child(
                 div()
@@ -612,10 +722,148 @@ impl Render for DownloadGameModal {
                     )
                     .child(self.preset_dropdown.clone()),
             );
+
+            body = body.child(
+                div()
+                    .p(t.scale.space_sm())
+                    .bg(t.colors.bg_surface)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .rounded(t.radius.md)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Verify & Sync Version Now"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Optional: verify files and sync latest version state right after import."),
+                            ),
+                    )
+                    .child(focusable_toggle(
+                        "download_verify_on_import_toggle",
+                        &self.verify_on_import_toggle_focus,
+                        self.verify_on_import_toggle.clone(),
+                        window,
+                        cx,
+                    )),
+            );
         }
 
-        // 5 & 6. Skip Hash Verification and Disk space estimate (only needed when downloading, hidden on import)
+        // 5 & 6. Direct download preflight, Optional Audio Packs, Skip Hash, and Disk space estimate
         if !existing_install {
+            if self.is_loading_preflight {
+                body = body.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child("Fetching game manifest & sizing..."),
+                );
+            } else if let Some(err) = &self.preflight_error {
+                body = body.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.warning)
+                        .child(format!("Preflight check unavailable: {err}")),
+                );
+            } else if let Some(pf) = &self.preflight {
+                if !pf.supports_direct_download {
+                    body = body.child(
+                        div()
+                            .p(t.scale.space_sm())
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.warning)
+                            .rounded(t.radius.md)
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.warning)
+                            .child("Direct download is not supported for this game yet. Please enable 'Import Existing Installation' above."),
+                    );
+                }
+
+                if !pf.optional_packages.is_empty() {
+                    let mut packs_box = div()
+                        .p(t.scale.space_sm())
+                        .bg(t.colors.bg_surface)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .rounded(t.radius.md)
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_secondary)
+                                .child("Optional Audio Packs"),
+                        );
+
+                    for (idx, pkg) in pf.optional_packages.iter().enumerate() {
+                        let pkg_id = pkg.id.clone();
+                        let is_selected = self.selected_optional_packages.contains(&pkg_id);
+                        packs_box = packs_box.child(
+                            div()
+                                .id(("optional_audio_pack", idx))
+                                .px(t.scale.space_sm())
+                                .py(t.scale.space_xs())
+                                .rounded(t.radius.sm)
+                                .bg(if is_selected {
+                                    t.colors.bg_surface_elevated
+                                } else {
+                                    t.colors.transparent
+                                })
+                                .border_1()
+                                .border_color(if is_selected {
+                                    t.colors.accent_primary
+                                } else {
+                                    t.colors.border_subtle
+                                })
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.toggle_optional_package(&pkg_id, cx);
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_primary)
+                                        .child(format!(
+                                            "{} {}",
+                                            if is_selected { "[x]" } else { "[ ]" },
+                                            pkg.label
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_muted)
+                                        .child(format_bytes(pkg.download_size_bytes)),
+                                ),
+                        );
+                    }
+
+                    body = body.child(packs_box);
+                }
+            }
+
             let flags_row = div()
                 .flex()
                 .items_center()
@@ -643,10 +891,21 @@ impl Render for DownloadGameModal {
 
             body = body.child(flags_row);
 
-            let total_est =
-                (self.disk_estimate.required_bytes + self.disk_estimate.free_bytes).max(1);
-            let ratio =
-                (self.disk_estimate.required_bytes as f32 / total_est as f32).clamp(0.05, 0.95);
+            let req_bytes = self.effective_required_bytes();
+            let dl_bytes = self.effective_download_bytes();
+            let free_bytes = self.disk_estimate.free_bytes;
+            let total_est = (req_bytes + free_bytes).max(1);
+            let ratio = (req_bytes as f32 / total_est as f32).clamp(0.05, 0.95);
+
+            let req_label = if dl_bytes > 0 {
+                format!(
+                    "Required: {} (Download: {})",
+                    format_bytes(req_bytes),
+                    format_bytes(dl_bytes)
+                )
+            } else {
+                format!("Required: {}", format_bytes(req_bytes))
+            };
 
             let disk_section = div()
                 .p(t.scale.space_md())
@@ -666,10 +925,7 @@ impl Render for DownloadGameModal {
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_secondary)
-                                .child(format!(
-                                    "Required: {}",
-                                    format_bytes(self.disk_estimate.required_bytes)
-                                )),
+                                .child(req_label),
                         )
                         .child(
                             div()
@@ -677,7 +933,7 @@ impl Render for DownloadGameModal {
                                 .text_color(t.colors.text_muted)
                                 .child(format!(
                                     "Available: {}",
-                                    format_bytes(self.disk_estimate.free_bytes)
+                                    format_bytes(free_bytes)
                                 )),
                         ),
                 )
@@ -727,18 +983,30 @@ impl Render for DownloadGameModal {
             },
         );
 
+        let direct_unsupported = !existing_install
+            && self
+                .preflight
+                .as_ref()
+                .is_some_and(|p| !p.supports_direct_download);
+
         let entity = cx.entity().clone();
         let submit_btn = focusable_button(
             "download_game_submit_btn",
             &self.submit_button_focus,
-            Button::primary(submit_label).size(ButtonSize::Sm).tone(if existing_install {
-                ButtonTone::Primary
-            } else {
-                ButtonTone::Blue
-            }),
+            Button::primary(submit_label)
+                .size(ButtonSize::Sm)
+                .disabled(is_submitting || direct_unsupported)
+                .tone(if existing_install {
+                    ButtonTone::Primary
+                } else {
+                    ButtonTone::Blue
+                }),
             window,
             cx,
             move |_window, cx| {
+                if direct_unsupported {
+                    return;
+                }
                 entity.update(cx, |this, cx| {
                     this.submit(cx);
                 });

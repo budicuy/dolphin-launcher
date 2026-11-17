@@ -1,0 +1,440 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use hyperx_backend_linux::game_downloader::{
+    available_disk_bytes, load_incomplete_download_states, run_game_download_job, DownloadPlan,
+    DownloadJobOutcome, GameDownloadMode, HyperxManagedManifest,
+};
+use hyperx_backend_linux::kuro_cdn::{KuroFilePlan, KuroResolvedRelease};
+use hyperx_backend_linux::queue::JobControl;
+use hyperx_backend_linux::sophon::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
+use md5::{Digest, Md5};
+use tempfile::tempdir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn md5_hex(data: &[u8]) -> String {
+    hex::encode(Md5::digest(data))
+}
+
+#[tokio::test]
+async fn test_sophon_fresh_download_reassembles_chunks_and_verifies_md5() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("downloads");
+
+    let part1 = b"Hello Sophon ";
+    let part2 = b"World!";
+    let mut full = Vec::new();
+    full.extend_from_slice(part1);
+    full.extend_from_slice(part2);
+
+    let comp1 = zstd::stream::encode_all(&part1[..], 3).unwrap();
+    let comp2 = zstd::stream::encode_all(&part2[..], 3).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let routes: Arc<HashMap<String, Vec<u8>>> = Arc::new(HashMap::from([
+        ("/chunks/c1".into(), comp1.clone()),
+        ("/chunks/c2".into(), comp2.clone()),
+    ]));
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if let Some(body) = routes.get(path) {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let plan = DownloadPlan::Sophon(SophonResolvedRelease {
+        version: "3.3.0".into(),
+        download_size_bytes: (comp1.len() + comp2.len()) as u64,
+        required_disk_bytes: full.len() as u64,
+        optional_packages: vec![],
+        assets: vec![SophonAssetPlan {
+            relative_path: "Sub/data.bin".into(),
+            asset_size: full.len() as u64,
+            asset_md5: md5_hex(&full),
+            is_dir: false,
+            chunk_url_prefix: format!("{base}/chunks"),
+            compressed: true,
+            chunks: vec![
+                SophonChunkPlan {
+                    chunk_name: "c1".into(),
+                    chunk_decompressed_md5: md5_hex(part1),
+                    chunk_compressed_md5: md5_hex(&comp1),
+                    offset: 0,
+                    compressed_size: comp1.len() as u64,
+                    uncompressed_size: part1.len() as u64,
+                },
+                SophonChunkPlan {
+                    chunk_name: "c2".into(),
+                    chunk_decompressed_md5: md5_hex(part2),
+                    chunk_compressed_md5: md5_hex(&comp2),
+                    offset: part1.len() as u64,
+                    compressed_size: comp2.len() as u64,
+                    uncompressed_size: part2.len() as u64,
+                },
+            ],
+        }],
+    });
+
+    let ctrl = Arc::new(JobControl::default());
+    let outcome = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-zzz",
+        "zzz",
+        &[],
+        &install_dir,
+        "job-1",
+        2,
+        0,
+        ctrl,
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("Sub/data.bin")).unwrap(), full);
+    assert!(!install_dir.join("Sub/data.bin.hxpart").exists());
+
+    let mf: HyperxManagedManifest = serde_json::from_str(
+        &std::fs::read_to_string(install_dir.join(".hyperx-manifest.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(mf.version, "3.3.0");
+    assert_eq!(mf.managed_files, vec!["Sub/data.bin"]);
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_delta_update_skips_matching_files_and_protects_user_mods() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("wuwa");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(install_dir.join("Mods")).unwrap();
+
+    let file_a = b"unchanged-content-aaaa";
+    let file_b_new = b"updated-content-bbbb";
+    let file_d_new = b"brand-new-file-dddd";
+
+    std::fs::write(install_dir.join("a.pak"), file_a).unwrap();
+    std::fs::write(install_dir.join("b.pak"), b"old-b-content").unwrap();
+    std::fs::write(install_dir.join("obsolete.pak"), b"old-obsolete").unwrap();
+    std::fs::write(install_dir.join("Mods/custom_xxmi.ini"), b"user-mod").unwrap();
+
+    // Write previous managed manifest (does NOT list Mods/custom_xxmi.ini)
+    let prev_mf = HyperxManagedManifest {
+        game_id: "wuwa".into(),
+        version: "3.7.0".into(),
+        selected_components: vec![],
+        managed_files: vec!["a.pak".into(), "b.pak".into(), "obsolete.pak".into()],
+    };
+    std::fs::write(
+        install_dir.join(".hyperx-manifest.json"),
+        serde_json::to_vec(&prev_mf).unwrap(),
+    )
+    .unwrap();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let hits_srv = Arc::clone(&hits_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let body: &[u8] = if path.ends_with("/b.pak") {
+                    file_b_new
+                } else if path.ends_with("/d.pak") {
+                    file_d_new
+                } else {
+                    b""
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+            });
+        }
+    });
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.7.1".into(),
+        cdn_base_urls: vec![base],
+        resources_base_path: "res".into(),
+        total_size_bytes: (file_a.len() + file_b_new.len() + file_d_new.len()) as u64,
+        files: vec![
+            KuroFilePlan {
+                dest: "a.pak".into(),
+                md5: md5_hex(file_a),
+                size: file_a.len() as u64,
+            },
+            KuroFilePlan {
+                dest: "b.pak".into(),
+                md5: md5_hex(file_b_new),
+                size: file_b_new.len() as u64,
+            },
+            KuroFilePlan {
+                dest: "d.pak".into(),
+                md5: md5_hex(file_d_new),
+                size: file_d_new.len() as u64,
+            },
+        ],
+    });
+
+    let outcome = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::Update,
+        "inst-wuwa",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-upd",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(hits.load(Ordering::SeqCst), 2, "must only download b.pak and d.pak");
+    assert!(!install_dir.join("obsolete.pak").exists(), "obsolete managed file removed");
+    assert_eq!(
+        std::fs::read(install_dir.join("Mods/custom_xxmi.ini")).unwrap(),
+        b"user-mod",
+        "user mods must never be touched"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_persistent_pause_and_resume_across_restart() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("wuwa");
+    let state_dir = tmp.path().join("downloads");
+
+    let file1 = b"first-complete-file";
+    let file2 = b"second-file-after-pause";
+
+    let hits_file1 = Arc::new(AtomicUsize::new(0));
+    let hits_f1_srv = Arc::clone(&hits_file1);
+    let paused_once = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let paused_once_srv = Arc::clone(&paused_once);
+    let ctrl = Arc::new(JobControl::default());
+    let ctrl_srv = Arc::clone(&ctrl);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let hits_f1_srv = Arc::clone(&hits_f1_srv);
+            let paused_once_srv = Arc::clone(&paused_once_srv);
+            let ctrl_srv = Arc::clone(&ctrl_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.lines().next().and_then(|l| l.split_whitespace().nth(1)).unwrap_or("/");
+                if path.ends_with("/f1.bin") {
+                    hits_f1_srv.fetch_add(1, Ordering::SeqCst);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        file1.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(file1).await;
+                } else {
+                    if !paused_once_srv.swap(true, Ordering::SeqCst) {
+                        ctrl_srv.set_paused(true);
+                        let hdr = "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\n";
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        return;
+                    }
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        file2.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(file2).await;
+                }
+            });
+        }
+    });
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.7.1".into(),
+        cdn_base_urls: vec![base],
+        resources_base_path: "res".into(),
+        total_size_bytes: (file1.len() + file2.len()) as u64,
+        files: vec![
+            KuroFilePlan {
+                dest: "f1.bin".into(),
+                md5: md5_hex(file1),
+                size: file1.len() as u64,
+            },
+            KuroFilePlan {
+                dest: "f2.bin".into(),
+                md5: md5_hex(file2),
+                size: file2.len() as u64,
+            },
+        ],
+    });
+
+    let ctrl_pause_check = Arc::clone(&ctrl);
+    // Run sequentially (concurrency 1) so pause hits deterministically between f1 and f2
+    let out1 = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan.clone(),
+        GameDownloadMode::FreshInstall,
+        "inst-p",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-p",
+        1,
+        0,
+        ctrl_pause_check,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out1, DownloadJobOutcome::Paused));
+
+    let recovered = load_incomplete_download_states(&state_dir);
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].install_id, "inst-p");
+
+    // Resume in a fresh JobControl (simulating app restart)
+    let out2 = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-p",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-p",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out2, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(hits_file1.load(Ordering::SeqCst), 1, "f1.bin must not be re-fetched on resume");
+    assert_eq!(std::fs::read(install_dir.join("f2.bin")).unwrap(), file2);
+    assert!(load_incomplete_download_states(&state_dir).is_empty());
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_cancel_fresh_install_keeps_preexisting_user_files() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("wuwa");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::fs::write(install_dir.join("existing_note.txt"), b"keep me").unwrap();
+
+    let ctrl = Arc::new(JobControl::default());
+    ctrl.cancel();
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.7.1".into(),
+        cdn_base_urls: vec!["http://127.0.0.1:9".into()],
+        resources_base_path: "res".into(),
+        total_size_bytes: 10,
+        files: vec![KuroFilePlan {
+            dest: "game.exe".into(),
+            md5: "0000".into(),
+            size: 10,
+        }],
+    });
+
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-c",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-c",
+        2,
+        0,
+        ctrl,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert!(matches!(out, DownloadJobOutcome::Cancelled));
+    assert!(install_dir.join("existing_note.txt").exists());
+    assert!(load_incomplete_download_states(&state_dir).is_empty());
+}
+
+#[test]
+fn test_preflight_disk_space_check_returns_real_bytes() {
+    let tmp = tempdir().unwrap();
+    let free = available_disk_bytes(tmp.path()).unwrap();
+    assert!(free > 0);
+}

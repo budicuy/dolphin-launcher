@@ -8,7 +8,9 @@ use gpui::{
     div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId};
+use hyperx_domain::{
+    BackgroundMediaMode, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
+};
 use hyperx_ui_kit::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, TextInput, ToggleSwitch, ThemeExt,
 };
@@ -315,6 +317,54 @@ impl IslandSettingsPanel {
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    /// Updates the global default background media mode (`Video` or `Image`).
+    pub fn set_default_background_mode(
+        &mut self,
+        mode: BackgroundMediaMode,
+        cx: &mut Context<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            let patch = GlobalSettingsPatch {
+                default_background_mode: Some(mode),
+                ..Default::default()
+            };
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update background mode",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Triggers manual update and media cache sync across all installed games.
+    pub fn check_all_game_updates(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.check_game_updates().await });
+        cx.spawn(async move |_, cx| {
+            let res = task.await;
+            session.update(cx, |sess, cx| {
+                match res {
+                    Ok(()) => sess.push_toast("Checked game updates and refreshed media cache.", false),
+                    Err(err) => sess.push_toast(format!("Update check failed: {err}"), true),
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -768,6 +818,91 @@ impl Render for IslandSettingsPanel {
                     ),
             );
         }
+
+        folders_card = folders_card.child({
+            let default_mode = self.session.read(cx).global_settings.default_background_mode;
+            let is_video = default_mode == BackgroundMediaMode::Video;
+            let entity_video = cx.entity().clone();
+            let entity_image = cx.entity().clone();
+            let entity_check = cx.entity().clone();
+            div()
+                .pt(t.scale.space_xs())
+                .border_t_1()
+                .border_color(t.colors.border_subtle)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_sm())
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child("Default Background Media & Updates"),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child("Default Video/Image background mode and manual game update check."),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            Button::secondary("Video")
+                                .size(ButtonSize::Sm)
+                                .tone(if is_video {
+                                    ButtonTone::Blue
+                                } else {
+                                    ButtonTone::Ghost
+                                })
+                                .on_click(move |_, _, cx| {
+                                    entity_video.update(cx, |this, cx| {
+                                        this.set_default_background_mode(
+                                            BackgroundMediaMode::Video,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::secondary("Image")
+                                .size(ButtonSize::Sm)
+                                .tone(if !is_video {
+                                    ButtonTone::Blue
+                                } else {
+                                    ButtonTone::Ghost
+                                })
+                                .on_click(move |_, _, cx| {
+                                    entity_image.update(cx, |this, cx| {
+                                        this.set_default_background_mode(
+                                            BackgroundMediaMode::Image,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            Button::secondary("Check Updates")
+                                .size(ButtonSize::Sm)
+                                .tone(ButtonTone::Primary)
+                                .on_click(move |_, _, cx| {
+                                    entity_check.update(cx, |this, cx| {
+                                        this.check_all_game_updates(cx);
+                                    });
+                                }),
+                        ),
+                )
+        });
 
         // 4. Steam Runtime Management (steamrt3 / steamrt4)
         let steam_runtimes = self.session.read(cx).steam_runtimes.clone();

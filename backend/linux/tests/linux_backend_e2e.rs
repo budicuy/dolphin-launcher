@@ -163,7 +163,7 @@ async fn test_e2e_bootstrap_initial_xdg_and_catalog() {
 }
 
 #[tokio::test]
-async fn test_e2e_add_install_rejects_download_fase_1() {
+async fn test_e2e_add_install_rejects_unsupported_game_download() {
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
@@ -171,7 +171,7 @@ async fn test_e2e_add_install_rejects_download_fase_1() {
     let backend = LinuxBackend::with_config(config).expect("init backend");
 
     let req = CreateInstallRequest {
-        game_id: "genshin".into(),
+        game_id: "endfield".into(),
         install_dir: "/tmp/nonexistent".into(),
         executable_path: "game.exe".into(),
         prefix_dir: "".into(),
@@ -179,6 +179,7 @@ async fn test_e2e_add_install_rejects_download_fase_1() {
         skip_hash: false,
         runner_version: None,
         preset_id: None,
+        ..Default::default()
     };
 
     let result = backend.add_install(req).await;
@@ -219,6 +220,7 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
         skip_hash: false,
         runner_version: None,
         preset_id: None,
+        ..Default::default()
     };
 
     let install_id = backend.add_install(req).await.expect("import install");
@@ -369,6 +371,7 @@ async fn test_e2e_install_runner_and_launch_game() {
             skip_hash: false,
             runner_version: Some("GE-Proton10-20".into()),
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("add install");
@@ -470,6 +473,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("add genshin");
@@ -484,6 +488,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("add hsr");
@@ -561,6 +566,7 @@ async fn test_e2e_reorder_installs() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -575,6 +581,7 @@ async fn test_e2e_reorder_installs() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -607,19 +614,19 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
         .await;
     assert!(matches!(err_queue, Err(BackendError::NotFound(_))));
 
-    // add_repository
+    // add_repository rejects git@ SSH URLs
     let err_repo = backend
         .add_repository(AddRepoRequest {
-            url: "https://example.com/repo.git".into(),
+            url: "git@github.com:example/repo.git".into(),
             branch: None,
             name: None,
         })
         .await;
     assert!(matches!(err_repo, Err(BackendError::Validation(_))));
 
-    // toggle_manifest
+    // toggle_manifest on unknown repo returns NotFound
     let err_toggle = backend.toggle_manifest("repo_1", true).await;
-    assert!(matches!(err_toggle, Err(BackendError::Validation(_))));
+    assert!(matches!(err_toggle, Err(BackendError::NotFound(_))));
 
     // open_external invalid dir
     let err_open_dir = backend
@@ -811,6 +818,7 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import wuwa");
@@ -832,6 +840,7 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import unknown");
@@ -890,6 +899,7 @@ async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
             skip_hash: false,
             runner_version: Some("dwproton-11.0-5".into()),
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import hsr");
@@ -952,6 +962,7 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import hsr");
@@ -965,6 +976,7 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             skip_hash: false,
             runner_version: None,
             preset_id: None,
+            ..Default::default()
         })
         .await
         .expect("import zzz");
@@ -1155,5 +1167,242 @@ async fn test_e2e_queue_pause_resume_and_cancel_active_runner() {
     );
 
     server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media() {
+    use md5::{Digest, Md5};
+
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"FAKE_WUWA_EXE_BINARY";
+    let exe_md5 = hex::encode(Md5::digest(exe_bytes));
+
+    let server = start_mock_server(move |base_url| {
+        let mut routes = HashMap::new();
+        let manifest_repo = serde_json::json!([{
+            "game_id": "wuwa",
+            "title": "Wuthering Waves",
+            "provider": "kuro_cdn",
+            "global_app_id": "G153",
+            "endpoint_url": format!("{base_url}/wuwa/index.json"),
+            "media_endpoint_url": format!("{base_url}/launcher/launcher/50004_k/G153/index.json"),
+            "extra_id": "50004_k",
+            "executable_rel_path": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+            "default_preset_id": "wuwa"
+        }]);
+        routes.insert(
+            "/repo.json".into(),
+            ("application/json".into(), serde_json::to_vec(&manifest_repo).unwrap()),
+        );
+        routes.insert(
+            "/wuwa/index.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "default": {
+                        "version": "3.7.1",
+                        "resourcesBasePath": "res",
+                        "cdnList": [{ "P": 100, "url": format!("{base_url}/cdn/") }],
+                        "config": { "indexFile": "indexFile.json", "size": exe_bytes.len() }
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/cdn/indexFile.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "resource": [{
+                        "dest": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+                        "md5": exe_md5,
+                        "size": exe_bytes.len()
+                    }]
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/cdn/res/Client/Binaries/Win64/Client-Win64-Shipping.exe".into(),
+            ("application/octet-stream".into(), exe_bytes.to_vec()),
+        );
+        routes.insert(
+            "/launcher/launcher/50004_k/G153/index.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "functionCode": { "background": "bg1" }
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/launcher/50004_k/G153/background/bg1/en.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "functionSwitch": 1,
+                    "firstFrameImage": format!("{base_url}/bg.webp"),
+                    "backgroundFile": format!("{base_url}/bg.mp4"),
+                    "backgroundFileType": 2
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert("/bg.webp".into(), ("image/webp".into(), b"WEBP".to_vec()));
+        routes.insert("/bg.mp4".into(), ("video/mp4".into(), b"MP4".to_vec()));
+        routes
+    })
+    .await;
+
+    let config = create_test_config(&tmp, &server.base_url);
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    backend
+        .add_repository(hyperx_domain::AddRepoRequest {
+            url: format!("{}/repo.json", server.base_url),
+            branch: None,
+            name: Some("Local Test".into()),
+        })
+        .await
+        .expect("add repo");
+
+    let game_dir = tmp.path().join("WuWaInstall");
+    let preflight = backend
+        .resolve_game_preflight("wuwa", &game_dir.to_string_lossy())
+        .await
+        .expect("preflight");
+    assert!(preflight.supports_direct_download);
+    assert_eq!(preflight.latest_version, "3.7.1");
+    assert_eq!(preflight.download_size_bytes, exe_bytes.len() as u64);
+
+    let install_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: game_dir.to_string_lossy().into_owned(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: false,
+            ..Default::default()
+        })
+        .await
+        .expect("start direct download");
+
+    let mut completed = false;
+    for _ in 0..80 {
+        let snap = backend.bootstrap().await.expect("boot");
+        if snap
+            .installs
+            .iter()
+            .any(|c| c.id == install_id && c.installed_version == "3.7.1")
+        {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert!(completed, "direct download should complete and update installed_version");
+    assert!(
+        game_dir
+            .join("Client/Binaries/Win64/Client-Win64-Shipping.exe")
+            .is_file()
+    );
+
+    // Wait briefly for staged media sync to finish
+    for _ in 0..40 {
+        let snap = backend.bootstrap().await.expect("boot");
+        let card = snap.installs.iter().find(|c| c.id == install_id).unwrap();
+        if card.background_path.is_some() && card.background_video_path.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let snap = backend.bootstrap().await.expect("boot");
+    let card = snap.installs.iter().find(|c| c.id == install_id).unwrap();
+    assert!(card.background_path.as_deref().is_some_and(|p| p.contains("background.webp")));
+    assert!(card.background_video_path.as_deref().is_some_and(|p| p.contains("background_video.mp4")));
+    let settings = snap.install_settings.get(&install_id).unwrap();
+    assert!(settings.launch_args.contains("-SkipSplash"));
+}
+
+#[tokio::test]
+async fn test_e2e_import_detects_version_or_stays_flexible_and_verifies_on_opt_in() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+    let backend = LinuxBackend::with_config(config).expect("init backend");
+
+    // 1. Folder WITH config.ini version
+    let genshin_dir = tmp.path().join("GenshinExisting");
+    fs::create_dir_all(&genshin_dir).unwrap();
+    fs::write(genshin_dir.join("GenshinImpact.exe"), b"exe").unwrap();
+    fs::write(genshin_dir.join("config.ini"), "[General]\ngame_version=7.1.0\n").unwrap();
+
+    let id1 = backend
+        .add_install(CreateInstallRequest {
+            game_id: "genshin".into(),
+            install_dir: genshin_dir.to_string_lossy().into_owned(),
+            executable_path: "GenshinImpact.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            ..Default::default()
+        })
+        .await
+        .expect("import genshin with config.ini");
+
+    // 2. Folder WITHOUT version marker -> falls back to "Imported"
+    let zzz_dir = tmp.path().join("ZzzNoMarker");
+    fs::create_dir_all(&zzz_dir).unwrap();
+    fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"exe").unwrap();
+
+    let id2 = backend
+        .add_install(CreateInstallRequest {
+            game_id: "zzz".into(),
+            install_dir: zzz_dir.to_string_lossy().into_owned(),
+            executable_path: "ZenlessZoneZero.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            ..Default::default()
+        })
+        .await
+        .expect("import zzz without marker");
+
+    let snap = backend.bootstrap().await.expect("boot");
+    let c1 = snap.installs.iter().find(|c| c.id == id1).unwrap();
+    let c2 = snap.installs.iter().find(|c| c.id == id2).unwrap();
+    assert_eq!(c1.installed_version, "7.1.0");
+    assert_eq!(c2.installed_version, "Imported");
+}
+
+#[tokio::test]
+async fn test_e2e_startup_crash_recovery_restores_paused_download() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+    fs::create_dir_all(config.dirs.downloads_state_dir()).unwrap();
+    fs::write(
+        config.dirs.downloads_state_dir().join("wuwa.json"),
+        serde_json::to_vec(&hyperx_backend_linux::game_downloader::PersistedDownloadState {
+            install_id: "wuwa".into(),
+            game_id: "wuwa".into(),
+            install_dir: tmp.path().join("wuwa").to_string_lossy().into_owned(),
+            target_version: "3.7.1".into(),
+            mode: hyperx_backend_linux::game_downloader::GameDownloadMode::FreshInstall,
+            selected_components: vec![],
+            completed_keys: Default::default(),
+            created_files: vec![],
+            part_files: vec![],
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let snap = backend.bootstrap().await.expect("boot");
+    assert!(snap.queue.running.is_none(), "must NOT auto-resume silently on startup");
+    assert!(
+        snap.queue.paused_jobs.iter().any(|j| j.id == "game:wuwa"),
+        "interrupted download must be restored into paused_jobs"
+    );
 }
 

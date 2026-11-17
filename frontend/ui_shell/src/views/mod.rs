@@ -9,6 +9,7 @@ pub mod notification_island;
 pub mod root_shell;
 pub mod setup_screen;
 pub mod sidebar;
+pub mod video_decoder;
 
 pub use background_stage::BackgroundStage;
 pub use home_overlays::HomeOverlaysView;

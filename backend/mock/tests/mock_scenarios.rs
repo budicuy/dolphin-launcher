@@ -182,6 +182,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         skip_hash: false,
         runner_version: None,
         preset_id: None,
+        ..Default::default()
     }))
     .unwrap();
     assert_eq!(imported_id, "endfield");
@@ -205,6 +206,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         skip_hash: false,
         runner_version: None,
         preset_id: None,
+        ..Default::default()
     }))
     .unwrap();
     assert!(backend.current_queue_snapshot().running.is_some());
@@ -463,6 +465,7 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
         skip_hash: false,
         runner_version: Some(custom_runner.to_string()),
         preset_id: None,
+        ..Default::default()
     }))
     .unwrap();
 
