@@ -931,3 +931,64 @@ async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
     assert!(!snap_after.prefixes.iter().any(|p| p.name == pfx_name));
 }
 
+#[tokio::test]
+async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+
+    let hsr_dir = tmp.path().join("hsr");
+    let zzz_dir = tmp.path().join("zzz");
+    fs::create_dir_all(&hsr_dir).unwrap();
+    fs::create_dir_all(&zzz_dir).unwrap();
+    fs::write(hsr_dir.join("StarRail.exe"), b"dummy").unwrap();
+    fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"dummy").unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let hsr_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "hsr".into(),
+            install_dir: hsr_dir.to_string_lossy().to_string(),
+            executable_path: "StarRail.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            ignore_updates: false,
+            runner_version: None,
+            preset_id: None,
+        })
+        .await
+        .expect("import hsr");
+    let zzz_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "zzz".into(),
+            install_dir: zzz_dir.to_string_lossy().to_string(),
+            executable_path: "ZenlessZoneZero.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            ignore_updates: false,
+            runner_version: None,
+            preset_id: None,
+        })
+        .await
+        .expect("import zzz");
+
+    let shared_pfx = config.dirs.prefixes_dir().join("shared").join("pfx/drive_c/users/steamuser");
+    let hsr_appdata = shared_pfx.join("AppData/LocalLow/Cognosphere/Star Rail");
+    let zzz_appdata = shared_pfx.join("AppData/LocalLow/miHoYo/ZenlessZoneZero");
+    fs::create_dir_all(&hsr_appdata).unwrap();
+    fs::create_dir_all(&zzz_appdata).unwrap();
+    fs::write(hsr_appdata.join("Player.log"), b"hsr").unwrap();
+    fs::write(zzz_appdata.join("Player.log"), b"zzz").unwrap();
+
+    backend
+        .delete_game_data_in_prefix("shared", &zzz_id)
+        .await
+        .expect("delete zzz data inside shared prefix");
+
+    assert!(!zzz_appdata.exists(), "ZZZ AppData must be removed");
+    assert!(hsr_appdata.exists(), "HSR AppData in shared prefix must remain untouched");
+    let _ = hsr_id;
+}
+
