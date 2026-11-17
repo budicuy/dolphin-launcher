@@ -5,6 +5,7 @@ pub mod game_downloader;
 pub mod game_manifest;
 pub mod kuro_cdn;
 pub mod launcher;
+pub mod media_cache;
 pub mod paths;
 pub mod prefix;
 pub mod presets;
