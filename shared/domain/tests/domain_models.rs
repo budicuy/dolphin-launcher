@@ -203,6 +203,10 @@ fn background_media_mode_defaults_to_video_and_preflight_constructs() {
         minimal_components: vec![],
         exclude_prefixes: vec![],
         version_marker_file: None,
+        latest_version: Some("3.8.0".into()),
+        pack_index_urls: vec![],
+        media_image_url: None,
+        media_video_url: None,
     };
     assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
 

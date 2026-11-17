@@ -37,6 +37,14 @@ pub struct SerializedManifestSpec {
     pub exclude_prefixes: Vec<String>,
     #[serde(default)]
     pub version_marker_file: Option<String>,
+    #[serde(default)]
+    pub latest_version: Option<String>,
+    #[serde(default)]
+    pub pack_index_urls: Vec<String>,
+    #[serde(default)]
+    pub media_image_url: Option<String>,
+    #[serde(default)]
+    pub media_video_url: Option<String>,
 }
 
 impl From<GameManifestSpec> for SerializedManifestSpec {
@@ -62,6 +70,10 @@ impl From<GameManifestSpec> for SerializedManifestSpec {
             minimal_components: s.minimal_components,
             exclude_prefixes: s.exclude_prefixes,
             version_marker_file: s.version_marker_file,
+            latest_version: s.latest_version,
+            pack_index_urls: s.pack_index_urls,
+            media_image_url: s.media_image_url,
+            media_video_url: s.media_video_url,
         }
     }
 }
@@ -102,6 +114,10 @@ impl TryFrom<SerializedManifestSpec> for GameManifestSpec {
             minimal_components: s.minimal_components,
             exclude_prefixes: s.exclude_prefixes,
             version_marker_file: s.version_marker_file,
+            latest_version: s.latest_version,
+            pack_index_urls: s.pack_index_urls,
+            media_image_url: s.media_image_url,
+            media_video_url: s.media_video_url,
         })
     }
 }
@@ -282,6 +298,10 @@ pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
             minimal_components: vec!["game".into()],
             exclude_prefixes: Vec::new(),
             version_marker_file: Some("config.ini".into()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: None,
+            media_video_url: None,
         },
         GameManifestSpec {
             game_id: "hsr".into(),
@@ -301,6 +321,10 @@ pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
             minimal_components: vec!["game".into()],
             exclude_prefixes: Vec::new(),
             version_marker_file: Some("config.ini".into()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: None,
+            media_video_url: None,
         },
         GameManifestSpec {
             game_id: "zzz".into(),
@@ -320,6 +344,10 @@ pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
             minimal_components: vec!["game".into()],
             exclude_prefixes: Vec::new(),
             version_marker_file: Some("config.ini".into()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: None,
+            media_video_url: None,
         },
         GameManifestSpec {
             game_id: "wuwa".into(),
@@ -330,8 +358,8 @@ pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
             provider: ManifestProviderKind::KuroCdn,
             global_app_id: "G153".into(),
             launcher_id: None,
-            endpoint_url: "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G153/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json".into(),
-            secondary_endpoint_url: None,
+            endpoint_url: "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/zip".into(),
+            secondary_endpoint_url: Some("https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G153/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json".into()),
             media_endpoint_url: Some("https://prod-alicdn-gamestarter.kurogame.com/launcher/launcher/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/G153/index.json".into()),
             extra_id: Some("50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c".into()),
             executable_rel_path: "Client/Binaries/Win64/Client-Win64-Shipping.exe".into(),
@@ -339,6 +367,13 @@ pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
             minimal_components: Vec::new(),
             exclude_prefixes: Vec::new(),
             version_marker_file: None,
+            latest_version: Some("3.8.0".into()),
+            pack_index_urls: vec![
+                "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/common/indexFile.json".into(),
+                "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/hd/indexFile.json".into(),
+            ],
+            media_image_url: Some("https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/bbaf7234687942a09b65cd69a2667ce6.webp".into()),
+            media_video_url: Some("https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/ff0934ed0155490ebee95201b758e07a.mp4".into()),
         },
     ]
 }

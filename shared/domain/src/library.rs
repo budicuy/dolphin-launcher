@@ -179,6 +179,10 @@ pub struct GameManifestSpec {
     pub minimal_components: Vec<String>,
     pub exclude_prefixes: Vec<String>,
     pub version_marker_file: Option<String>,
+    pub latest_version: Option<String>,
+    pub pack_index_urls: Vec<String>,
+    pub media_image_url: Option<String>,
+    pub media_video_url: Option<String>,
 }
 
 /// Optional downloadable component (e.g., voice-over audio pack).

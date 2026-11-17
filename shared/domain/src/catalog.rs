@@ -61,8 +61,8 @@ pub const BUILTIN_CATALOG_SEEDS: &[CatalogSeed] = &[
         icon: "game_icons/wuwa.png",
         installed_version: "3.8.0",
         latest_version: "3.8.0",
-        download_size_bytes: 38 * GB,
-        installed_size_bytes: 52 * GB,
+        download_size_bytes: 88 * GB,
+        installed_size_bytes: 88 * GB,
     },
 ];
 
