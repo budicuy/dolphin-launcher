@@ -199,6 +199,7 @@ pub struct GamePreflightInfo {
     pub download_size_bytes: u64,
     pub required_disk_bytes: u64,
     pub available_disk_bytes: u64,
+    pub total_disk_bytes: u64,
     pub optional_packages: Vec<OptionalPackageInfo>,
 }
 

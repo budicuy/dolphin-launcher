@@ -175,6 +175,7 @@ fn background_media_mode_defaults_to_video_and_preflight_constructs() {
         download_size_bytes: 61_588_740_179,
         required_disk_bytes: 62_939_955_736,
         available_disk_bytes: 200_000_000_000,
+        total_disk_bytes: 500_000_000_000,
         optional_packages: vec![OptionalPackageInfo {
             id: "en-us".into(),
             label: "English (US)".into(),

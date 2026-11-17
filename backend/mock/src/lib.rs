@@ -559,6 +559,7 @@ impl LauncherBackend for MockBackend {
                 download_size_bytes: entry.download_size_bytes,
                 required_disk_bytes: entry.installed_size_bytes,
                 available_disk_bytes: 500 * 1024 * 1024 * 1024,
+                total_disk_bytes: 1000 * 1024 * 1024 * 1024,
                 optional_packages,
             })
         })
