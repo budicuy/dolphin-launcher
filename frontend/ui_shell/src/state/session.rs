@@ -6,7 +6,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, MockScenarioPreset,
-    RunningState,
+    PrefixEntryInfo, RunningState, SteamRuntimeInfo,
 };
 
 use crate::state::logger::{SessionFileLogger, SessionLogRecord, resolve_log_dir};
@@ -34,6 +34,8 @@ pub struct SessionState {
     pub running_state: RunningState,
     pub global_settings: GlobalSettings,
     pub env_presets: Vec<EnvPreset>,
+    pub steam_runtimes: Vec<SteamRuntimeInfo>,
+    pub prefixes: Vec<PrefixEntryInfo>,
     pub active_toasts: Vec<ToastNotification>,
     pub notification_history: Vec<ToastNotification>,
     pub unread_count: usize,
@@ -53,6 +55,8 @@ impl Default for SessionState {
             running_state: RunningState::default(),
             global_settings: GlobalSettings::default(),
             env_presets: Vec::new(),
+            steam_runtimes: Vec::new(),
+            prefixes: Vec::new(),
             active_toasts: Vec::new(),
             notification_history: Vec::new(),
             unread_count: 0,
@@ -100,10 +104,20 @@ impl SessionState {
         self.running_state = snapshot.running_state;
         self.global_settings = snapshot.global_settings.clone();
         self.env_presets = snapshot.presets.clone();
+        self.steam_runtimes = snapshot.steam_runtimes.clone();
+        self.prefixes = snapshot.prefixes.clone();
     }
 
     pub fn set_env_presets(&mut self, presets: Vec<EnvPreset>) {
         self.env_presets = presets;
+    }
+
+    pub fn set_steam_runtimes(&mut self, runtimes: Vec<SteamRuntimeInfo>) {
+        self.steam_runtimes = runtimes;
+    }
+
+    pub fn set_prefixes(&mut self, prefixes: Vec<PrefixEntryInfo>) {
+        self.prefixes = prefixes;
     }
 
     /// Records a new persistent notification (newest first), updates unread count,
