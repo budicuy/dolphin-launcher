@@ -339,11 +339,11 @@ fn default_env_presets() -> Vec<EnvPreset> {
         },
         EnvPreset {
             id: "wuwa".to_string(),
-            name: "Wuthering Waves (Linux / SteamDeck)".to_string(),
+            name: "Wuthering Waves (Linux / UMU)".to_string(),
             game_id: Some("wuwa".to_string()),
-            description: "Mengaktifkan SteamDeck=1 dan GAMEID UMU untuk bypass error launcher Kuro".to_string(),
-            env_vars: "SteamDeck=1\nSteamOS=1\nGAMEID=umu-3513350\nSTORE=none".to_string(),
-            launch_args: String::new(),
+            description: "Menyetel GAMEID=umu-3513350 dan argumen -krqlv=hd untuk menjalankan Wuthering Waves 3.7/3.8+.".to_string(),
+            env_vars: "GAMEID=umu-3513350\nSTORE=none".to_string(),
+            launch_args: "-krqlv=hd -SkipSplash".to_string(),
             builtin: true,
         },
     ]
