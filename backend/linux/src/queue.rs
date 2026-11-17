@@ -130,6 +130,25 @@ impl QueueCoordinator {
             .clone()
     }
 
+    /// Restores interrupted download jobs into `paused_jobs` on startup without auto-starting them.
+    pub fn restore_paused_jobs(&self, jobs: Vec<QueueJob>) {
+        if jobs.is_empty() {
+            return;
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for job in jobs {
+            let exists = guard.running.as_ref().is_some_and(|r| r.id == job.id)
+                || guard.queued.iter().any(|q| q.id == job.id)
+                || guard.paused_jobs.iter().any(|p| p.id == job.id);
+            if !exists {
+                guard.paused_jobs.push(job);
+            }
+        }
+    }
+
     /// Appends jobs to `queued` if they are not already running or queued, then emits `QueueUpdated`.
     pub fn enqueue(&self, jobs: Vec<QueueJob>, emit: &dyn Fn(BackendEvent)) {
         if jobs.is_empty() {
