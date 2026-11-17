@@ -539,6 +539,13 @@ impl HomeOverlaysView {
             catalog_entry.and_then(|g| g.icon_url.as_deref()),
         ]);
 
+        let is_installed = installed_ver != "0.0.0";
+        let version_label = if is_installed {
+            format_install_version_badge(&installed_ver)
+        } else {
+            "Not Installed".to_string()
+        };
+
         let version_pill = div()
             .px(t.scale.space_sm())
             .py(t.scale.space_xxs())
@@ -549,7 +556,7 @@ impl HomeOverlaysView {
             .text_size(t.typography.xs())
             .font_family(t.typography.font_mono)
             .text_color(t.colors.text_primary)
-            .child(format_install_version_badge(&installed_ver));
+            .child(version_label);
 
         let mut header_meta = div()
             .flex()
@@ -573,7 +580,11 @@ impl HomeOverlaysView {
             );
         }
 
-        if let Some(runner) = settings.map(|s| s.runner_version.trim()).filter(|r| !r.is_empty()) {
+        if is_installed
+            && let Some(runner) = settings
+                .map(|s| s.runner_version.trim())
+                .filter(|r| !r.is_empty())
+        {
             header_meta = header_meta.child(
                 div()
                     .px(t.scale.space_sm())
@@ -600,52 +611,47 @@ impl HomeOverlaysView {
             );
         }
 
-        const DEFAULT_GAME_DOWNLOAD_BYTES: u64 = 45 * 1024 * 1024 * 1024;
-        let is_installed = installed_ver != "0.0.0";
-        let (size_bytes, size_icon) = if action_state.total_bytes > 0 {
-            (action_state.total_bytes, "icons/download.svg")
-        } else if is_installed {
-            let installed_bytes = details
-                .map(|d| d.installed_size_bytes)
-                .filter(|&b| b > 0)
-                .or_else(|| catalog_entry.map(|g| g.installed_size_bytes).filter(|&b| b > 0))
-                .unwrap_or(DEFAULT_GAME_DOWNLOAD_BYTES);
-            (installed_bytes, "icons/folder.svg")
-        } else {
-            let download_bytes = catalog_entry
-                .map(|g| g.download_size_bytes)
-                .filter(|&b| b > 0)
-                .unwrap_or(DEFAULT_GAME_DOWNLOAD_BYTES);
-            (download_bytes, "icons/download.svg")
-        };
-        header_meta = header_meta.child(
-            div()
-                .id("game_info_download_size_pill")
-                .px(t.scale.space_sm())
-                .py(t.scale.space_xxs())
-                .bg(t.colors.bg_hud_pill)
-                .border_1()
-                .border_color(t.colors.border_subtle)
-                .rounded(t.radius.full)
-                .flex()
-                .items_center()
-                .gap(t.scale.space_xxs())
-                .child(
-                    svg()
-                        .path(size_icon)
-                        .size(t.scale.icon_sm())
-                        .text_color(t.colors.accent_primary),
-                )
-                .child(
+        if action_state.total_bytes > 0 || is_installed {
+            let (size_bytes, size_icon) = if action_state.total_bytes > 0 {
+                (action_state.total_bytes, "icons/download.svg")
+            } else {
+                let installed_bytes = details
+                    .map(|d| d.installed_size_bytes)
+                    .filter(|&b| b > 0)
+                    .unwrap_or(0);
+                (installed_bytes, "icons/folder.svg")
+            };
+            if size_bytes > 0 {
+                header_meta = header_meta.child(
                     div()
-                        .text_size(t.typography.xs())
-                        .font_family(t.typography.font_mono)
-                        .text_color(t.colors.text_secondary)
-                        .child(format_gb(size_bytes)),
-                ),
-        );
+                        .id("game_info_download_size_pill")
+                        .px(t.scale.space_sm())
+                        .py(t.scale.space_xxs())
+                        .bg(t.colors.bg_hud_pill)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .rounded(t.radius.full)
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            svg()
+                                .path(size_icon)
+                                .size(t.scale.icon_sm())
+                                .text_color(t.colors.accent_primary),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .font_family(t.typography.font_mono)
+                                .text_color(t.colors.text_secondary)
+                                .child(format_gb(size_bytes)),
+                        ),
+                );
+            }
+        }
 
-        let mut overlay = div()
+        div()
             .id("game_info_overlay")
             .max_w(t.scale.hud_info_max_width())
             .flex()
@@ -684,37 +690,7 @@ impl HomeOverlaysView {
                     .text_size(t.typography.body())
                     .text_color(t.colors.text_secondary)
                     .child(description),
-            );
-
-        if let Some(install_path) = details.map(|d| d.install_path.as_str()).filter(|p| !p.is_empty()) {
-            overlay = overlay.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_xs())
-                    .px(t.scale.space_sm())
-                    .py(t.scale.space_xxs())
-                    .bg(t.colors.bg_hud_pill)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .rounded(t.radius.sm)
-                    .child(
-                        svg()
-                            .path("icons/folder.svg")
-                            .size(t.scale.icon_sm())
-                            .text_color(t.colors.text_muted),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_family(t.typography.font_mono)
-                            .text_color(t.colors.text_muted)
-                            .child(install_path.to_string()),
-                    ),
-            );
-        }
-
-        overlay
+            )
     }
 
     fn render_action_bar(
@@ -944,6 +920,89 @@ impl Render for HomeOverlaysView {
         let banner_opt = connectivity_banner_info(connectivity);
 
         let library_read = self.library.read(cx);
+        let active_card_opt = library_read.active_install().cloned();
+
+        if active_card_opt.is_none()
+            && let Some(cat_entry) = library_read.active_catalog_entry().cloned()
+        {
+            let synthetic_card = InstallCard {
+                id: cat_entry.id.clone(),
+                game_id: cat_entry.id.clone(),
+                display_name: cat_entry.title.clone(),
+                installed_version: "0.0.0".to_string(),
+                latest_version: cat_entry.latest_version.clone(),
+                icon_path: cat_entry.icon_url.clone(),
+                background_path: cat_entry.banner_url.clone(),
+                background_video_path: None,
+                sort_order: 0,
+            };
+            let action_state = ActiveActionState {
+                button_type: ButtonType::Download,
+                progress: None,
+                bytes_downloaded: 0,
+                total_bytes: 0,
+                speed_bps: None,
+                active_job_id: None,
+                active_job_title: None,
+                is_pausing: false,
+            };
+
+            let top_row = div()
+                .id("home_overlays_top_row")
+                .w_full()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(t.scale.space_lg())
+                .child(if let Some(banner) = banner_opt {
+                    self.render_limited_banner(banner, cx).into_any_element()
+                } else {
+                    div().id("home_overlays_top_spacer").into_any_element()
+                });
+
+            let game_info = self.render_game_info_overlay(
+                &synthetic_card,
+                None,
+                None,
+                Some(&cat_entry),
+                &action_state,
+                cx,
+            );
+
+            let nav_dl = self.navigation.clone();
+            let gid_dl = cat_entry.id.clone();
+            let dl_btn = Button::primary("Download")
+                .size(ButtonSize::Lg)
+                .tone(ButtonTone::Blue)
+                .on_click(move |_, _, cx| {
+                    let gid = gid_dl.clone();
+                    NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
+                        nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
+                    });
+                });
+
+            let bottom_row = div()
+                .id("home_overlays_bottom_row")
+                .w_full()
+                .flex()
+                .items_end()
+                .justify_between()
+                .gap(t.scale.space_xl())
+                .child(game_info)
+                .child(dl_btn);
+
+            return div()
+                .id("home_overlays_root")
+                .size_full()
+                .relative()
+                .p(t.scale.space_xl())
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(top_row)
+                .child(bottom_row);
+        }
+
         let installs_empty = library_read.installs.is_empty();
 
         if installs_empty {
@@ -966,10 +1025,8 @@ impl Render for HomeOverlaysView {
             return empty_stage;
         }
 
-        let card_opt = library_read
-            .active_install()
-            .or_else(|| library_read.installs.first())
-            .cloned();
+        let card_opt = active_card_opt
+            .or_else(|| library_read.installs.first().cloned());
 
         let Some(card) = card_opt else {
             return div().id("home_overlays_root").size_full();

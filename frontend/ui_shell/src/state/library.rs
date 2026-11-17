@@ -14,6 +14,7 @@ pub struct LibraryState {
     pub catalog: Vec<GameEntry>,
     pub installs: Vec<InstallCard>,
     pub active_install_id: Option<InstallId>,
+    pub selected_catalog_game_id: Option<String>,
     pub details: HashMap<InstallId, InstallDetails>,
     pub settings: HashMap<InstallId, InstallSettings>,
     pub repositories: Vec<RepoEntry>,
@@ -25,6 +26,11 @@ impl LibraryState {
         self.installs = snapshot.installs.clone();
         self.sort_installs();
         self.active_install_id = snapshot.active_install_id.clone();
+        self.selected_catalog_game_id = if self.active_install_id.is_none() {
+            snapshot.catalog.first().map(|g| g.id.clone())
+        } else {
+            None
+        };
         self.repositories = snapshot.repositories.clone();
         self.catalog = snapshot.catalog.clone();
         self.settings = snapshot.install_settings.clone();
@@ -67,6 +73,33 @@ impl LibraryState {
     /// Selects an installation by ID.
     pub fn select_install(&mut self, id: InstallId) {
         self.active_install_id = Some(id);
+        self.selected_catalog_game_id = None;
+    }
+
+    /// Selects a catalog game by `game_id` (activating its install if present, or viewing its uninstalled page).
+    pub fn select_catalog_game(&mut self, game_id: String) {
+        if let Some(card) = self.installs.iter().find(|c| c.game_id == game_id) {
+            self.active_install_id = Some(card.id.clone());
+            self.selected_catalog_game_id = None;
+        } else {
+            self.active_install_id = None;
+            self.selected_catalog_game_id = Some(game_id);
+        }
+    }
+
+    /// Returns the active catalog entry for either the active install or selected uninstalled game.
+    pub fn active_catalog_entry(&self) -> Option<&GameEntry> {
+        if let Some(card) = self.active_install()
+            && let Some(entry) = self.catalog.iter().find(|g| g.id == card.game_id)
+        {
+            return Some(entry);
+        }
+        if let Some(gid) = &self.selected_catalog_game_id
+            && let Some(entry) = self.catalog.iter().find(|g| &g.id == gid)
+        {
+            return Some(entry);
+        }
+        self.catalog.first()
     }
 
     /// Stores or updates detailed view data for an installation.

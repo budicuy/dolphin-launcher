@@ -132,14 +132,19 @@ impl Render for IslandDownloadsPanel {
         let (snap, samples, live_running) = {
             let q = self.queue.read(cx);
             let samples: Vec<TelemetrySample> = q.telemetry_samples().iter().copied().collect();
-            let live_running = q.snapshot.running.as_ref().map(|job| {
-                let (progress, bytes, total, speed) = q.live_stats_for(job);
-                (job.clone(), progress, bytes, total, speed)
-            });
+            let live_running: Vec<_> = q
+                .snapshot
+                .running_jobs()
+                .into_iter()
+                .map(|job| {
+                    let (progress, bytes, total, speed) = q.live_stats_for(job);
+                    (job.clone(), progress, bytes, total, speed)
+                })
+                .collect();
             (q.snapshot.clone(), samples, live_running)
         };
 
-        let active_count = usize::from(snap.running.is_some());
+        let active_count = live_running.len();
         let queued_count = snap.queued.len();
         let paused_count = snap.paused_jobs.len();
         let completed_count = snap.completed.len();
@@ -244,7 +249,7 @@ impl Render for IslandDownloadsPanel {
                     .child(div().w_full().h(t.scale.island_chart_height()).child(chart)),
             );
 
-        if let Some((job, progress, bytes, total, speed)) = live_running {
+        for (idx, (job, progress, bytes, total, speed)) in live_running.into_iter().enumerate() {
             let remaining = total.saturating_sub(bytes);
             let eta_text = format_eta(remaining, speed);
             let pct = (progress.clamp(0.0, 1.0) * 100.0) as u32;
@@ -312,7 +317,7 @@ impl Render for IslandDownloadsPanel {
                                     .gap(t.scale.space_xxs())
                                     .child(
                                         Button::new("Pause")
-                                            .id("island_dl_pause_running")
+                                            .id(("island_dl_pause_running", idx))
                                             .tone(ButtonTone::Secondary)
                                             .size(ButtonSize::Sm)
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -324,7 +329,7 @@ impl Render for IslandDownloadsPanel {
                                     )
                                     .child(
                                         Button::new("Cancel")
-                                            .id("island_dl_cancel_running")
+                                            .id(("island_dl_cancel_running", idx))
                                             .tone(ButtonTone::Danger)
                                             .size(ButtonSize::Sm)
                                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -610,6 +615,21 @@ impl IslandDownloadsPanel {
                                     QueueCommand::Reorder(down_ids.clone()),
                                     cx,
                                 );
+                            })),
+                    )
+                    .child(
+                        Button::new("Resume")
+                            .id(("island_dl_resume_q", idx))
+                            .tone(ButtonTone::Primary)
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener({
+                                let resume_id = prio_id.clone();
+                                move |this, _, _, cx| {
+                                    this.send_queue_command(
+                                        QueueCommand::Resume(resume_id.clone()),
+                                        cx,
+                                    );
+                                }
                             })),
                     )
                     .child(

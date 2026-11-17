@@ -9,25 +9,30 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    BackgroundMediaMode, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
+    ActivePopup, BackgroundMediaMode, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo,
+    SteamRuntimeId,
 };
 use hyperx_ui_kit::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, TextInput, ToggleSwitch, ThemeExt,
 };
 
 use crate::formatting::format_bytes_compact;
+use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
 use crate::state::settings_helpers::{
-    compute_settings_sync_diff, validate_concurrent_downloads, validate_speed_limit_kbps,
+    compute_settings_sync_diff, validate_concurrent_downloads, validate_download_workers,
+    validate_speed_limit_kbps,
 };
 
 /// Minimalist 3-section launcher settings panel inside Dynamic Island.
 pub struct IslandSettingsPanel {
     backend: Arc<dyn LauncherBackend>,
     session: Entity<SessionEntity>,
+    navigation: Option<Entity<NavigationEntity>>,
 
     exit_after_launch: bool,
     concurrent_downloads_input: Entity<TextInput>,
+    download_workers_input: Entity<TextInput>,
     speed_limit_input: Entity<TextInput>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
@@ -49,8 +54,13 @@ impl IslandSettingsPanel {
         let initial_settings = session.read(cx).global_settings.clone();
 
         let concurrent_downloads_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx).placeholder("e.g. 2");
+            let mut input = TextInput::new(cx).placeholder("e.g. 3");
             input.set_text(initial_settings.max_concurrent_downloads.to_string(), cx);
+            input
+        });
+        let download_workers_input = cx.new(|cx| {
+            let mut input = TextInput::new(cx).placeholder("e.g. 6");
+            input.set_text(initial_settings.download_workers.to_string(), cx);
             input
         });
         let speed_limit_input = cx.new(|cx| {
@@ -92,8 +102,10 @@ impl IslandSettingsPanel {
         Self {
             backend,
             session,
+            navigation: None,
             exit_after_launch: initial_settings.exit_after_launch,
             concurrent_downloads_input,
+            download_workers_input,
             speed_limit_input,
             default_install_dir_input,
             default_prefix_dir_input,
@@ -177,6 +189,11 @@ impl IslandSettingsPanel {
                 .update(cx, |ti, cx| ti.set_text(max_concurrent.to_string(), cx));
             changed = true;
         }
+        if let Some(workers) = diff.download_workers {
+            self.download_workers_input
+                .update(cx, |ti, cx| ti.set_text(workers.to_string(), cx));
+            changed = true;
+        }
         if let Some(speed_kbps) = diff.max_download_speed_kbps {
             self.speed_limit_input
                 .update(cx, |ti, cx| ti.set_text(speed_kbps.to_string(), cx));
@@ -236,12 +253,26 @@ impl IslandSettingsPanel {
         cx.notify();
     }
 
-    /// Validates and persists concurrent download & bandwidth throttle settings.
+    /// Attaches `NavigationEntity` so the `Manifest Sources` button can open `RepoManager`.
+    pub fn set_navigation(&mut self, nav: Entity<NavigationEntity>) {
+        self.navigation = Some(nav);
+    }
+
+    /// Validates and persists concurrent download, worker count, & bandwidth throttle settings.
     pub fn save_download_settings(&mut self, cx: &mut Context<Self>) {
         let concurrent_raw = self.concurrent_downloads_input.read(cx).text().to_string();
+        let workers_raw = self.download_workers_input.read(cx).text().to_string();
         let speed_raw = self.speed_limit_input.read(cx).text().to_string();
 
         let concurrent = match validate_concurrent_downloads(&concurrent_raw) {
+            Ok(v) => v,
+            Err(err) => {
+                self.downloads_error = Some(err.into());
+                cx.notify();
+                return;
+            }
+        };
+        let workers = match validate_download_workers(&workers_raw) {
             Ok(v) => v,
             Err(err) => {
                 self.downloads_error = Some(err.into());
@@ -264,6 +295,7 @@ impl IslandSettingsPanel {
         cx.spawn(async move |_this, cx| {
             let patch = GlobalSettingsPatch {
                 max_concurrent_downloads: Some(concurrent),
+                download_workers: Some(workers),
                 max_download_speed_kbps: Some(speed),
                 ..Default::default()
             };
@@ -686,6 +718,20 @@ impl Render for IslandSettingsPanel {
                                 div()
                                     .text_size(t.typography.xs())
                                     .text_color(t.colors.text_muted)
+                                    .child("Workers (1-8)"),
+                            )
+                            .child(self.download_workers_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
                                     .child("Speed Limit (KB/s, 0 = Unlimited)"),
                             )
                             .child(self.speed_limit_input.clone()),
@@ -825,14 +871,14 @@ impl Render for IslandSettingsPanel {
             let entity_video = cx.entity().clone();
             let entity_image = cx.entity().clone();
             let entity_check = cx.entity().clone();
+            let nav_repos = self.navigation.clone();
             div()
                 .pt(t.scale.space_xs())
                 .border_t_1()
                 .border_color(t.colors.border_subtle)
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_sm())
+                .flex_col()
+                .gap(t.scale.space_xs())
                 .child(
                     div()
                         .flex()
@@ -849,12 +895,14 @@ impl Render for IslandSettingsPanel {
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_muted)
-                                .child("Default Video/Image background mode and manual game update check."),
+                                .child("Default Video/Image background mode, manual update check, and manifest sources."),
                         ),
                 )
                 .child(
                     div()
+                        .w_full()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .gap(t.scale.space_xs())
                         .child(
@@ -899,6 +947,19 @@ impl Render for IslandSettingsPanel {
                                     entity_check.update(cx, |this, cx| {
                                         this.check_all_game_updates(cx);
                                     });
+                                }),
+                        )
+                        .child(
+                            Button::secondary("Manifest Sources")
+                                .id("island_settings_open_sources")
+                                .size(ButtonSize::Sm)
+                                .tone(ButtonTone::Ghost)
+                                .on_click(move |_, _, cx| {
+                                    if let Some(nav) = &nav_repos {
+                                        NavigationEntity::update_and_notify(nav, cx, |n| {
+                                            n.open_popup(ActivePopup::RepoManager);
+                                        });
+                                    }
                                 }),
                         ),
                 )

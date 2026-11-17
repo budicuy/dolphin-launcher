@@ -133,7 +133,7 @@ async fn test_e2e_bootstrap_initial_xdg_and_catalog() {
 
     // 1. Initial 5 catalog games
     let builtin = builtin_catalog_entries();
-    assert_eq!(snapshot.catalog.len(), 5);
+    assert_eq!(snapshot.catalog.len(), 4);
     for (actual, expected) in snapshot.catalog.iter().zip(builtin.iter()) {
         assert_eq!(actual.id, expected.id);
         assert_eq!(actual.title, expected.title);
@@ -171,7 +171,7 @@ async fn test_e2e_add_install_rejects_unsupported_game_download() {
     let backend = LinuxBackend::with_config(config).expect("init backend");
 
     let req = CreateInstallRequest {
-        game_id: "endfield".into(),
+        game_id: "unknown_game".into(),
         install_dir: "/tmp/nonexistent".into(),
         executable_path: "game.exe".into(),
         prefix_dir: "".into(),

@@ -128,7 +128,9 @@ impl RootShell {
         });
 
         let notification_island = cx.new(|cx| {
-            NotificationIsland::new(island_session, profile_store, cx).with_hub_deps(hub_deps, cx)
+            NotificationIsland::new(island_session, profile_store, cx)
+                .with_hub_deps(hub_deps, cx)
+                .with_navigation(navigation.clone(), cx)
         });
 
         // Layer 4: Floating Install Context Menu
@@ -235,7 +237,12 @@ impl RootShell {
                 Some(custom_path) => {
                     resolve_background_asset_path(custom_path.as_deref(), None)
                 }
-                None => resolve_background_asset_path(None, None),
+                None => {
+                    let cat_bg = lib
+                        .active_catalog_entry()
+                        .and_then(|e| e.banner_url.as_deref());
+                    resolve_background_asset_path(cat_bg, None)
+                }
             };
             let video_path = active_card.and_then(|c| c.background_video_path.clone());
             let mode = lib
@@ -551,13 +558,8 @@ impl Render for RootShell {
             .child(self.home_overlays.clone());
         root = root.child(home_stage);
 
-        // Layer 2: Persistent Sidebar Rail
+        // Layer 2: Persistent Sidebar Dock Rail
         root = root.child(self.sidebar.clone());
-
-        // Layer 3: Manifests Drawer
-        if self.manifests_drawer.read(cx).is_visible() {
-            root = root.child(self.manifests_drawer.clone());
-        }
 
         // Layer 4: Context Menu
         if context_menu_open {

@@ -151,6 +151,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
         SettingsSyncDiff {
             exit_after_launch: Some(true),
             max_concurrent_downloads: Some(5),
+            download_workers: None,
             max_download_speed_kbps: Some(25_000),
             default_install_dir: Some("/games/hyperx".into()),
             default_prefix_dir: Some("/prefixes/hyperx".into()),

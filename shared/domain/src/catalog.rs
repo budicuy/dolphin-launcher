@@ -64,17 +64,6 @@ pub const BUILTIN_CATALOG_SEEDS: &[CatalogSeed] = &[
         download_size_bytes: 38 * GB,
         installed_size_bytes: 52 * GB,
     },
-    CatalogSeed {
-        id: "endfield",
-        title: "Arknights: Endfield",
-        description: "3D real-time tactical RPG combining squad combat with automated AIC industrial base-building on Talos-II.",
-        banner: "dev_bg/preview_05.webp",
-        icon: "game_icons/endfield.png",
-        installed_version: "1.6.4",
-        latest_version: "1.6.4",
-        download_size_bytes: 45 * GB,
-        installed_size_bytes: 62 * GB,
-    },
 ];
 
 /// Generates baseline [`GameEntry`] models from [`BUILTIN_CATALOG_SEEDS`] with `installed: false`.

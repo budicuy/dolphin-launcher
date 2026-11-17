@@ -26,7 +26,6 @@ fn asset_source_lists_and_loads_embedded_assets() {
         "game_icons/hsr.png",
         "game_icons/zzz.png",
         "game_icons/wuwa.png",
-        "game_icons/endfield.png",
     ] {
         assert!(
             all_assets.iter().any(|p| p == game_icon),
@@ -119,6 +118,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
             total_bytes: 1000,
             speed_bps: 100_000,
         }),
+        active_jobs: Vec::new(),
         queued: Vec::new(),
         paused_jobs: Vec::new(),
         pausing_installs: Vec::new(),

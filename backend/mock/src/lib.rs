@@ -1051,6 +1051,14 @@ impl LauncherBackend for MockBackend {
             if let Some(max_concurrent_downloads) = patch.max_concurrent_downloads {
                 state.global_settings.max_concurrent_downloads = max_concurrent_downloads;
             }
+            if let Some(download_workers) = patch.download_workers {
+                if !(1..=8).contains(&download_workers) {
+                    return Err(BackendError::Validation(
+                        "Download workers must be between 1 and 8".to_string(),
+                    ));
+                }
+                state.global_settings.download_workers = download_workers;
+            }
             if let Some(max_download_speed_kbps) = patch.max_download_speed_kbps {
                 state.global_settings.max_download_speed_kbps = max_download_speed_kbps;
             }
@@ -1668,6 +1676,7 @@ mod tests {
                 total_bytes: 1000,
                 speed_bps: 92_000_000,
             }),
+            active_jobs: Vec::new(),
             queued: vec![
                 QueueJob {
                     id: "job-queued-genshin".into(),
