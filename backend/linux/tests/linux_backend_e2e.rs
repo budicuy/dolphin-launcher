@@ -111,7 +111,8 @@ fn create_test_config(tmp: &tempfile::TempDir, base_url: &str) -> LinuxBackendCo
 
     LinuxBackendConfig {
         dirs,
-        umu_releases_url: format!("{}/umu-releases", base_url),
+        steamrt3_archive_url: format!("{}/steamrt3.tar.gz", base_url),
+        steamrt4_archive_url: format!("{}/steamrt4.tar.gz", base_url),
         umu_proton_releases_url: format!("{}/umu-proton-releases", base_url),
         proton_ge_releases_url: format!("{}/proton-ge-releases", base_url),
         proton_cachyos_releases_url: format!("{}/proton-cachyos-releases", base_url),
@@ -318,24 +319,22 @@ async fn test_e2e_install_runner_and_launch_game() {
     // Pre-create base directories
     config.dirs.ensure_base_directories().expect("ensure base dirs");
 
-    // Set up a fake umu-run binary that records invocation arguments and environment variables
-    let umu_run = config.dirs.umu_run_binary();
+    // Set up fake steamrt3 and steamrt4 _v2-entry-point binaries that record invocation arguments and env vars
+    let steamrt3 = config.dirs.steamrt_variant_dir(hyperx_domain::SteamRuntimeId::SteamRt3);
+    let steamrt4 = config.dirs.steamrt_variant_dir(hyperx_domain::SteamRuntimeId::SteamRt4);
+    fs::create_dir_all(&steamrt3).unwrap();
+    fs::create_dir_all(&steamrt4).unwrap();
     let record_file = tmp.path().join("umu_run_record.txt");
     let script = format!(
         "#!/bin/sh\necho \"ARGS: $@\" > \"{}\"\nexport -p >> \"{}\"\nexit 0\n",
         record_file.display(),
         record_file.display()
     );
-    fs::write(&umu_run, script).expect("write fake umu-run");
-    make_executable(&umu_run);
-
-    // Create fake steamrt3 and steamrt4 directories so RuntimeManager sees runtime as Ready
-    let steamrt3 = config.dirs.umu_data_dir.join("steamrt3");
-    let steamrt4 = config.dirs.umu_data_dir.join("steamrt4");
-    fs::create_dir_all(&steamrt3).unwrap();
-    fs::create_dir_all(&steamrt4).unwrap();
-    fs::write(steamrt3.join("marker"), b"1").unwrap();
-    fs::write(steamrt4.join("marker"), b"1").unwrap();
+    for rt_dir in [&steamrt3, &steamrt4] {
+        let entry = rt_dir.join("_v2-entry-point");
+        fs::write(&entry, &script).expect("write fake _v2-entry-point");
+        make_executable(&entry);
+    }
 
     // Create fake game executable
     let game_dir = tmp.path().join("TestGame");
@@ -431,8 +430,8 @@ async fn test_e2e_install_runner_and_launch_game() {
     assert!(record_content.contains("120"));
 
     // Check defaults and overrides in env
-    assert!(record_content.contains("STORE=\"none\"") || record_content.contains("STORE=none"));
-    assert!(record_content.contains("UMU_RUNTIME_UPDATE=\"1\"") || record_content.contains("UMU_RUNTIME_UPDATE=1"));
+    assert!(record_content.contains("--verb=waitforexitandrun"));
+    assert!(record_content.contains("STEAM_COMPAT_TOOL_PATHS"));
     assert!(record_content.contains("MANGOHUD=\"1\"") || record_content.contains("MANGOHUD=1"));
     assert!(record_content.contains("CUSTOM_VAR=\"foo_bar\"") || record_content.contains("CUSTOM_VAR=foo_bar"));
 }
@@ -661,38 +660,12 @@ async fn test_e2e_remove_runner() {
 
 #[tokio::test]
 async fn test_e2e_proton_install_queues_behind_runtime_bootstrap() {
-    use flate2::write::GzEncoder;
-    use flate2::Compression;
     use sha2::Digest;
 
     let tmp = tempdir().expect("tempdir");
 
-    // 1. Build fake umu-run zipapp tarball (creates steamrt3/steamrt4 markers on /bin/true)
-    let umu_script = b"#!/bin/sh
-set -eu
-if [ \"${1:-}\" = \"/bin/true\" ]; then
-  if [ \"${PROTONPATH:-}\" = \"umu-sniper\" ]; then
-    mkdir -p \"$XDG_DATA_HOME/umu/steamrt3\"
-    echo sniper > \"$XDG_DATA_HOME/umu/steamrt3/ok\"
-  elif [ \"${PROTONPATH:-}\" = \"umu-steamrt4\" ]; then
-    mkdir -p \"$XDG_DATA_HOME/umu/steamrt4\"
-    echo rt4 > \"$XDG_DATA_HOME/umu/steamrt4/ok\"
-  fi
-fi
-exit 0
-";
-    let mut umu_tar_buf = Vec::new();
-    {
-        let enc = GzEncoder::new(&mut umu_tar_buf, Compression::default());
-        let mut tar = tar::Builder::new(enc);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(umu_script.len() as u64);
-        header.set_mode(0o755);
-        header.set_cksum();
-        tar.append_data(&mut header, "umu-run", &umu_script[..])
-            .unwrap();
-        tar.finish().unwrap();
-    }
+    // 1. Build fake steamrt tarball containing _v2-entry-point
+    let steamrt_tar_buf = create_tar_gz(&[("_v2-entry-point", b"#!/bin/sh\nexit 0\n", 0o755)]);
 
     // 2. Build fake Proton-GE tarball + sha512
     let proton_tar = create_tar_gz(&[("GE-Proton10-20/proton", b"#!/bin/sh\nexit 0\n", 0o755)]);
@@ -700,15 +673,6 @@ exit 0
     let sha_content = format!("{sha512_hex}  GE-Proton10-20.tar.gz\n").into_bytes();
 
     let server = start_mock_server(move |base_url| {
-        let umu_release_json = serde_json::json!({
-            "tag_name": "0.1-zipapp",
-            "assets": [
-                {
-                    "name": "umu-launcher-zipapp.tar.gz",
-                    "browser_download_url": format!("{base_url}/downloads/umu-zipapp.tar.gz")
-                }
-            ]
-        });
         let proton_release_json = serde_json::json!([
             {
                 "tag_name": "GE-Proton10-20",
@@ -728,12 +692,8 @@ exit 0
 
         let mut routes = HashMap::new();
         routes.insert(
-            "/umu-releases".into(),
-            ("application/json".into(), serde_json::to_vec(&umu_release_json).unwrap()),
-        );
-        routes.insert(
-            "/downloads/umu-zipapp.tar.gz".into(),
-            ("application/gzip".into(), umu_tar_buf),
+            "/steamrt-archive.tar.gz".into(),
+            ("application/gzip".into(), steamrt_tar_buf),
         );
         routes.insert(
             "/proton-ge-releases".into(),
@@ -756,8 +716,9 @@ exit 0
     .await;
 
     let mut config = create_test_config(&tmp, &server.base_url);
-    config.umu_releases_url = format!("{}/umu-releases", server.base_url);
-    // Notice: do NOT pre-create umu-run, steamrt3, or steamrt4!
+    config.steamrt3_archive_url = format!("{}/steamrt-archive.tar.gz", server.base_url);
+    config.steamrt4_archive_url = format!("{}/steamrt-archive.tar.gz", server.base_url);
+    // Notice: do NOT pre-create steamrt3 or steamrt4!
 
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
     let rx = backend.subscribe_events();
@@ -820,7 +781,6 @@ exit 0
     assert!(last_snap.running.is_none());
     assert!(last_snap.queued.is_empty());
     let completed: Vec<&str> = last_snap.completed.iter().map(|j| j.id.as_str()).collect();
-    assert!(completed.contains(&"runtime:umu-run"));
     assert!(completed.contains(&"runtime:steamrt3"));
     assert!(completed.contains(&"runtime:steamrt4"));
     assert!(completed.contains(&"runner:GE-Proton10-20"));
@@ -909,5 +869,65 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
     backend.delete_env_preset("custom-my-game").await.expect("delete custom preset");
     let snap5 = backend.bootstrap().await.expect("bootstrap 5");
     assert!(!snap5.presets.iter().any(|p| p.id == "custom-my-game"));
+}
+
+#[tokio::test]
+async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+
+    let runner_dir = config.dirs.runners_dir().join("DW-Proton").join("dwproton-11.0-5");
+    fs::create_dir_all(&runner_dir).unwrap();
+    let proton_bin = runner_dir.join("proton");
+    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&proton_bin);
+
+    let game_dir = tmp.path().join("game");
+    fs::create_dir_all(&game_dir).unwrap();
+    let exe_path = game_dir.join("StarRail.exe");
+    fs::write(&exe_path, b"dummy").unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let install_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "hsr".into(),
+            install_dir: game_dir.to_string_lossy().to_string(),
+            executable_path: "StarRail.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            ignore_updates: false,
+            runner_version: Some("dwproton-11.0-5".into()),
+            preset_id: None,
+        })
+        .await
+        .expect("import hsr");
+
+    // 1. Pre-launch validation must fail when Steam Runtime (_v2-entry-point) is missing
+    let err = backend
+        .trigger_game_action(&install_id, GameAction::Launch)
+        .await
+        .expect_err("launch must fail without Steam Runtime");
+    assert!(matches!(err, BackendError::NotFound(_)));
+
+    // 2. delete_prefix rejects path traversal
+    let trav_err = backend
+        .delete_prefix("../escape")
+        .await
+        .expect_err("path traversal must be rejected");
+    assert!(matches!(trav_err, BackendError::Validation(_)));
+
+    // 3. delete_prefix removes existing shared/custom prefix cleanly
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    let pfx_name = snap
+        .prefixes
+        .first()
+        .expect("imported game should create a prefix")
+        .name
+        .clone();
+    backend.delete_prefix(&pfx_name).await.expect("delete prefix");
+    let snap_after = backend.bootstrap().await.expect("bootstrap after delete");
+    assert!(!snap_after.prefixes.iter().any(|p| p.name == pfx_name));
 }
 

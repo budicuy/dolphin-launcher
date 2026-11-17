@@ -31,8 +31,8 @@ use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     builtin_catalog_entries, AddRepoRequest, AuthkeyMode, BackendError, BackendEvent,
     BootstrapSnapshot, CreateInstallRequest, EnvPreset, ExternalTarget, GameAction,
-    GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch, JobId, QueueCommand,
-    QueueJob, RepoInfo, RunningState, UninstallOptions,
+    GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch, JobId, PrefixEntryInfo,
+    QueueCommand, QueueJob, RepoInfo, RunningState, SteamRuntimeId, UninstallOptions,
 };
 
 /// Internal shared state of [`LinuxBackend`].
@@ -136,7 +136,8 @@ impl LinuxBackend {
         let queue = Arc::new(QueueCoordinator::new());
         let runtime_manager = RuntimeManager::new(
             config.dirs.clone(),
-            config.umu_releases_url.clone(),
+            config.steamrt3_archive_url.clone(),
+            config.steamrt4_archive_url.clone(),
             http.clone(),
         )
         .with_queue(Arc::clone(&queue));
@@ -244,7 +245,7 @@ impl LauncherBackend for LinuxBackend {
     fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
         self.bridge(move |inner| async move {
             // 1. Build immediate local snapshot
-            let (installs, active_install_id, install_settings, global_settings) = {
+            let (installs, active_id_opt, install_settings, global_settings, prefixes) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -254,7 +255,7 @@ impl LauncherBackend for LinuxBackend {
                     .global
                     .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
                 global_settings.runtime_ready =
-                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready { .. });
+                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
 
                 let mut installs = Vec::with_capacity(guard.installs.len());
                 let mut settings_map = HashMap::with_capacity(guard.installs.len());
@@ -277,8 +278,10 @@ impl LauncherBackend for LinuxBackend {
                     }
                 }
 
-                (installs, active_id, settings_map, global_settings)
+                let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
+                (installs, active_id, settings_map, global_settings, prefixes)
             };
+            let active_install_id = active_id_opt;
 
             // Builtin 5 catalog entries with installation flags
             let mut catalog = builtin_catalog_entries();
@@ -303,6 +306,8 @@ impl LauncherBackend for LinuxBackend {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
 
+            let steam_runtimes = inner.runtime_manager.list_runtimes();
+
             let snapshot = BootstrapSnapshot {
                 installs,
                 active_install_id,
@@ -313,6 +318,8 @@ impl LauncherBackend for LinuxBackend {
                 install_settings,
                 global_settings,
                 presets,
+                steam_runtimes,
+                prefixes,
                 connectivity,
                 running_state,
             };
@@ -899,14 +906,6 @@ impl LauncherBackend for LinuxBackend {
                 (inst, guard.global.exit_after_launch)
             };
 
-            let umu_run = inner.config.dirs.umu_run_binary();
-            if !umu_run.exists() {
-                return Err(BackendError::NotFound(format!(
-                    "umu-run binary not found at {}",
-                    umu_run.display()
-                )));
-            }
-
             // Resolve runner directory
             let runner_version = inst.settings.runner_version.trim();
             if runner_version.is_empty() {
@@ -947,11 +946,15 @@ impl LauncherBackend for LinuxBackend {
                 })?
             };
 
-            // Carry-over note 2: Build default environment variables (UMU_RUNTIME_UPDATE=0, STORE=none,
-            // plus mangohud, gamemode, fps_unlock/target_fps, xxmi) and override with user env_vars
+            // Mandatory Steam Runtime validation before launching any game
+            let prefer_rt4 = std::fs::read_to_string(proton_path.join("toolmanifest.vdf"))
+                .map(|c| !c.contains("1628350"))
+                .unwrap_or(true);
+            let steamrt_entry_point = inner.runtime_manager.resolve_entry_point(prefer_rt4)?;
+
+            // Build default environment variables (mangohud, gamemode, fps_unlock/target_fps, xxmi)
+            // and override with user env_vars
             let mut env_map = BTreeMap::new();
-            env_map.insert("UMU_RUNTIME_UPDATE".to_string(), "0".to_string());
-            env_map.insert("STORE".to_string(), "none".to_string());
 
             // Auto-mount game directory in steamrt container when located outside $HOME (e.g. /mnt/...)
             let exe_path_obj = Path::new(&inst.executable_path);
@@ -1030,7 +1033,7 @@ impl LauncherBackend for LinuxBackend {
             }
 
             let plan = LaunchPlan {
-                umu_run,
+                steamrt_entry_point,
                 executable,
                 working_dir,
                 wineprefix,
@@ -1144,6 +1147,175 @@ impl LauncherBackend for LinuxBackend {
         })
     }
 
+    fn install_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            let inner_notify = Arc::clone(&inner);
+            inner
+                .runtime_manager
+                .install_runtime(id, move |ev| inner_notify.emit(ev))
+                .await?;
+            let mut dom = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .global
+                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
+            };
+            dom.runtime_ready = matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
+            inner.emit(BackendEvent::GlobalSettingsUpdated(dom));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Installed {}",
+                id.display_name()
+            )));
+            Ok(())
+        })
+    }
+
+    fn repair_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            {
+                let state = inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if *state != RunningState::Idle {
+                    return Err(BackendError::Validation(
+                        "Cannot repair Steam Runtime while a game is running".to_string(),
+                    ));
+                }
+            }
+            let inner_notify = Arc::clone(&inner);
+            inner
+                .runtime_manager
+                .repair_runtime(id, move |ev| inner_notify.emit(ev))
+                .await?;
+            let mut dom = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .global
+                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
+            };
+            dom.runtime_ready = matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
+            inner.emit(BackendEvent::GlobalSettingsUpdated(dom));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Repaired {}",
+                id.display_name()
+            )));
+            Ok(())
+        })
+    }
+
+    fn uninstall_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
+        self.bridge(move |inner| async move {
+            {
+                let state = inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if *state != RunningState::Idle {
+                    return Err(BackendError::Validation(
+                        "Cannot uninstall Steam Runtime while a game is running".to_string(),
+                    ));
+                }
+            }
+            let inner_notify = Arc::clone(&inner);
+            inner
+                .runtime_manager
+                .uninstall_runtime(id, move |ev| inner_notify.emit(ev))
+                .await?;
+            let mut dom = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard
+                    .global
+                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
+            };
+            dom.runtime_ready = matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
+            inner.emit(BackendEvent::GlobalSettingsUpdated(dom));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Uninstalled {}",
+                id.display_name()
+            )));
+            Ok(())
+        })
+    }
+
+    fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
+        let prefix_name = prefix_name.trim().to_string();
+        self.bridge(move |inner| async move {
+            {
+                let state = inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if *state != RunningState::Idle {
+                    return Err(BackendError::Validation(
+                        "Cannot delete prefix while a game is running".to_string(),
+                    ));
+                }
+            }
+
+            let prefixes_root = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let custom = guard.global.default_prefix_dir.trim();
+                if custom.is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(custom)
+                }
+            };
+
+            let target = prefixes_root.join(&prefix_name);
+            if prefix_name.is_empty()
+                || prefix_name.contains('/')
+                || prefix_name.contains('\\')
+                || prefix_name == "."
+                || prefix_name == ".."
+                || !is_safe_user_subdir_for_removal(&target)
+            {
+                return Err(BackendError::Validation(format!(
+                    "Invalid prefix name '{prefix_name}'"
+                )));
+            }
+
+            if !target.exists() {
+                return Err(BackendError::NotFound(format!(
+                    "Prefix '{prefix_name}' not found"
+                )));
+            }
+
+            std::fs::remove_dir_all(&target).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to delete prefix {}: {e}",
+                    target.display()
+                ))
+            })?;
+
+            let prefixes = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                list_prefixes_for_schema(&inner.config.dirs, &guard)
+            };
+            inner.emit(BackendEvent::PrefixesUpdated(prefixes));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Deleted prefix {prefix_name}"
+            )));
+            Ok(())
+        })
+    }
+
     fn add_repository(
         &self,
         _req: AddRepoRequest,
@@ -1228,7 +1400,7 @@ impl LauncherBackend for LinuxBackend {
                     .global
                     .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
                 dom.runtime_ready =
-                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready { .. });
+                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
                 (!prev_setup && guard.global.setup_completed, dom)
             };
 
@@ -1514,4 +1686,45 @@ async fn install_runner_inner(
     inner.emit(BackendEvent::RunnersSynced(groups));
 
     Ok(())
+}
+
+/// Scans configured prefix directory (and any active install prefix paths) to build UI metadata.
+pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> Vec<PrefixEntryInfo> {
+    let custom_root = schema.global.default_prefix_dir.trim();
+    let root = if custom_root.is_empty() {
+        dirs.prefixes_dir()
+    } else {
+        PathBuf::from(custom_root)
+    };
+
+    let mut entries = Vec::new();
+    if let Ok(read_dir) = std::fs::read_dir(&root) {
+        for item in read_dir.flatten() {
+            let path = item.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                continue;
+            };
+            let path_str = path.to_string_lossy().to_string();
+            let used_by_install_ids: Vec<String> = schema
+                .installs
+                .iter()
+                .filter(|inst| Path::new(&inst.settings.prefix_path) == path)
+                .map(|inst| inst.id.clone())
+                .collect();
+            let is_shared = name == "shared" || used_by_install_ids.len() > 1;
+            let size_bytes = calculate_dir_size_bytes(&path);
+            entries.push(PrefixEntryInfo {
+                name,
+                path: path_str,
+                size_bytes,
+                is_shared,
+                used_by_install_ids,
+            });
+        }
+    }
+    entries.sort_by(|a, b| b.is_shared.cmp(&a.is_shared).then_with(|| a.name.cmp(&b.name)));
+    entries
 }
