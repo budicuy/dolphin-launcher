@@ -202,6 +202,32 @@ impl LogTailBuffer {
     }
 }
 
+/// Handle for a launched foreground game session that supports clean termination.
+#[derive(Debug)]
+pub struct RunningProcessSession {
+    pub handle: tokio::task::JoinHandle<()>,
+    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    pgid: Option<u32>,
+}
+
+impl RunningProcessSession {
+    /// Terminates the running game process group cleanly.
+    pub fn terminate(&mut self) {
+        if let Some(tx) = self.kill_tx.take() {
+            let _ = tx.send(());
+        }
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &format!("-{pgid}")])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
 /// Spawns the game via `umu-run` and monitors its execution lifecycle.
 ///
 /// Emits state transitions:
@@ -216,7 +242,7 @@ pub fn spawn_and_track_game(
     plan: LaunchPlan,
     connectivity: ConnectivityStatus,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
-) -> Result<tokio::task::JoinHandle<()>, BackendError> {
+) -> Result<RunningProcessSession, BackendError> {
     let on_event = Arc::new(on_event);
 
     // 1. Preparing transition
@@ -257,7 +283,11 @@ pub fn spawn_and_track_game(
                     running: RunningState::Running,
                 });
                 on_event(BackendEvent::ExitRequested);
-                Ok(tokio::spawn(async {}))
+                Ok(RunningProcessSession {
+                    handle: tokio::spawn(async {}),
+                    kill_tx: None,
+                    pgid: None,
+                })
             }
             Err(e) => {
                 on_event(BackendEvent::SessionChanged {
@@ -277,6 +307,8 @@ pub fn spawn_and_track_game(
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
+        #[cfg(unix)]
+        cmd.process_group(0);
 
         let mut child = match cmd.spawn() {
             Ok(child) => child,
@@ -294,6 +326,9 @@ pub fn spawn_and_track_game(
                 )));
             }
         };
+
+        let pgid = child.id();
+        let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
 
         on_event(BackendEvent::SessionChanged {
             connectivity,
@@ -326,7 +361,14 @@ pub fn spawn_and_track_game(
                 buf.into_string()
             });
 
-            let wait_res = child.wait().await;
+            let (wait_res, was_terminated) = tokio::select! {
+                res = child.wait() => (res, false),
+                _ = &mut kill_rx => {
+                    let _ = child.start_kill();
+                    let res = child.wait().await;
+                    (res, true)
+                }
+            };
             let (_stdout_log, stderr_log) = tokio::join!(stdout_task, stderr_task);
             let stderr_text = stderr_log.unwrap_or_default();
 
@@ -334,6 +376,10 @@ pub fn spawn_and_track_game(
                 connectivity,
                 running: RunningState::Idle,
             });
+
+            if was_terminated {
+                return;
+            }
 
             match wait_res {
                 Ok(status) if !status.success() => {
@@ -362,6 +408,10 @@ pub fn spawn_and_track_game(
             }
         });
 
-        Ok(handle)
+        Ok(RunningProcessSession {
+            handle,
+            kill_tx: Some(kill_tx),
+            pgid,
+        })
     }
 }

@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, relative, svg,
 };
 use hyperx_backend_api::LauncherBackend;
@@ -103,11 +103,11 @@ pub fn primary_button_presentation(
                 action: None,
             },
             RunningState::Running => PrimaryButtonPresentation {
-                label: "Running".to_string(),
-                tone,
-                icon_path: "icons/play.svg",
-                disabled: true,
-                action: None,
+                label: "End Session".to_string(),
+                tone: ButtonTone::Danger,
+                icon_path: "icons/x.svg",
+                disabled: false,
+                action: Some(GameAction::Cancel),
             },
         },
         ButtonType::Download => PrimaryButtonPresentation {
@@ -507,52 +507,6 @@ impl HomeOverlaysView {
                         ),
                     ),
             )
-    }
-
-    fn render_session_status_overlay(
-        &self,
-        running_state: RunningState,
-        cx: &Context<Self>,
-    ) -> Option<AnyElement> {
-        if running_state == RunningState::Idle {
-            return None;
-        }
-
-        let t = *cx.tokens();
-        let status_label = match running_state {
-            RunningState::Idle => "",
-            RunningState::Preparing => "Preparing session",
-            RunningState::Launching => "Launching game",
-            RunningState::Running => "Session running",
-        };
-
-        Some(
-            div()
-                .id("session_status_overlay")
-                .px(t.scale.space_md())
-                .py(t.scale.space_xs())
-                .bg(t.colors.bg_hud_pill)
-                .border_1()
-                .border_color(t.colors.border_subtle)
-                .rounded(t.radius.full)
-                .flex()
-                .items_center()
-                .gap(t.scale.space_xs())
-                .child(
-                    div()
-                        .size(t.scale.pulsing_dot_size())
-                        .rounded(t.radius.full)
-                        .bg(t.colors.accent_primary),
-                )
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.colors.accent_primary)
-                        .child(status_label),
-                )
-                .into_any_element(),
-        )
     }
 
     fn render_game_info_overlay(
@@ -1083,10 +1037,6 @@ impl Render for HomeOverlaysView {
             top_row = top_row.child(self.render_limited_banner(banner, cx));
         } else {
             top_row = top_row.child(div().id("home_overlays_top_spacer"));
-        }
-
-        if let Some(session_status) = self.render_session_status_overlay(running_state, cx) {
-            top_row = top_row.child(session_status);
         }
 
         // Bottom HUD row: GameInfoOverlay (left) & ActionBar (right)

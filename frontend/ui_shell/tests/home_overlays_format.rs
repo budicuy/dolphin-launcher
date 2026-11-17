@@ -37,8 +37,10 @@ fn primary_button_tone_and_presentation_cover_all_states() {
 
     let running =
         primary_button_presentation(ButtonType::Launch, RunningState::Running, false, None);
-    assert_eq!(running.label, "Running");
-    assert!(running.disabled);
+    assert_eq!(running.label, "End Session");
+    assert_eq!(running.tone, ButtonTone::Danger);
+    assert!(!running.disabled);
+    assert_eq!(running.action, Some(GameAction::Cancel));
 
     let dl = primary_button_presentation(ButtonType::Download, RunningState::Idle, false, None);
     assert_eq!(dl.label, "Download");

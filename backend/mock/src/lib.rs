@@ -656,6 +656,20 @@ impl LauncherBackend for MockBackend {
                     Ok(((), vec![BackendEvent::QueueUpdated(state.queue.clone())]))
                 }
                 GameAction::Cancel => {
+                    if state.running_state != RunningState::Idle {
+                        state.running_state = RunningState::Idle;
+                        state.active_launch = None;
+                        return Ok((
+                            (),
+                            vec![
+                                BackendEvent::SessionChanged {
+                                    connectivity: state.connectivity,
+                                    running: RunningState::Idle,
+                                },
+                                BackendEvent::info_toast("Game session ended"),
+                            ],
+                        ));
+                    }
                     if !remove_jobs_for_install(&mut state.queue, &install_id) {
                         return Err(BackendError::NotFound(format!(
                             "No queue job found for install '{install_id}'"
