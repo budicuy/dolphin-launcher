@@ -72,6 +72,7 @@ pub struct InstallDetails {
     pub version_synced: bool,
     pub install_path: String,
     pub installed_size_bytes: u64,
+    pub selected_optional_packages: Vec<String>,
 }
 
 /// Action button state variants.

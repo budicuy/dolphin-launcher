@@ -95,6 +95,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         version_synced: true,
         install_path: "/games/g1".into(),
         installed_size_bytes: 0,
+        selected_optional_packages: Vec::new(),
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::InstallSelected(details.clone()),
