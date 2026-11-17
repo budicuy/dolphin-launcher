@@ -150,11 +150,67 @@ fn sorted_cdn_urls(list: &[KuroCdnEntry]) -> Vec<String> {
         .collect()
 }
 
-/// Resolves latest version and total size from Kuro `index.json` without fetching `indexFile.json`.
+fn split_origin_and_base_path(url: &str) -> (String, String) {
+    let trimmed = url.trim().trim_end_matches('/');
+    if let Some(scheme_end) = trimmed.find("://") {
+        let after_scheme = &trimmed[scheme_end + 3..];
+        if let Some(slash) = after_scheme.find('/') {
+            let origin = trimmed[..scheme_end + 3 + slash].to_string();
+            let path = after_scheme[slash + 1..].trim_matches('/').to_string();
+            return (origin, path);
+        }
+        return (trimmed.to_string(), String::new());
+    }
+    (trimmed.to_string(), String::new())
+}
+
+fn build_multipack_cdns(origin: &str) -> Vec<String> {
+    let mut cdns = vec![origin.trim_end_matches('/').to_string()];
+    if origin.contains("aki-game.net") {
+        for mirror in [
+            "https://hw-pcdownload-aws.aki-game.net",
+            "https://hw-pcdownload-qcloud.aki-game.net",
+            "https://hw-pcdownload-akamai.aki-game.net",
+        ] {
+            if !cdns.iter().any(|c| c == mirror) {
+                cdns.push(mirror.to_string());
+            }
+        }
+    }
+    cdns
+}
+
+/// Resolves latest version and total size from Kuro `pack_index_urls` (multi-pack) or `index.json`.
 pub async fn resolve_kuro_preflight(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<KuroPreflightMetadata, BackendError> {
+    if !spec.pack_index_urls.is_empty() {
+        let mut total_size = 0u64;
+        for pack_url in &spec.pack_index_urls {
+            let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, pack_url).await?;
+            for item in payload.resource {
+                if spec
+                    .exclude_prefixes
+                    .iter()
+                    .any(|p| !p.is_empty() && item.dest.starts_with(p))
+                {
+                    continue;
+                }
+                total_size = total_size.saturating_add(item.size);
+            }
+        }
+        let version = spec
+            .latest_version
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "3.8.0".to_string());
+        return Ok(KuroPreflightMetadata {
+            latest_version: version,
+            total_size_bytes: total_size,
+        });
+    }
+
     let def = fetch_kuro_index(http, spec).await?;
     Ok(KuroPreflightMetadata {
         latest_version: def.version,
@@ -162,11 +218,52 @@ pub async fn resolve_kuro_preflight(
     })
 }
 
-/// Resolves the full file list from Kuro `index.json` -> `indexFile.json` with CDN fallback.
+/// Resolves the full file list from Kuro multi-pack `pack_index_urls` or `index.json` -> `indexFile.json` with CDN fallback.
 pub async fn resolve_kuro_release(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<KuroResolvedRelease, BackendError> {
+    if !spec.pack_index_urls.is_empty() {
+        let (origin, base_path) = split_origin_and_base_path(&spec.endpoint_url);
+        let cdns = build_multipack_cdns(&origin);
+        let mut files = Vec::new();
+        let mut total_size = 0u64;
+
+        for pack_url in &spec.pack_index_urls {
+            let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, pack_url).await?;
+            for item in payload.resource {
+                let _ = validate_safe_relative_path(&item.dest)?;
+                if spec
+                    .exclude_prefixes
+                    .iter()
+                    .any(|p| !p.is_empty() && item.dest.starts_with(p))
+                {
+                    continue;
+                }
+                total_size = total_size.saturating_add(item.size);
+                files.push(KuroFilePlan {
+                    dest: item.dest,
+                    md5: item.md5,
+                    size: item.size,
+                });
+            }
+        }
+
+        let version = spec
+            .latest_version
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "3.8.0".to_string());
+
+        return Ok(KuroResolvedRelease {
+            version,
+            cdn_base_urls: cdns,
+            resources_base_path: base_path,
+            total_size_bytes: total_size,
+            files,
+        });
+    }
+
     let def = fetch_kuro_index(http, spec).await?;
     let cdns = sorted_cdn_urls(&def.cdn_list);
     if cdns.is_empty() {
@@ -222,11 +319,20 @@ pub async fn resolve_kuro_release(
     })
 }
 
-/// Fetches latest background image (`firstFrameImage`) and video (`backgroundFile`) from Kuro starter JSON.
+/// Fetches latest background image (`firstFrameImage`) and video (`backgroundFile`) from Kuro starter JSON
+/// or direct manifest `media_image_url` / `media_video_url`.
 pub async fn fetch_kuro_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
+    if spec.media_image_url.is_some() || spec.media_video_url.is_some() {
+        return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
+            video_url: spec.media_video_url.clone(),
+            icon_url: spec.icon_url.clone(),
+        });
+    }
+
     let Some(launcher_idx_url) = spec.media_endpoint_url.as_deref() else {
         return Ok(MediaAssetInfo::default());
     };
