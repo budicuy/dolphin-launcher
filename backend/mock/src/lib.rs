@@ -835,6 +835,37 @@ impl LauncherBackend for MockBackend {
         })
     }
 
+    fn delete_game_data_in_prefix(
+        &self,
+        prefix_name: &str,
+        install_id: &str,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let prefix_name = prefix_name.to_string();
+        let install_id = install_id.to_string();
+        self.mutate(move |state| {
+            if state.running_state != RunningState::Idle {
+                return Err(BackendError::Validation(
+                    "Cannot delete game prefix data while a game is running".to_string(),
+                ));
+            }
+            if !state.prefixes.iter().any(|p| p.name == prefix_name) {
+                return Err(BackendError::NotFound(format!(
+                    "Prefix '{prefix_name}' not found"
+                )));
+            }
+            let prefixes = state.prefixes.clone();
+            Ok((
+                (),
+                vec![
+                    BackendEvent::PrefixesUpdated(prefixes),
+                    BackendEvent::info_toast(format!(
+                        "Cleaned prefix data for {install_id} in {prefix_name}"
+                    )),
+                ],
+            ))
+        })
+    }
+
     fn add_repository(&self, req: AddRepoRequest) -> BackendFuture<Result<RepoInfo, BackendError>> {
         self.mutate(move |state| {
             let url = validate_repo_url(&req.url)?;

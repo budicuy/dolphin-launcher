@@ -58,6 +58,11 @@ pub trait LauncherBackend: Send + Sync {
     fn repair_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
     fn uninstall_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>>;
+    fn delete_game_data_in_prefix(
+        &self,
+        prefix_name: &str,
+        install_id: &str,
+    ) -> BackendFuture<Result<(), BackendError>>;
     fn add_repository(&self, req: AddRepoRequest) -> BackendFuture<Result<RepoInfo, BackendError>>;
     fn toggle_manifest(
         &self,

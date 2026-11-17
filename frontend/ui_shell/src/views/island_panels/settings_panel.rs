@@ -32,6 +32,7 @@ pub struct IslandSettingsPanel {
     use_shared_prefix_toggle: Entity<ToggleSwitch>,
     downloads_error: Option<SharedString>,
     confirm_delete_prefix: Option<PrefixEntryInfo>,
+    confirm_delete_game_in_prefix: Option<(String, String)>,
 
     last_synced_settings: GlobalSettings,
 }
@@ -97,6 +98,7 @@ impl IslandSettingsPanel {
             use_shared_prefix_toggle,
             downloads_error: None,
             confirm_delete_prefix: None,
+            confirm_delete_game_in_prefix: None,
             last_synced_settings: initial_settings,
         }
     }
@@ -126,6 +128,30 @@ impl IslandSettingsPanel {
         let session = self.session.clone();
         cx.spawn(async move |_, cx| {
             if let Err(err) = backend.delete_prefix(&prefix_name).await {
+                session.update(cx, |s, cx| {
+                    s.push_notification(err.to_string(), true, None, "settings");
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn delete_game_data_in_prefix_confirmed(
+        &mut self,
+        prefix_name: String,
+        install_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.confirm_delete_game_in_prefix = None;
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = backend
+                .delete_game_data_in_prefix(&prefix_name, &install_id)
+                .await
+            {
                 session.update(cx, |s, cx| {
                     s.push_notification(err.to_string(), true, None, "settings");
                     cx.notify();
@@ -920,12 +946,113 @@ impl Render for IslandSettingsPanel {
                                 .tone(ButtonTone::Danger)
                                 .size(ButtonSize::Sm)
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.confirm_delete_game_in_prefix = None;
                                     this.confirm_delete_prefix = Some(pfx_for_btn.clone());
                                     cx.notify();
                                 })),
                         ),
                 );
+
+                if pfx.is_shared && !pfx.used_by_install_ids.is_empty() {
+                    let mut per_game_row = div()
+                        .pl(t.scale.space_sm())
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs());
+                    for install_id in &pfx.used_by_install_ids {
+                        let pfx_name = pfx.name.clone();
+                        let iid = install_id.clone();
+                        per_game_row = per_game_row.child(
+                            div()
+                                .w_full()
+                                .px(t.scale.space_xs())
+                                .py(t.scale.space_xxs())
+                                .rounded(t.radius.sm)
+                                .bg(t.colors.bg_surface)
+                                .border_1()
+                                .border_color(t.colors.border_subtle)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_xs())
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_secondary)
+                                        .child(format!("Data game: {install_id}")),
+                                )
+                                .child(
+                                    Button::new("Hapus Data")
+                                        .id(format!("delete_game_pfx_{}_{}", pfx.name, install_id))
+                                        .tone(ButtonTone::Secondary)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_delete_prefix = None;
+                                            this.confirm_delete_game_in_prefix =
+                                                Some((pfx_name.clone(), iid.clone()));
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                    }
+                    prefixes_card = prefixes_card.child(per_game_row);
+                }
             }
+        }
+
+        if let Some((ref pfx_name, ref install_id)) = self.confirm_delete_game_in_prefix {
+            let pfx_clone = pfx_name.clone();
+            let iid_clone = install_id.clone();
+            prefixes_card = prefixes_card.child(
+                div()
+                    .id("confirm_delete_game_in_prefix_banner")
+                    .p(t.scale.space_xs())
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.warning)
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.warning)
+                            .child(format!(
+                                "Hapus data AppData/log game '{install_id}' di dalam prefix '{pfx_name}'? Game lain di shared prefix tidak akan tersentuh."
+                            )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                Button::new("Batal")
+                                    .id("cancel_delete_game_pfx")
+                                    .tone(ButtonTone::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.confirm_delete_game_in_prefix = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("Ya, Hapus Data Game")
+                                    .id("confirm_delete_game_pfx_btn")
+                                    .tone(ButtonTone::Danger)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.delete_game_data_in_prefix_confirmed(
+                                            pfx_clone.clone(),
+                                            iid_clone.clone(),
+                                            cx,
+                                        );
+                                    })),
+                            ),
+                    ),
+            );
         }
 
         if let Some(ref target) = self.confirm_delete_prefix {
