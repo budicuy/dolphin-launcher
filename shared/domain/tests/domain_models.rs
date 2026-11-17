@@ -158,3 +158,58 @@ fn builtin_catalog_and_new_events_work() {
     let ev_exit = BackendEvent::ExitRequested;
     assert_eq!(ev_exit, BackendEvent::ExitRequested);
 }
+
+#[test]
+fn background_media_mode_defaults_to_video_and_preflight_constructs() {
+    use hyperx_domain::{
+        BackgroundMediaMode, GameManifestSpec, GamePreflightInfo, ManifestProviderKind,
+        MediaAssetInfo, OptionalPackageInfo,
+    };
+
+    assert_eq!(BackgroundMediaMode::default(), BackgroundMediaMode::Video);
+
+    let preflight = GamePreflightInfo {
+        game_id: "zzz".into(),
+        latest_version: "3.3.0".into(),
+        supports_direct_download: true,
+        download_size_bytes: 61_588_740_179,
+        required_disk_bytes: 62_939_955_736,
+        available_disk_bytes: 200_000_000_000,
+        optional_packages: vec![OptionalPackageInfo {
+            id: "en-us".into(),
+            label: "English (US)".into(),
+            download_size_bytes: 4_687_728_537,
+            required_disk_bytes: 4_704_458_438,
+        }],
+    };
+    assert!(preflight.supports_direct_download);
+    assert_eq!(preflight.optional_packages.len(), 1);
+
+    let spec = GameManifestSpec {
+        game_id: "wuwa".into(),
+        title: "Wuthering Waves".into(),
+        description: None,
+        icon_url: None,
+        banner_url: None,
+        provider: ManifestProviderKind::KuroCdn,
+        global_app_id: "G153".into(),
+        launcher_id: None,
+        endpoint_url: "https://example.com/index.json".into(),
+        secondary_endpoint_url: None,
+        media_endpoint_url: None,
+        extra_id: None,
+        executable_rel_path: "Client/Binaries/Win64/Client-Win64-Shipping.exe".into(),
+        default_preset_id: "wuwa".into(),
+        minimal_components: vec![],
+        exclude_prefixes: vec![],
+        version_marker_file: None,
+    };
+    assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
+
+    let media = MediaAssetInfo {
+        image_url: Some("https://example.com/bg.webp".into()),
+        video_url: Some("https://example.com/bg.webm".into()),
+        icon_url: None,
+    };
+    assert!(media.video_url.is_some());
+}

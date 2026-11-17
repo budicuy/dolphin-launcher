@@ -24,6 +24,7 @@ pub struct InstallCard {
     pub display_name: String,
     pub icon_path: Option<String>,
     pub background_path: Option<String>,
+    pub background_video_path: Option<String>,
     pub installed_version: String,
     pub latest_version: String,
     pub sort_order: usize,
@@ -40,11 +41,20 @@ impl InstallCard {
             display_name: display_name.into(),
             icon_path: None,
             background_path: None,
+            background_video_path: None,
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
         }
     }
+}
+
+/// Preferred background rendering mode for a game stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackgroundMediaMode {
+    #[default]
+    Video,
+    Image,
 }
 
 /// Detailed installation view data for the active game stage.
@@ -57,6 +67,9 @@ pub struct InstallDetails {
     pub latest_version: Option<String>,
     pub banner_url: Option<String>,
     pub icon_url: Option<String>,
+    pub background_video_path: Option<String>,
+    pub media_mode: BackgroundMediaMode,
+    pub version_synced: bool,
     pub install_path: String,
     pub installed_size_bytes: u64,
 }
@@ -115,7 +128,13 @@ pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
     }
 
     let update_needed = match (input.installed_version, input.latest_version) {
-        (Some(installed), Some(latest)) => installed != latest,
+        (Some(installed), Some(latest)) => {
+            let trimmed = installed.trim();
+            let is_markerless = trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("imported")
+                || trimmed.eq_ignore_ascii_case("unknown");
+            !is_markerless && trimmed != latest.trim()
+        }
         (None, Some(_)) => true,
         _ => false,
     };
@@ -129,6 +148,64 @@ pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
     }
 }
 
+/// Supported official distribution provider kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManifestProviderKind {
+    HoyoverseSophon,
+    KuroCdn,
+}
+
+/// Stable game manifest configuration (built-in or overridden via JSON repo).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameManifestSpec {
+    pub game_id: GameId,
+    pub title: String,
+    pub description: Option<String>,
+    pub icon_url: Option<String>,
+    pub banner_url: Option<String>,
+    pub provider: ManifestProviderKind,
+    pub global_app_id: String,
+    pub launcher_id: Option<String>,
+    pub endpoint_url: String,
+    pub secondary_endpoint_url: Option<String>,
+    pub media_endpoint_url: Option<String>,
+    pub extra_id: Option<String>,
+    pub executable_rel_path: String,
+    pub default_preset_id: String,
+    pub minimal_components: Vec<String>,
+    pub exclude_prefixes: Vec<String>,
+    pub version_marker_file: Option<String>,
+}
+
+/// Optional downloadable component (e.g., voice-over audio pack).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OptionalPackageInfo {
+    pub id: String,
+    pub label: String,
+    pub download_size_bytes: u64,
+    pub required_disk_bytes: u64,
+}
+
+/// Real-time preflight sizing and optional package metadata before starting a download.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GamePreflightInfo {
+    pub game_id: GameId,
+    pub latest_version: String,
+    pub supports_direct_download: bool,
+    pub download_size_bytes: u64,
+    pub required_disk_bytes: u64,
+    pub available_disk_bytes: u64,
+    pub optional_packages: Vec<OptionalPackageInfo>,
+}
+
+/// Remote media URLs resolved from an official game API.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MediaAssetInfo {
+    pub image_url: Option<String>,
+    pub video_url: Option<String>,
+    pub icon_url: Option<String>,
+}
+
 /// Request payload to add a new game installation or import existing folder.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CreateInstallRequest {
@@ -138,6 +215,8 @@ pub struct CreateInstallRequest {
     pub prefix_dir: String,
     pub existing_install: bool,
     pub skip_hash: bool,
+    pub verify_on_import: bool,
+    pub selected_optional_packages: Vec<String>,
     pub runner_version: Option<String>,
     pub preset_id: Option<String>,
 }

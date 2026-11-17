@@ -530,6 +530,7 @@ impl GameSettingsModal {
                 target_fps: 144,
                 xxmi_enabled: false,
                 xxmi_path: String::new(),
+                ..InstallSettings::default()
             });
 
         // 1. Text inputs
@@ -693,6 +694,7 @@ impl GameSettingsModal {
             target_fps,
             xxmi_enabled: Some(self.xxmi_toggle.read(cx).checked),
             xxmi_path: Some(self.xxmi_path_input.read(cx).path(cx).to_string()),
+            ..InstallSettingPatch::default()
         };
 
         let backend = Arc::clone(&self.backend);

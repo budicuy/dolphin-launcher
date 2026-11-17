@@ -93,6 +93,7 @@ pub fn build_download_request(
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned),
         preset_id: None,
+        ..CreateInstallRequest::default()
     }
 }
 
