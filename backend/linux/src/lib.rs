@@ -170,6 +170,7 @@ impl LinuxBackend {
             RunningState::Idle
         };
 
+        let initial_latest_versions = schema.latest_versions.clone();
         let inner = Arc::new(LinuxBackendInner {
             config,
             store,
@@ -185,7 +186,7 @@ impl LinuxBackend {
             installer,
             queue,
             media_cache,
-            latest_versions: std::sync::Mutex::new(HashMap::new()),
+            latest_versions: std::sync::Mutex::new(initial_latest_versions),
             runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
             game_download_lock: Arc::new(tokio::sync::Mutex::new(())),
             http,
@@ -421,17 +422,34 @@ impl LauncherBackend for LinuxBackend {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         let _ = inner_bg.store.save_atomic(&guard);
+                        let lv = inner_bg
+                            .latest_versions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .clone();
                         let cards: Vec<_> = guard
                             .installs
                             .iter()
-                            .map(|i| i.to_card(&i.installed_version))
+                            .map(|i| {
+                                let latest = lv
+                                    .get(&i.game_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| i.installed_version.clone());
+                                let mut c = i.to_card(&latest);
+                                apply_cached_media_to_card(&mut c, &inner_bg.media_cache);
+                                c
+                            })
                             .collect();
                         let details = selected_id.as_ref().and_then(|sid| {
-                            guard
-                                .installs
-                                .iter()
-                                .find(|i| &i.id == sid)
-                                .map(|i| i.to_details(Some(i.installed_version.clone())))
+                            guard.installs.iter().find(|i| &i.id == sid).map(|i| {
+                                let latest = lv
+                                    .get(&i.game_id)
+                                    .cloned()
+                                    .unwrap_or_else(|| i.installed_version.clone());
+                                let mut d = i.to_details(Some(latest));
+                                apply_cached_media_to_details(&mut d, &inner_bg.media_cache);
+                                d
+                            })
                         });
                         (cards, details)
                     };
@@ -1366,7 +1384,7 @@ impl LauncherBackend for LinuxBackend {
             }
 
             let (cards, selected_details) = {
-                let guard = inner
+                let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
@@ -1375,6 +1393,10 @@ impl LauncherBackend for LinuxBackend {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
+                if guard.latest_versions != lv {
+                    guard.latest_versions = lv.clone();
+                    let _ = inner.store.save_atomic(&guard);
+                }
                 let cards: Vec<_> = guard
                     .installs
                     .iter()
@@ -2770,12 +2792,13 @@ fn spawn_game_download_task(
                         inst.installed_version = version.clone();
                         inst.installed_size_bytes = size;
                     }
-                    let _ = inner.store.save_atomic(&guard);
                     let lv = inner
                         .latest_versions
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .clone();
+                    guard.latest_versions = lv.clone();
+                    let _ = inner.store.save_atomic(&guard);
                     let cards: Vec<_> = guard
                         .installs
                         .iter()
