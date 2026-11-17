@@ -262,6 +262,7 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 version_synced: true,
                 install_path: "/games/g2".into(),
                 installed_size_bytes: 0,
+                selected_optional_packages: Vec::new(),
             },
         )]),
         catalog: vec![GameEntry {

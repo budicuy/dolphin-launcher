@@ -300,6 +300,7 @@ impl LauncherBackend for MockBackend {
                 version_synced: req.existing_install,
                 install_path: install_dir.to_string(),
                 installed_size_bytes,
+                selected_optional_packages: req.selected_optional_packages.clone(),
             };
             let runner_version = req
                 .runner_version
@@ -588,6 +589,31 @@ impl LauncherBackend for MockBackend {
                     "Verified files for {}",
                     details.display_name
                 ))],
+            ))
+        })
+    }
+
+    fn update_optional_packages(
+        &self,
+        install_id: &str,
+        packages: Vec<String>,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let install_id = install_id.to_string();
+        self.mutate(move |state| {
+            let details = state.details.get_mut(&install_id).ok_or_else(|| {
+                BackendError::NotFound(format!("Install '{install_id}' not found"))
+            })?;
+            details.selected_optional_packages = packages;
+            let updated = details.clone();
+            Ok((
+                (),
+                vec![
+                    BackendEvent::InstallSelected(updated.clone()),
+                    BackendEvent::info_toast(format!(
+                        "Updated optional packs for {}",
+                        updated.display_name
+                    )),
+                ],
             ))
         })
     }

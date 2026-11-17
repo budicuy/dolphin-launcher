@@ -223,6 +223,8 @@ pub struct PersistedInstall {
     #[serde(default)]
     pub installed_size_bytes: u64,
     #[serde(default)]
+    pub selected_optional_packages: Vec<String>,
+    #[serde(default)]
     pub settings: PersistedInstallSettings,
 }
 
@@ -259,6 +261,7 @@ impl PersistedInstall {
             version_synced,
             install_path: self.install_path.clone(),
             installed_size_bytes: self.installed_size_bytes,
+            selected_optional_packages: self.selected_optional_packages.clone(),
         }
     }
 }

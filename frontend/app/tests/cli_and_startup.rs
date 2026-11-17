@@ -287,6 +287,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             version_synced: true,
             install_path: "/tmp/stale".into(),
             installed_size_bytes: 0,
+            selected_optional_packages: Vec::new(),
         },
     );
 

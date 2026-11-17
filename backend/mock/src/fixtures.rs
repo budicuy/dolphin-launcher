@@ -89,6 +89,7 @@ impl MockState {
                     version_synced: true,
                     install_path: install_path.clone(),
                     installed_size_bytes: seed.installed_size_bytes,
+                    selected_optional_packages: Vec::new(),
                 },
             );
 

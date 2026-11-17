@@ -1,15 +1,18 @@
 //! Linux GameSettings modal popup with 7 full tabs, authkey export, and gated uninstall.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
+    KeyDownEvent, MouseButton, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
+    div,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
     AuthkeyMode, BackgroundMediaMode, EnvPreset, ExternalTarget, GameSettingTab,
-    InstallSettingPatch, InstallSettings, UninstallOptions,
+    InstallSettingPatch, InstallSettings, OptionalPackageInfo, UninstallOptions,
 };
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
@@ -23,6 +26,7 @@ use super::{
     focusable_button, focusable_toggle, sync_runner_selection_index, EnvPresetOption,
     GAME_SETTING_TABS,
 };
+use crate::formatting::format_bytes;
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
@@ -81,6 +85,11 @@ pub struct GameSettingsModal {
     ack_toggle: Entity<ToggleSwitch>,
     is_uninstalling: bool,
     media_mode: BackgroundMediaMode,
+    available_optional_packages: Vec<OptionalPackageInfo>,
+    selected_optional_packages: HashSet<String>,
+    installed_optional_packages: HashSet<String>,
+    is_loading_packs: bool,
+    packs_generation: u64,
 }
 
 impl GameSettingsModal {
@@ -277,6 +286,11 @@ impl GameSettingsModal {
             delete_prefix_toggle,
             ack_toggle,
             is_uninstalling: false,
+            available_optional_packages: Vec::new(),
+            selected_optional_packages: HashSet::new(),
+            installed_optional_packages: HashSet::new(),
+            is_loading_packs: false,
+            packs_generation: 0,
         }
     }
 
@@ -513,6 +527,42 @@ impl GameSettingsModal {
         self.focused_control_idx = None;
 
         let lib_read = self.library.read(cx);
+        let details_opt = lib_read.details.get(install_id).cloned();
+        let installed_packs: HashSet<String> = details_opt
+            .as_ref()
+            .map(|d| d.selected_optional_packages.iter().cloned().collect())
+            .unwrap_or_default();
+        self.installed_optional_packages = installed_packs.clone();
+        self.selected_optional_packages = installed_packs;
+        self.available_optional_packages.clear();
+        self.packs_generation = self.packs_generation.wrapping_add(1);
+        let gen_id = self.packs_generation;
+        if let Some(details) = details_opt {
+            self.is_loading_packs = true;
+            let backend = Arc::clone(&self.backend);
+            let target_install_id = install_id.to_string();
+            let game_id = details.game_id;
+            let install_path = details.install_path;
+            let task = cx
+                .background_executor()
+                .spawn(async move { backend.resolve_game_preflight(&game_id, &install_path).await });
+            cx.spawn(async move |weak, cx| {
+                let res = task.await;
+                let _ = weak.update(cx, |this, cx| {
+                    if this.packs_generation == gen_id && this.install_id == target_install_id {
+                        this.is_loading_packs = false;
+                        if let Ok(preflight) = res {
+                            this.available_optional_packages = preflight.optional_packages;
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        } else {
+            self.is_loading_packs = false;
+        }
+
         let current_settings = lib_read
             .settings
             .get(install_id)
@@ -701,6 +751,44 @@ impl GameSettingsModal {
                 match res {
                     Ok(()) => sess.push_toast("Verification & version sync started.", false),
                     Err(err) => sess.push_toast(format!("Verification failed: {err}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
+        if !self.selected_optional_packages.remove(pkg_id) {
+            self.selected_optional_packages.insert(pkg_id.to_string());
+        }
+        cx.notify();
+    }
+
+    pub fn apply_optional_packages(&mut self, cx: &mut Context<Self>) {
+        if self.install_id.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let id = self.install_id.clone();
+        let packages: Vec<String> = self.selected_optional_packages.iter().cloned().collect();
+        let applied_set = self.selected_optional_packages.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.update_optional_packages(&id, packages).await });
+        cx.spawn(async move |weak, cx| {
+            let res = task.await;
+            if res.is_ok() {
+                let _ = weak.update(cx, |this, cx| {
+                    this.installed_optional_packages = applied_set;
+                    cx.notify();
+                });
+            }
+            session.update(cx, |sess, cx| {
+                match res {
+                    Ok(()) => sess.push_toast("Optional packs sync queued.", false),
+                    Err(err) => sess.push_toast(format!("Failed to sync optional packs: {err}"), true),
                 }
                 cx.notify();
             });
@@ -1549,9 +1637,139 @@ impl Render for GameSettingsModal {
                 let entity_prefix_dir = cx.entity().clone();
                 let entity_check_updates = cx.entity().clone();
                 let entity_verify_files = cx.entity().clone();
+                let entity_apply_packs = cx.entity().clone();
                 let entity_copy_url = cx.entity().clone();
                 let entity_copy_raw = cx.entity().clone();
                 let entity_copy_clip = cx.entity().clone();
+
+                let optional_packs_card = if self.is_loading_packs
+                    || !self.available_optional_packages.is_empty()
+                {
+                    let mut packs_card = div()
+                        .p(t.scale.space_md())
+                        .bg(t.colors.bg_surface)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .rounded(t.radius.md)
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_sm())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(t.scale.space_xxs())
+                                        .child(
+                                            div()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_size(t.typography.body())
+                                                .text_color(t.colors.text_primary)
+                                                .child("Optional Packs (Audio / Quality)"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(t.typography.xs())
+                                                .text_color(t.colors.text_muted)
+                                                .child("Install, remove, or switch optional audio & quality packs."),
+                                        ),
+                                )
+                                .child(
+                                    Button::primary("Apply & Sync Packs")
+                                        .size(ButtonSize::Sm)
+                                        .on_click(move |_, _, cx| {
+                                            entity_apply_packs.update(cx, |this, cx| {
+                                                this.apply_optional_packages(cx);
+                                            });
+                                        }),
+                                ),
+                        );
+
+                    if self.is_loading_packs {
+                        packs_card = packs_card.child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child("Loading optional packs..."),
+                        );
+                    } else {
+                        for pkg in &self.available_optional_packages {
+                            let pkg_id = pkg.id.clone();
+                            let is_selected = self.selected_optional_packages.contains(&pkg.id);
+                            let is_installed = self.installed_optional_packages.contains(&pkg.id);
+                            packs_card = packs_card.child(
+                                div()
+                                    .px(t.scale.space_sm())
+                                    .py(t.scale.space_xs())
+                                    .rounded(t.radius.sm)
+                                    .bg(if is_selected {
+                                        t.colors.bg_surface_elevated
+                                    } else {
+                                        t.colors.transparent
+                                    })
+                                    .border_1()
+                                    .border_color(if is_selected {
+                                        t.colors.accent_primary
+                                    } else {
+                                        t.colors.border_subtle
+                                    })
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.toggle_optional_package(&pkg_id, cx);
+                                        }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_xs())
+                                            .child(
+                                                div()
+                                                    .text_size(t.typography.xs())
+                                                    .text_color(t.colors.text_primary)
+                                                    .child(format!(
+                                                        "{} {}",
+                                                        if is_selected { "[x]" } else { "[ ]" },
+                                                        pkg.label
+                                                    )),
+                                            )
+                                            .when(is_installed, |d| {
+                                                d.child(
+                                                    div()
+                                                        .px(t.scale.space_xs())
+                                                        .py(t.scale.space_xxs())
+                                                        .rounded(t.radius.sm)
+                                                        .bg(t.colors.bg_surface_elevated)
+                                                        .text_size(t.typography.xs())
+                                                        .text_color(t.colors.success)
+                                                        .child("Installed"),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_muted)
+                                            .child(format_bytes(pkg.download_size_bytes)),
+                                    ),
+                            );
+                        }
+                    }
+
+                    Some(packs_card)
+                } else {
+                    None
+                };
 
                 div()
                     .flex()
@@ -1613,6 +1831,7 @@ impl Render for GameSettingsModal {
                                     ),
                             ),
                     )
+                    .when_some(optional_packs_card, |d, card| d.child(card))
                     .child(
                         div()
                             .p(t.scale.space_md())

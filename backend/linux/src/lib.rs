@@ -813,6 +813,7 @@ impl LauncherBackend for LinuxBackend {
                     install_path: install_dir_path.to_string_lossy().to_string(),
                     executable_path: exe_path.to_string_lossy().to_string(),
                     installed_size_bytes,
+                    selected_optional_packages: req.selected_optional_packages.clone(),
                     settings: PersistedInstallSettings {
                         runner_version,
                         prefix_path: prefix_path.to_string_lossy().to_string(),
@@ -1652,6 +1653,67 @@ impl LauncherBackend for LinuxBackend {
             );
             inner.emit(BackendEvent::info_toast(format!(
                 "Queued verification for {}",
+                inst.display_name
+            )));
+            Ok(())
+        })
+    }
+
+    fn update_optional_packages(
+        &self,
+        install_id: &str,
+        packages: Vec<String>,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let install_id = install_id.to_string();
+        self.bridge(move |inner| async move {
+            let (inst, repos, updated_details) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let inst = guard
+                    .installs
+                    .iter_mut()
+                    .find(|i| i.id == install_id)
+                    .ok_or_else(|| {
+                        BackendError::NotFound(format!("Install '{install_id}' not found"))
+                    })?;
+                inst.selected_optional_packages = packages.clone();
+                let inst_clone = inst.clone();
+                let repos = guard.repositories.clone();
+                inner.store.save_atomic(&guard)?;
+                let latest = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .get(&inst_clone.game_id)
+                    .cloned();
+                let mut details = inst_clone.to_details(latest);
+                apply_cached_media_to_details(&mut details, &inner.media_cache);
+                (inst_clone, repos, details)
+            };
+
+            let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                &inner.config.dirs.manifests_dir(),
+                &repos,
+            );
+            let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
+                BackendError::Validation(format!(
+                    "Optional pack management is not supported for '{}'",
+                    inst.game_id
+                ))
+            })?;
+
+            inner.emit(BackendEvent::InstallSelected(updated_details));
+            spawn_game_download_task(
+                Arc::clone(&inner),
+                install_id,
+                spec,
+                game_downloader::GameDownloadMode::VerifyRepair,
+                packages,
+            );
+            inner.emit(BackendEvent::info_toast(format!(
+                "Queued optional pack sync for {}",
                 inst.display_name
             )));
             Ok(())

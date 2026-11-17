@@ -942,8 +942,9 @@ pub async fn run_game_download_job_with_shared(
         return Ok(DownloadJobOutcome::Paused);
     }
 
-    // Remove obsolete managed files on Update (never touch user mods outside .hyperx-manifest.json)
-    if mode == GameDownloadMode::Update
+    // Remove obsolete managed files on Update or VerifyRepair (e.g. when user removes an optional audio/quality pack;
+    // never touches user mods outside .hyperx-manifest.json)
+    if matches!(mode, GameDownloadMode::Update | GameDownloadMode::VerifyRepair)
         && let Some(prev) = load_managed_manifest(install_dir)
     {
         let next_set: HashSet<&str> = managed_files.iter().map(String::as_str).collect();
