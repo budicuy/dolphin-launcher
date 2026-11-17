@@ -391,7 +391,8 @@ impl Render for TextInput {
         let placeholder = self.placeholder.clone();
         let pad_x = f32::from(t.scale.space_md());
 
-        let line_height = t.typography.body();
+        let font_size = t.typography.body();
+        let line_height = font_size * 1.25;
         let shaped_text = if text_content.is_empty() {
             None
         } else {
@@ -408,7 +409,13 @@ impl Render for TextInput {
             };
             window
                 .text_system()
-                .shape_text(SharedString::from(text_content.clone()), line_height, &[run], None, None)
+                .shape_text(
+                    SharedString::from(text_content.clone()),
+                    font_size,
+                    &[run],
+                    None,
+                    None,
+                )
                 .ok()
                 .map(Rc::new)
         };
@@ -501,8 +508,13 @@ impl Render for TextInput {
 
         let last_layout = self.last_layout.clone();
         let shaped_for_canvas = shaped_text;
+        let scroll_offset_x = self.scroll_offset_x;
+        let show_cursor = is_focused && cursor_visible;
+        let selection_bg = t.colors.accent_soft;
+        let cursor_color = t.colors.accent_primary;
+        let cursor_width = t.scale.border_focus();
 
-        // Native IME / input registration positioned as an absolute overlay to match container bounds
+        // Native IME / input registration + single-pass ShapedText painting (preserves all spaces & exact cursor/selection alignment)
         let input_canvas = div()
             .absolute()
             .inset_0()
@@ -522,6 +534,72 @@ impl Render for TextInput {
                             ElementInputHandler::new(bounds, view),
                             cx,
                         );
+                        if let Some(ref shaped) = shaped_for_canvas {
+                            let clip_width = (bounds.size.width - px(pad_x * 2.0)).max(px(0.0));
+                            let clip_bounds = Bounds::new(
+                                gpui::point(bounds.left() + px(pad_x), bounds.top()),
+                                gpui::size(clip_width, bounds.size.height),
+                            );
+                            let text_y = bounds.top()
+                                + ((bounds.size.height - line_height) * 0.5).max(px(0.0));
+                            let origin =
+                                gpui::point(bounds.left() + px(pad_x - scroll_offset_x), text_y);
+
+                            window.with_content_mask(
+                                Some(gpui::ContentMask {
+                                    bounds: clip_bounds,
+                                    fade_out: Default::default(),
+                                }),
+                                |window| {
+                                    if let Some(ref sel) = selection_range {
+                                        let sel_start_x = shaped
+                                            .visual_position_for_byte_index(sel.start, line_height)
+                                            .map(|p| f32::from(p.x))
+                                            .unwrap_or(0.0);
+                                        let sel_end_x = shaped
+                                            .visual_position_for_byte_index(sel.end, line_height)
+                                            .map(|p| f32::from(p.x))
+                                            .unwrap_or(0.0);
+                                        if sel_end_x > sel_start_x {
+                                            window.paint_quad(gpui::PaintQuad {
+                                                background: selection_bg.into(),
+                                                ..gpui::PaintQuad::new(Bounds::new(
+                                                    gpui::point(origin.x + px(sel_start_x), text_y),
+                                                    gpui::size(
+                                                        px(sel_end_x - sel_start_x),
+                                                        line_height,
+                                                    ),
+                                                ))
+                                            });
+                                        }
+                                    }
+                                    let _ = shaped.paint(
+                                        origin,
+                                        line_height,
+                                        gpui::TextAlign::Left,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                    if show_cursor {
+                                        let cursor_x = shaped
+                                            .visual_position_for_byte_index(
+                                                cursor_byte,
+                                                line_height,
+                                            )
+                                            .map(|p| f32::from(p.x))
+                                            .unwrap_or(0.0);
+                                        window.paint_quad(gpui::PaintQuad {
+                                            background: cursor_color.into(),
+                                            ..gpui::PaintQuad::new(Bounds::new(
+                                                gpui::point(origin.x + px(cursor_x), text_y),
+                                                gpui::size(cursor_width, line_height),
+                                            ))
+                                        });
+                                    }
+                                },
+                            );
+                        }
                     },
                 )
                 .size_full(),
@@ -533,18 +611,6 @@ impl Render for TextInput {
             .w_full()
             .overflow_hidden()
             .whitespace_nowrap();
-
-        let make_span = |text: String, selected: bool| {
-            let mut span = div()
-                .whitespace_nowrap()
-                .flex_shrink_0()
-                .text_color(t.colors.text_primary)
-                .child(text);
-            if selected {
-                span = span.bg(t.colors.accent_soft);
-            }
-            span
-        };
 
         let make_cursor = || {
             div()
@@ -575,46 +641,8 @@ impl Render for TextInput {
                     .child(placeholder),
             )
         } else {
-            let mut row = div().flex().items_center().whitespace_nowrap().flex_shrink_0();
-            if self.scroll_offset_x > 0.0 {
-                row = row.ml(px(-self.scroll_offset_x));
-            }
-            let show_cursor = is_focused && cursor_visible;
-
-            if let Some(sel) = selection_range {
-                let before = &text_content[..sel.start];
-                let selected = &text_content[sel.start..sel.end];
-                let after = &text_content[sel.end..];
-
-                if !before.is_empty() {
-                    row = row.child(make_span(before.to_string(), false));
-                }
-                if show_cursor && cursor_byte == sel.start {
-                    row = row.child(make_cursor());
-                }
-                if !selected.is_empty() {
-                    row = row.child(make_span(selected.to_string(), true));
-                }
-                if show_cursor && cursor_byte == sel.end {
-                    row = row.child(make_cursor());
-                }
-                if !after.is_empty() {
-                    row = row.child(make_span(after.to_string(), false));
-                }
-            } else {
-                let before_cursor = &text_content[..cursor_byte];
-                let after_cursor = &text_content[cursor_byte..];
-                if !before_cursor.is_empty() {
-                    row = row.child(make_span(before_cursor.to_string(), false));
-                }
-                if show_cursor {
-                    row = row.child(make_cursor());
-                }
-                if !after_cursor.is_empty() {
-                    row = row.child(make_span(after_cursor.to_string(), false));
-                }
-            }
-            content_row.child(row)
+            // Non-empty text, selection highlight, and cursor are painted directly in `input_canvas`.
+            content_row
         };
 
         container.child(input_canvas).child(display)
