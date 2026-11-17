@@ -11,10 +11,10 @@ use tokio::io::AsyncBufReadExt;
 use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
 use crate::prefix::resolve_effective_wineprefix;
 
-/// Complete execution plan for launching a game through `umu-run` and Proton.
+/// Complete execution plan for launching a game directly through Steam Runtime and Proton.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    pub umu_run: PathBuf,
+    pub steamrt_entry_point: PathBuf,
     pub executable: PathBuf,
     pub working_dir: PathBuf,
     pub wineprefix: PathBuf,
@@ -82,10 +82,10 @@ pub fn parse_launch_args(raw: &str) -> Result<Vec<String>, BackendError> {
     })
 }
 
-/// Validates executable, prefix, runner, and umu-run paths, parses env/args,
+/// Validates executable, prefix, runner, and Steam Runtime entry point paths, parses env/args,
 /// and constructs a fully resolved `LaunchPlan`.
 pub fn prepare_launch_plan(
-    umu_run: impl AsRef<Path>,
+    steamrt_entry_point: impl AsRef<Path>,
     executable: impl AsRef<Path>,
     prefix_dir: impl AsRef<Path>,
     proton_path: impl AsRef<Path>,
@@ -93,12 +93,25 @@ pub fn prepare_launch_plan(
     env_vars: &str,
     exit_after_launch: bool,
 ) -> Result<LaunchPlan, BackendError> {
-    let umu_run = umu_run.as_ref().to_path_buf();
-    if !umu_run.exists() {
+    let steamrt_entry_point = steamrt_entry_point.as_ref().to_path_buf();
+    if !steamrt_entry_point.is_file() {
         return Err(BackendError::NotFound(format!(
-            "umu-run binary not found at {}",
-            umu_run.display()
+            "Steam Runtime entry point not found at {}. Please install or repair Steam Runtime in Settings.",
+            steamrt_entry_point.display()
         )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let executable_ok = std::fs::metadata(&steamrt_entry_point)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+        if !executable_ok {
+            return Err(BackendError::Validation(format!(
+                "Steam Runtime entry point at {} is not executable. Please repair Steam Runtime in Settings.",
+                steamrt_entry_point.display()
+            )));
+        }
     }
 
     let executable = executable.as_ref().to_path_buf();
@@ -150,7 +163,7 @@ pub fn prepare_launch_plan(
     let env_pairs = parse_env_vars(env_vars)?;
 
     Ok(LaunchPlan {
-        umu_run,
+        steamrt_entry_point,
         executable,
         working_dir,
         wineprefix,
@@ -489,11 +502,22 @@ pub fn spawn_and_track_game(
         running: RunningState::Preparing,
     });
 
-    // 2. Prepare command
-    let mut cmd = tokio::process::Command::new(&plan.umu_run);
-    cmd.arg(&plan.executable);
-    cmd.args(&plan.args);
-    cmd.current_dir(&plan.working_dir);
+    // 2. Prepare command: <steamrt>/_v2-entry-point --verb=waitforexitandrun -- <proton> waitforexitandrun <exe> <args>
+    let proton_bin = plan.proton_path.join("proton");
+    let compat_data_path = plan
+        .wineprefix
+        .parent()
+        .filter(|_| plan.wineprefix.file_name().and_then(|n| n.to_str()) == Some("pfx"))
+        .unwrap_or(&plan.wineprefix);
+
+    let mut cmd = tokio::process::Command::new(&plan.steamrt_entry_point);
+    cmd.arg("--verb=waitforexitandrun")
+        .arg("--")
+        .arg(&proton_bin)
+        .arg("waitforexitandrun")
+        .arg(&plan.executable)
+        .args(&plan.args)
+        .current_dir(&plan.working_dir);
 
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -501,9 +525,14 @@ pub fn spawn_and_track_game(
         .unwrap_or(0);
     let session_token = format!("hx-{}-{nanos}", std::process::id());
 
+    cmd.env("WINEARCH", "win64");
     cmd.env("WINEPREFIX", &plan.wineprefix);
-    cmd.env("PROTONPATH", &plan.proton_path);
-    cmd.env("GAMEID", "umu-default");
+    cmd.env("STEAM_COMPAT_APP_ID", "0");
+    cmd.env("STEAM_COMPAT_DATA_PATH", compat_data_path);
+    cmd.env("STEAM_COMPAT_INSTALL_PATH", &plan.working_dir);
+    cmd.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", "");
+    cmd.env("STEAM_COMPAT_TOOL_PATHS", &plan.proton_path);
+    cmd.env("STEAM_COMPAT_SHADER_PATH", compat_data_path.join("shadercache"));
     for (k, v) in &plan.env_pairs {
         cmd.env(k, v);
     }

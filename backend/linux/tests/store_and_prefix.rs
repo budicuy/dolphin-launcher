@@ -201,7 +201,7 @@ fn test_ensure_base_directories() {
     assert!(dirs.data_dir.join("runners").join("Proton-CachyOS").exists());
     assert!(dirs.data_dir.join("runners").join("DW-Proton").exists());
     assert!(dirs.cache_dir.join("tmp").exists());
-    assert!(dirs.umu_data_dir.exists());
+    assert!(dirs.steamrt_dir().exists());
 }
 
 #[test]

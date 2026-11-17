@@ -139,6 +139,11 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     assert!(matches!(err_runner, Err(BackendError::NotFound(_))));
 
     // Happy path: resolve_effective_wineprefix resolves prefix/pfx because pfx/drive_c exists
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let plan = prepare_launch_plan(
         &fake_umu,
         &game_exe,
@@ -149,7 +154,7 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
         true,
     ).expect("prepare_launch_plan should succeed");
 
-    assert_eq!(plan.umu_run, fake_umu);
+    assert_eq!(plan.steamrt_entry_point, fake_umu);
     assert_eq!(plan.executable, game_exe);
     assert_eq!(plan.working_dir, game_dir);
     assert_eq!(plan.wineprefix, prefix_dir.join("pfx"));
@@ -180,8 +185,8 @@ set -e
 cat <<EOF > "{out}"
 PWD=$PWD
 WINEPREFIX=$WINEPREFIX
-PROTONPATH=$PROTONPATH
-GAMEID=$GAMEID
+WINEARCH=$WINEARCH
+STEAM_COMPAT_TOOL_PATHS=$STEAM_COMPAT_TOOL_PATHS
 ARGS=$*
 CUSTOM_FOO=$FOO
 CUSTOM_WINEDLLOVERRIDES=$WINEDLLOVERRIDES
@@ -206,7 +211,7 @@ exit 0
     fs::create_dir_all(&proton_path).unwrap();
 
     let plan = LaunchPlan {
-        umu_run: fake_umu,
+        steamrt_entry_point: fake_umu,
         executable: game_exe.clone(),
         working_dir: game_dir.clone(),
         wineprefix: wineprefix.clone(),
@@ -262,9 +267,10 @@ exit 0
     let recorded = fs::read_to_string(&out_file).expect("read captured output");
     assert!(recorded.contains(&format!("PWD={}", game_dir.display())));
     assert!(recorded.contains(&format!("WINEPREFIX={}", wineprefix.display())));
-    assert!(recorded.contains(&format!("PROTONPATH={}", proton_path.display())));
-    assert!(recorded.contains("GAMEID=umu-default"));
-    assert!(recorded.contains(&format!("ARGS={} --windowed --resolution 1920x1080", game_exe.display())));
+    assert!(recorded.contains(&format!("STEAM_COMPAT_TOOL_PATHS={}", proton_path.display())));
+    assert!(recorded.contains("WINEARCH=win64"));
+    assert!(recorded.contains("--verb=waitforexitandrun"));
+    assert!(recorded.contains(&format!("{} --windowed --resolution 1920x1080", game_exe.display())));
     assert!(recorded.contains("CUSTOM_FOO=bar baz"));
     assert!(recorded.contains("CUSTOM_WINEDLLOVERRIDES=d3d11=n,b"));
 }
@@ -295,7 +301,7 @@ exit 0
     fs::write(&game_exe, b"dummy").unwrap();
 
     let plan = LaunchPlan {
-        umu_run: fake_umu,
+        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix: base.join("prefix"),
@@ -373,7 +379,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     fs::write(&game_exe, b"dummy").unwrap();
 
     let plan = LaunchPlan {
-        umu_run: fake_umu,
+        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix: base.join("prefix"),
@@ -442,7 +448,7 @@ async fn test_terminate_running_process_session() {
     }
 
     let plan = LaunchPlan {
-        umu_run,
+        steamrt_entry_point: umu_run,
         executable: exe,
         working_dir: tmp.path().to_path_buf(),
         wineprefix: prefix,

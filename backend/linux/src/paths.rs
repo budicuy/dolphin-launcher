@@ -5,6 +5,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use hyperx_domain::SteamRuntimeId;
+
 /// Resolved base directories following XDG Base Directory specification and HyperX overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxDirs {
@@ -84,9 +86,8 @@ impl LinuxDirs {
         fs::create_dir_all(self.runners_dir().join("Proton-GE"))?;
         fs::create_dir_all(self.runners_dir().join("Proton-CachyOS"))?;
         fs::create_dir_all(self.runners_dir().join("DW-Proton"))?;
-        fs::create_dir_all(self.umu_runtime_dir())?;
+        fs::create_dir_all(self.steamrt_dir())?;
         fs::create_dir_all(self.tmp_cache_dir())?;
-        fs::create_dir_all(&self.umu_data_dir)?;
         Ok(())
     }
 
@@ -106,12 +107,30 @@ impl LinuxDirs {
         self.cache_dir.join("tmp")
     }
 
-    pub fn umu_runtime_dir(&self) -> PathBuf {
-        self.data_dir.join("runtime").join("umu")
+    pub fn steamrt_dir(&self) -> PathBuf {
+        self.data_dir.join("runtime").join("steamrt")
     }
 
-    pub fn umu_run_binary(&self) -> PathBuf {
-        self.umu_runtime_dir().join("umu-run")
+    pub fn steamrt_variant_dir(&self, id: SteamRuntimeId) -> PathBuf {
+        self.steamrt_dir().join(id.as_str())
+    }
+
+    /// Resolves the active directory for `id`, preferring `steamrt_dir()` and falling back to
+    /// an existing legacy `umu_data_dir` installation if `_v2-entry-point` is present there.
+    pub fn resolve_steamrt_variant_dir(&self, id: SteamRuntimeId) -> PathBuf {
+        let primary = self.steamrt_variant_dir(id);
+        if primary.join("_v2-entry-point").is_file() {
+            return primary;
+        }
+        let legacy = self.umu_data_dir.join(id.as_str());
+        if legacy.join("_v2-entry-point").is_file() {
+            return legacy;
+        }
+        primary
+    }
+
+    pub fn steamrt_entry_point(&self, id: SteamRuntimeId) -> PathBuf {
+        self.resolve_steamrt_variant_dir(id).join("_v2-entry-point")
     }
 
     pub fn presets_file(&self) -> PathBuf {
@@ -127,7 +146,8 @@ impl LinuxDirs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxBackendConfig {
     pub dirs: LinuxDirs,
-    pub umu_releases_url: String,
+    pub steamrt3_archive_url: String,
+    pub steamrt4_archive_url: String,
     pub umu_proton_releases_url: String,
     pub proton_ge_releases_url: String,
     pub proton_cachyos_releases_url: String,
@@ -140,7 +160,8 @@ impl Default for LinuxBackendConfig {
     fn default() -> Self {
         Self {
             dirs: LinuxDirs::resolve_from_env(),
-            umu_releases_url: "https://api.github.com/repos/Open-Wine-Components/umu-launcher/releases/latest".into(),
+            steamrt3_archive_url: "https://repo.steampowered.com/steamrt3/images/latest-public-beta/SteamLinuxRuntime_sniper.tar.xz".into(),
+            steamrt4_archive_url: "https://repo.steampowered.com/steamrt4/images/latest-public-beta/SteamLinuxRuntime_4.tar.xz".into(),
             umu_proton_releases_url: "https://api.github.com/repos/Open-Wine-Components/umu-proton/releases?per_page=15".into(),
             proton_ge_releases_url: "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases?per_page=15".into(),
             proton_cachyos_releases_url: "https://api.github.com/repos/CachyOS/proton-cachyos/releases?per_page=15".into(),
