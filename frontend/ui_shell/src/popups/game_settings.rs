@@ -8,8 +8,8 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    AuthkeyMode, EnvPreset, ExternalTarget, GameSettingTab, InstallSettingPatch, InstallSettings,
-    UninstallOptions,
+    AuthkeyMode, BackgroundMediaMode, EnvPreset, ExternalTarget, GameSettingTab,
+    InstallSettingPatch, InstallSettings, UninstallOptions,
 };
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
@@ -80,6 +80,7 @@ pub struct GameSettingsModal {
     delete_prefix_toggle: Entity<ToggleSwitch>,
     ack_toggle: Entity<ToggleSwitch>,
     is_uninstalling: bool,
+    media_mode: BackgroundMediaMode,
 }
 
 impl GameSettingsModal {
@@ -234,6 +235,7 @@ impl GameSettingsModal {
             runners,
             install_id: String::new(),
             active_tab: GameSettingTab::General,
+            media_mode: BackgroundMediaMode::Video,
             focus_handle,
             tab_focus_handles,
             xxmi_toggle_focus,
@@ -532,6 +534,7 @@ impl GameSettingsModal {
                 xxmi_path: String::new(),
                 ..InstallSettings::default()
             });
+        self.media_mode = current_settings.background_media_mode;
 
         // 1. Text inputs
         self.executable_path_input.update(cx, |pi, cx| {
@@ -663,6 +666,48 @@ impl GameSettingsModal {
     }
 
     /// Saves updated settings back to the backend and updates `LibraryEntity`.
+    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.check_game_updates().await });
+        cx.spawn(async move |_, cx| {
+            let res = task.await;
+            session.update(cx, |sess, cx| {
+                match res {
+                    Ok(()) => sess.push_toast("Update & media check completed.", false),
+                    Err(err) => sess.push_toast(format!("Update check failed: {err}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn verify_files(&mut self, cx: &mut Context<Self>) {
+        if self.install_id.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let id = self.install_id.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.verify_install(&id).await });
+        cx.spawn(async move |_, cx| {
+            let res = task.await;
+            session.update(cx, |sess, cx| {
+                match res {
+                    Ok(()) => sess.push_toast("Verification & version sync started.", false),
+                    Err(err) => sess.push_toast(format!("Verification failed: {err}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
         if self.install_id.is_empty() {
             return;
@@ -694,7 +739,7 @@ impl GameSettingsModal {
             target_fps,
             xxmi_enabled: Some(self.xxmi_toggle.read(cx).checked),
             xxmi_path: Some(self.xxmi_path_input.read(cx).path(cx).to_string()),
-            ..InstallSettingPatch::default()
+            background_media_mode: Some(self.media_mode),
         };
 
         let backend = Arc::clone(&self.backend);
@@ -1059,6 +1104,75 @@ impl Render for GameSettingsModal {
                             )
                             .child(self.prefix_path_input.clone()),
                     )
+                    .child({
+                        let is_video = self.media_mode == BackgroundMediaMode::Video;
+                        let entity_video = cx.entity().clone();
+                        let entity_image = cx.entity().clone();
+                        div()
+                            .p(t.scale.space_md())
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .rounded(t.radius.md)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(t.scale.space_xxs())
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_size(t.typography.body())
+                                            .text_color(t.colors.text_primary)
+                                            .child("Background Media Mode"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_muted)
+                                            .child("Use animated video loop (auto-fallback to image) or static image."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        Button::secondary("Video")
+                                            .size(ButtonSize::Sm)
+                                            .tone(if is_video {
+                                                ButtonTone::Blue
+                                            } else {
+                                                ButtonTone::Ghost
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                entity_video.update(cx, |this, cx| {
+                                                    this.media_mode = BackgroundMediaMode::Video;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::secondary("Image")
+                                            .size(ButtonSize::Sm)
+                                            .tone(if !is_video {
+                                                ButtonTone::Blue
+                                            } else {
+                                                ButtonTone::Ghost
+                                            })
+                                            .on_click(move |_, _, cx| {
+                                                entity_image.update(cx, |this, cx| {
+                                                    this.media_mode = BackgroundMediaMode::Image;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    ),
+                            )
+                    })
             }
             GameSettingTab::Launch => {
                 let selected_is_custom = self
@@ -1433,6 +1547,8 @@ impl Render for GameSettingsModal {
 
                 let entity_install_dir = cx.entity().clone();
                 let entity_prefix_dir = cx.entity().clone();
+                let entity_check_updates = cx.entity().clone();
+                let entity_verify_files = cx.entity().clone();
                 let entity_copy_url = cx.entity().clone();
                 let entity_copy_raw = cx.entity().clone();
                 let entity_copy_clip = cx.entity().clone();
@@ -1441,6 +1557,62 @@ impl Render for GameSettingsModal {
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_md())
+                    .child(
+                        div()
+                            .p(t.scale.space_md())
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .rounded(t.radius.md)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(t.scale.space_xxs())
+                                    .child(
+                                        div()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_size(t.typography.body())
+                                            .text_color(t.colors.text_primary)
+                                            .child("Updates & Integrity"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_muted)
+                                            .child("Check latest version/media or verify & repair game files."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        Button::secondary("Check Updates")
+                                            .size(ButtonSize::Sm)
+                                            .tone(ButtonTone::Primary)
+                                            .on_click(move |_, _, cx| {
+                                                entity_check_updates.update(cx, |this, cx| {
+                                                    this.check_updates(cx);
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::secondary("Verify / Repair Files")
+                                            .size(ButtonSize::Sm)
+                                            .tone(ButtonTone::Blue)
+                                            .on_click(move |_, _, cx| {
+                                                entity_verify_files.update(cx, |this, cx| {
+                                                    this.verify_files(cx);
+                                                });
+                                            }),
+                                    ),
+                            ),
+                    )
                     .child(
                         div()
                             .p(t.scale.space_md())

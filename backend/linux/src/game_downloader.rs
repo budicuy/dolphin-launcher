@@ -402,6 +402,7 @@ async fn process_sophon_asset(
     Ok(Some(rel_str))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn process_kuro_file(
     http: &reqwest::Client,
     install_dir: &Path,
@@ -701,7 +702,7 @@ pub async fn run_game_download_job(
         DownloadPlan::Kuro(rel) => {
             let rel = Arc::new(rel);
             let mut handles = Vec::new();
-            for file_plan in rel.files.iter().cloned() {
+            for idx in 0..rel.files.len() {
                 if ctrl.is_cancelled() || ctrl.is_paused() {
                     break;
                 }
@@ -727,7 +728,7 @@ pub async fn run_game_download_job(
                         &http_c,
                         &dir_c,
                         &rel_c,
-                        &file_plan,
+                        &rel_c.files[idx],
                         &ctrl_c,
                         rl_c.as_deref(),
                         &st_c,

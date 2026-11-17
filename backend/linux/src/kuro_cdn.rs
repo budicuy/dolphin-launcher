@@ -142,7 +142,7 @@ async fn fetch_kuro_index(
 
 fn sorted_cdn_urls(list: &[KuroCdnEntry]) -> Vec<String> {
     let mut entries: Vec<&KuroCdnEntry> = list.iter().collect();
-    entries.sort_by(|a, b| b.priority.cmp(&a.priority));
+    entries.sort_by_key(|a| std::cmp::Reverse(a.priority));
     entries
         .into_iter()
         .map(|c| c.url.trim_end_matches('/').to_string())
