@@ -6,7 +6,6 @@ fn button_priority_respects_pause_queued_update_resume_and_launch() {
         has_install: true,
         installed_version: Some("1.0.0"),
         latest_version: Some("1.1.0"),
-        ignore_updates: false,
         has_resume_state: true,
         is_updating_resume: false,
         is_downloading: true,
@@ -25,39 +24,11 @@ fn button_priority_respects_pause_queued_update_resume_and_launch() {
 }
 
 #[test]
-fn ignored_updates_falls_back_to_resume_or_launch() {
-    let ignored = ButtonDetermineInput {
-        has_install: true,
-        installed_version: Some("1.0.0"),
-        latest_version: Some("1.1.0"),
-        ignore_updates: true,
-        has_resume_state: false,
-        is_updating_resume: false,
-        is_downloading: false,
-        is_queued: false,
-    };
-    assert_eq!(determine_button_type(ignored), ButtonType::Launch);
-
-    let resume_fallback = ButtonDetermineInput {
-        has_install: true,
-        installed_version: Some("1.0.0"),
-        latest_version: Some("1.1.0"),
-        ignore_updates: true,
-        has_resume_state: true,
-        is_updating_resume: false,
-        is_downloading: false,
-        is_queued: false,
-    };
-    assert_eq!(determine_button_type(resume_fallback), ButtonType::Resume);
-}
-
-#[test]
 fn missing_installation_returns_download() {
     let no_install = ButtonDetermineInput {
         has_install: false,
         installed_version: None,
         latest_version: Some("1.0.0"),
-        ignore_updates: false,
         has_resume_state: false,
         is_updating_resume: false,
         is_downloading: false,
@@ -72,7 +43,6 @@ fn updating_resume_returns_resume_when_update_available() {
         has_install: true,
         installed_version: Some("1.0.0"),
         latest_version: Some("1.1.0"),
-        ignore_updates: false,
         has_resume_state: false,
         is_updating_resume: true,
         is_downloading: false,

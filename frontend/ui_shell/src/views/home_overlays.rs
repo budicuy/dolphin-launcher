@@ -217,7 +217,7 @@ pub struct ActiveActionState {
 pub fn resolve_active_action_state(
     card: &InstallCard,
     details: Option<&InstallDetails>,
-    settings: Option<&InstallSettings>,
+    _settings: Option<&InstallSettings>,
     queue: &QueueState,
 ) -> ActiveActionState {
     let install_id = &card.id;
@@ -285,10 +285,6 @@ pub fn resolve_active_action_state(
     let latest_ver = details
         .and_then(|d| d.latest_version.as_deref())
         .unwrap_or(card.latest_version.as_str());
-    let ignore_updates = details
-        .map(|d| d.ignore_updates)
-        .or_else(|| settings.map(|s| s.ignore_updates))
-        .unwrap_or(false);
 
     let has_install = installed_ver != "0.0.0" || has_paused;
 
@@ -296,7 +292,6 @@ pub fn resolve_active_action_state(
         has_install,
         installed_version: Some(installed_ver),
         latest_version: Some(latest_ver),
-        ignore_updates,
         has_resume_state: has_paused,
         is_updating_resume: has_paused,
         is_downloading,
@@ -529,10 +524,6 @@ impl HomeOverlaysView {
         let latest_ver = details
             .and_then(|d| d.latest_version.clone())
             .unwrap_or_else(|| card.latest_version.clone());
-        let ignore_updates = details
-            .map(|d| d.ignore_updates)
-            .or_else(|| settings.map(|s| s.ignore_updates))
-            .unwrap_or(false);
         let has_update = installed_ver != latest_ver && installed_ver != "0.0.0";
 
         let description = catalog_entry
@@ -566,7 +557,7 @@ impl HomeOverlaysView {
             .gap(t.scale.space_sm())
             .child(version_pill);
 
-        if has_update && !ignore_updates {
+        if has_update {
             header_meta = header_meta.child(
                 div()
                     .px(t.scale.space_sm())
@@ -579,19 +570,6 @@ impl HomeOverlaysView {
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(t.colors.action_update)
                     .child(format!("Update v{latest_ver} ready")),
-            );
-        } else if ignore_updates {
-            header_meta = header_meta.child(
-                div()
-                    .px(t.scale.space_sm())
-                    .py(t.scale.space_xxs())
-                    .bg(t.colors.bg_hud_pill)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .rounded(t.radius.full)
-                    .text_size(t.typography.xs())
-                    .text_color(t.colors.text_muted)
-                    .child("Updates paused"),
             );
         }
 

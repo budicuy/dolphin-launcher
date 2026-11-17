@@ -180,7 +180,6 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
         existing_install: true,
         skip_hash: false,
-        ignore_updates: true,
         runner_version: None,
         preset_id: None,
     }))
@@ -204,7 +203,6 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/orbit_zero".into(),
         existing_install: false,
         skip_hash: false,
-        ignore_updates: false,
         runner_version: None,
         preset_id: None,
     }))
@@ -224,7 +222,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
         .collect();
     assert_eq!(reordered_ids, reversed);
 
-    // Update install settings (Linux compatibility options + ignore_updates sync)
+    // Update install settings (Linux compatibility options)
     block_on(backend.update_install_setting(
         "genshin",
         InstallSettingPatch {
@@ -232,7 +230,6 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
             enable_mangohud: Some(true),
             enable_gamescope: Some(true),
             target_fps: Some(144),
-            ignore_updates: Some(true),
             ..Default::default()
         },
     ))
@@ -245,11 +242,6 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     assert!(saved_settings.enable_mangohud);
     assert!(saved_settings.enable_gamescope);
     assert_eq!(saved_settings.target_fps, 144);
-    assert!(
-        block_on(backend.select_install("genshin"))
-            .unwrap()
-            .ignore_updates
-    );
 
     // Trigger game actions: Launch + concurrent Launch rejection + cleanup on uninstall
     block_on(backend.trigger_game_action("endfield", GameAction::Launch)).unwrap();
@@ -469,7 +461,6 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
         prefix_dir: "/home/user/.local/share/hyperx-launcher/prefixes/endfield".into(),
         existing_install: true,
         skip_hash: false,
-        ignore_updates: true,
         runner_version: Some(custom_runner.to_string()),
         preset_id: None,
     }))

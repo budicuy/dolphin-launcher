@@ -142,7 +142,6 @@ impl PersistedInstallSettings {
             target_fps: self.target_fps,
             xxmi_enabled: self.xxmi_enabled,
             xxmi_path: self.xxmi_path.clone(),
-            ignore_updates: false,
         }
     }
 
@@ -185,8 +184,6 @@ pub struct PersistedInstall {
     #[serde(default)]
     pub installed_size_bytes: u64,
     #[serde(default)]
-    pub ignore_updates: bool,
-    #[serde(default)]
     pub settings: PersistedInstallSettings,
 }
 
@@ -213,7 +210,6 @@ impl PersistedInstall {
             latest_version,
             banner_url: self.background_path.clone(),
             icon_url: self.icon_path.clone(),
-            ignore_updates: self.ignore_updates,
             install_path: self.install_path.clone(),
             installed_size_bytes: self.installed_size_bytes,
         }

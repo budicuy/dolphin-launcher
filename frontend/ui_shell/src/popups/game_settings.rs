@@ -39,7 +39,6 @@ pub struct GameSettingsModal {
     active_tab: GameSettingTab,
     focus_handle: FocusHandle,
     tab_focus_handles: [FocusHandle; 7],
-    ignore_updates_toggle_focus: FocusHandle,
     xxmi_toggle_focus: FocusHandle,
     fps_unlock_toggle_focus: FocusHandle,
     mangohud_toggle_focus: FocusHandle,
@@ -75,7 +74,6 @@ pub struct GameSettingsModal {
     gamescope_toggle: Entity<ToggleSwitch>,
     fps_unlock_toggle: Entity<ToggleSwitch>,
     xxmi_toggle: Entity<ToggleSwitch>,
-    ignore_updates_toggle: Entity<ToggleSwitch>,
 
     // Uninstall tab confirmation controls
     delete_game_files_toggle: Entity<ToggleSwitch>,
@@ -105,7 +103,6 @@ impl GameSettingsModal {
 
         let focus_handle = cx.focus_handle();
         let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
-        let ignore_updates_toggle_focus = cx.focus_handle();
         let xxmi_toggle_focus = cx.focus_handle();
         let fps_unlock_toggle_focus = cx.focus_handle();
         let mangohud_toggle_focus = cx.focus_handle();
@@ -198,7 +195,6 @@ impl GameSettingsModal {
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
         let fps_unlock_toggle = cx.new(|_| ToggleSwitch::new(false));
         let xxmi_toggle = cx.new(|_| ToggleSwitch::new(false));
-        let ignore_updates_toggle = cx.new(|_| ToggleSwitch::new(false));
 
         let delete_game_files_toggle = cx.new(|_| ToggleSwitch::new(true));
         let delete_prefix_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -210,7 +206,6 @@ impl GameSettingsModal {
             &gamescope_toggle,
             &fps_unlock_toggle,
             &xxmi_toggle,
-            &ignore_updates_toggle,
             &delete_game_files_toggle,
             &delete_prefix_toggle,
             &ack_toggle,
@@ -241,7 +236,6 @@ impl GameSettingsModal {
             active_tab: GameSettingTab::General,
             focus_handle,
             tab_focus_handles,
-            ignore_updates_toggle_focus,
             xxmi_toggle_focus,
             fps_unlock_toggle_focus,
             mangohud_toggle_focus,
@@ -276,7 +270,6 @@ impl GameSettingsModal {
             gamescope_toggle,
             fps_unlock_toggle,
             xxmi_toggle,
-            ignore_updates_toggle,
 
             delete_game_files_toggle,
             delete_prefix_toggle,
@@ -537,7 +530,6 @@ impl GameSettingsModal {
                 target_fps: 144,
                 xxmi_enabled: false,
                 xxmi_path: String::new(),
-                ignore_updates: false,
             });
 
         // 1. Text inputs
@@ -585,10 +577,6 @@ impl GameSettingsModal {
             t.checked = current_settings.xxmi_enabled;
             cx.notify();
         });
-        self.ignore_updates_toggle.update(cx, |t, cx| {
-            t.checked = current_settings.ignore_updates;
-            cx.notify();
-        });
 
         // 3. Uninstall toggles reset
         let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
@@ -624,7 +612,6 @@ impl GameSettingsModal {
         let tab_controls: Vec<FocusHandle> = match self.active_tab {
             GameSettingTab::General => vec![
                 self.prefix_path_input.read(cx).focus_handle(cx),
-                self.ignore_updates_toggle_focus.clone(),
             ],
             GameSettingTab::Launch => vec![
                 self.executable_path_input.read(cx).focus_handle(cx),
@@ -706,7 +693,6 @@ impl GameSettingsModal {
             target_fps,
             xxmi_enabled: Some(self.xxmi_toggle.read(cx).checked),
             xxmi_path: Some(self.xxmi_path_input.read(cx).path(cx).to_string()),
-            ignore_updates: Some(self.ignore_updates_toggle.read(cx).checked),
         };
 
         let backend = Arc::clone(&self.backend);
@@ -738,7 +724,6 @@ impl GameSettingsModal {
                             if let Some(tf) = patch.target_fps { s.target_fps = tf; }
                             if let Some(xe) = patch.xxmi_enabled { s.xxmi_enabled = xe; }
                             if let Some(ref xp) = patch.xxmi_path { s.xxmi_path = xp.clone(); }
-                            if let Some(iu) = patch.ignore_updates { s.ignore_updates = iu; }
                         }
                         cx.notify();
                     });
@@ -1071,44 +1056,6 @@ impl Render for GameSettingsModal {
                                     .child("Wine / Proton Prefix Directory"),
                             )
                             .child(self.prefix_path_input.clone()),
-                    )
-                    .child(
-                        // Ignore Updates Toggle
-                        div()
-                            .p(t.scale.space_md())
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .rounded(t.radius.md)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(t.scale.space_xxs())
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_size(t.typography.body())
-                                            .text_color(t.colors.text_primary)
-                                            .child("Ignore Updates"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.xs())
-                                            .text_color(t.colors.text_muted)
-                                            .child("Do not prompt to update when newer manifest versions exist."),
-                                    ),
-                            )
-                            .child(focusable_toggle(
-                                "gs_ignore_updates_toggle",
-                                &self.ignore_updates_toggle_focus,
-                                self.ignore_updates_toggle.clone(),
-                                window,
-                                cx,
-                            )),
                     )
             }
             GameSettingTab::Launch => {

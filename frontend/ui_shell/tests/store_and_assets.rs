@@ -90,7 +90,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         latest_version: Some("1.0.0".into()),
         banner_url: None,
         icon_url: None,
-        ignore_updates: false,
         install_path: "/games/g1".into(),
         installed_size_bytes: 0,
     };

@@ -66,13 +66,11 @@ pub struct DownloadGameModal {
     preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
     existing_install_toggle: Entity<ToggleSwitch>,
     skip_hash_toggle: Entity<ToggleSwitch>,
-    ignore_updates_toggle: Entity<ToggleSwitch>,
     disk_estimate: DiskSpaceEstimate,
     is_submitting: bool,
     focus_handle: FocusHandle,
     existing_install_toggle_focus: FocusHandle,
     skip_hash_toggle_focus: FocusHandle,
-    ignore_updates_toggle_focus: FocusHandle,
     cancel_button_focus: FocusHandle,
     submit_button_focus: FocusHandle,
     focused_control_idx: Option<usize>,
@@ -125,9 +123,8 @@ impl DownloadGameModal {
 
         let existing_install_toggle = cx.new(|_| ToggleSwitch::new(false));
         let skip_hash_toggle = cx.new(|_| ToggleSwitch::new(false));
-        let ignore_updates_toggle = cx.new(|_| ToggleSwitch::new(false));
 
-        for toggle in [&existing_install_toggle, &skip_hash_toggle, &ignore_updates_toggle] {
+        for toggle in [&existing_install_toggle, &skip_hash_toggle] {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
 
@@ -163,7 +160,6 @@ impl DownloadGameModal {
 
         let existing_install_toggle_focus = cx.focus_handle();
         let skip_hash_toggle_focus = cx.focus_handle();
-        let ignore_updates_toggle_focus = cx.focus_handle();
         let cancel_button_focus = cx.focus_handle();
         let submit_button_focus = cx.focus_handle();
 
@@ -181,13 +177,11 @@ impl DownloadGameModal {
             preset_dropdown,
             existing_install_toggle,
             skip_hash_toggle,
-            ignore_updates_toggle,
             disk_estimate,
             is_submitting: false,
             focus_handle,
             existing_install_toggle_focus,
             skip_hash_toggle_focus,
-            ignore_updates_toggle_focus,
             cancel_button_focus,
             submit_button_focus,
             focused_control_idx: None,
@@ -337,10 +331,6 @@ impl DownloadGameModal {
             t.checked = false;
             cx.notify();
         });
-        self.ignore_updates_toggle.update(cx, |t, cx| {
-            t.checked = false;
-            cx.notify();
-        });
 
         cx.notify();
     }
@@ -356,7 +346,6 @@ impl DownloadGameModal {
         let prefix_dir = self.prefix_dir_input.read(cx).path(cx).to_string();
         let existing = self.existing_install_toggle.read(cx).checked;
         let skip_hash = self.skip_hash_toggle.read(cx).checked;
-        let ignore_updates = self.ignore_updates_toggle.read(cx).checked;
         let selected_runner = self
             .runner_dropdown
             .read(cx)
@@ -370,7 +359,6 @@ impl DownloadGameModal {
             &prefix_dir,
             existing,
             skip_hash,
-            ignore_updates,
             selected_runner.as_deref(),
         );
         req.preset_id = self
@@ -455,8 +443,11 @@ impl DownloadGameModal {
             self.install_dir_input.read(cx).focus_handle(cx),
             self.prefix_dir_input.read(cx).focus_handle(cx),
             self.runner_dropdown.read(cx).focus_handle(cx),
-            self.skip_hash_toggle_focus.clone(),
-            self.ignore_updates_toggle_focus.clone(),
+        ]);
+        if !existing {
+            handles.push(self.skip_hash_toggle_focus.clone());
+        }
+        handles.extend(vec![
             self.cancel_button_focus.clone(),
             self.submit_button_focus.clone(),
         ]);
@@ -623,108 +614,92 @@ impl Render for DownloadGameModal {
             );
         }
 
-        // 5. Advanced Flags
-        let flags_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_sm())
-                    .child(focusable_toggle(
-                        "download_skip_hash_toggle",
-                        &self.skip_hash_toggle_focus,
-                        self.skip_hash_toggle.clone(),
-                        window,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child("Skip Hash Verification"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_sm())
-                    .child(focusable_toggle(
-                        "download_ignore_updates_toggle",
-                        &self.ignore_updates_toggle_focus,
-                        self.ignore_updates_toggle.clone(),
-                        window,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child("Ignore Updates"),
-                    ),
-            );
+        // 5 & 6. Skip Hash Verification and Disk space estimate (only needed when downloading, hidden on import)
+        if !existing_install {
+            let flags_row = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_sm())
+                        .child(focusable_toggle(
+                            "download_skip_hash_toggle",
+                            &self.skip_hash_toggle_focus,
+                            self.skip_hash_toggle.clone(),
+                            window,
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child("Skip Hash Verification"),
+                        ),
+                );
 
-        body = body.child(flags_row);
+            body = body.child(flags_row);
 
-        // 6. Disk space estimate section
-        let total_est = (self.disk_estimate.required_bytes + self.disk_estimate.free_bytes).max(1);
-        let ratio = (self.disk_estimate.required_bytes as f32 / total_est as f32).clamp(0.05, 0.95);
+            let total_est =
+                (self.disk_estimate.required_bytes + self.disk_estimate.free_bytes).max(1);
+            let ratio =
+                (self.disk_estimate.required_bytes as f32 / total_est as f32).clamp(0.05, 0.95);
 
-        let disk_section = div()
-            .p(t.scale.space_md())
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .rounded(t.radius.md)
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xs())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child(format!(
-                                "Required: {}",
-                                format_bytes(self.disk_estimate.required_bytes)
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(format!(
-                                "Available: {}",
-                                format_bytes(self.disk_estimate.free_bytes)
-                            )),
-                    ),
-            )
-            .child(
-                // Usage ratio bar
-                div()
-                    .w_full()
-                    .h(t.scale.disk_bar_height())
-                    .bg(t.colors.bg_surface_elevated)
-                    .rounded(t.radius.xs)
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(relative(ratio))
-                            .rounded(t.radius.xs)
-                            .bg(t.colors.accent_primary),
-                    ),
-            );
+            let disk_section = div()
+                .p(t.scale.space_md())
+                .bg(t.colors.bg_surface)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .rounded(t.radius.md)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child(format!(
+                                    "Required: {}",
+                                    format_bytes(self.disk_estimate.required_bytes)
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child(format!(
+                                    "Available: {}",
+                                    format_bytes(self.disk_estimate.free_bytes)
+                                )),
+                        ),
+                )
+                .child(
+                    // Usage ratio bar
+                    div()
+                        .w_full()
+                        .h(t.scale.disk_bar_height())
+                        .bg(t.colors.bg_surface_elevated)
+                        .rounded(t.radius.xs)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(ratio))
+                                .rounded(t.radius.xs)
+                                .bg(t.colors.accent_primary),
+                        ),
+                );
 
-        body = body.child(disk_section);
+            body = body.child(disk_section);
+        }
 
         // Footer buttons
         let submit_label = if is_submitting {
