@@ -111,7 +111,7 @@ impl IslandSettingsPanel {
                 _ => backend.uninstall_steam_runtime(id).await,
             };
             if let Err(err) = res {
-                let _ = session.update(cx, |s, cx| {
+                session.update(cx, |s, cx| {
                     s.push_notification(err.to_string(), true, None, "settings");
                     cx.notify();
                 });
@@ -126,7 +126,7 @@ impl IslandSettingsPanel {
         let session = self.session.clone();
         cx.spawn(async move |_, cx| {
             if let Err(err) = backend.delete_prefix(&prefix_name).await {
-                let _ = session.update(cx, |s, cx| {
+                session.update(cx, |s, cx| {
                     s.push_notification(err.to_string(), true, None, "settings");
                     cx.notify();
                 });

@@ -10,7 +10,8 @@ use gpui::{
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{GlobalSettingsPatch, RunnerGroup};
 use hyperx_ui_kit::{
-    Button, ButtonSize, ButtonTone, DesignTokens, SelectDropdown, TextInput, ThemeExt,
+    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SelectDropdown, TextInput, ThemeExt,
+    ToggleSwitch, TooltipWrapper,
 };
 
 use crate::state::profile::{PRESET_AVATAR_PATHS, ProfileAvatar, UserProfileStore};
@@ -51,8 +52,36 @@ fn default_setup_proton_index(groups: &[RunnerGroup], options: &[String]) -> Opt
     Some(0)
 }
 
+fn make_setup_info_badge(
+    tooltip_text: impl Into<SharedString>,
+    cx: &mut Context<SetupScreen>,
+) -> Entity<TooltipWrapper> {
+    cx.new(|_| {
+        TooltipWrapper::new(
+            |_, cx| {
+                let t = cx.tokens();
+                div()
+                    .size(t.scale.icon_md())
+                    .rounded(t.radius.full)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_muted)
+                    .cursor_pointer()
+                    .child("i")
+            },
+            tooltip_text,
+        )
+    })
+}
+
 /// First-run onboarding view configuring user profile, mandatory Steam Linux Runtime 3/4,
-/// and optional Proton version selection before entering the launcher.
+/// optional Proton version selection, install/prefix paths, and shared-prefix mode.
 pub struct SetupScreen {
     backend: Arc<dyn LauncherBackend>,
     runners: Entity<RunnersEntity>,
@@ -61,6 +90,15 @@ pub struct SetupScreen {
     focus_handle: FocusHandle,
     name_input: Entity<TextInput>,
     proton_dropdown: Entity<SelectDropdown<String>>,
+    default_install_dir_input: Entity<PathInput>,
+    default_prefix_dir_input: Entity<PathInput>,
+    use_shared_prefix_toggle: Entity<ToggleSwitch>,
+    info_profile: Entity<TooltipWrapper>,
+    info_steamrt: Entity<TooltipWrapper>,
+    info_proton: Entity<TooltipWrapper>,
+    info_install_dir: Entity<TooltipWrapper>,
+    info_prefix_dir: Entity<TooltipWrapper>,
+    info_shared_prefix: Entity<TooltipWrapper>,
     install_proton_checked: bool,
     last_synced_options: Vec<String>,
     submitting: bool,
@@ -98,6 +136,45 @@ impl SetupScreen {
             dd
         });
 
+        let initial_global = session.read(cx).global_settings.clone();
+        let default_install_dir_input = cx.new(|cx| {
+            let mut input = PathInput::new(true, cx);
+            input.set_path(&initial_global.default_install_dir, cx);
+            input
+        });
+        let default_prefix_dir_input = cx.new(|cx| {
+            let mut input = PathInput::new(true, cx);
+            input.set_path(&initial_global.default_prefix_dir, cx);
+            input
+        });
+        // Default: shared prefix aktif agar hemat ruang disk, user bebas mematikannya.
+        let use_shared_prefix_toggle = cx.new(|_| ToggleSwitch::new(true));
+
+        let info_profile = make_setup_info_badge(
+            "Atur nama tampilan dan foto profil yang muncul di Dynamic Island.",
+            cx,
+        );
+        let info_steamrt = make_setup_info_badge(
+            "Container runtime resmi Valve (steamrt3 & steamrt4) yang wajib ada untuk menjalankan Proton.",
+            cx,
+        );
+        let info_proton = make_setup_info_badge(
+            "Lapisan kompatibilitas Proton/Wine untuk menjalankan game Windows di Linux.",
+            cx,
+        );
+        let info_install_dir = make_setup_info_badge(
+            "Folder default tempat game baru diunduh dan dipasang. Biarkan bawaan atau ubah sesuai drive Anda.",
+            cx,
+        );
+        let info_prefix_dir = make_setup_info_badge(
+            "Folder default penyimpanan prefix Wine/Proton (registry, AppData, dan dependensi Windows).",
+            cx,
+        );
+        let info_shared_prefix = make_setup_info_badge(
+            "Aktif secara default: semua game berbagi satu prefix bersama agar hemat disk. Matikan untuk prefix terpisah per game.",
+            cx,
+        );
+
         cx.observe(&runners, |this, runners_ent, cx| {
             let groups = runners_ent.read(cx).runner_groups.clone();
             this.sync_proton_options(&groups, cx);
@@ -116,6 +193,15 @@ impl SetupScreen {
             focus_handle: cx.focus_handle(),
             name_input,
             proton_dropdown,
+            default_install_dir_input,
+            default_prefix_dir_input,
+            use_shared_prefix_toggle,
+            info_profile,
+            info_steamrt,
+            info_proton,
+            info_install_dir,
+            info_prefix_dir,
+            info_shared_prefix,
             install_proton_checked: true,
             last_synced_options: options,
             submitting: false,
@@ -237,9 +323,26 @@ impl SetupScreen {
         });
 
         let backend = Arc::clone(&self.backend);
+        let custom_install_dir = self
+            .default_install_dir_input
+            .read(cx)
+            .path(cx)
+            .trim()
+            .to_string();
+        let custom_prefix_dir = self
+            .default_prefix_dir_input
+            .read(cx)
+            .path(cx)
+            .trim()
+            .to_string();
+        let use_shared_prefix = self.use_shared_prefix_toggle.read(cx).checked;
+
         let session = self.session.clone();
         cx.spawn(async move |this, cx| {
             let patch = GlobalSettingsPatch {
+                default_install_dir: (!custom_install_dir.is_empty()).then_some(custom_install_dir),
+                default_prefix_dir: (!custom_prefix_dir.is_empty()).then_some(custom_prefix_dir),
+                use_shared_prefix: Some(use_shared_prefix),
                 setup_completed: Some(true),
                 ..Default::default()
             };
@@ -339,8 +442,11 @@ impl Render for SetupScreen {
         }
 
         let card = div()
+            .id("setup_screen_card")
             .w(t.scale.island_menu_width())
             .max_w_full()
+            .max_h_full()
+            .overflow_y_scroll()
             .p(t.scale.space_xl())
             .rounded(t.radius.xl)
             .bg(t.colors.bg_surface_elevated)
@@ -366,7 +472,7 @@ impl Render for SetupScreen {
                         div()
                             .text_size(t.typography.sm())
                             .text_color(t.colors.text_secondary)
-                            .child("Lengkapi profil dan pilih komponen runtime Linux sebelum memulai."),
+                            .child("Lengkapi profil, direktori penyimpanan, dan runtime Linux sebelum memulai."),
                     ),
             )
             // Profile section
@@ -382,10 +488,17 @@ impl Render for SetupScreen {
                     .gap(t.scale.space_sm())
                     .child(
                         div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child("Profil Pengguna"),
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Profil Pengguna"),
+                            )
+                            .child(self.info_profile.clone()),
                     )
                     .child(
                         div()
@@ -470,10 +583,17 @@ impl Render for SetupScreen {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(t.typography.sm())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .child("Steam Linux Runtime 3 & 4 + UMU Runtime"),
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_xs())
+                                            .child(
+                                                div()
+                                                    .text_size(t.typography.sm())
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .child("Steam Linux Runtime 3 & 4"),
+                                            )
+                                            .child(self.info_steamrt.clone()),
                                     )
                                     .child(
                                         div()
@@ -539,10 +659,17 @@ impl Render for SetupScreen {
                                     )
                                     .child(
                                         div()
-                                            .text_size(t.typography.sm())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .child("Proton Compatibility Runner"),
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_xs())
+                                            .child(
+                                                div()
+                                                    .text_size(t.typography.sm())
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .child("Proton Compatibility Runner"),
+                                            )
+                                            .child(self.info_proton.clone()),
                                     ),
                             )
                             .child(
@@ -559,6 +686,83 @@ impl Render for SetupScreen {
                     .children(
                         self.install_proton_checked
                             .then(|| self.proton_dropdown.clone()),
+                    ),
+            )
+            // Custom Install Dir, Prefix Dir & Shared Prefix Toggle
+            .child(
+                div()
+                    .p(t.scale.space_md())
+                    .rounded(t.radius.md)
+                    .bg(t.colors.bg_surface)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.sm())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.colors.text_primary)
+                                            .child("Direktori Instalasi Game (Opsional)"),
+                                    )
+                                    .child(self.info_install_dir.clone()),
+                            )
+                            .child(self.default_install_dir_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.sm())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.colors.text_primary)
+                                            .child("Lokasi Wine / Proton Prefix (Opsional)"),
+                                    )
+                                    .child(self.info_prefix_dir.clone()),
+                            )
+                            .child(self.default_prefix_dir_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(t.scale.space_sm())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.sm())
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.colors.text_primary)
+                                            .child("Shared Wine Prefix"),
+                                    )
+                                    .child(self.info_shared_prefix.clone()),
+                            )
+                            .child(self.use_shared_prefix_toggle.clone()),
                     ),
             )
             .children(self.validation_error.as_ref().map(|err| {
