@@ -314,21 +314,26 @@ impl GameSettingsModal {
 
     fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
         let game_id = self.active_game_id(cx);
-        let options = build_preset_dropdown_options(
-            &self.session.read(cx).env_presets,
-            &game_id,
-            false,
-        );
+        let presets = self.session.read(cx).env_presets.clone();
+        let options = build_preset_dropdown_options(&presets, &game_id, false);
+        let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cur_env = norm(self.env_vars_input.read(cx).text());
+        let cur_args = norm(self.launch_args_input.read(cx).text());
+        let matched_id = presets
+            .iter()
+            .find(|p| norm(&p.env_vars) == cur_env && norm(&p.launch_args) == cur_args)
+            .map(|p| p.id.clone());
+
         self.preset_dropdown.update(cx, |dd, cx| {
-            let current_id = dd.selected_item().and_then(|o| o.id.clone());
             dd.items = options;
             if dd.items.is_empty() {
                 dd.selected_index = None;
-            } else if let Some(cid) = current_id
-                && let Some(pos) = dd.items.iter().position(|o| o.id.as_ref() == Some(&cid))
+            } else if let Some(mid) = matched_id
+                && let Some(pos) = dd.items.iter().position(|o| o.id.as_ref() == Some(&mid))
             {
                 dd.selected_index = Some(pos);
             } else {
+                // Default to index 0 (game-matched preset, or universal-default if none)
                 dd.selected_index = Some(0);
             }
             cx.notify();
@@ -512,7 +517,6 @@ impl GameSettingsModal {
         cx: &mut Context<Self>,
     ) {
         self.install_id = install_id.to_string();
-        self.sync_preset_options(cx);
         self.active_tab = initial_tab;
         self.is_uninstalling = false;
         self.focused_control_idx = None;
@@ -550,6 +554,7 @@ impl GameSettingsModal {
         self.env_vars_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.env_vars, cx);
         });
+        self.sync_preset_options(cx);
         self.gamescope_args_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.gamescope_args, cx);
         });
