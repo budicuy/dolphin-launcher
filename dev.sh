@@ -6,11 +6,14 @@ cd "$ROOT_DIR"
 
 usage() {
   cat <<'EOF'
-Usage: ./dev.sh [watch] [--real] [hyperx-launcher args...]
+Usage: ./dev.sh [watch] [--real] [--fresh] [hyperx-launcher args...]
 
 Modes:
   ./dev.sh [args...]          Jalankan mode mock debug (default: --mock-preset populated, --features dev-mock)
   ./dev.sh --real [args...]   Jalankan backend Linux nyata tanpa mock (tanpa --features dev-mock)
+  ./dev.sh --fresh [args...]  Reset bersih sebelum menjalankan launcher: hapus Proton, Steam RT,
+                              prefix, cache, log, dan semua settingan (kembali ke Setup Screen)
+                              TANPA menghapus data file game.
   ./dev.sh watch [args...]    Auto-rebuild & auto-restart saat file berubah
                               (watchexec -> cargo-watch -> fallback watcher bawaan)
   ./dev.sh --help             Tampilkan bantuan ini
@@ -18,6 +21,7 @@ Modes:
 Contoh:
   ./dev.sh
   ./dev.sh --real
+  ./dev.sh --watch --real --fresh
   ./dev.sh --mock-preset downloading
   ./dev.sh watch
   ./dev.sh watch --real
@@ -27,6 +31,7 @@ EOF
 
 WATCH_MODE=0
 REAL_MODE=0
+FRESH_MODE=0
 APP_ARGS=()
 
 for arg in "$@"; do
@@ -41,11 +46,35 @@ for arg in "$@"; do
     --real|real)
       REAL_MODE=1
       ;;
+    --fresh|fresh)
+      FRESH_MODE=1
+      ;;
     *)
       APP_ARGS+=("$arg")
       ;;
   esac
 done
+
+if [[ "$FRESH_MODE" -eq 1 ]]; then
+  HX_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hyperx-launcher"
+  HX_DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/hyperx-launcher"
+  HX_CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/hyperx-launcher"
+  HX_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/hyperx-launcher"
+  HX_UMU_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/umu"
+
+  echo "[dev.sh --fresh] Membersihkan state launcher (data game TIDAK disentuh)..."
+  rm -rf \
+    "$HX_CONFIG_DIR" \
+    "$HX_DATA_DIR/runners" \
+    "$HX_DATA_DIR/prefixes" \
+    "$HX_DATA_DIR/runtime" \
+    "$HX_DATA_DIR/active-session.json" \
+    "$HX_UMU_DIR/steamrt3" \
+    "$HX_UMU_DIR/steamrt4" \
+    "$HX_CACHE_DIR" \
+    "$HX_STATE_DIR"
+  echo "[dev.sh --fresh] Selesai: Proton, Steam Runtime, prefix, daftar game, dan settingan direset ke Setup Screen."
+fi
 
 if [[ "$REAL_MODE" -eq 1 ]]; then
   CARGO_FEATURE_FLAGS=()
