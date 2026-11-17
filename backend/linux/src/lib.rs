@@ -10,6 +10,7 @@ pub mod proton_catalog;
 pub mod proton_installer;
 pub mod queue;
 pub mod runtime;
+pub mod sophon;
 pub mod store;
 
 pub use fs_ops::*;
