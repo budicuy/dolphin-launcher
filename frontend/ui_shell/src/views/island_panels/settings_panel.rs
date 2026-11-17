@@ -9,15 +9,13 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    ActivePopup, BackgroundMediaMode, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo,
-    SteamRuntimeId,
+    BackgroundMediaMode, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
 };
 use hyperx_ui_kit::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, TextInput, ToggleSwitch, ThemeExt,
 };
 
 use crate::formatting::format_bytes_compact;
-use crate::state::navigation::NavigationEntity;
 use crate::state::session::SessionEntity;
 use crate::state::settings_helpers::{
     compute_settings_sync_diff, validate_concurrent_downloads, validate_download_workers,
@@ -28,7 +26,6 @@ use crate::state::settings_helpers::{
 pub struct IslandSettingsPanel {
     backend: Arc<dyn LauncherBackend>,
     session: Entity<SessionEntity>,
-    navigation: Option<Entity<NavigationEntity>>,
 
     exit_after_launch: bool,
     concurrent_downloads_input: Entity<TextInput>,
@@ -102,7 +99,6 @@ impl IslandSettingsPanel {
         Self {
             backend,
             session,
-            navigation: None,
             exit_after_launch: initial_settings.exit_after_launch,
             concurrent_downloads_input,
             download_workers_input,
@@ -251,11 +247,6 @@ impl IslandSettingsPanel {
         })
         .detach();
         cx.notify();
-    }
-
-    /// Attaches `NavigationEntity` so the `Manifest Sources` button can open `RepoManager`.
-    pub fn set_navigation(&mut self, nav: Entity<NavigationEntity>) {
-        self.navigation = Some(nav);
     }
 
     /// Validates and persists concurrent download, worker count, & bandwidth throttle settings.
@@ -871,7 +862,6 @@ impl Render for IslandSettingsPanel {
             let entity_video = cx.entity().clone();
             let entity_image = cx.entity().clone();
             let entity_check = cx.entity().clone();
-            let nav_repos = self.navigation.clone();
             div()
                 .pt(t.scale.space_xs())
                 .border_t_1()
@@ -895,7 +885,7 @@ impl Render for IslandSettingsPanel {
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_muted)
-                                .child("Default Video/Image background mode, manual update check, and manifest sources."),
+                                .child("Default Video/Image background mode and manual game update check."),
                         ),
                 )
                 .child(
@@ -947,19 +937,6 @@ impl Render for IslandSettingsPanel {
                                     entity_check.update(cx, |this, cx| {
                                         this.check_all_game_updates(cx);
                                     });
-                                }),
-                        )
-                        .child(
-                            Button::secondary("Manifest Sources")
-                                .id("island_settings_open_sources")
-                                .size(ButtonSize::Sm)
-                                .tone(ButtonTone::Ghost)
-                                .on_click(move |_, _, cx| {
-                                    if let Some(nav) = &nav_repos {
-                                        NavigationEntity::update_and_notify(nav, cx, |n| {
-                                            n.open_popup(ActivePopup::RepoManager);
-                                        });
-                                    }
                                 }),
                         ),
                 )

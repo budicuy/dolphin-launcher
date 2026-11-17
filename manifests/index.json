@@ -1,0 +1,9 @@
+{
+  "github_raw_base": "https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/hyperx-manifests/main/manifests",
+  "games": [
+    "genshin.json",
+    "hsr.json",
+    "zzz.json",
+    "wuwa.json"
+  ]
+}
