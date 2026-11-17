@@ -614,19 +614,19 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
         .await;
     assert!(matches!(err_queue, Err(BackendError::NotFound(_))));
 
-    // add_repository
+    // add_repository rejects git@ SSH URLs
     let err_repo = backend
         .add_repository(AddRepoRequest {
-            url: "https://example.com/repo.git".into(),
+            url: "git@github.com:example/repo.git".into(),
             branch: None,
             name: None,
         })
         .await;
     assert!(matches!(err_repo, Err(BackendError::Validation(_))));
 
-    // toggle_manifest
+    // toggle_manifest on unknown repo returns NotFound
     let err_toggle = backend.toggle_manifest("repo_1", true).await;
-    assert!(matches!(err_toggle, Err(BackendError::Validation(_))));
+    assert!(matches!(err_toggle, Err(BackendError::NotFound(_))));
 
     // open_external invalid dir
     let err_open_dir = backend

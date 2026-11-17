@@ -1,6 +1,7 @@
 //! `hyperx-backend-linux`: Native Linux backend for HyperX Gaming Launcher.
 
 pub mod fs_ops;
+pub mod game_manifest;
 pub mod launcher;
 pub mod paths;
 pub mod prefix;
@@ -12,6 +13,7 @@ pub mod runtime;
 pub mod store;
 
 pub use fs_ops::*;
+pub use game_manifest::*;
 pub use launcher::*;
 pub use paths::*;
 pub use prefix::*;
@@ -51,6 +53,7 @@ struct LinuxBackendInner {
     installer: RunnerInstallManager,
     queue: Arc<QueueCoordinator>,
     runner_download_lock: Arc<tokio::sync::Mutex<()>>,
+    http: reqwest::Client,
     handle: tokio::runtime::Handle,
 }
 
@@ -142,7 +145,7 @@ impl LinuxBackend {
         )
         .with_queue(Arc::clone(&queue));
         let catalog_service = ProtonCatalogService::new(config.clone(), http.clone());
-        let installer = RunnerInstallManager::new(config.dirs.clone(), http);
+        let installer = RunnerInstallManager::new(config.dirs.clone(), http.clone());
 
         let session_file = config.dirs.active_session_file();
         let recovered_session = PersistedSessionInfo::load_from_file(&session_file).and_then(|info| {
@@ -174,6 +177,7 @@ impl LinuxBackend {
             installer,
             queue,
             runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
+            http,
             handle: handle.clone(),
         });
 
@@ -245,7 +249,15 @@ impl LauncherBackend for LinuxBackend {
     fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
         self.bridge(move |inner| async move {
             // 1. Build immediate local snapshot
-            let (installs, active_id_opt, install_settings, global_settings, prefixes) = {
+            let (
+                installs,
+                active_id_opt,
+                install_settings,
+                global_settings,
+                prefixes,
+                repositories,
+                repo_specs,
+            ) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -279,16 +291,22 @@ impl LauncherBackend for LinuxBackend {
                 }
 
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
-                (installs, active_id, settings_map, global_settings, prefixes)
+                let repositories: Vec<hyperx_domain::RepoEntry> =
+                    guard.repositories.iter().map(|r| r.to_domain()).collect();
+                let repo_specs = guard.repositories.clone();
+                (
+                    installs,
+                    active_id,
+                    settings_map,
+                    global_settings,
+                    prefixes,
+                    repositories,
+                    repo_specs,
+                )
             };
             let active_install_id = active_id_opt;
 
-            // Builtin 5 catalog entries with installation flags
-            let mut catalog = builtin_catalog_entries();
-            for entry in &mut catalog {
-                let is_installed = installs.iter().any(|i| i.game_id == entry.id);
-                entry.installed = is_installed;
-            }
+            let catalog = build_catalog_for_cards_and_repos(&installs, &repo_specs);
 
             let (runners, _) = inner.catalog_service.load_cached_with_disk();
             let connectivity = *inner
@@ -313,7 +331,7 @@ impl LauncherBackend for LinuxBackend {
                 active_install_id,
                 queue: inner.queue.snapshot(),
                 runners,
-                repositories: Vec::new(),
+                repositories,
                 catalog,
                 install_settings,
                 global_settings,
@@ -1449,21 +1467,104 @@ impl LauncherBackend for LinuxBackend {
 
     fn add_repository(
         &self,
-        _req: AddRepoRequest,
+        req: AddRepoRequest,
     ) -> BackendFuture<Result<RepoInfo, BackendError>> {
-        Box::pin(std::future::ready(Err(BackendError::Validation(
-            "Custom manifest repositories are not supported in Linux backend Phase 1".to_string(),
-        ))))
+        self.bridge(move |inner| async move {
+            let (resolved, remote_name, manifests) = game_manifest::fetch_remote_manifest_repo(
+                &inner.http,
+                &req.url,
+                req.branch.as_deref(),
+            )
+            .await?;
+
+            let repo_id = format!(
+                "repo-{}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            );
+            let display_name = req
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or(remote_name)
+                .unwrap_or_else(|| resolved.original_url.clone());
+
+            let entry = game_manifest::PersistedRepoSpec {
+                id: repo_id.clone(),
+                name: display_name.clone(),
+                url: resolved.original_url.clone(),
+                branch: resolved.branch.clone(),
+                enabled: true,
+                manifests,
+            };
+            let game_count = entry.manifests.len();
+
+            let (repo_entries, catalog) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.repositories.push(entry);
+                inner.store.save_atomic(&guard)?;
+                let repo_entries: Vec<hyperx_domain::RepoEntry> =
+                    guard.repositories.iter().map(|r| r.to_domain()).collect();
+                let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
+                let catalog = build_catalog_for_cards_and_repos(&cards, &guard.repositories);
+                (repo_entries, catalog)
+            };
+
+            inner.emit(BackendEvent::RepositoriesSynced(repo_entries));
+            inner.emit(BackendEvent::CatalogSynced(catalog));
+            inner.emit(BackendEvent::info_toast(format!(
+                "Added repository {display_name} ({game_count} manifests)"
+            )));
+
+            Ok(RepoInfo {
+                id: repo_id,
+                name: display_name,
+                url: resolved.original_url,
+                branch: resolved.branch,
+                game_count,
+            })
+        })
     }
 
     fn toggle_manifest(
         &self,
-        _manifest_id: &str,
-        _enabled: bool,
+        manifest_id: &str,
+        enabled: bool,
     ) -> BackendFuture<Result<(), BackendError>> {
-        Box::pin(std::future::ready(Err(BackendError::Validation(
-            "Manifest repository toggling is not supported in Linux backend Phase 1".to_string(),
-        ))))
+        let manifest_id = manifest_id.to_string();
+        self.bridge(move |inner| async move {
+            let (repo_entries, catalog) = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let target = guard
+                    .repositories
+                    .iter_mut()
+                    .find(|r| r.id == manifest_id)
+                    .ok_or_else(|| {
+                        BackendError::NotFound(format!("Repository '{manifest_id}' not found"))
+                    })?;
+                target.enabled = enabled;
+                inner.store.save_atomic(&guard)?;
+                let repo_entries: Vec<hyperx_domain::RepoEntry> =
+                    guard.repositories.iter().map(|r| r.to_domain()).collect();
+                let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
+                let catalog = build_catalog_for_cards_and_repos(&cards, &guard.repositories);
+                (repo_entries, catalog)
+            };
+
+            inner.emit(BackendEvent::RepositoriesSynced(repo_entries));
+            inner.emit(BackendEvent::CatalogSynced(catalog));
+            Ok(())
+        })
     }
 
     fn update_global_settings(
@@ -1687,12 +1788,49 @@ impl LauncherBackend for LinuxBackend {
     }
 }
 
-fn build_catalog_for_cards(cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
+fn build_catalog_for_cards_and_repos(
+    cards: &[hyperx_domain::InstallCard],
+    repos: &[game_manifest::PersistedRepoSpec],
+) -> Vec<hyperx_domain::GameEntry> {
     let mut catalog = builtin_catalog_entries();
+    let reg = game_manifest::GameManifestRegistry::merge_repositories(repos);
+    for spec in reg.all() {
+        if let Some(existing) = catalog.iter_mut().find(|c| c.id == spec.game_id) {
+            existing.title = spec.title.clone();
+            if let Some(ref desc) = spec.description {
+                existing.description = desc.clone();
+            }
+            if let Some(ref icon) = spec.icon_url {
+                existing.icon_url = Some(icon.clone());
+            }
+            if let Some(ref banner) = spec.banner_url {
+                existing.banner_url = Some(banner.clone());
+            }
+        } else {
+            catalog.push(hyperx_domain::GameEntry {
+                id: spec.game_id.clone(),
+                title: spec.title.clone(),
+                description: spec
+                    .description
+                    .clone()
+                    .unwrap_or_else(|| "Custom repository game manifest.".to_string()),
+                icon_url: spec.icon_url.clone(),
+                banner_url: spec.banner_url.clone(),
+                latest_version: String::new(),
+                installed: false,
+                download_size_bytes: 0,
+                installed_size_bytes: 0,
+            });
+        }
+    }
     for entry in &mut catalog {
         entry.installed = cards.iter().any(|c| c.game_id == entry.id);
     }
     catalog
+}
+
+fn build_catalog_for_cards(cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
+    build_catalog_for_cards_and_repos(cards, &[])
 }
 
 async fn install_runner_inner(
