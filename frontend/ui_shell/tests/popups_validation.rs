@@ -204,7 +204,11 @@ fn download_game_modal_shared_prefix_and_exe_path_sync() {
 
                     let modal = cx.new(|cx| {
                         hyperx_ui_shell::popups::DownloadGameModal::new(
-                            backend, nav, session, runners, cx,
+                            backend.clone(),
+                            nav.clone(),
+                            session.clone(),
+                            runners,
+                            cx,
                         )
                     });
 
@@ -237,6 +241,20 @@ fn download_game_modal_shared_prefix_and_exe_path_sync() {
                             "/mnt/external/StarRail/Games"
                         );
                     });
+
+                    // 4. IslandSettingsPanel active_focus_handles includes all 5 inputs (including download_workers_input)
+                    let settings_panel = cx.new(|cx| {
+                        hyperx_ui_shell::views::island_panels::settings_panel::IslandSettingsPanel::new(
+                            backend.clone(),
+                            session.clone(),
+                            cx,
+                        )
+                    });
+                    assert_eq!(
+                        settings_panel.read(cx).active_focus_handles(cx).len(),
+                        5,
+                        "IslandSettingsPanel::active_focus_handles must include all 5 inputs including download_workers_input"
+                    );
                 });
 
                 completed_inner.set(true);

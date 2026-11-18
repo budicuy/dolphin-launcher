@@ -478,6 +478,7 @@ impl IslandSettingsPanel {
     pub fn active_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         vec![
             self.concurrent_downloads_input.focus_handle(cx),
+            self.download_workers_input.focus_handle(cx),
             self.speed_limit_input.focus_handle(cx),
             self.default_install_dir_input.focus_handle(cx),
             self.default_prefix_dir_input.focus_handle(cx),

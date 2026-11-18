@@ -194,12 +194,6 @@ impl GameSettingsModal {
             ti
         });
 
-        cx.observe(&session, |this, _, cx| {
-            this.sync_preset_options(cx);
-            cx.notify();
-        })
-        .detach();
-
         let mangohud_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamemode_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -224,7 +218,8 @@ impl GameSettingsModal {
         }
 
         let del_prefix = delete_prefix_toggle.clone();
-        cx.observe(&session, move |_, sess, cx| {
+        cx.observe(&session, move |this, sess, cx| {
+            this.sync_preset_options(cx);
             let use_shared = sess.read(cx).global_settings.use_shared_prefix;
             del_prefix.update(cx, |t, cx| {
                 if use_shared {
@@ -669,6 +664,8 @@ impl GameSettingsModal {
             ],
             GameSettingTab::Launch => vec![
                 self.executable_path_input.read(cx).focus_handle(cx),
+                self.preset_dropdown.read(cx).focus_handle(cx),
+                self.preset_name_input.read(cx).focus_handle(cx),
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
             ],
@@ -801,13 +798,22 @@ impl GameSettingsModal {
             return;
         }
 
-        let target_fps = self
-            .target_fps_input
-            .read(cx)
-            .text()
-            .trim()
-            .parse::<u32>()
-            .ok();
+        let fps_unlock_checked = self.fps_unlock_toggle.read(cx).checked;
+        let raw_fps = self.target_fps_input.read(cx).text().trim().to_string();
+        let target_fps = if raw_fps.is_empty() {
+            None
+        } else {
+            match raw_fps.parse::<u32>() {
+                Ok(v) if v > 0 || !fps_unlock_checked => Some(v),
+                _ => {
+                    self.session.update(cx, |sess, cx| {
+                        sess.push_toast("Target FPS harus berupa angka lebih dari 0.", true);
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+        };
 
         let patch = InstallSettingPatch {
             executable_path: Some(self.executable_path_input.read(cx).path(cx).to_string()),
@@ -859,6 +865,9 @@ impl GameSettingsModal {
                             if let Some(tf) = patch.target_fps { s.target_fps = tf; }
                             if let Some(xe) = patch.xxmi_enabled { s.xxmi_enabled = xe; }
                             if let Some(ref xp) = patch.xxmi_path { s.xxmi_path = xp.clone(); }
+                            if let Some(bg_mode) = patch.background_media_mode {
+                                s.background_media_mode = bg_mode;
+                            }
                         }
                         cx.notify();
                     });
@@ -2133,6 +2142,7 @@ impl Render for GameSettingsModal {
                                     "Confirm Uninstall"
                                 })
                                 .size(ButtonSize::Md)
+                                .disabled(!can_uninstall || is_busy)
                                 .tone(if can_uninstall && !is_busy {
                                     ButtonTone::Danger
                                 } else {

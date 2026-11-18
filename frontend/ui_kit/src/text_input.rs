@@ -88,10 +88,6 @@ impl TextInput {
         self.buffer.set_text(text);
         self.selection_anchor = None;
         self.scroll_offset_x = 0.0;
-        if let Some(ref handler) = self.on_change {
-            // Note: will be invoked on caller update
-            let _ = handler;
-        }
         cx.notify();
     }
 
@@ -336,7 +332,8 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        Some(self.byte_index_for_point(point))
+        let byte_idx = self.byte_index_for_point(point);
+        Some(self.buffer.byte_to_utf16_offset(byte_idx))
     }
 }
 
@@ -495,6 +492,12 @@ impl Render for TextInput {
                     }
                 }))
                 .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
+                        this.is_mouse_selecting = false;
+                    }),
+                )
+                .on_mouse_up_out(
                     gpui::MouseButton::Left,
                     cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
                         this.is_mouse_selecting = false;
@@ -1025,4 +1028,21 @@ fn clamp_num(val: f64, min: Option<f64>, max: Option<f64>) -> f64 {
         result = max_val;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::text_buffer::TextBuffer;
+
+    #[test]
+    fn test_utf8_to_utf16_offset_for_multibyte_and_emoji() {
+        let mut buf = TextBuffer::new(true);
+        // "A" (1 byte, 1 UTF-16) + "中" (3 bytes, 1 UTF-16) + "🎮" (4 bytes, 2 UTF-16) + "B" (1 byte, 1 UTF-16)
+        buf.set_text("A中🎮B");
+        assert_eq!(buf.byte_to_utf16_offset(0), 0);
+        assert_eq!(buf.byte_to_utf16_offset(1), 1);
+        assert_eq!(buf.byte_to_utf16_offset(4), 2);
+        assert_eq!(buf.byte_to_utf16_offset(8), 4);
+        assert_eq!(buf.byte_to_utf16_offset(9), 5);
+    }
 }

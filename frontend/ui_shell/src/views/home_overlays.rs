@@ -495,8 +495,17 @@ impl HomeOverlaysView {
                                         .text_color(t.colors.text_on_accent),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    let first_game_id = this
+                                        .library
+                                        .read(cx)
+                                        .catalog
+                                        .first()
+                                        .map(|e| e.id.clone())
+                                        .unwrap_or_else(|| "genshin".to_string());
                                     this.update_navigation(cx, |nav| {
-                                        nav.set_manifests_drawer(true);
+                                        nav.open_popup(hyperx_domain::ActivePopup::DownloadGame {
+                                            game_id: first_game_id,
+                                        });
                                     });
                                 })),
                         ),
