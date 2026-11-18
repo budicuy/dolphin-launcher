@@ -317,9 +317,15 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
         if pid == self_pid {
             continue;
         }
-        live_pids.insert(pid);
-
         if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
+            let is_zombie = status
+                .lines()
+                .find_map(|l| l.strip_prefix("State:"))
+                .is_some_and(|s| s.trim_start().starts_with('Z'));
+            if is_zombie {
+                continue;
+            }
+            live_pids.insert(pid);
             for line in status.lines() {
                 if let Some(rest) = line.strip_prefix("PPid:")
                     && let Ok(ppid) = rest.trim().parse::<u32>()
@@ -328,6 +334,8 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
                     break;
                 }
             }
+        } else {
+            continue;
         }
 
         if let Ok(environ) = std::fs::read(entry.path().join("environ"))
@@ -429,6 +437,14 @@ impl RunningProcessSession {
         }
         if let Some(ref path) = self.session_file {
             PersistedSessionInfo::remove_file(path);
+        }
+    }
+
+    /// Terminates the running game process tree only if it is an attached foreground session
+    /// (`exit_after_launch == false`, meaning `kill_tx.is_some()`). Detached sessions are left alive.
+    pub fn terminate_if_attached(&mut self) {
+        if self.kill_tx.is_some() {
+            self.terminate();
         }
     }
 }

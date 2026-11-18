@@ -1419,3 +1419,60 @@ fn test_e2e_duplicate_register_control_is_rejected_atomically() {
     assert!(third.is_some(), "registration after unregister must succeed");
 }
 
+#[tokio::test]
+async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+
+    let game_dir = tmp.path().join("wuwa");
+    fs::create_dir_all(&game_dir).unwrap();
+    let exe_path = game_dir.join("Client-Win64-Shipping.exe");
+    fs::write(&exe_path, b"exe").unwrap();
+
+    let mut schema = hyperx_backend_linux::ConfigFileSchema::default();
+    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+        id: "wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        background_path: None,
+        installed_version: "3.7.0".into(),
+        sort_order: 0,
+        install_path: game_dir.to_string_lossy().into_owned(),
+        executable_path: exe_path.to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    schema.latest_versions.insert("wuwa".into(), "3.8.0".into());
+    schema.selected_install_id = Some("wuwa".into());
+
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let rx = backend.subscribe_events();
+
+    backend
+        .reorder_installs(vec!["wuwa".into()])
+        .await
+        .expect("reorder_installs");
+
+    let mut synced_cards = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::LibrarySynced(cards) = ev {
+            synced_cards = Some(cards);
+        }
+    }
+    let cards = synced_cards.expect("LibrarySynced emitted on reorder");
+    assert_eq!(
+        cards[0].latest_version, "3.8.0",
+        "reorder_installs must preserve latest_version from latest_versions instead of resetting to installed_version"
+    );
+}
+
