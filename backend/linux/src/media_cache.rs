@@ -195,6 +195,21 @@ async fn download_to_file_atomic(
     dest: &Path,
 ) -> Result<(), BackendError> {
     let part = PathBuf::from(format!("{}.hxpart", dest.display()));
+    struct TempFileGuard {
+        path: PathBuf,
+        armed: bool,
+    }
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            if self.armed {
+                let _ = std::fs::remove_file(&self.path);
+            }
+        }
+    }
+    let mut part_guard = TempFileGuard {
+        path: part.clone(),
+        armed: true,
+    };
     let mut resp = http
         .get(url)
         .send()
@@ -225,5 +240,6 @@ async fn download_to_file_atomic(
     tokio::fs::rename(&part, dest)
         .await
         .map_err(|e| BackendError::Io(e.to_string()))?;
+    part_guard.armed = false;
     Ok(())
 }

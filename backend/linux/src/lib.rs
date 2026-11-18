@@ -103,6 +103,46 @@ impl LinuxBackendInner {
             let _ = tx.try_send(event.clone());
         }
     }
+
+    pub fn sync_cards_and_selected_details(
+        &self,
+        guard: &ConfigFileSchema,
+    ) -> (Vec<hyperx_domain::InstallCard>, Option<InstallDetails>) {
+        let mut lv = self
+            .latest_versions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        for (k, v) in &guard.latest_versions {
+            lv.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        let cards: Vec<hyperx_domain::InstallCard> = guard
+            .installs
+            .iter()
+            .map(|i| {
+                let latest = lv
+                    .get(&i.game_id)
+                    .cloned()
+                    .unwrap_or_else(|| i.installed_version.clone());
+                let mut c = i.to_card(&latest);
+                apply_cached_media_to_card(&mut c, &self.media_cache);
+                c
+            })
+            .collect();
+        let selected_details = guard
+            .selected_install_id
+            .as_deref()
+            .and_then(|sid| guard.installs.iter().find(|i| i.id == sid))
+            .map(|i| {
+                let latest = lv
+                    .get(&i.game_id)
+                    .cloned()
+                    .or_else(|| Some(i.installed_version.clone()));
+                let mut d = i.to_details(latest);
+                apply_cached_media_to_details(&mut d, &self.media_cache);
+                d
+            });
+        (cards, selected_details)
+    }
 }
 
 /// Native Linux implementation of [`LauncherBackend`] providing full Proton lifecycle,
@@ -114,6 +154,15 @@ pub struct LinuxBackend {
 
 impl Drop for LinuxBackend {
     fn drop(&mut self) {
+        if let Some(mut session) = self
+            .inner
+            .active_launch_handle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+        {
+            session.terminate();
+        }
         if let Some(rt) = self.runtime.take() {
             if tokio::runtime::Handle::try_current().is_ok() {
                 let _ = std::thread::spawn(move || drop(rt)).join();
@@ -433,9 +482,11 @@ impl LauncherBackend for LinuxBackend {
                 };
 
                 for inst in &installs_to_check {
-                    let p = Path::new(&inst.install_path);
+                    let p = PathBuf::from(&inst.install_path);
                     if p.exists() {
-                        let size = calculate_dir_size_bytes(p);
+                        let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&p))
+                            .await
+                            .unwrap_or(inst.installed_size_bytes);
                         if size != inst.installed_size_bytes {
                             let mut guard = inner_bg
                                 .schema
@@ -456,36 +507,7 @@ impl LauncherBackend for LinuxBackend {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
                         let _ = inner_bg.store.save_atomic(&guard);
-                        let lv = inner_bg
-                            .latest_versions
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .clone();
-                        let cards: Vec<_> = guard
-                            .installs
-                            .iter()
-                            .map(|i| {
-                                let latest = lv
-                                    .get(&i.game_id)
-                                    .cloned()
-                                    .unwrap_or_else(|| i.installed_version.clone());
-                                let mut c = i.to_card(&latest);
-                                apply_cached_media_to_card(&mut c, &inner_bg.media_cache);
-                                c
-                            })
-                            .collect();
-                        let details = selected_id.as_ref().and_then(|sid| {
-                            guard.installs.iter().find(|i| &i.id == sid).map(|i| {
-                                let latest = lv
-                                    .get(&i.game_id)
-                                    .cloned()
-                                    .unwrap_or_else(|| i.installed_version.clone());
-                                let mut d = i.to_details(Some(latest));
-                                apply_cached_media_to_details(&mut d, &inner_bg.media_cache);
-                                d
-                            })
-                        });
-                        (cards, details)
+                        inner_bg.sync_cards_and_selected_details(&guard)
                     };
                     inner_bg.emit(BackendEvent::LibrarySynced(cards));
                     if let Some(details) = selected_details {
@@ -2431,12 +2453,17 @@ impl LauncherBackend for LinuxBackend {
                 }
             };
 
-            let _ = tokio::process::Command::new("xdg-open")
+            if let Ok(mut child) = tokio::process::Command::new("xdg-open")
                 .arg(&target_str)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .spawn();
+                .spawn()
+            {
+                tokio::spawn(async move {
+                    let _ = child.wait().await;
+                });
+            }
 
             Ok(())
         })
@@ -3163,7 +3190,10 @@ fn spawn_game_download_task(
                 if spec.provider == hyperx_domain::ManifestProviderKind::HoyoverseSophon {
                     let _ = sophon::write_hoyo_config_ini_version(&install_dir, &version);
                 }
-                let size = calculate_dir_size_bytes(&install_dir);
+                let dir_for_size = install_dir.clone();
+                let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&dir_for_size))
+                    .await
+                    .unwrap_or(0);
                 {
                     let mut lv = inner
                         .latest_versions
@@ -3180,39 +3210,13 @@ fn spawn_game_download_task(
                         inst.installed_version = version.clone();
                         inst.installed_size_bytes = size;
                     }
-                    let lv = inner
+                    let (cards, sel) = inner.sync_cards_and_selected_details(&guard);
+                    guard.latest_versions = inner
                         .latest_versions
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
                         .clone();
-                    guard.latest_versions = lv.clone();
                     let _ = inner.store.save_atomic(&guard);
-                    let cards: Vec<_> = guard
-                        .installs
-                        .iter()
-                        .map(|i| {
-                            let latest = lv
-                                .get(&i.game_id)
-                                .cloned()
-                                .unwrap_or_else(|| i.installed_version.clone());
-                            let mut c = i.to_card(&latest);
-                            apply_cached_media_to_card(&mut c, &inner.media_cache);
-                            c
-                        })
-                        .collect();
-                    let sel = guard
-                        .selected_install_id
-                        .as_deref()
-                        .and_then(|aid| guard.installs.iter().find(|i| i.id == aid))
-                        .map(|inst| {
-                            let latest = lv
-                                .get(&inst.game_id)
-                                .cloned()
-                                .or_else(|| Some(inst.installed_version.clone()));
-                            let mut d = inst.to_details(latest);
-                            apply_cached_media_to_details(&mut d, &inner.media_cache);
-                            d
-                        });
                     (cards, guard.repositories.clone(), sel)
                 };
                 inner.queue.complete(&job_id, &|ev| inner.emit(ev));
