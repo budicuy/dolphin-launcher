@@ -1,4 +1,2 @@
 /target/
-/.worktrees/
-/.superpowers/
 **/*.rs.bk
