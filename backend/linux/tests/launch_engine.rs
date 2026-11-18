@@ -586,3 +586,65 @@ async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
     assert!(!is_session_alive(&info), "All session processes must be terminated");
     assert!(!session_file.exists(), "active-session.json must be removed");
 }
+
+#[tokio::test]
+async fn test_drop_running_session_terminates_process_group() {
+    use hyperx_backend_linux::is_session_alive;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let fake_umu = base.join("fake-umu-run");
+    let script = r#"#!/bin/sh
+sleep 30 &
+wait
+"#;
+    fs::write(&fake_umu, script).unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
+    fs::create_dir_all(&proton_path).unwrap();
+
+    let plan = LaunchPlan {
+        steamrt_entry_point: fake_umu,
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix,
+        proton_path,
+        args: vec![],
+        env_pairs: vec![],
+        exit_after_launch: false,
+    };
+
+    let session_file = base.join("active-session.json");
+    let session = spawn_and_track_game(
+        "test-drop-pgid".to_string(),
+        session_file.clone(),
+        plan,
+        ConnectivityStatus::Online,
+        |_| {},
+    )
+    .expect("spawn_and_track_game");
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let info = hyperx_backend_linux::PersistedSessionInfo::load_from_file(&session_file)
+        .expect("session_info on disk");
+    assert!(is_session_alive(&info));
+
+    // Drop RunningProcessSession directly without calling session.terminate()
+    drop(session);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+
+    assert!(
+        !is_session_alive(&info),
+        "Dropping RunningProcessSession must terminate the entire process group, not just the root wrapper"
+    );
+}

@@ -308,6 +308,21 @@ impl RuntimeManager {
             .dirs
             .tmp_cache_dir()
             .join(format!("{}-{}.tar.part", id.as_str(), std::process::id()));
+        struct TempFileGuard {
+            path: PathBuf,
+            armed: bool,
+        }
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if self.armed {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
+        let mut tmp_guard = TempFileGuard {
+            path: tmp_archive.clone(),
+            armed: true,
+        };
 
         let mut file = std::fs::File::create(&tmp_archive)
             .map_err(|e| BackendError::Io(format!("Failed to create temp archive: {e}")))?;
@@ -322,6 +337,7 @@ impl RuntimeManager {
                 Ok(Some(chunk)) => {
                     if let Err(e) = file.write_all(&chunk) {
                         let _ = std::fs::remove_file(&tmp_archive);
+        tmp_guard.armed = false;
                         if let Some(ref queue) = self.queue {
                             queue.fail_or_remove(std::slice::from_ref(&job_id), notify);
                         }
@@ -355,6 +371,7 @@ impl RuntimeManager {
                 Ok(None) => break,
                 Err(e) => {
                     let _ = std::fs::remove_file(&tmp_archive);
+        tmp_guard.armed = false;
                     if let Some(ref queue) = self.queue {
                         queue.fail_or_remove(std::slice::from_ref(&job_id), notify);
                     }
@@ -431,6 +448,7 @@ impl RuntimeManager {
         })();
 
         let _ = std::fs::remove_file(&tmp_archive);
+        tmp_guard.armed = false;
 
         if let Err(err) = extract_res {
             if let Some(ref queue) = self.queue {

@@ -627,6 +627,7 @@ pub fn spawn_and_track_game(
         };
         session_info.save_to_file(&session_file);
         let session_file_for_task = session_file.clone();
+        let info_for_kill = session_info.clone();
         let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
 
         on_event(BackendEvent::SessionChanged {
@@ -664,6 +665,11 @@ pub fn spawn_and_track_game(
                 res = child.wait() => (res, false),
                 _ = &mut kill_rx => {
                     let _ = child.start_kill();
+                    let info_kill = info_for_kill.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        terminate_session_processes(&info_kill);
+                    })
+                    .await;
                     let res = child.wait().await;
                     (res, true)
                 }
