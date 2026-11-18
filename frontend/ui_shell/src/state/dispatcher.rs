@@ -100,6 +100,16 @@ pub fn dispatch_backend_event_sync(
                     }
                 }
             }
+            for entry in &mut library.catalog {
+                if entry.id == game_id {
+                    if let Some(ref img) = image_path {
+                        entry.banner_url = Some(img.clone());
+                    }
+                    if let Some(ref vid) = video_path {
+                        entry.background_video_path = Some(vid.clone());
+                    }
+                }
+            }
             DispatchTarget::Library
         }
         BackendEvent::SessionChanged {

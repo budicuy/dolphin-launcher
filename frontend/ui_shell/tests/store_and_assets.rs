@@ -236,6 +236,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
             description: "Desc".into(),
             icon_url: None,
             banner_url: None,
+            background_video_path: None,
             latest_version: "1.0.0".into(),
             installed: true,
             download_size_bytes: 0,

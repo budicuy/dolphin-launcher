@@ -242,7 +242,12 @@ impl RootShell {
                     resolve_background_asset_path(cat_bg, None)
                 }
             };
-            let video_path = active_card.and_then(|c| c.background_video_path.clone());
+            let video_path = active_card
+                .and_then(|c| c.background_video_path.clone())
+                .or_else(|| {
+                    lib.active_catalog_entry()
+                        .and_then(|e| e.background_video_path.clone())
+                });
             let mode = lib
                 .active_details()
                 .map(|d| d.media_mode)
