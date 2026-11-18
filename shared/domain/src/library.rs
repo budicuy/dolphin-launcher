@@ -10,6 +10,7 @@ pub struct GameEntry {
     pub description: String,
     pub icon_url: Option<String>,
     pub banner_url: Option<String>,
+    pub background_video_path: Option<String>,
     pub latest_version: String,
     pub installed: bool,
     pub download_size_bytes: u64,

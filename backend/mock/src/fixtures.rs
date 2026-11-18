@@ -123,6 +123,7 @@ impl MockState {
                 description: seed.description.to_string(),
                 icon_url: Some(seed.icon.to_string()),
                 banner_url: Some(seed.banner.to_string()),
+                background_video_path: None,
                 latest_version: seed.latest_version.to_string(),
                 installed: installed_ids.contains(&seed.id),
                 download_size_bytes: seed.download_size_bytes,

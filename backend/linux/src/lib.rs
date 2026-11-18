@@ -143,6 +143,24 @@ impl LinuxBackendInner {
             });
         (cards, selected_details)
     }
+
+    pub fn build_catalog(
+        &self,
+        cards: &[hyperx_domain::InstallCard],
+        repos: &[game_manifest::PersistedRepoSpec],
+    ) -> Vec<hyperx_domain::GameEntry> {
+        let mut catalog = build_catalog_for_cards_and_repos(cards, repos);
+        for entry in &mut catalog {
+            let cached = self.media_cache.read_cached(&entry.id);
+            if let Some(img) = cached.image_path {
+                entry.banner_url = Some(img.to_string_lossy().into_owned());
+            }
+            if let Some(vid) = cached.video_path {
+                entry.background_video_path = Some(vid.to_string_lossy().into_owned());
+            }
+        }
+        catalog
+    }
 }
 
 /// Native Linux implementation of [`LauncherBackend`] providing full Proton lifecycle,
@@ -413,7 +431,7 @@ impl LauncherBackend for LinuxBackend {
             };
             let active_install_id = active_id_opt;
 
-            let catalog = build_catalog_for_cards_and_repos(&installs, &repo_specs);
+            let catalog = inner.build_catalog(&installs, &repo_specs);
 
             // Restore any interrupted game downloads into paused_jobs (no silent auto-download)
             let incomplete = game_downloader::load_incomplete_download_states(
@@ -516,7 +534,7 @@ impl LauncherBackend for LinuxBackend {
                     }
                 }
 
-                // (a2) Lightweight latest_version check for installed games (no media fetch, no full manifest)
+                // (a2) Sync manifests, cache official media for all catalog games, and check latest_version for installed games
                 let (installed_game_ids, repos_bg) = {
                     let guard = inner_bg
                         .schema
@@ -529,23 +547,26 @@ impl LauncherBackend for LinuxBackend {
                         .collect();
                     (gids, guard.repositories.clone())
                 };
+                if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
+                    &inner_bg.http,
+                    &inner_bg.config.dirs.manifests_dir(),
+                )
+                .await
+                    && !updated_files.is_empty()
+                {
+                    inner_bg.emit(BackendEvent::info_toast(format!(
+                        "Manifest source updated from GitHub: {}",
+                        updated_files.join(", ")
+                    )));
+                }
+                let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                    &inner_bg.config.dirs.manifests_dir(),
+                    &repos_bg,
+                );
+                for spec in registry.all() {
+                    spawn_media_sync_task(Arc::clone(&inner_bg), spec.clone());
+                }
                 if !installed_game_ids.is_empty() {
-                    if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
-                        &inner_bg.http,
-                        &inner_bg.config.dirs.manifests_dir(),
-                    )
-                    .await
-                        && !updated_files.is_empty()
-                    {
-                        inner_bg.emit(BackendEvent::info_toast(format!(
-                            "Manifest source updated from GitHub: {}",
-                            updated_files.join(", ")
-                        )));
-                    }
-                    let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                        &inner_bg.config.dirs.manifests_dir(),
-                        &repos_bg,
-                    );
                     let mut fetched = HashMap::new();
                     for gid in installed_game_ids {
                         if fetched.contains_key(&gid) {
@@ -854,7 +875,7 @@ impl LauncherBackend for LinuxBackend {
                 (id, cards, details, install_settings, prefixes)
             };
 
-            let catalog = build_catalog_for_cards_and_repos(&cards, &repos_snapshot);
+            let catalog = inner.build_catalog(&cards, &repos_snapshot);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             inner.emit(BackendEvent::InstallSelected(details));
@@ -1095,7 +1116,7 @@ impl LauncherBackend for LinuxBackend {
                 (target.display_name, cards, next_details)
             };
 
-            let catalog = build_catalog_for_cards(&cards);
+            let catalog = inner.build_catalog(&cards, &[]);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             if let Some(details) = next_details {
@@ -1563,7 +1584,7 @@ impl LauncherBackend for LinuxBackend {
                 inner.sync_cards_and_selected_details(&guard)
             };
 
-            let mut catalog = build_catalog_for_cards_and_repos(&cards, &repos);
+            let mut catalog = inner.build_catalog(&cards, &repos);
             for entry in &mut catalog {
                 if let Some(ver) = updated_versions.get(&entry.id) {
                     entry.latest_version = ver.clone();
@@ -2093,7 +2114,7 @@ impl LauncherBackend for LinuxBackend {
                 let repo_entries: Vec<hyperx_domain::RepoEntry> =
                     guard.repositories.iter().map(|r| r.to_domain()).collect();
                 let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
-                let catalog = build_catalog_for_cards_and_repos(&cards, &guard.repositories);
+                let catalog = inner.build_catalog(&cards, &guard.repositories);
                 (repo_entries, catalog)
             };
 
@@ -2137,7 +2158,7 @@ impl LauncherBackend for LinuxBackend {
                 let repo_entries: Vec<hyperx_domain::RepoEntry> =
                     guard.repositories.iter().map(|r| r.to_domain()).collect();
                 let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
-                let catalog = build_catalog_for_cards_and_repos(&cards, &guard.repositories);
+                let catalog = inner.build_catalog(&cards, &guard.repositories);
                 (repo_entries, catalog)
             };
 
@@ -2421,6 +2442,7 @@ fn build_catalog_for_cards_and_repos(
                     .unwrap_or_else(|| "Custom repository game manifest.".to_string()),
                 icon_url: spec.icon_url.clone(),
                 banner_url: spec.banner_url.clone(),
+                background_video_path: None,
                 latest_version: String::new(),
                 installed: false,
                 download_size_bytes: 0,
@@ -2432,10 +2454,6 @@ fn build_catalog_for_cards_and_repos(
         entry.installed = cards.iter().any(|c| c.game_id == entry.id);
     }
     catalog
-}
-
-fn build_catalog_for_cards(cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
-    build_catalog_for_cards_and_repos(cards, &[])
 }
 
 async fn install_runner_inner(
@@ -3106,7 +3124,7 @@ fn spawn_game_download_task(
                     (cards, guard.repositories.clone(), sel)
                 };
                 inner.queue.complete(&job_id, &|ev| inner.emit(ev));
-                let catalog = build_catalog_for_cards_and_repos(&cards, &repos);
+                let catalog = inner.build_catalog(&cards, &repos);
                 inner.emit(BackendEvent::LibrarySynced(cards));
                 inner.emit(BackendEvent::CatalogSynced(catalog));
                 if let Some(d) = selected_details {
@@ -3147,7 +3165,7 @@ fn spawn_game_download_task(
                             .collect();
                         (cards, guard.repositories.clone())
                     };
-                    let catalog = build_catalog_for_cards_and_repos(&cards, &repos);
+                    let catalog = inner.build_catalog(&cards, &repos);
                     inner.emit(BackendEvent::LibrarySynced(cards));
                     inner.emit(BackendEvent::CatalogSynced(catalog));
                 }

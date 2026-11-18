@@ -82,6 +82,17 @@ impl BackgroundStage {
         let image_changed = self.current_path != image_path;
         let video_changed = self.video_path != video_path || self.media_mode != mode;
 
+        if image_changed || video_changed {
+            if let Some(active_visual) = self
+                .video_frame
+                .clone()
+                .or_else(|| self.cached_image.clone())
+            {
+                self.previous_image = Some(active_visual);
+            }
+            self.transition_id = self.transition_id.wrapping_add(1);
+        }
+
         if image_changed {
             self.current_path = image_path.clone();
             self.load_texture(&image_path, cx);
@@ -200,6 +211,7 @@ impl BackgroundStage {
                         let updated = entity
                             .update(cx, |this, cx| {
                                 if this.video_generation == generation {
+                                    let was_showing_static = this.video_frame.is_none();
                                     if !cached_poster {
                                         if this.video_poster_cache.len() >= MAX_VIDEO_POSTER_CACHE
                                             && !this.video_poster_cache.contains_key(&vp_key)
@@ -211,7 +223,12 @@ impl BackgroundStage {
                                         this.video_poster_cache.insert(vp_key, Arc::clone(&frame));
                                         cached_poster = true;
                                     }
-                                    this.previous_image = None;
+                                    if was_showing_static {
+                                        if let Some(ref img) = this.cached_image {
+                                            this.previous_image = Some(Arc::clone(img));
+                                        }
+                                        this.transition_id = this.transition_id.wrapping_add(1);
+                                    }
                                     this.video_frame = Some(frame);
                                     cx.notify();
                                     true
@@ -248,9 +265,10 @@ impl BackgroundStage {
             && let Some(handle) = cache_lock.get(path)
         {
             if self.cached_image.as_ref() != Some(&handle) {
-                self.previous_image = self.cached_image.take();
+                if self.previous_image.is_none() {
+                    self.previous_image = self.cached_image.take();
+                }
                 self.cached_image = Some(handle);
-                self.transition_id = self.transition_id.wrapping_add(1);
                 cx.notify();
             }
             return;
@@ -338,48 +356,49 @@ impl Render for BackgroundStage {
             );
         }
 
-        // Tier 3: live decoded video frame loop (when active, skip static image layers underneath)
-        if let Some(video_handle) = self.video_frame.clone() {
+        // Layer underneath: previous image/video frame (if any) during crossfade
+        if let Some(prev_handle) = self.previous_image.clone() {
             root = root.child(
                 div()
-                    .id("background_video_layer")
+                    .id("background_previous_image_layer")
                     .size_full()
                     .absolute()
                     .inset_0()
-                    .child(img(ImageSource::Render(video_handle)).size_full()),
+                    .child(img(ImageSource::Render(prev_handle)).size_full()),
             );
-        } else {
-            // Layer underneath: previous image (if any) during crossfade
-            if let Some(prev_handle) = self.previous_image.clone() {
-                root = root.child(
-                    div()
-                        .id("background_previous_image_layer")
-                        .size_full()
-                        .absolute()
-                        .inset_0()
-                        .child(img(ImageSource::Render(prev_handle)).size_full()),
+        }
+
+        // Foreground: active video or static image with animated crossfade opacity
+        let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.transition_id);
+        let duration = t.motion.normal();
+
+        if let Some(video_handle) = self.video_frame.clone() {
+            let video_layer = div()
+                .id("background_video_layer")
+                .size_full()
+                .absolute()
+                .inset_0()
+                .child(img(ImageSource::Render(video_handle)).size_full())
+                .with_animation(
+                    anim_id,
+                    Animation::new(duration),
+                    move |el, delta| el.opacity(delta),
                 );
-            }
+            root = root.child(video_layer);
+        } else if let Some(image_handle) = self.cached_image.clone() {
+            let foreground_layer = div()
+                .id("background_image_layer")
+                .size_full()
+                .absolute()
+                .inset_0()
+                .child(img(ImageSource::Render(image_handle)).size_full())
+                .with_animation(
+                    anim_id,
+                    Animation::new(duration),
+                    move |el, delta| el.opacity(delta),
+                );
 
-            // Foreground: active image with animated crossfade opacity
-            if let Some(image_handle) = self.cached_image.clone() {
-                let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.transition_id);
-                let duration = t.motion.normal();
-
-                let foreground_layer = div()
-                    .id("background_image_layer")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .child(img(ImageSource::Render(image_handle)).size_full())
-                    .with_animation(
-                        anim_id,
-                        Animation::new(duration),
-                        move |el, delta| el.opacity(delta),
-                    );
-
-                root = root.child(foreground_layer);
-            }
+            root = root.child(foreground_layer);
         }
 
         // Hero scrim overlays for depth, contrast, and readability

@@ -142,6 +142,11 @@ impl MediaCacheService {
                         video_path: None,
                     });
                 }
+            } else {
+                on_update(CachedGameMedia {
+                    image_path: current.image_path.clone(),
+                    video_path: current.video_path.clone(),
+                });
             }
         }
 
@@ -160,6 +165,8 @@ impl MediaCacheService {
                     current.video_path = Some(dest);
                     on_update(current.clone());
                 }
+            } else {
+                on_update(current.clone());
             }
         }
 

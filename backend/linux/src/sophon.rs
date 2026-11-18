@@ -573,11 +573,19 @@ struct HypMediaUrl {
     url: String,
 }
 
-/// Fetches latest background image, video, and icon URLs from `getAllGameBasicInfo`.
+/// Fetches latest background image, video, and icon URLs from `getAllGameBasicInfo`
+/// or direct manifest `media_image_url` / `media_video_url`.
 pub async fn fetch_hoyo_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
+    if spec.media_image_url.is_some() || spec.media_video_url.is_some() {
+        return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
+            video_url: spec.media_video_url.clone(),
+            icon_url: spec.icon_url.clone(),
+        });
+    }
     let media_base = spec.media_endpoint_url.as_deref().ok_or_else(|| {
         BackendError::NotFound(format!("No media_endpoint_url for '{}'", spec.game_id))
     })?;
