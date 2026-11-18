@@ -1272,9 +1272,9 @@ impl LauncherBackend for LinuxBackend {
                 )));
             }
 
-            // Ensure no concurrent game launch is running
+            // Ensure no concurrent game launch is running and claim Preparing atomically
             {
-                let state = inner
+                let mut state = inner
                     .running_state
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1283,7 +1283,27 @@ impl LauncherBackend for LinuxBackend {
                         "A game is already running or preparing to launch".to_string(),
                     ));
                 }
+                *state = RunningState::Preparing;
             }
+            struct LaunchStateResetGuard {
+                inner: Arc<LinuxBackendInner>,
+                armed: bool,
+            }
+            impl Drop for LaunchStateResetGuard {
+                fn drop(&mut self) {
+                    if self.armed {
+                        *self
+                            .inner
+                            .running_state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = RunningState::Idle;
+                    }
+                }
+            }
+            let mut launch_reset_guard = LaunchStateResetGuard {
+                inner: Arc::clone(&inner),
+                armed: true,
+            };
 
             let (inst, exit_after_launch) = {
                 let guard = inner
@@ -1474,6 +1494,7 @@ impl LauncherBackend for LinuxBackend {
                 }
                 inner_for_events.emit(event);
             })?;
+            launch_reset_guard.armed = false;
 
             *inner
                 .active_launch_handle
@@ -3007,10 +3028,9 @@ fn spawn_game_download_task(
     let handle = inner.handle.clone();
     handle.spawn(async move {
         let job_id: JobId = format!("game:{install_id}");
-        if inner.queue.is_active(&job_id) {
+        let Some(ctrl) = inner.queue.register_control_if_inactive(&job_id) else {
             return;
-        }
-        let ctrl = inner.queue.register_control(&job_id);
+        };
         struct CtrlDrop {
             q: Arc<QueueCoordinator>,
             id: JobId,
@@ -3045,6 +3065,9 @@ fn spawn_game_download_task(
                 return;
             }
             loop {
+                let notified = inner.download_slots.notify.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
                 if ctrl.is_cancelled() {
                     inner
                         .queue
@@ -3061,7 +3084,7 @@ fn spawn_game_download_task(
                 {
                     break;
                 }
-                inner.download_slots.notify.notified().await;
+                notified.await;
             }
             if ctrl.is_paused() {
                 continue;

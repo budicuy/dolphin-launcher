@@ -108,6 +108,35 @@ impl QueueCoordinator {
         ctrl
     }
 
+    /// Atomically checks whether `job_id` is inactive and registers a new `JobControl` handle.
+    /// Returns `None` if `job_id` is already active/queued/paused or already has a registered control.
+    pub fn register_control_if_inactive(&self, job_id: &JobId) -> Option<Arc<JobControl>> {
+        let state_guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let in_state = state_guard.active_jobs.iter().any(|a| &a.id == job_id)
+            || state_guard
+                .running
+                .as_ref()
+                .is_some_and(|r| &r.id == job_id)
+            || state_guard.queued.iter().any(|q| &q.id == job_id)
+            || state_guard.paused_jobs.iter().any(|p| &p.id == job_id);
+        if in_state {
+            return None;
+        }
+        let mut controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if controls.contains_key(job_id) {
+            return None;
+        }
+        let ctrl = Arc::new(JobControl::default());
+        controls.insert(job_id.clone(), Arc::clone(&ctrl));
+        Some(ctrl)
+    }
+
     /// Unregisters the `JobControl` handle for `job_id`.
     pub fn unregister_control(&self, job_id: &JobId) {
         let mut controls = self

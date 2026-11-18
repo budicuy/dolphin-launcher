@@ -313,6 +313,8 @@ impl FairWorkerPool {
     pub async fn acquire_permit(self: &Arc<Self>, job_id: &str) -> FairWorkerPermit {
         loop {
             let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 let total = guard.total_workers.max(1);
