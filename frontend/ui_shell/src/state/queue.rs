@@ -68,8 +68,15 @@ impl QueueState {
         }
     }
 
-    /// Updates the complete queue snapshot, always resetting the throttle timer.
+    /// Updates the complete queue snapshot, always resetting the throttle timer
+    /// and pruning progress samples for jobs no longer active, queued, or paused.
     pub fn update_snapshot(&mut self, snapshot: QueueSnapshot) {
+        self.progress_by_job_id.retain(|jid, _| {
+            snapshot.active_jobs.iter().any(|j| &j.id == jid)
+                || snapshot.running.as_ref().is_some_and(|j| &j.id == jid)
+                || snapshot.queued.iter().any(|j| &j.id == jid)
+                || snapshot.paused_jobs.iter().any(|j| &j.id == jid)
+        });
         self.snapshot = snapshot;
         self.last_progress_tick = None;
     }

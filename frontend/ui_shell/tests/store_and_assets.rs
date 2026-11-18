@@ -366,3 +366,50 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     );
     assert_eq!(target, DispatchTarget::Exit);
 }
+
+#[test]
+fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
+    let mut queue = QueueState::default();
+    queue.record_progress(JobProgressSample {
+        job_id: "job-finished".into(),
+        progress: 0.9,
+        bytes_downloaded: 90,
+        total_bytes: 100,
+        speed_bps: 10,
+    });
+    queue.record_progress(JobProgressSample {
+        job_id: "job-active".into(),
+        progress: 0.5,
+        bytes_downloaded: 50,
+        total_bytes: 100,
+        speed_bps: 10,
+    });
+
+    queue.update_snapshot(QueueSnapshot {
+        running: None,
+        active_jobs: vec![QueueJob {
+            id: "job-active".into(),
+            install_id: "hsr".into(),
+            title: "HSR".into(),
+            progress: 0.5,
+            bytes_downloaded: 50,
+            total_bytes: 100,
+            speed_bps: 10,
+        }],
+        queued: vec![],
+        paused_jobs: vec![],
+        ..Default::default()
+    });
+
+    assert!(!queue.progress_by_job_id.contains_key("job-finished"));
+    assert!(queue.progress_by_job_id.contains_key("job-active"));
+
+    let mut session = SessionState::default();
+    for i in 0..25 {
+        session.push_toast(format!("toast-{i}"), false);
+    }
+    assert!(
+        session.active_toasts.len() <= hyperx_ui_shell::state::session::MAX_ACTIVE_TOASTS,
+        "active_toasts must be bounded by MAX_ACTIVE_TOASTS"
+    );
+}
