@@ -137,12 +137,6 @@ impl DownloadGameModal {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
 
-        let exec_ti = executable_path_input.read(cx).input.clone();
-        cx.observe(&exec_ti, |this, _, cx| {
-            this.sync_install_dir_from_executable(cx);
-            cx.notify();
-        })
-        .detach();
         cx.observe(&executable_path_input, |this, _, cx| {
             this.sync_install_dir_from_executable(cx);
             cx.notify();
@@ -557,8 +551,11 @@ impl DownloadGameModal {
             self.install_dir_input.read(cx).focus_handle(cx),
             self.prefix_dir_input.read(cx).focus_handle(cx),
             self.runner_dropdown.read(cx).focus_handle(cx),
+            self.preset_dropdown.read(cx).focus_handle(cx),
         ]);
-        if !existing {
+        if existing {
+            handles.push(self.verify_on_import_toggle_focus.clone());
+        } else {
             handles.push(self.skip_hash_toggle_focus.clone());
         }
         handles.extend(vec![
@@ -1096,7 +1093,7 @@ impl Render for DownloadGameModal {
             "Start Download"
         };
 
-        let nav_cancel = self.navigation.clone();
+        let entity_cancel = cx.entity().clone();
         let cancel_btn = focusable_button(
             "download_game_cancel_btn",
             &self.cancel_button_focus,
@@ -1106,9 +1103,8 @@ impl Render for DownloadGameModal {
             window,
             cx,
             move |_window, cx| {
-                nav_cancel.update(cx, |nav, cx| {
-                    nav.close_popup();
-                    cx.notify();
+                entity_cancel.update(cx, |this, cx| {
+                    this.close(cx);
                 });
             },
         );
@@ -1160,16 +1156,15 @@ impl Render for DownloadGameModal {
             format!("Install Game: {}", self.game_id)
         };
 
-        let nav_for_close = self.navigation.clone();
-        let nav_for_backdrop = self.navigation.clone();
+        let entity_for_close = cx.entity().clone();
+        let entity_for_backdrop = cx.entity().clone();
 
         let frame = PopupFrame::new(title, body)
             .footer(footer)
             .max_width(t.scale.modal_max_width())
             .on_close(move |_window, cx| {
-                nav_for_close.update(cx, |nav, cx| {
-                    nav.close_popup();
-                    cx.notify();
+                entity_for_close.update(cx, |this, cx| {
+                    this.close(cx);
                 });
             });
 
@@ -1199,7 +1194,20 @@ impl Render for DownloadGameModal {
                             .read(cx)
                             .focus_handle(cx)
                             .is_focused(window);
-                    if input_focused && !cancel_focused && !this.is_submitting {
+                    let existing = this.existing_install_toggle.read(cx).checked;
+                    let direct_unsupported = !existing
+                        && this
+                            .preflight
+                            .as_ref()
+                            .is_some_and(|p| !p.supports_direct_download);
+                    let insufficient_space =
+                        !existing && this.effective_required_bytes() > this.disk_estimate.free_bytes;
+                    if input_focused
+                        && !cancel_focused
+                        && !this.is_submitting
+                        && !direct_unsupported
+                        && !insufficient_space
+                    {
                         this.submit(cx);
                     }
                     cx.stop_propagation();
@@ -1207,9 +1215,8 @@ impl Render for DownloadGameModal {
             }))
             .child(
                 ModalBackdrop::new(frame).on_close(move |_window, cx| {
-                    nav_for_backdrop.update(cx, |nav, cx| {
-                        nav.close_popup();
-                        cx.notify();
+                    entity_for_backdrop.update(cx, |this, cx| {
+                        this.close(cx);
                     });
                 }),
             )
