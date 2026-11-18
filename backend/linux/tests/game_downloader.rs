@@ -465,3 +465,93 @@ async fn test_fair_worker_pool_no_lost_wakeup_under_contention() {
     .await
     .expect("FairWorkerPool must not lose wakeups under high contention");
 }
+
+#[tokio::test]
+async fn test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rejected() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("wuwa");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&install_dir).unwrap();
+
+    let payload = b"already-downloaded-in-hxpart";
+    std::fs::write(install_dir.join("done.bin.hxpart"), payload).unwrap();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = sock
+                .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n")
+                .await;
+        }
+    });
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![base.clone()],
+        resources_base_path: "res".into(),
+        total_size_bytes: payload.len() as u64,
+        files: vec![KuroFilePlan {
+            dest: "done.bin".into(),
+            md5: md5_hex(payload),
+            size: payload.len() as u64,
+        }],
+    });
+
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-kuro-part",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-kuro-part",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect("full .hxpart with matching MD5 must finalize without hitting network");
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "must not re-download completed .hxpart");
+    assert_eq!(std::fs::read(install_dir.join("done.bin")).unwrap(), payload);
+
+    // Also verify empty MD5 is rejected even if file exists on disk with matching size
+    let empty_md5_plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        resources_base_path: "res".into(),
+        total_size_bytes: payload.len() as u64,
+        files: vec![KuroFilePlan {
+            dest: "done.bin".into(),
+            md5: String::new(),
+            size: payload.len() as u64,
+        }],
+    });
+    let err_res = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        empty_md5_plan,
+        GameDownloadMode::VerifyRepair,
+        "inst-kuro-empty-md5",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-kuro-empty-md5",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await;
+    assert!(err_res.is_err(), "empty expected_md5 must not be accepted as valid");
+
+    srv.abort();
+}

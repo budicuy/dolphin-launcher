@@ -63,7 +63,7 @@ pub struct PersistedDownloadState {
     #[serde(default)]
     pub created_files: Vec<String>,
     #[serde(default)]
-    pub part_files: Vec<String>,
+    pub part_files: HashSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -145,7 +145,16 @@ pub fn load_managed_manifest(install_dir: &Path) -> Option<HyperxManagedManifest
 }
 
 fn state_file_path(state_dir: &Path, install_id: &str) -> PathBuf {
-    state_dir.join(format!("{install_id}.json"))
+    let safe_id: String = install_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    let id = if safe_id.is_empty() {
+        "install"
+    } else {
+        &safe_id
+    };
+    state_dir.join(format!("{id}.json"))
 }
 
 fn save_state(state_dir: &Path, state: &PersistedDownloadState) -> Result<(), BackendError> {
@@ -177,7 +186,7 @@ async fn file_matches_size_and_md5(path: &Path, expected_size: u64, expected_md5
         return false;
     }
     if expected_md5.trim().is_empty() {
-        return true;
+        return false;
     }
     let path_owned = path.to_path_buf();
     let expected = expected_md5.to_ascii_lowercase();
@@ -384,35 +393,72 @@ async fn download_bytes_cancellable(
     ctrl: &JobControl,
     rate_limiter: Option<&SharedRateLimiter>,
 ) -> Result<Option<Vec<u8>>, BackendError> {
-    let mut resp = tokio::select! {
-        _ = ctrl.cancelled() => return Ok(None),
-        r = http.get(url).send() => {
-            r.map_err(|e| BackendError::Network(format!("GET {url} failed: {e}")))?
+    let mut last_err = None;
+    for attempt in 1..=3u64 {
+        if ctrl.is_paused() || ctrl.is_cancelled() {
+            return Ok(None);
         }
-    };
-    if !resp.status().is_success() {
-        return Err(BackendError::Network(format!(
-            "HTTP {} downloading {url}",
-            resp.status()
-        )));
-    }
-    let mut buf = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
-    loop {
-        let chunk_opt = tokio::select! {
+        let resp_res = tokio::select! {
             _ = ctrl.cancelled() => return Ok(None),
-            c = resp.chunk() => {
-                c.map_err(|e| BackendError::Network(format!("Stream error on {url}: {e}")))?
+            r = http.get(url).send() => r,
+        };
+        let mut resp = match resp_res {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                last_err = Some(BackendError::Network(format!(
+                    "HTTP {} downloading {url}",
+                    r.status()
+                )));
+                if attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(250 * attempt)).await;
+                }
+                continue;
+            }
+            Err(e) => {
+                last_err = Some(BackendError::Network(format!("GET {url} failed: {e}")));
+                if attempt < 3 {
+                    tokio::time::sleep(Duration::from_millis(250 * attempt)).await;
+                }
+                continue;
             }
         };
-        let Some(chunk) = chunk_opt else {
-            break;
-        };
-        if let Some(rl) = rate_limiter {
-            rl.throttle(chunk.len() as u64).await;
+
+        let mut buf = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
+        let mut stream_err = None;
+        loop {
+            if ctrl.is_paused() || ctrl.is_cancelled() {
+                return Ok(None);
+            }
+            let chunk_opt = tokio::select! {
+                _ = ctrl.cancelled() => return Ok(None),
+                c = resp.chunk() => {
+                    match c {
+                        Ok(opt) => opt,
+                        Err(e) => {
+                            stream_err = Some(BackendError::Network(format!("Stream error on {url}: {e}")));
+                            break;
+                        }
+                    }
+                }
+            };
+            let Some(chunk) = chunk_opt else {
+                break;
+            };
+            if let Some(rl) = rate_limiter {
+                rl.throttle(chunk.len() as u64).await;
+            }
+            buf.extend_from_slice(&chunk);
         }
-        buf.extend_from_slice(&chunk);
+        if let Some(err) = stream_err {
+            last_err = Some(err);
+            if attempt < 3 {
+                tokio::time::sleep(Duration::from_millis(250 * attempt)).await;
+            }
+            continue;
+        }
+        return Ok(Some(buf));
     }
-    Ok(Some(buf))
+    Err(last_err.unwrap_or_else(|| BackendError::Network(format!("GET {url} failed"))))
 }
 
 async fn process_sophon_asset(
@@ -448,9 +494,7 @@ async fn process_sophon_asset(
     let part_path = install_dir.join(&part_rel);
     {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        if !st.part_files.contains(&part_rel) {
-            st.part_files.push(part_rel.clone());
-        }
+        st.part_files.insert(part_rel.clone());
     }
 
     let mut file = tokio::fs::OpenOptions::new()
@@ -522,6 +566,7 @@ async fn process_sophon_asset(
     drop(file);
 
     if !file_matches_size_and_md5(&part_path, asset.asset_size, &asset.asset_md5).await {
+        let _ = tokio::fs::remove_file(&part_path).await;
         return Err(BackendError::Validation(format!(
             "Final MD5 mismatch for {}",
             asset.relative_path
@@ -566,13 +611,33 @@ async fn process_kuro_file(
     let part_path = install_dir.join(&part_rel);
     {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
-        if !st.part_files.contains(&part_rel) {
-            st.part_files.push(part_rel.clone());
-        }
+        st.part_files.insert(part_rel.clone());
     }
 
     let mut last_err = None;
     let mut downloaded_ok = false;
+    let mut counted_existing = false;
+
+    let initial_part_len = tokio::fs::metadata(&part_path)
+        .await
+        .map(|m| m.len())
+        .unwrap_or(0);
+    if initial_part_len >= file_plan.size {
+        if initial_part_len == file_plan.size
+            && file_matches_size_and_md5(&part_path, file_plan.size, &file_plan.md5).await
+        {
+            bytes_done.fetch_add(file_plan.size, Ordering::Relaxed);
+            tokio::fs::rename(&part_path, &target_path)
+                .await
+                .map_err(|e| BackendError::Io(e.to_string()))?;
+            let rel_str = rel.to_string_lossy().into_owned();
+            let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+            st.completed_keys.insert(file_plan.dest.clone());
+            st.created_files.push(rel_str.clone());
+            return Ok(Some(rel_str));
+        }
+        let _ = tokio::fs::remove_file(&part_path).await;
+    }
 
     for cdn in &release.cdn_base_urls {
         let url = if release.resources_base_path.is_empty() {
@@ -617,7 +682,10 @@ async fn process_kuro_file(
 
         let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let mut f = if is_partial && existing_len > 0 {
-            bytes_done.fetch_add(existing_len, Ordering::Relaxed);
+            if !counted_existing {
+                bytes_done.fetch_add(existing_len, Ordering::Relaxed);
+                counted_existing = true;
+            }
             tokio::fs::OpenOptions::new()
                 .append(true)
                 .open(&part_path)
@@ -766,7 +834,7 @@ pub async fn run_game_download_job_with_shared(
             selected_components: selected_components.to_vec(),
             completed_keys: HashSet::new(),
             created_files: Vec::new(),
-            part_files: Vec::new(),
+            part_files: HashSet::new(),
         };
         cleanup_on_cancel(state_dir, install_dir, &empty);
         return Ok(DownloadJobOutcome::Cancelled);
@@ -790,7 +858,7 @@ pub async fn run_game_download_job_with_shared(
             selected_components: selected_components.to_vec(),
             completed_keys: HashSet::new(),
             created_files: Vec::new(),
-            part_files: Vec::new(),
+            part_files: HashSet::new(),
         });
 
     save_state(state_dir, &initial_state)?;

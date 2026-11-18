@@ -1391,7 +1391,7 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
             selected_components: vec![],
             completed_keys: Default::default(),
             created_files: vec![],
-            part_files: vec![],
+            part_files: Default::default(),
         })
         .unwrap(),
     )

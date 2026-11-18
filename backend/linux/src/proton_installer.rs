@@ -239,6 +239,7 @@ impl RunnerInstallManager {
         })?;
 
         let mut downloaded_bytes: u64 = 0;
+        let mut bytes_since_resume: u64 = 0;
         let mut last_emitted_progress: f32 = 0.0;
         let mut last_emitted_time = Instant::now();
         let mut download_start_time = Instant::now();
@@ -269,6 +270,7 @@ impl RunnerInstallManager {
                         return Ok(None);
                     }
                     download_start_time = Instant::now();
+                    bytes_since_resume = 0;
                 } else if ctrl.is_cancelled() {
                     drop(part_file);
                     let _ = tokio::fs::remove_file(&part_path).await;
@@ -313,6 +315,7 @@ impl RunnerInstallManager {
             })?;
 
             downloaded_bytes += chunk.len() as u64;
+            bytes_since_resume += chunk.len() as u64;
 
             match &mut hasher {
                 ActiveHasher::Sha256(h) => sha2::Digest::update(h, &chunk),
@@ -323,7 +326,8 @@ impl RunnerInstallManager {
             // Speed limit rate-limiting
             if speed_limit_kbps > 0 {
                 let bytes_per_sec = (speed_limit_kbps as f64) * 1024.0;
-                let expected_elapsed = Duration::from_secs_f64(downloaded_bytes as f64 / bytes_per_sec);
+                let expected_elapsed =
+                    Duration::from_secs_f64(bytes_since_resume as f64 / bytes_per_sec);
                 let actual_elapsed = download_start_time.elapsed();
                 if expected_elapsed > actual_elapsed {
                     tokio::time::sleep(expected_elapsed - actual_elapsed).await;
@@ -347,7 +351,7 @@ impl RunnerInstallManager {
                     });
                     if let Some(jid) = job_id {
                         let elapsed = download_start_time.elapsed().as_secs_f64().max(0.001);
-                        let speed_bps = (downloaded_bytes as f64 / elapsed) as u64;
+                        let speed_bps = (bytes_since_resume as f64 / elapsed) as u64;
                         on_progress(BackendEvent::JobProgress(JobProgressSample {
                             job_id: jid.clone(),
                             progress,
@@ -654,30 +658,34 @@ impl RunnerInstallManager {
             })?;
 
             let artifact_filename = meta.download_url.split('/').next_back().unwrap_or("");
+            let non_empty_lines: Vec<&str> = text
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .collect();
             let mut extracted_hash = None;
 
-            for line in text.lines() {
-                let line = line.trim();
-                if line.is_empty() {
+            for line in &non_empty_lines {
+                let mut tokens = line.split_whitespace();
+                let Some(hash) = tokens.next() else {
                     continue;
-                }
+                };
                 if !artifact_filename.is_empty()
-                    && line.contains(artifact_filename)
-                    && let Some(hash) = line.split_whitespace().next()
+                    && tokens.any(|tok| tok.trim_start_matches('*') == artifact_filename)
                 {
                     extracted_hash = Some(hash.to_lowercase());
                     break;
                 }
             }
 
-            if extracted_hash.is_none() {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if !line.is_empty()
-                        && let Some(hash) = line.split_whitespace().next()
+            if extracted_hash.is_none() && non_empty_lines.len() == 1 {
+                let mut tokens = non_empty_lines[0].split_whitespace();
+                if let Some(hash) = tokens.next() {
+                    let second = tokens.next();
+                    if second.is_none()
+                        || second.is_some_and(|tok| tok.trim_start_matches('*') == artifact_filename)
                     {
                         extracted_hash = Some(hash.to_lowercase());
-                        break;
                     }
                 }
             }
