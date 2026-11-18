@@ -1506,8 +1506,17 @@ impl Render for NotificationIsland {
         let unread_has_error = sess.unread_has_error();
         let game_badge = self.active_game_download_stats(cx);
         let runner_badge = self.active_runner_download_stats(cx);
-        let active_badge_slots =
-            usize::from(game_badge.is_some()) + usize::from(runner_badge.is_some());
+        let unified_download_badge = match (game_badge, runner_badge) {
+            (Some((gc, gp)), Some((rc, rp))) => {
+                let total = gc + rc;
+                let avg = ((gp * gc as f32 + rp * rc as f32) / total as f32).clamp(0.0, 1.0);
+                Some((total, avg))
+            }
+            (Some(g), None) => Some(g),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        };
+        let active_badge_slots = usize::from(unified_download_badge.is_some());
 
         self.debug_active_avatar_count.set(0);
         self.debug_idle_game_badge_bounds.set(None);
@@ -1556,7 +1565,7 @@ impl Render for NotificationIsland {
                     .gap(t.scale.space_xs())
                     .child(self.render_menu_button(false, &t, cx));
 
-                if let Some((count, progress)) = game_badge {
+                if let Some((count, progress)) = unified_download_badge {
                     right_cluster = right_cluster.child(self.render_idle_progress_badge(
                         IdleProgressBadgeSpec {
                             id: "island_idle_game_badge",
@@ -1565,21 +1574,6 @@ impl Render for NotificationIsland {
                             progress,
                             target_tab: IslandMenuTab::Downloads,
                             bounds_slot: Rc::clone(&self.debug_idle_game_badge_bounds),
-                        },
-                        &t,
-                        cx,
-                    ));
-                }
-
-                if let Some((count, progress)) = runner_badge {
-                    right_cluster = right_cluster.child(self.render_idle_progress_badge(
-                        IdleProgressBadgeSpec {
-                            id: "island_idle_runner_badge",
-                            icon_path: "icons/cpu.svg",
-                            count,
-                            progress,
-                            target_tab: IslandMenuTab::Runners,
-                            bounds_slot: Rc::clone(&self.debug_idle_runner_badge_bounds),
                         },
                         &t,
                         cx,

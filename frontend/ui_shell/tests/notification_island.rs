@@ -911,7 +911,7 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     assert!(view.debug_idle_runner_badge_bounds().is_none());
                 });
 
-                // 2. Both game & runner downloads active -> both badges between Menu and Bell
+                // 2. Both game & runner downloads active -> unified into a single download badge between Menu and Bell
                 cx.update(|cx| {
                     runners.update(cx, |r, cx| {
                         r.apply_bootstrap(vec![RunnerGroup {
@@ -933,18 +933,15 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::IdlePill);
                     let menu_b = view.debug_idle_menu_bounds().expect("menu bounds");
-                    let game_b = view.debug_idle_game_badge_bounds().expect("game badge bounds");
-                    let runner_b = view
-                        .debug_idle_runner_badge_bounds()
-                        .expect("runner badge bounds");
+                    let game_b = view.debug_idle_game_badge_bounds().expect("unified download badge bounds");
+                    assert!(view.debug_idle_runner_badge_bounds().is_none());
                     let bell_b = view.debug_idle_bounds().2.expect("bell bounds");
 
                     assert!(menu_b.right() <= game_b.left() + px(1.0));
-                    assert!(game_b.right() <= runner_b.left() + px(1.0));
-                    assert!(runner_b.right() <= bell_b.left() + px(1.0));
+                    assert!(game_b.right() <= bell_b.left() + px(1.0));
                 });
 
-                // 3. Only runner download active -> ONLY runner badge is shown
+                // 3. Only runner download active -> still shown under the unified download badge
                 cx.update(|cx| {
                     queue.update(cx, |q, cx| {
                         q.update_snapshot(QueueSnapshot::default());
@@ -952,8 +949,8 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     });
                     draw_window(window, cx);
                     let view = island.read(cx);
-                    assert!(view.debug_idle_game_badge_bounds().is_none());
-                    assert!(view.debug_idle_runner_badge_bounds().is_some());
+                    assert!(view.debug_idle_game_badge_bounds().is_some());
+                    assert!(view.debug_idle_runner_badge_bounds().is_none());
                 });
 
                 // 4. Clear runner download -> all badges disappear
