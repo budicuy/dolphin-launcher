@@ -1,5 +1,6 @@
 //! `hyperx-backend-linux`: Native Linux backend for HyperX Gaming Launcher.
 
+pub mod fast_startup;
 pub mod fs_ops;
 pub mod game_downloader;
 pub mod game_manifest;

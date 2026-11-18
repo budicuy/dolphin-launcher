@@ -116,16 +116,6 @@ fn launch_application(mode: LaunchBackendMode, args: CliArgs, cx: &mut App) {
     )
     .detach();
 
-    spawn_bootstrap_sync(
-        Arc::clone(&backend),
-        Some(args),
-        library.clone(),
-        queue.clone(),
-        runners.clone(),
-        session.clone(),
-        cx,
-    );
-
     if let Err(err) = open_launcher_window(
         Arc::clone(&backend),
         navigation.clone(),
@@ -139,6 +129,16 @@ fn launch_application(mode: LaunchBackendMode, args: CliArgs, cx: &mut App) {
         cx.quit();
         return;
     }
+
+    spawn_bootstrap_sync(
+        Arc::clone(&backend),
+        Some(args),
+        library.clone(),
+        queue.clone(),
+        runners.clone(),
+        session.clone(),
+        cx,
+    );
 
     register_global_shortcuts(
         navigation,
