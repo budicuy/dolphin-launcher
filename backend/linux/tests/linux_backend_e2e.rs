@@ -1406,3 +1406,16 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
     );
 }
 
+#[test]
+fn test_e2e_duplicate_register_control_is_rejected_atomically() {
+    let q = hyperx_backend_linux::queue::QueueCoordinator::new();
+    let job_id: hyperx_domain::JobId = "game:wuwa".into();
+    let first = q.register_control_if_inactive(&job_id);
+    assert!(first.is_some(), "first registration must succeed");
+    let second = q.register_control_if_inactive(&job_id);
+    assert!(second.is_none(), "duplicate registration while control exists must return None");
+    q.unregister_control(&job_id);
+    let third = q.register_control_if_inactive(&job_id);
+    assert!(third.is_some(), "registration after unregister must succeed");
+}
+
