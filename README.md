@@ -61,18 +61,6 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 
 Bagian ini ditujukan untuk pengembangan lokal, debugging UI, dan kontribusi kode.
 
-### Struktur Workspace (7 Crate)
-
-| Crate | Path | Tanggung Jawab |
-| --- | --- | --- |
-| `hyperx-domain` | `shared/domain` | Model domain bersama: kartu instalasi, katalog, antrean download, runner, preset, pengaturan, dan state machine tombol |
-| `hyperx-backend-api` | `backend/api` | Trait async `LauncherBackend` dan kontrak stream `BackendEvent` |
-| `hyperx-backend-linux` | `backend/linux` | Implementasi backend Linux native: `fast_startup`, downloader Sophon/Kuro, katalog & installer Proton, prefix manager, peluncur UMU, cache media, dan store atomik |
-| `hyperx-backend-mock` | `backend/mock` | Backend mock in-memory untuk pengujian UI dengan 5 preset skenario (`populated`, `empty`, `downloading`, `runner`, `limited`) |
-| `hyperx-ui-kit` | `frontend/ui_kit` | Sistem desain `DesignTokens` (`RootPalette`, warna, skala, radius, tipografi, animasi) dan komponen UI dasar |
-| `hyperx-ui-shell` | `frontend/ui_shell` | Layer tampilan GPUI, `BackgroundStage`, `HomeOverlaysView`, `NotificationIsland`, modal, dan state store reaktif |
-| `hyperx-launcher` | `frontend/app` | Entrypoint binary, parser CLI, registrasi font tertanam, dan hidrasi store startup |
-
 ### Menjalankan Mode Development
 
 Gunakan skrip `./dev.sh` atau `cargo run`:
