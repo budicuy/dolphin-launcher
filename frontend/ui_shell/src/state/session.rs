@@ -15,6 +15,9 @@ use crate::state::profile::UserProfile;
 /// Maximum number of notifications retained in memory for the History panel.
 const MAX_NOTIFICATION_HISTORY: usize = 200;
 
+/// Maximum number of active toast cards retained in memory at once.
+pub const MAX_ACTIVE_TOASTS: usize = 16;
+
 /// Individual persistent notification shared between active toasts and history.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToastNotification {
@@ -158,6 +161,9 @@ impl SessionState {
         // Newest item sits at index 0 for top-of-stack visibility and latest-first history.
         if self.popup_notifications_enabled {
             self.active_toasts.insert(0, toast.clone());
+            if self.active_toasts.len() > MAX_ACTIVE_TOASTS {
+                self.active_toasts.truncate(MAX_ACTIVE_TOASTS);
+            }
         }
         self.notification_history.insert(0, toast);
         if self.notification_history.len() > MAX_NOTIFICATION_HISTORY {

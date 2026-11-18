@@ -19,6 +19,9 @@ use crate::views::video_decoder::{
     FfmpegSidecarDecoder, VIDEO_FRAME_FPS, VideoFrameSource, find_ffmpeg_binary,
 };
 
+/// Maximum number of decoded first-frame video posters retained in memory.
+pub const MAX_VIDEO_POSTER_CACHE: usize = 8;
+
 /// Full-bleed background view implementing Layer 0 of the launcher Z-stack.
 pub struct BackgroundStage {
     current_path: String,
@@ -155,6 +158,8 @@ impl BackgroundStage {
         cx: &mut Context<Self>,
     ) {
         let Some(ffmpeg_bin) = find_ffmpeg_binary() else {
+            self.video_frame = None;
+            cx.notify();
             return;
         };
 
@@ -196,9 +201,17 @@ impl BackgroundStage {
                             .update(cx, |this, cx| {
                                 if this.video_generation == generation {
                                     if !cached_poster {
+                                        if this.video_poster_cache.len() >= MAX_VIDEO_POSTER_CACHE
+                                            && !this.video_poster_cache.contains_key(&vp_key)
+                                            && let Some(oldest_key) =
+                                                this.video_poster_cache.keys().next().cloned()
+                                        {
+                                            this.video_poster_cache.remove(&oldest_key);
+                                        }
                                         this.video_poster_cache.insert(vp_key, Arc::clone(&frame));
                                         cached_poster = true;
                                     }
+                                    this.previous_image = None;
                                     this.video_frame = Some(frame);
                                     cx.notify();
                                     true

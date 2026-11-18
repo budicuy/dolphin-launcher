@@ -78,7 +78,7 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
 
 /// Sidecar `ffmpeg` process streaming looped raw BGRA frames over stdout.
 pub struct FfmpegSidecarDecoder {
-    child: Child,
+    child: Option<Child>,
     stdout: BufReader<ChildStdout>,
     width: u32,
     height: u32,
@@ -125,7 +125,7 @@ impl FfmpegSidecarDecoder {
         let byte_len = (VIDEO_FRAME_WIDTH as usize) * (VIDEO_FRAME_HEIGHT as usize) * 4;
 
         Ok(Self {
-            child,
+            child: Some(child),
             stdout: BufReader::with_capacity(byte_len, stdout),
             width: VIDEO_FRAME_WIDTH,
             height: VIDEO_FRAME_HEIGHT,
@@ -152,7 +152,11 @@ impl VideoFrameSource for FfmpegSidecarDecoder {
 
 impl Drop for FfmpegSidecarDecoder {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
     }
 }
