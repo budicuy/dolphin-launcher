@@ -648,3 +648,76 @@ wait
         "Dropping RunningProcessSession must terminate the entire process group, not just the root wrapper"
     );
 }
+
+#[tokio::test]
+async fn test_detached_exit_after_launch_survives_terminate_if_attached_and_cancel_all() {
+    use hyperx_backend_linux::is_session_alive;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let fake_umu = base.join("fake-umu-run");
+    let script = r#"#!/bin/sh
+sleep 30 &
+wait
+"#;
+    fs::write(&fake_umu, script).unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
+    fs::create_dir_all(&proton_path).unwrap();
+
+    let plan = LaunchPlan {
+        steamrt_entry_point: fake_umu,
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix,
+        proton_path,
+        args: vec![],
+        env_pairs: vec![],
+        exit_after_launch: true,
+    };
+
+    let session_file = base.join("active-session.json");
+    let mut session = spawn_and_track_game(
+        "test-detached-keepalive".to_string(),
+        session_file.clone(),
+        plan,
+        ConnectivityStatus::Online,
+        |_| {},
+    )
+    .expect("spawn_and_track_game");
+
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    let info = hyperx_backend_linux::PersistedSessionInfo::load_from_file(&session_file)
+        .expect("session_info on disk");
+    assert!(is_session_alive(&info));
+
+    // When LinuxBackend drops after exit_after_launch, terminate_if_attached must NOT kill the detached game
+    session.terminate_if_attached();
+    assert!(
+        is_session_alive(&info),
+        "Detached exit_after_launch game must remain alive after terminate_if_attached"
+    );
+    assert!(session_file.exists(), "Detached session file must remain intact");
+
+    // Clean up the detached process explicitly for test hygiene
+    session.terminate();
+    assert!(!is_session_alive(&info));
+
+    // Also verify QueueCoordinator::cancel_all cancels all registered controls
+    let q = hyperx_backend_linux::queue::QueueCoordinator::new();
+    let c1 = q.register_control(&"job-1".into());
+    let c2 = q.register_control(&"job-2".into());
+    assert!(!c1.is_cancelled() && !c2.is_cancelled());
+    q.cancel_all();
+    assert!(c1.is_cancelled() && c2.is_cancelled());
+}

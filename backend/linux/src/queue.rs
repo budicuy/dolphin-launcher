@@ -146,6 +146,17 @@ impl QueueCoordinator {
         controls.remove(job_id);
     }
 
+    /// Cancels all currently registered `JobControl` handles.
+    pub fn cancel_all(&self) {
+        let controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for ctrl in controls.values() {
+            ctrl.cancel();
+        }
+    }
+
     fn get_control(&self, job_id: &JobId) -> Option<Arc<JobControl>> {
         self.controls
             .lock()

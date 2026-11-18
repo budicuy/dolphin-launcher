@@ -154,6 +154,7 @@ pub struct LinuxBackend {
 
 impl Drop for LinuxBackend {
     fn drop(&mut self) {
+        self.inner.queue.cancel_all();
         if let Some(mut session) = self
             .inner
             .active_launch_handle
@@ -161,7 +162,7 @@ impl Drop for LinuxBackend {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .take()
         {
-            session.terminate();
+            session.terminate_if_attached();
         }
         if let Some(rt) = self.runtime.take() {
             if tokio::runtime::Handle::try_current().is_ok() {
@@ -473,7 +474,7 @@ impl LauncherBackend for LinuxBackend {
             inner.handle.spawn(async move {
                 // (a) Recalculate installed_size_bytes on disk if changed
                 let mut size_changed = false;
-                let (installs_to_check, selected_id) = {
+                let (installs_to_check, _selected_id) = {
                     let guard = inner_bg
                         .schema
                         .lock()
@@ -573,36 +574,9 @@ impl LauncherBackend for LinuxBackend {
                                 .unwrap_or_else(|poisoned| poisoned.into_inner());
                             let mut emitted = None;
                             if guard.latest_versions != lv_clone {
-                                guard.latest_versions = lv_clone.clone();
+                                guard.latest_versions = lv_clone;
                                 let _ = inner_bg.store.save_atomic(&guard);
-                                let cards: Vec<_> = guard
-                                    .installs
-                                    .iter()
-                                    .map(|i| {
-                                        let latest = lv_clone
-                                            .get(&i.game_id)
-                                            .cloned()
-                                            .unwrap_or_else(|| i.installed_version.clone());
-                                        let mut c = i.to_card(&latest);
-                                        apply_cached_media_to_card(&mut c, &inner_bg.media_cache);
-                                        c
-                                    })
-                                    .collect();
-                                let details = selected_id.as_ref().and_then(|sid| {
-                                    guard.installs.iter().find(|i| &i.id == sid).map(|i| {
-                                        let latest = lv_clone
-                                            .get(&i.game_id)
-                                            .cloned()
-                                            .unwrap_or_else(|| i.installed_version.clone());
-                                        let mut d = i.to_details(Some(latest));
-                                        apply_cached_media_to_details(
-                                            &mut d,
-                                            &inner_bg.media_cache,
-                                        );
-                                        d
-                                    })
-                                });
-                                emitted = Some((cards, details));
+                                emitted = Some(inner_bg.sync_cards_and_selected_details(&guard));
                             }
                             emitted
                         }
@@ -748,7 +722,10 @@ impl LauncherBackend for LinuxBackend {
                 };
                 let ver = detect_local_game_version(spec_opt.as_ref(), &install_dir_path)
                     .unwrap_or_else(|| "Imported".to_string());
-                let size = calculate_dir_size_bytes(&install_dir_path);
+                let dir_for_size = install_dir_path.clone();
+                let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&dir_for_size))
+                    .await
+                    .unwrap_or(0);
                 (exe_path, ver, size)
             } else {
                 let spec = spec_opt.clone().ok_or_else(|| {
@@ -825,7 +802,7 @@ impl LauncherBackend for LinuxBackend {
                     .unwrap_or_default()
             };
 
-            let (install_id, cards, mut details, install_settings, prefixes) = {
+            let (install_id, cards, details, install_settings, prefixes) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -866,36 +843,16 @@ impl LauncherBackend for LinuxBackend {
                 }
                 inner.store.save_atomic(&guard)?;
 
-                let latest_map = inner
-                    .latest_versions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .clone();
-                let cards: Vec<_> = guard
-                    .installs
-                    .iter()
-                    .map(|i| {
-                        let lv = latest_map
-                            .get(&i.game_id)
-                            .cloned()
-                            .unwrap_or_else(|| i.installed_version.clone());
-                        let mut c = i.to_card(&lv);
-                        apply_cached_media_to_card(&mut c, &inner.media_cache);
-                        c
-                    })
-                    .collect();
-                let details = install.to_details(
-                    latest_map
-                        .get(&install.game_id)
-                        .cloned()
-                        .or_else(|| Some(install.installed_version.clone())),
-                );
+                let (cards, selected_opt) = inner.sync_cards_and_selected_details(&guard);
+                let details = selected_opt.unwrap_or_else(|| {
+                    let mut d = install.to_details(Some(install.installed_version.clone()));
+                    apply_cached_media_to_details(&mut d, &inner.media_cache);
+                    d
+                });
                 let install_settings = install.settings.to_domain(&id, &install.executable_path);
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
                 (id, cards, details, install_settings, prefixes)
             };
-
-            apply_cached_media_to_details(&mut details, &inner.media_cache);
 
             let catalog = build_catalog_for_cards_and_repos(&cards, &repos_snapshot);
             inner.emit(BackendEvent::LibrarySynced(cards));
@@ -967,11 +924,8 @@ impl LauncherBackend for LinuxBackend {
                 }
                 inner.store.save_atomic(&guard)?;
 
-                guard
-                    .installs
-                    .iter()
-                    .map(|i| i.to_card(&i.installed_version))
-                    .collect()
+                let (cards, _) = inner.sync_cards_and_selected_details(&guard);
+                cards
             };
 
             inner.emit(BackendEvent::LibrarySynced(cards));
@@ -1041,15 +995,10 @@ impl LauncherBackend for LinuxBackend {
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
-                let inst_details = inst.to_details(Some(inst.installed_version.clone()));
-
-                let details = if guard.selected_install_id.as_deref() == Some(&id) {
-                    Some(inst_details)
-                } else {
-                    None
-                };
 
                 inner.store.save_atomic(&guard)?;
+                let (_, details) = inner.sync_cards_and_selected_details(&guard);
+                let details = details.filter(|d| d.id == id);
 
                 (updated, details)
             };
@@ -1141,18 +1090,7 @@ impl LauncherBackend for LinuxBackend {
 
                 inner.store.save_atomic(&guard)?;
 
-                let cards: Vec<_> = guard
-                    .installs
-                    .iter()
-                    .map(|i| i.to_card(&i.installed_version))
-                    .collect();
-                let next_details = guard.selected_install_id.as_ref().and_then(|sid| {
-                    guard
-                        .installs
-                        .iter()
-                        .find(|i| &i.id == sid)
-                        .map(|i| i.to_details(Some(i.installed_version.clone())))
-                });
+                let (cards, next_details) = inner.sync_cards_and_selected_details(&guard);
 
                 (target.display_name, cards, next_details)
             };
@@ -1619,36 +1557,10 @@ impl LauncherBackend for LinuxBackend {
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
                 if guard.latest_versions != lv {
-                    guard.latest_versions = lv.clone();
+                    guard.latest_versions = lv;
                     let _ = inner.store.save_atomic(&guard);
                 }
-                let cards: Vec<_> = guard
-                    .installs
-                    .iter()
-                    .map(|i| {
-                        let latest = lv
-                            .get(&i.game_id)
-                            .cloned()
-                            .unwrap_or_else(|| i.installed_version.clone());
-                        let mut c = i.to_card(&latest);
-                        apply_cached_media_to_card(&mut c, &inner.media_cache);
-                        c
-                    })
-                    .collect();
-                let sel = guard
-                    .selected_install_id
-                    .as_deref()
-                    .and_then(|aid| guard.installs.iter().find(|i| i.id == aid))
-                    .map(|inst| {
-                        let latest = lv
-                            .get(&inst.game_id)
-                            .cloned()
-                            .or_else(|| Some(inst.installed_version.clone()));
-                        let mut d = inst.to_details(latest);
-                        apply_cached_media_to_details(&mut d, &inner.media_cache);
-                        d
-                    });
-                (cards, sel)
+                inner.sync_cards_and_selected_details(&guard)
             };
 
             let mut catalog = build_catalog_for_cards_and_repos(&cards, &repos);
@@ -2950,36 +2862,7 @@ fn spawn_refresh_install_size_task(inner: Arc<LinuxBackendInner>, install_id: St
                 return;
             }
             let _ = inner.store.save_atomic(&guard);
-            let lv = inner
-                .latest_versions
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            let cards: Vec<_> = guard
-                .installs
-                .iter()
-                .map(|i| {
-                    let latest = lv
-                        .get(&i.game_id)
-                        .cloned()
-                        .unwrap_or_else(|| i.installed_version.clone());
-                    let mut c = i.to_card(&latest);
-                    apply_cached_media_to_card(&mut c, &inner.media_cache);
-                    c
-                })
-                .collect();
-            let selected = guard.selected_install_id.as_ref().and_then(|sid| {
-                guard.installs.iter().find(|i| &i.id == sid).map(|i| {
-                    let latest = lv
-                        .get(&i.game_id)
-                        .cloned()
-                        .unwrap_or_else(|| i.installed_version.clone());
-                    let mut d = i.to_details(Some(latest));
-                    apply_cached_media_to_details(&mut d, &inner.media_cache);
-                    d
-                })
-            });
-            (cards, selected)
+            inner.sync_cards_and_selected_details(&guard)
         };
         inner.emit(BackendEvent::LibrarySynced(cards));
         if let Some(d) = selected_details {
