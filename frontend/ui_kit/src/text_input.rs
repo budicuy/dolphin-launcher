@@ -37,6 +37,7 @@ pub struct TextInput {
     is_mouse_selecting: bool,
     scroll_offset_x: f32,
     last_layout: Rc<RefCell<Option<InputLayoutSnapshot>>>,
+    cached_shaped_text: Option<(String, Pixels, gpui::Hsla, Rc<ShapedText>)>,
 }
 
 impl TextInput {
@@ -54,6 +55,7 @@ impl TextInput {
             is_mouse_selecting: false,
             scroll_offset_x: 0.0,
             last_layout: Rc::new(RefCell::new(None)),
+            cached_shaped_text: None,
         }
     }
 
@@ -389,21 +391,30 @@ impl Render for TextInput {
 
         let font_size = t.typography.body();
         let line_height = font_size * 1.25;
+        let text_color = t.colors.text_primary;
         let shaped_text = if text_content.is_empty() {
+            self.cached_shaped_text = None;
             None
+        } else if let Some((ref cached_str, cached_size, cached_color, ref shaped)) =
+            self.cached_shaped_text
+            && cached_str == &text_content
+            && cached_size == font_size
+            && cached_color == text_color
+        {
+            Some(Rc::clone(shaped))
         } else {
             let mut font = window.text_style().font();
             font.family = t.typography.font_sans.into();
             let run = TextRun {
                 len: text_content.len(),
                 font,
-                color: t.colors.text_primary,
+                color: text_color,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
                 letter_spacing: None,
             };
-            window
+            let shaped = window
                 .text_system()
                 .shape_text(
                     SharedString::from(text_content.clone()),
@@ -413,7 +424,12 @@ impl Render for TextInput {
                     None,
                 )
                 .ok()
-                .map(Rc::new)
+                .map(Rc::new);
+            if let Some(ref s) = shaped {
+                self.cached_shaped_text =
+                    Some((text_content.clone(), font_size, text_color, Rc::clone(s)));
+            }
+            shaped
         };
 
         if let Some(ref shaped) = shaped_text {
@@ -499,8 +515,11 @@ impl Render for TextInput {
                 )
                 .on_mouse_up_out(
                     gpui::MouseButton::Left,
-                    cx.listener(|this, _event: &MouseUpEvent, _window, _cx| {
-                        this.is_mouse_selecting = false;
+                    cx.listener(|this, _event: &MouseUpEvent, _window, cx| {
+                        if this.is_mouse_selecting {
+                            this.is_mouse_selecting = false;
+                            cx.notify();
+                        }
                     }),
                 )
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {

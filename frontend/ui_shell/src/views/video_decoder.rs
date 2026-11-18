@@ -82,7 +82,7 @@ pub struct FfmpegSidecarDecoder {
     stdout: BufReader<ChildStdout>,
     width: u32,
     height: u32,
-    frame_buf: Vec<u8>,
+    byte_len: usize,
 }
 
 impl FfmpegSidecarDecoder {
@@ -129,17 +129,18 @@ impl FfmpegSidecarDecoder {
             stdout: BufReader::with_capacity(byte_len, stdout),
             width: VIDEO_FRAME_WIDTH,
             height: VIDEO_FRAME_HEIGHT,
-            frame_buf: vec![0u8; byte_len],
+            byte_len,
         })
     }
 }
 
 impl VideoFrameSource for FfmpegSidecarDecoder {
     fn next_frame(&mut self) -> Result<Option<Arc<RenderImage>>, String> {
-        match self.stdout.read_exact(&mut self.frame_buf) {
+        let mut frame_buf = vec![0u8; self.byte_len];
+        match self.stdout.read_exact(&mut frame_buf) {
             Ok(()) => {
                 let pixel_buffer =
-                    image::RgbaImage::from_raw(self.width, self.height, self.frame_buf.clone())
+                    image::RgbaImage::from_raw(self.width, self.height, frame_buf)
                         .ok_or_else(|| "invalid video frame dimensions".to_string())?;
                 let frame = image::Frame::new(pixel_buffer);
                 Ok(Some(Arc::new(RenderImage::new(vec![frame]))))
