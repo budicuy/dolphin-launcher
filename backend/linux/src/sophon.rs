@@ -358,14 +358,8 @@ async fn fetch_sophon_build(
         launcher_id,
         spec.global_app_id
     );
-    let branches: HypBranchesResponse = http
-        .get(&branches_url)
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("HYP getGameBranches failed: {e}")))?
-        .json()
-        .await
-        .map_err(|e| BackendError::Validation(format!("Invalid HYP branches JSON: {e}")))?;
+    let branches: HypBranchesResponse =
+        fetch_json_with_retry(http, &branches_url, None, "HYP getGameBranches").await?;
 
     if branches.retcode != 0 {
         return Err(BackendError::Network(format!(
@@ -393,20 +387,18 @@ async fn fetch_sophon_build(
         .secondary_endpoint_url
         .as_deref()
         .unwrap_or(DEFAULT_SOPHON_BUILD_URL);
-    let build_resp: SophonBuildResponse = http
-        .get(build_base)
-        .query(&[
+    let build_resp: SophonBuildResponse = fetch_json_with_retry(
+        http,
+        build_base,
+        Some(&[
             ("branch", branch.branch.as_str()),
             ("package_id", branch.package_id.as_str()),
             ("password", branch.password.as_str()),
             ("plat_app", DEFAULT_PLAT_APP),
-        ])
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("Sophon getBuild failed: {e}")))?
-        .json()
-        .await
-        .map_err(|e| BackendError::Validation(format!("Invalid Sophon getBuild JSON: {e}")))?;
+        ]),
+        "Sophon getBuild",
+    )
+    .await?;
 
     if build_resp.retcode != 0 {
         return Err(BackendError::Network(format!(
@@ -505,14 +497,7 @@ pub async fn resolve_sophon_release(
             m.manifest_download.url_prefix.trim_end_matches('/'),
             m.manifest.id.trim_start_matches('/')
         );
-        let raw = http
-            .get(&manifest_url)
-            .send()
-            .await
-            .map_err(|e| BackendError::Network(format!("Failed downloading Sophon manifest: {e}")))?
-            .bytes()
-            .await
-            .map_err(|e| BackendError::Network(format!("Failed reading Sophon manifest: {e}")))?;
+        let raw = download_sophon_manifest_bytes(http, &manifest_url).await?;
 
         let decompressed = tokio::task::spawn_blocking(move || zstd::stream::decode_all(&raw[..]))
             .await
@@ -536,6 +521,71 @@ pub async fn resolve_sophon_release(
         assets: all_assets,
         optional_packages: preflight.optional_packages,
     })
+}
+
+async fn fetch_json_with_retry<T: serde::de::DeserializeOwned>(
+    http: &reqwest::Client,
+    url: &str,
+    query: Option<&[(&str, &str)]>,
+    label: &str,
+) -> Result<T, BackendError> {
+    let raw = fetch_bytes_with_retry(http, url, query, label).await?;
+    serde_json::from_slice(&raw)
+        .map_err(|e| BackendError::Validation(format!("Invalid {label} JSON: {e}")))
+}
+
+async fn download_sophon_manifest_bytes(
+    http: &reqwest::Client,
+    manifest_url: &str,
+) -> Result<Vec<u8>, BackendError> {
+    fetch_bytes_with_retry(http, manifest_url, None, "Sophon manifest").await
+}
+
+async fn fetch_bytes_with_retry(
+    http: &reqwest::Client,
+    url: &str,
+    query: Option<&[(&str, &str)]>,
+    label: &str,
+) -> Result<Vec<u8>, BackendError> {
+    let mut last_err = None;
+    for attempt in 1..=3u64 {
+        let mut req = http.get(url);
+        if let Some(q) = query {
+            req = req.query(q);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    match resp.bytes().await {
+                        Ok(bytes) => return Ok(bytes.to_vec()),
+                        Err(e) => {
+                            last_err = Some(BackendError::Network(format!(
+                                "{label} read failed: {e}"
+                            )));
+                        }
+                    }
+                } else if status.is_server_error() || status.as_u16() == 429 {
+                    last_err = Some(BackendError::Network(format!(
+                        "{label} returned HTTP {status}"
+                    )));
+                } else {
+                    return Err(BackendError::Network(format!(
+                        "{label} returned HTTP {status}"
+                    )));
+                }
+            }
+            Err(e) => {
+                last_err = Some(BackendError::Network(format!("{label} failed: {e}")));
+            }
+        }
+        if attempt < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(300 * attempt)).await;
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        BackendError::Network(format!("{label} failed after retries"))
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -593,14 +643,8 @@ pub async fn fetch_hoyo_media(
         launcher_id,
         spec.global_app_id
     );
-    let resp: HypBasicInfoResponse = http
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("HYP getAllGameBasicInfo failed: {e}")))?
-        .json()
-        .await
-        .map_err(|e| BackendError::Validation(format!("Invalid HYP basic info JSON: {e}")))?;
+    let resp: HypBasicInfoResponse =
+        fetch_json_with_retry(http, &url, None, "HYP getAllGameBasicInfo").await?;
 
     if resp.retcode != 0 {
         return Ok(MediaAssetInfo::default());
