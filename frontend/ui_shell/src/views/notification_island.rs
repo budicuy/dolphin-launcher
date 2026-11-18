@@ -2261,13 +2261,17 @@ impl Render for NotificationIsland {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_stack_and_mode_transitions(cx);
         let t = *cx.tokens();
+        let mode = self.mode(cx);
         let sess = self.session.read(cx);
         let profile = sess.user_profile.clone();
         let active_toasts = sess.active_toasts.clone();
-        let history = sess.notification_history.clone();
+        let history = if matches!(mode, IslandMode::HistoryExpanded) {
+            sess.notification_history.clone()
+        } else {
+            Vec::new()
+        };
         let unread_count = sess.unread_count;
         let unread_has_error = sess.unread_has_error();
-        let mode = self.mode(cx);
         let game_badge = self.active_game_download_stats(cx);
         let runner_badge = self.active_runner_download_stats(cx);
         let active_badge_slots =

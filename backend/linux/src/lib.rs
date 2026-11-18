@@ -2443,26 +2443,16 @@ async fn install_runner_inner(
     version: String,
 ) -> Result<(), BackendError> {
     let job_id: JobId = format!("runner:{version}");
-    if inner.installer.is_active(&version) || inner.queue.is_active(&job_id) {
+    if inner.installer.is_active(&version) {
         return Err(BackendError::Validation(format!(
             "Runner download for '{version}' is already in progress or queued"
         )));
     }
-
-    let (_, mut meta_map) = inner.catalog_service.load_cached_with_disk();
-    let mut meta = meta_map.remove(&version);
-
-    if meta.is_none() {
-        let _ = inner.catalog_service.refresh_remote(false).await;
-        let (_, mut refreshed_meta) = inner.catalog_service.load_cached_with_disk();
-        meta = refreshed_meta.remove(&version);
-    }
-
-    let meta = meta.ok_or_else(|| {
-        BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
-    })?;
-
-    let control = inner.queue.register_control(&job_id);
+    let Some(control) = inner.queue.register_control_if_inactive(&job_id) else {
+        return Err(BackendError::Validation(format!(
+            "Runner download for '{version}' is already in progress or queued"
+        )));
+    };
     struct ControlCleanup {
         queue: Arc<queue::QueueCoordinator>,
         job_id: JobId,
@@ -2476,6 +2466,19 @@ async fn install_runner_inner(
         queue: Arc::clone(&inner.queue),
         job_id: job_id.clone(),
     };
+
+    let (_, mut meta_map) = inner.catalog_service.load_cached_with_disk();
+    let mut meta = meta_map.remove(&version);
+
+    if meta.is_none() {
+        let _ = inner.catalog_service.refresh_remote(false).await;
+        let (_, mut refreshed_meta) = inner.catalog_service.load_cached_with_disk();
+        meta = refreshed_meta.remove(&version);
+    }
+
+    let meta = meta.ok_or_else(|| {
+        BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
+    })?;
 
     // Enqueue Proton runner immediately so the user sees it queued behind
     // steamrt3 and steamrt4 in the Downloads progress view.

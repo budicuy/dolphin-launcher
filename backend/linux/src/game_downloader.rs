@@ -509,6 +509,10 @@ async fn process_sophon_asset(
         .await
         .map_err(|e| BackendError::Io(e.to_string()))?;
 
+    let mut all_fresh_sequential = !asset.chunks.is_empty();
+    let mut expected_offset = 0u64;
+    let mut whole_file_hasher = Md5::new();
+
     for ch in &asset.chunks {
         if ctrl.is_cancelled() || ctrl.is_paused() {
             return Ok(None);
@@ -519,6 +523,7 @@ async fn process_sophon_asset(
             st.completed_keys.contains(&key)
         };
         if already {
+            all_fresh_sequential = false;
             bytes_done.fetch_add(ch.uncompressed_size, Ordering::Relaxed);
             continue;
         }
@@ -550,6 +555,13 @@ async fn process_sophon_asset(
             }
         }
 
+        if all_fresh_sequential && ch.offset == expected_offset {
+            whole_file_hasher.update(&decompressed);
+            expected_offset += decompressed.len() as u64;
+        } else {
+            all_fresh_sequential = false;
+        }
+
         file.seek(std::io::SeekFrom::Start(ch.offset))
             .await
             .map_err(|e| BackendError::Io(e.to_string()))?;
@@ -565,7 +577,14 @@ async fn process_sophon_asset(
     file.flush().await.map_err(|e| BackendError::Io(e.to_string()))?;
     drop(file);
 
-    if !file_matches_size_and_md5(&part_path, asset.asset_size, &asset.asset_md5).await {
+    let verified_in_memory = all_fresh_sequential
+        && expected_offset == asset.asset_size
+        && !asset.asset_md5.trim().is_empty()
+        && hex::encode(whole_file_hasher.finalize()) == asset.asset_md5.to_ascii_lowercase();
+
+    if !verified_in_memory
+        && !file_matches_size_and_md5(&part_path, asset.asset_size, &asset.asset_md5).await
+    {
         let _ = tokio::fs::remove_file(&part_path).await;
         return Err(BackendError::Validation(format!(
             "Final MD5 mismatch for {}",

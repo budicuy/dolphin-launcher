@@ -337,12 +337,6 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
         } else {
             continue;
         }
-
-        if let Ok(environ) = std::fs::read(entry.path().join("environ"))
-            && environ_matches_session(&environ, info)
-        {
-            pids.insert(pid);
-        }
     }
 
     if let Some(pgid) = info.pgid {
@@ -350,6 +344,18 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
             if desc != self_pid && live_pids.contains(&desc) {
                 pids.insert(desc);
             }
+        }
+    }
+
+    for &pid in &live_pids {
+        if pids.contains(&pid) {
+            continue;
+        }
+        let env_path = Path::new("/proc").join(pid.to_string()).join("environ");
+        if let Ok(environ) = std::fs::read(env_path)
+            && environ_matches_session(&environ, info)
+        {
+            pids.insert(pid);
         }
     }
 

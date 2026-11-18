@@ -338,39 +338,7 @@ impl Render for BackgroundStage {
             );
         }
 
-        // Layer underneath: previous image (if any) during crossfade
-        if let Some(prev_handle) = self.previous_image.clone() {
-            root = root.child(
-                div()
-                    .id("background_previous_image_layer")
-                    .size_full()
-                    .absolute()
-                    .inset_0()
-                    .child(img(ImageSource::Render(prev_handle)).size_full()),
-            );
-        }
-
-        // Foreground: active image with animated crossfade opacity
-        if let Some(image_handle) = self.cached_image.clone() {
-            let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.transition_id);
-            let duration = t.motion.normal();
-
-            let foreground_layer = div()
-                .id("background_image_layer")
-                .size_full()
-                .absolute()
-                .inset_0()
-                .child(img(ImageSource::Render(image_handle)).size_full())
-                .with_animation(
-                    anim_id,
-                    Animation::new(duration),
-                    move |el, delta| el.opacity(delta),
-                );
-
-            root = root.child(foreground_layer);
-        }
-
-        // Tier 3: live decoded video frame loop (overlaid smoothly above cached static image)
+        // Tier 3: live decoded video frame loop (when active, skip static image layers underneath)
         if let Some(video_handle) = self.video_frame.clone() {
             root = root.child(
                 div()
@@ -380,6 +348,38 @@ impl Render for BackgroundStage {
                     .inset_0()
                     .child(img(ImageSource::Render(video_handle)).size_full()),
             );
+        } else {
+            // Layer underneath: previous image (if any) during crossfade
+            if let Some(prev_handle) = self.previous_image.clone() {
+                root = root.child(
+                    div()
+                        .id("background_previous_image_layer")
+                        .size_full()
+                        .absolute()
+                        .inset_0()
+                        .child(img(ImageSource::Render(prev_handle)).size_full()),
+                );
+            }
+
+            // Foreground: active image with animated crossfade opacity
+            if let Some(image_handle) = self.cached_image.clone() {
+                let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.transition_id);
+                let duration = t.motion.normal();
+
+                let foreground_layer = div()
+                    .id("background_image_layer")
+                    .size_full()
+                    .absolute()
+                    .inset_0()
+                    .child(img(ImageSource::Render(image_handle)).size_full())
+                    .with_animation(
+                        anim_id,
+                        Animation::new(duration),
+                        move |el, delta| el.opacity(delta),
+                    );
+
+                root = root.child(foreground_layer);
+            }
         }
 
         // Hero scrim overlays for depth, contrast, and readability
