@@ -889,3 +889,50 @@ async fn test_install_rejects_malformed_sha256_hex() {
     }
     assert!(!manager.is_active("proton-hex-test-2"));
 }
+
+#[tokio::test]
+async fn test_checksum_file_ignores_sig_substring_and_mismatched_multiline() {
+    use sha2::Digest;
+
+    let temp = tempdir().expect("tempdir");
+    let dirs = make_test_dirs(&temp);
+
+    let version = "GE-Proton10-sigcheck";
+    let fake_proton = b"#!/usr/bin/env sh\necho 'proton'\n";
+    let tar_bytes = create_tar_gz(&[(&format!("{version}/proton"), fake_proton, 0o755)]);
+    let right_hash = format!("{:x}", sha2::Sha256::digest(&tar_bytes));
+    let wrong_hash = "0".repeat(64);
+
+    let checksum_body = format!(
+        "{wrong_hash}  {version}.tar.gz.sig\n{right_hash}  {version}.tar.gz\n"
+    );
+
+    let mut routes = HashMap::new();
+    routes.insert(
+        format!("/download/{version}.tar.gz"),
+        ("application/gzip".into(), tar_bytes),
+    );
+    routes.insert(
+        "/download/SHA256SUMS".into(),
+        ("text/plain".into(), checksum_body.into_bytes()),
+    );
+
+    let server = start_mock_server(routes).await;
+    let manager = RunnerInstallManager::new(dirs.clone(), reqwest::Client::new());
+
+    let meta = RunnerArtifactMeta {
+        group: "Proton-GE".to_string(),
+        version: version.to_string(),
+        download_url: format!("{}/download/{version}.tar.gz", server.base_url),
+        checksum_url: Some(format!("{}/download/SHA256SUMS", server.base_url)),
+        sha256_hex: None,
+        archive_ext: ArchiveKind::TarGz,
+    };
+
+    let res = manager.install(&meta, 0, |_| {}).await;
+    assert!(
+        res.is_ok(),
+        "must match exact {version}.tar.gz token instead of .tar.gz.sig substring: {:?}",
+        res.err()
+    );
+}
