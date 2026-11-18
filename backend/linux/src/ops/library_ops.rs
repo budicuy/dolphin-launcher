@@ -748,6 +748,14 @@ impl LinuxBackend {
                     .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
 
                 let target = guard.installs.remove(pos);
+                let _ = inner.queue.handle_command(
+                    hyperx_domain::QueueCommand::Cancel(format!("game:{id}")),
+                    &|ev| inner.emit(ev),
+                );
+                game_downloader::remove_download_state(
+                    &inner.config.dirs.downloads_state_dir(),
+                    &id,
+                );
 
                 // Collect other prefix paths for hard guard validation
                 let other_prefixes: Vec<PathBuf> = guard
