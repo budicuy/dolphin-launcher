@@ -524,9 +524,6 @@ impl LinuxBackend {
                 if let Some(setup_completed) = patch.setup_completed {
                     guard.global.setup_completed = setup_completed;
                 }
-                if let Some(mode) = patch.default_background_mode {
-                    guard.global.default_background_mode = media_mode_to_str(mode);
-                }
 
                 inner.store.save_atomic(&guard)?;
                 let mut dom = guard

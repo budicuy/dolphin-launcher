@@ -283,7 +283,6 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             banner_url: None,
             icon_url: None,
             background_video_path: None,
-            media_mode: hyperx_domain::BackgroundMediaMode::Video,
             version_synced: true,
             install_path: "/tmp/stale".into(),
             installed_size_bytes: 0,

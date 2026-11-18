@@ -116,9 +116,6 @@ impl LinuxBackendInner {
         let mut catalog = build_catalog_for_cards_and_repos(cards, repos);
         for entry in &mut catalog {
             let cached = self.media_cache.read_cached(&entry.id);
-            if let Some(img) = cached.image_path {
-                entry.banner_url = Some(img.to_string_lossy().into_owned());
-            }
             if let Some(vid) = cached.video_path {
                 entry.background_video_path = Some(vid.to_string_lossy().into_owned());
             }
@@ -174,9 +171,6 @@ pub(crate) fn apply_cached_media_to_card(
     cache: &media_cache::MediaCacheService,
 ) {
     let cached = cache.read_cached(&card.game_id);
-    if let Some(img) = cached.image_path {
-        card.background_path = Some(img.to_string_lossy().into_owned());
-    }
     if let Some(vid) = cached.video_path {
         card.background_video_path = Some(vid.to_string_lossy().into_owned());
     }
@@ -187,9 +181,6 @@ pub(crate) fn apply_cached_media_to_details(
     cache: &media_cache::MediaCacheService,
 ) {
     let cached = cache.read_cached(&details.game_id);
-    if let Some(img) = cached.image_path {
-        details.banner_url = Some(img.to_string_lossy().into_owned());
-    }
     if let Some(vid) = cached.video_path {
         details.background_video_path = Some(vid.to_string_lossy().into_owned());
     }

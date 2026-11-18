@@ -664,8 +664,7 @@ impl Render for HomeOverlaysView {
                 installed_version: "0.0.0".to_string(),
                 latest_version: cat_entry.latest_version.clone(),
                 icon_path: cat_entry.icon_url.clone(),
-                background_path: cat_entry.banner_url.clone(),
-                background_video_path: None,
+                background_video_path: cat_entry.background_video_path.clone(),
                 sort_order: 0,
             };
             let action_state = ActiveActionState {

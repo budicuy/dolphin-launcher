@@ -1312,14 +1312,13 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     for _ in 0..40 {
         let snap = backend.bootstrap().await.expect("boot");
         let card = snap.installs.iter().find(|c| c.id == install_id).unwrap();
-        if card.background_path.is_some() && card.background_video_path.is_some() {
+        if card.background_video_path.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     let snap = backend.bootstrap().await.expect("boot");
     let card = snap.installs.iter().find(|c| c.id == install_id).unwrap();
-    assert!(card.background_path.as_deref().is_some_and(|p| p.contains("background.webp")));
     assert!(card.background_video_path.as_deref().is_some_and(|p| p.contains("background_video.mp4")));
     let settings = snap.install_settings.get(&install_id).unwrap();
     assert!(settings.launch_args.contains("-SkipSplash"));
@@ -1437,7 +1436,6 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
         icon_path: None,
-        background_path: None,
         installed_version: "3.7.0".into(),
         sort_order: 0,
         install_path: game_dir.to_string_lossy().into_owned(),

@@ -159,13 +159,11 @@ fn builtin_catalog_and_new_events_work() {
 }
 
 #[test]
-fn background_media_mode_defaults_to_video_and_preflight_constructs() {
+fn preflight_and_media_asset_info_construct() {
     use hyperx_domain::{
-        BackgroundMediaMode, GameManifestSpec, GamePreflightInfo, ManifestProviderKind,
-        MediaAssetInfo, OptionalPackageInfo,
+        GameManifestSpec, GamePreflightInfo, ManifestProviderKind, MediaAssetInfo,
+        OptionalPackageInfo,
     };
-
-    assert_eq!(BackgroundMediaMode::default(), BackgroundMediaMode::Video);
 
     let preflight = GamePreflightInfo {
         game_id: "zzz".into(),
@@ -211,7 +209,6 @@ fn background_media_mode_defaults_to_video_and_preflight_constructs() {
     assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
 
     let media = MediaAssetInfo {
-        image_url: Some("https://example.com/bg.webp".into()),
         video_url: Some("https://example.com/bg.webm".into()),
         icon_url: None,
     };

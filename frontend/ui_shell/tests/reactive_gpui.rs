@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -23,7 +23,7 @@ use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
 use hyperx_ui_kit::select_dropdown::SelectDropdown;
 use hyperx_ui_kit::tokens::{DesignTokens, RootPalette, ThemeExt};
 use hyperx_ui_kit::tooltip::TooltipWrapper;
-use hyperx_ui_shell::assets::{BackgroundCache, HyperxAssetSource};
+use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::runners::{runner_family_directory, runner_version_directory};
 use hyperx_ui_shell::views::IslandMenuTab;
 use hyperx_ui_shell::popups::add_repo::AddRepoModal;
@@ -231,7 +231,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     let queue = cx.new(|_| QueueUiEntity::default());
                     let runners = cx.new(|_| RunnersEntity::default());
                     let session = cx.new(|_| SessionEntity::default());
-                    let bg_cache = Arc::new(Mutex::new(BackgroundCache::new(4)));
 
                     let nav_w = navigation.clone();
                     let lib_w = library.clone();
@@ -239,7 +238,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     let runners_w = runners.clone();
                     let sess_w = session.clone();
                     let backend_w = Arc::clone(&backend);
-                    let bg_cache_w = Arc::clone(&bg_cache);
 
                     let root_window = cx
                         .open_window(WindowOptions::default(), move |_window, cx| {
@@ -251,7 +249,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                                     queue_w,
                                     runners_w,
                                     sess_w,
-                                    bg_cache_w,
                                     cx,
                                 )
                             })

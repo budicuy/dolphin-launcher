@@ -430,7 +430,7 @@ impl LinuxBackend {
                 (exe_path, "0.0.0".to_string(), 0u64)
             };
 
-            let (use_shared_prefix, default_pfx_dir, default_runner, default_bg_mode) = {
+            let (use_shared_prefix, default_pfx_dir, default_runner) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -439,7 +439,6 @@ impl LinuxBackend {
                     guard.global.use_shared_prefix,
                     PathBuf::from(&guard.global.default_prefix_dir),
                     guard.global.default_runner.clone(),
-                    guard.global.default_background_mode.clone(),
                 )
             };
 
@@ -458,10 +457,10 @@ impl LinuxBackend {
 
             let builtin = builtin_catalog_entries();
             let catalog_entry = builtin.into_iter().find(|e| e.id == game_id);
-            let (display_name, icon_path, background_path) = match (&catalog_entry, &spec_opt) {
-                (Some(entry), _) => (entry.title.clone(), entry.icon_url.clone(), entry.banner_url.clone()),
-                (None, Some(spec)) => (spec.title.clone(), spec.icon_url.clone(), spec.banner_url.clone()),
-                (None, None) => (game_id.clone(), None, None),
+            let (display_name, icon_path) = match (&catalog_entry, &spec_opt) {
+                (Some(entry), _) => (entry.title.clone(), entry.icon_url.clone()),
+                (None, Some(spec)) => (spec.title.clone(), spec.icon_url.clone()),
+                (None, None) => (game_id.clone(), None),
             };
 
             let runner_version = req
@@ -497,7 +496,6 @@ impl LinuxBackend {
                     game_id: game_id.clone(),
                     display_name: display_name.clone(),
                     icon_path,
-                    background_path,
                     installed_version: detected_version,
                     sort_order: guard.installs.len(),
                     install_path: install_dir_path.to_string_lossy().to_string(),
@@ -509,7 +507,6 @@ impl LinuxBackend {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: preset_env_vars,
                         launch_args: preset_launch_args,
-                        background_media_mode: default_bg_mode,
                         ..Default::default()
                     },
                 };
@@ -666,9 +663,6 @@ impl LinuxBackend {
                 }
                 if let Some(p) = patch.xxmi_path {
                     inst.settings.xxmi_path = p;
-                }
-                if let Some(mode) = patch.background_media_mode {
-                    inst.settings.background_media_mode = media_mode_to_str(mode);
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);

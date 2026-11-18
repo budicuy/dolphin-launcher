@@ -153,7 +153,6 @@ pub enum BackendEvent {
     },
     MediaCacheUpdated {
         game_id: String,
-        image_path: Option<String>,
         video_path: Option<String>,
     },
     SessionChanged {

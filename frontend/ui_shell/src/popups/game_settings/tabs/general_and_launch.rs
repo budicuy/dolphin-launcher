@@ -1,5 +1,4 @@
 use gpui::{Context, ParentElement, Styled, Window, div};
-use hyperx_domain::BackgroundMediaMode;
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::tokens::DesignTokens;
 
@@ -12,7 +11,7 @@ impl GameSettingsModal {
         install_id: &str,
         display_name: &str,
         installed_version: &str,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> gpui::Div {
                 div()
                     .flex()
@@ -64,75 +63,6 @@ impl GameSettingsModal {
                             )
                             .child(self.prefix_path_input.clone()),
                     )
-                    .child({
-                        let is_video = self.media_mode == BackgroundMediaMode::Video;
-                        let entity_video = cx.entity().clone();
-                        let entity_image = cx.entity().clone();
-                        div()
-                            .p(t.scale.space_md())
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .rounded(t.radius.md)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(t.scale.space_xxs())
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_size(t.typography.body())
-                                            .text_color(t.colors.text_primary)
-                                            .child("Background Media Mode"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.xs())
-                                            .text_color(t.colors.text_muted)
-                                            .child("Use animated video loop (auto-fallback to image) or static image."),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(
-                                        Button::secondary("Video")
-                                            .size(ButtonSize::Sm)
-                                            .tone(if is_video {
-                                                ButtonTone::Blue
-                                            } else {
-                                                ButtonTone::Ghost
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                entity_video.update(cx, |this, cx| {
-                                                    this.media_mode = BackgroundMediaMode::Video;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                    .child(
-                                        Button::secondary("Image")
-                                            .size(ButtonSize::Sm)
-                                            .tone(if !is_video {
-                                                ButtonTone::Blue
-                                            } else {
-                                                ButtonTone::Ghost
-                                            })
-                                            .on_click(move |_, _, cx| {
-                                                entity_image.update(cx, |this, cx| {
-                                                    this.media_mode = BackgroundMediaMode::Image;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    ),
-                            )
-                    })
     }
 
     pub(crate) fn render_launch_tab(

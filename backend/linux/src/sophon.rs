@@ -560,8 +560,6 @@ struct HypBasicGameInfo {
 #[derive(Debug, Deserialize)]
 struct HypBackgroundEntry {
     #[serde(default)]
-    background: Option<HypMediaUrl>,
-    #[serde(default)]
     video: Option<HypMediaUrl>,
     #[serde(default)]
     icon: Option<HypMediaUrl>,
@@ -579,9 +577,8 @@ pub async fn fetch_hoyo_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_image_url.is_some() || spec.media_video_url.is_some() {
+    if spec.media_video_url.is_some() {
         return Ok(MediaAssetInfo {
-            image_url: spec.media_image_url.clone(),
             video_url: spec.media_video_url.clone(),
             icon_url: spec.icon_url.clone(),
         });
@@ -620,7 +617,6 @@ pub async fn fetch_hoyo_media(
 
     Ok(match bg {
         Some(b) => MediaAssetInfo {
-            image_url: b.background.map(|u| u.url).filter(|u| !u.is_empty()),
             video_url: b.video.map(|u| u.url).filter(|u| !u.is_empty()),
             icon_url: b.icon.map(|u| u.url).filter(|u| !u.is_empty()),
         },

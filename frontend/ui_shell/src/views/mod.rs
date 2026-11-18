@@ -149,24 +149,6 @@ pub fn filter_catalog_entries<'a>(entries: &'a [GameEntry], query: &str) -> Vec<
         .collect()
 }
 
-/// Resolves the background asset path for a game, falling back to bundled dev backgrounds.
-pub fn resolve_background_asset_path(
-    custom_path: Option<&str>,
-    preset_index: Option<usize>,
-) -> String {
-    if let Some(path) = custom_path {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
-    }
-    if let Some(idx) = preset_index {
-        let clamped = idx.clamp(1, 5);
-        return format!("dev_bg/preview_{:02}.webp", clamped);
-    }
-    "dev_bg/preview_01.webp".to_string()
-}
-
 /// Clamps the vertical anchor position of a floating context menu so it remains fully inside
 /// the window bounds without clipping past the bottom edge.
 pub fn clamp_context_menu_y(
