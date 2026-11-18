@@ -2,7 +2,6 @@ use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use hyperx_domain::BackgroundMediaMode;
 use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
 
 use crate::formatting::format_bytes_compact;
@@ -381,10 +380,6 @@ impl Render for IslandSettingsPanel {
         }
 
         folders_card = folders_card.child({
-            let default_mode = self.session.read(cx).global_settings.default_background_mode;
-            let is_video = default_mode == BackgroundMediaMode::Video;
-            let entity_video = cx.entity().clone();
-            let entity_image = cx.entity().clone();
             let entity_check = cx.entity().clone();
             div()
                 .pt(t.scale.space_xs())
@@ -403,13 +398,13 @@ impl Render for IslandSettingsPanel {
                                 .text_size(t.typography.xs())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.colors.text_primary)
-                                .child("Default Background Media & Updates"),
+                                .child("Updates & Video Cache"),
                         )
                         .child(
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_muted)
-                                .child("Default Video/Image background mode and manual game update check."),
+                                .child("Check for game updates and sync official background videos."),
                         ),
                 )
                 .child(
@@ -419,40 +414,6 @@ impl Render for IslandSettingsPanel {
                         .flex_wrap()
                         .items_center()
                         .gap(t.scale.space_xs())
-                        .child(
-                            Button::secondary("Video")
-                                .size(ButtonSize::Sm)
-                                .tone(if is_video {
-                                    ButtonTone::Blue
-                                } else {
-                                    ButtonTone::Ghost
-                                })
-                                .on_click(move |_, _, cx| {
-                                    entity_video.update(cx, |this, cx| {
-                                        this.set_default_background_mode(
-                                            BackgroundMediaMode::Video,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        )
-                        .child(
-                            Button::secondary("Image")
-                                .size(ButtonSize::Sm)
-                                .tone(if !is_video {
-                                    ButtonTone::Blue
-                                } else {
-                                    ButtonTone::Ghost
-                                })
-                                .on_click(move |_, _, cx| {
-                                    entity_image.update(cx, |this, cx| {
-                                        this.set_default_background_mode(
-                                            BackgroundMediaMode::Image,
-                                            cx,
-                                        );
-                                    });
-                                }),
-                        )
                         .child(
                             Button::secondary("Check Updates")
                                 .size(ButtonSize::Sm)

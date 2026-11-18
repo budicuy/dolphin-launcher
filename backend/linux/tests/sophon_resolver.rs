@@ -322,7 +322,6 @@ async fn test_resolve_sophon_release_filters_core_and_selected_optional_audio() 
 
     // Media fetch
     let media = fetch_hoyo_media(&http, &spec).await.unwrap();
-    assert_eq!(media.image_url.as_deref(), Some(format!("{base}/bg.webp").as_str()));
     assert_eq!(media.video_url.as_deref(), Some(format!("{base}/bg.webm").as_str()));
 
     srv.abort();

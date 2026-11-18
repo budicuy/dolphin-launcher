@@ -30,7 +30,6 @@ fn test_config_store_roundtrip_and_backup_creation() {
         game_id: "hsr".into(),
         display_name: "Honkai: Star Rail".into(),
         icon_path: None,
-        background_path: None,
         installed_version: "Imported".into(),
         sort_order: 0,
         install_path: "/tmp/games/hsr".into(),

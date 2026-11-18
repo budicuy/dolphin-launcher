@@ -24,7 +24,6 @@ pub struct InstallCard {
     pub game_id: GameId,
     pub display_name: String,
     pub icon_path: Option<String>,
-    pub background_path: Option<String>,
     pub background_video_path: Option<String>,
     pub installed_version: String,
     pub latest_version: String,
@@ -41,21 +40,12 @@ impl InstallCard {
             game_id: id,
             display_name: display_name.into(),
             icon_path: None,
-            background_path: None,
             background_video_path: None,
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
         }
     }
-}
-
-/// Preferred background rendering mode for a game stage.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BackgroundMediaMode {
-    #[default]
-    Video,
-    Image,
 }
 
 /// Detailed installation view data for the active game stage.
@@ -69,7 +59,6 @@ pub struct InstallDetails {
     pub banner_url: Option<String>,
     pub icon_url: Option<String>,
     pub background_video_path: Option<String>,
-    pub media_mode: BackgroundMediaMode,
     pub version_synced: bool,
     pub install_path: String,
     pub installed_size_bytes: u64,
@@ -212,7 +201,6 @@ pub struct GamePreflightInfo {
 /// Remote media URLs resolved from an official game API.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MediaAssetInfo {
-    pub image_url: Option<String>,
     pub video_url: Option<String>,
     pub icon_url: Option<String>,
 }

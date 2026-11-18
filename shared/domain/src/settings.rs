@@ -1,6 +1,5 @@
 //! Global settings, per-installation settings, runners, and repositories models.
 
-use crate::library::BackgroundMediaMode;
 use crate::navigation::InstallId;
 
 /// Per-installation settings configuration.
@@ -20,7 +19,6 @@ pub struct InstallSettings {
     pub target_fps: u32,
     pub xxmi_enabled: bool,
     pub xxmi_path: String,
-    pub background_media_mode: BackgroundMediaMode,
 }
 
 /// Patch structure for updating individual install settings fields.
@@ -39,7 +37,6 @@ pub struct InstallSettingPatch {
     pub target_fps: Option<u32>,
     pub xxmi_enabled: Option<bool>,
     pub xxmi_path: Option<String>,
-    pub background_media_mode: Option<BackgroundMediaMode>,
 }
 
 /// Application-wide global settings.
@@ -57,7 +54,6 @@ pub struct GlobalSettings {
     pub runners_dir: String,
     pub setup_completed: bool,
     pub runtime_ready: bool,
-    pub default_background_mode: BackgroundMediaMode,
 }
 
 impl Default for GlobalSettings {
@@ -75,7 +71,6 @@ impl Default for GlobalSettings {
             runners_dir: String::new(),
             setup_completed: true,
             runtime_ready: true,
-            default_background_mode: BackgroundMediaMode::Video,
         }
     }
 }
@@ -93,7 +88,6 @@ pub struct GlobalSettingsPatch {
     pub default_runner: Option<String>,
     pub use_shared_prefix: Option<bool>,
     pub setup_completed: Option<bool>,
-    pub default_background_mode: Option<BackgroundMediaMode>,
 }
 
 /// Grouping of runner versions (e.g. Proton, Wine-GE).

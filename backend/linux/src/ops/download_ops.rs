@@ -397,10 +397,6 @@ pub(crate) fn spawn_media_sync_task(
             .sync_media_staged(&inner.http, &spec, move |cached| {
                 inner_cb.emit(BackendEvent::MediaCacheUpdated {
                     game_id: gid.clone(),
-                    image_path: cached
-                        .image_path
-                        .as_ref()
-                        .map(|p| p.to_string_lossy().into_owned()),
                     video_path: cached
                         .video_path
                         .as_ref()

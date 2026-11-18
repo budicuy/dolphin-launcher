@@ -1,6 +1,6 @@
 //! Root shell view coordinating the multi-layer Z-stack launcher interface.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gpui::{
     Animation, AnimationExt as _, AppContext, Context, Entity, FocusHandle, Focusable,
@@ -10,7 +10,6 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, RunningState};
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
-use crate::assets::BackgroundCache;
 use crate::popups::{
     AddRepoModal, DialogOverlay, DownloadGameModal, GameSettingsModal, RepoManagerModal,
 };
@@ -25,7 +24,6 @@ use crate::views::background_stage::BackgroundStage;
 use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
 use crate::views::manifests_drawer::ManifestsDrawer;
-use crate::views::resolve_background_asset_path;
 use crate::views::setup_screen::SetupScreen;
 use crate::views::sidebar::Sidebar;
 
@@ -44,7 +42,6 @@ pub struct RootShell {
     _queue: Entity<QueueUiEntity>,
     _runners: Entity<RunnersEntity>,
     _session: Entity<SessionEntity>,
-    _background_cache: Arc<Mutex<BackgroundCache>>,
     focus_handle: FocusHandle,
     last_active_overlay: ActiveOverlay,
     background_stage: Entity<BackgroundStage>,
@@ -71,7 +68,6 @@ impl RootShell {
         queue: Entity<QueueUiEntity>,
         runners: Entity<RunnersEntity>,
         session: Entity<SessionEntity>,
-        background_cache: Arc<Mutex<BackgroundCache>>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self::new_with_profile_store(
@@ -81,7 +77,6 @@ impl RootShell {
             queue,
             runners,
             session,
-            background_cache,
             UserProfileStore::new(resolve_profile_dir()),
             cx,
         )
@@ -96,18 +91,13 @@ impl RootShell {
         queue: Entity<QueueUiEntity>,
         runners: Entity<RunnersEntity>,
         session: Entity<SessionEntity>,
-        background_cache: Arc<Mutex<BackgroundCache>>,
         profile_store: UserProfileStore,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        // Layer 0: Background Stage
-        let bg_cache_clone = Arc::clone(&background_cache);
-        let initial_bg_path = resolve_background_asset_path(None, None);
-        let background_stage = cx.new(|cx| {
-            BackgroundStage::new(bg_cache_clone, Some(initial_bg_path), cx)
-        });
+        // Layer 0: Background Stage (pure video)
+        let background_stage = cx.new(BackgroundStage::new);
 
         // Layer 7: Top-Center Dynamic Island (Notifications, Live Clock, Profile, Unified Menu Hub)
         let island_session = session.clone();
@@ -226,34 +216,17 @@ impl RootShell {
 
         // 1. Observe library active installation changes to update background stage and re-render
         let bg_stage_for_lib = background_stage.clone();
-        let sess_for_lib = session.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
             let lib = lib_entity.read(cx);
-            let default_mode = sess_for_lib.read(cx).global_settings.default_background_mode;
             let active_card = lib.active_install();
-            let resolved_img = match active_card.map(|c| c.background_path.clone()) {
-                Some(custom_path) => {
-                    resolve_background_asset_path(custom_path.as_deref(), None)
-                }
-                None => {
-                    let cat_bg = lib
-                        .active_catalog_entry()
-                        .and_then(|e| e.banner_url.as_deref());
-                    resolve_background_asset_path(cat_bg, None)
-                }
-            };
             let video_path = active_card
                 .and_then(|c| c.background_video_path.clone())
                 .or_else(|| {
                     lib.active_catalog_entry()
                         .and_then(|e| e.background_video_path.clone())
                 });
-            let mode = lib
-                .active_details()
-                .map(|d| d.media_mode)
-                .unwrap_or(default_mode);
             bg_stage_for_lib.update(cx, |stage, cx| {
-                stage.set_background_media(resolved_img, video_path, mode, cx);
+                stage.set_background_video(video_path, cx);
             });
             cx.notify();
         })
@@ -324,7 +297,6 @@ impl RootShell {
             _queue: queue,
             _runners: runners,
             _session: session,
-            _background_cache: background_cache,
             focus_handle,
             last_active_overlay: ActiveOverlay::None,
             background_stage,

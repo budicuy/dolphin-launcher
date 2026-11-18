@@ -1,12 +1,8 @@
 //! Unit and GPUI headless tests for `BackgroundStage` and `video_decoder`.
 
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
 use gpui::{AppContext, QuitMode};
-use hyperx_domain::BackgroundMediaMode;
 use hyperx_ui_kit::tokens::DesignTokens;
-use hyperx_ui_shell::assets::{BackgroundCache, HyperxAssetSource};
+use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::views::background_stage::BackgroundStage;
 use hyperx_ui_shell::views::video_decoder::resolve_ffmpeg_binary;
 
@@ -83,61 +79,39 @@ fn resolve_ffmpeg_binary_respects_precedence_order() {
 }
 
 #[test]
-fn background_stage_loads_disk_image_and_falls_back_when_video_missing() {
-    let temp_dir = create_temp_dir("disk_bg");
-    let img_path = temp_dir.join("bg.png");
-
-    // Generate a valid 2x2 RGBA PNG on disk
-    let mut img = image::RgbaImage::new(2, 2);
-    for pixel in img.pixels_mut() {
-        *pixel = image::Rgba([25, 110, 220, 255]);
-    }
-    img.save(&img_path).expect("save test png");
-
-    let img_path_str = img_path.to_string_lossy().to_string();
+fn background_stage_pure_video_handles_missing_video_without_glitch_transition() {
+    let temp_dir = create_temp_dir("pure_video_bg");
     let missing_video = temp_dir.join("nonexistent.webm").to_string_lossy().to_string();
-    let cache = Arc::new(Mutex::new(BackgroundCache::new(4)));
-    let cache_check = Arc::clone(&cache);
 
     let app = gpui_platform::headless()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
-        let stage = cx.new(|cx| BackgroundStage::new(Arc::clone(&cache), None, cx));
+        let stage = cx.new(BackgroundStage::new);
 
+        let initial_transition_id = stage.read(cx).transition_id();
         stage.update(cx, |s, cx| {
-            s.set_background_media(
-                img_path_str.clone(),
-                Some(missing_video.clone()),
-                BackgroundMediaMode::Video,
-                cx,
-            );
+            s.set_background_video(Some(missing_video.clone()), cx);
         });
 
         let stage_check = stage.clone();
         cx.spawn(async move |cx| {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            while std::time::Instant::now() < deadline {
-                if cache_check.lock().unwrap().contains(&img_path_str) {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(15))
-                    .await;
-            }
-
             cx.update(|cx| {
                 stage_check.read_with(cx, |s, _| {
-                    assert_eq!(s.current_path(), img_path_str);
-                    assert_eq!(s.media_mode(), BackgroundMediaMode::Video);
+                    assert_eq!(s.video_path(), Some(missing_video.as_str()));
                     assert!(
                         !s.has_video_frame(),
-                        "missing video must fall back cleanly to static image"
+                        "missing video must leave video_frame None (renders clean gradient)"
                     );
                     assert!(
-                        s.has_cached_image(),
-                        "disk PNG must be decoded and cached"
+                        !s.has_previous_frame(),
+                        "missing video must not hold a stale previous_frame"
+                    );
+                    assert_eq!(
+                        s.transition_id(),
+                        initial_transition_id,
+                        "transition_id must not advance until an actual video frame is ready"
                     );
                 });
                 cx.quit();

@@ -1,4 +1,4 @@
-//! Strict disk cache for official game background images and looping videos under
+//! Strict disk cache for official game looping background videos under
 //! `<cache_dir>/media/<game_id>/`. Never fetches from network during normal reads.
 
 use std::path::{Path, PathBuf};
@@ -13,23 +13,18 @@ use crate::sophon::fetch_hoyo_media;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CachedGameMedia {
-    pub image_path: Option<PathBuf>,
     pub video_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 struct MediaCacheMetadata {
     #[serde(default)]
-    image_url: Option<String>,
-    #[serde(default)]
-    image_file: Option<String>,
-    #[serde(default)]
     video_url: Option<String>,
     #[serde(default)]
     video_file: Option<String>,
 }
 
-/// Manages local disk caching of official game background images and videos.
+/// Manages local disk caching of official game background videos.
 #[derive(Debug, Clone)]
 pub struct MediaCacheService {
     media_root: PathBuf,
@@ -59,18 +54,6 @@ impl MediaCacheService {
         let dir = self.game_dir(game_id);
         let meta = self.read_meta(&dir);
 
-        let image_path = meta
-            .image_file
-            .as_deref()
-            .map(|f| dir.join(f))
-            .filter(|p| p.is_file())
-            .or_else(|| {
-                ["background.webp", "background.png", "background.jpg"]
-                    .into_iter()
-                    .map(|name| dir.join(name))
-                    .find(|p| p.is_file())
-            });
-
         let video_path = meta
             .video_file
             .as_deref()
@@ -83,10 +66,7 @@ impl MediaCacheService {
                     .find(|p| p.is_file())
             });
 
-        CachedGameMedia {
-            image_path,
-            video_path,
-        }
+        CachedGameMedia { video_path }
     }
 
     fn read_meta(&self, dir: &Path) -> MediaCacheMetadata {
@@ -102,8 +82,7 @@ impl MediaCacheService {
             .map_err(|e| BackendError::Io(e.to_string()))
     }
 
-    /// Fetches official media URLs for `spec`, downloads static image first (Stage 1),
-    /// notifies `on_update`, then downloads video in background (Stage 3) and notifies `on_update`.
+    /// Fetches official video URL for `spec`, downloads video in background, and notifies `on_update`.
     /// Skips re-downloading files whose cached URL matches `media.json` and file exists on disk.
     pub async fn sync_media_staged(
         &self,
@@ -124,33 +103,6 @@ impl MediaCacheService {
         let mut meta = self.read_meta(&dir);
         let mut current = self.read_cached(&spec.game_id);
 
-        // Stage 1: Image priority
-        if let Some(ref img_url) = asset_info.image_url {
-            let cached_ok = meta.image_url.as_deref() == Some(img_url.as_str())
-                && current.image_path.as_ref().is_some_and(|p| p.is_file());
-            if !cached_ok {
-                let ext = infer_ext(img_url, "webp");
-                let file_name = format!("background.{ext}");
-                let dest = dir.join(&file_name);
-                if download_to_file_atomic(http, img_url, &dest).await.is_ok() {
-                    meta.image_url = Some(img_url.clone());
-                    meta.image_file = Some(file_name);
-                    let _ = self.save_meta(&dir, &meta);
-                    current.image_path = Some(dest);
-                    on_update(CachedGameMedia {
-                        image_path: current.image_path.clone(),
-                        video_path: None,
-                    });
-                }
-            } else {
-                on_update(CachedGameMedia {
-                    image_path: current.image_path.clone(),
-                    video_path: current.video_path.clone(),
-                });
-            }
-        }
-
-        // Stage 3: Video in background
         if let Some(ref vid_url) = asset_info.video_url {
             let cached_ok = meta.video_url.as_deref() == Some(vid_url.as_str())
                 && current.video_path.as_ref().is_some_and(|p| p.is_file());

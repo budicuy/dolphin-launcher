@@ -13,7 +13,6 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
 
     // Pure disk read when empty
     let empty = cache.read_cached("zzz");
-    assert!(empty.image_path.is_none());
     assert!(empty.video_path.is_none());
 
     let asset_hits = Arc::new(AtomicUsize::new(0));
@@ -105,21 +104,17 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
         .await
         .unwrap();
 
-    assert!(final_media.image_path.is_some());
     assert!(final_media.video_path.is_some());
-    assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
 
-    // First callback emitted after image completes (before video), second after video completes
+    // Callback emitted once video completes
     let history = updates.lock().unwrap().clone();
-    assert_eq!(history.len(), 2);
-    assert!(history[0].image_path.is_some());
-    assert!(history[0].video_path.is_none());
-    assert!(history[1].image_path.is_some());
-    assert!(history[1].video_path.is_some());
+    assert_eq!(history.len(), 1);
+    assert!(history[0].video_path.is_some());
 
     // Calling sync again with unchanged URLs must NOT re-download assets
     cache.sync_media_staged(&http, &spec, |_| {}).await.unwrap();
-    assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
 
     // Pure disk read returns both cached files
     let cached = cache.read_cached("zzz");
@@ -201,7 +196,6 @@ async fn test_sync_media_falls_back_cleanly_when_video_url_missing_or_404() {
         .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
         .await
         .unwrap();
-    assert!(res.image_path.is_some());
     assert!(res.video_path.is_none());
     assert!(!tmp.path().join("genshin/background_video.webm.hxpart").exists());
 

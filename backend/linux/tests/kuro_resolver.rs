@@ -246,7 +246,6 @@ async fn test_kuro_media_extracts_first_frame_and_mp4() {
     let media = fetch_kuro_media(&reqwest::Client::new(), &spec)
         .await
         .unwrap();
-    assert_eq!(media.image_url.as_deref(), Some(format!("{base}/bg.webp").as_str()));
     assert_eq!(media.video_url.as_deref(), Some(format!("{base}/bg.mp4").as_str()));
 
     let tmp = tempdir().unwrap();

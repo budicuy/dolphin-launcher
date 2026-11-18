@@ -309,7 +309,6 @@ impl GameSettingsModal {
             target_fps,
             xxmi_enabled: Some(self.xxmi_toggle.read(cx).checked),
             xxmi_path: Some(self.xxmi_path_input.read(cx).path(cx).to_string()),
-            background_media_mode: Some(self.media_mode),
         };
 
         let backend = Arc::clone(&self.backend);
@@ -341,9 +340,6 @@ impl GameSettingsModal {
                             if let Some(tf) = patch.target_fps { s.target_fps = tf; }
                             if let Some(xe) = patch.xxmi_enabled { s.xxmi_enabled = xe; }
                             if let Some(ref xp) = patch.xxmi_path { s.xxmi_path = xp.clone(); }
-                            if let Some(bg_mode) = patch.background_media_mode {
-                                s.background_media_mode = bg_mode;
-                            }
                         }
                         cx.notify();
                     });

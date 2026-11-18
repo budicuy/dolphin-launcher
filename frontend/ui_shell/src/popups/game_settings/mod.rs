@@ -10,7 +10,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    BackgroundMediaMode, EnvPreset, GameSettingTab, InstallSettings, OptionalPackageInfo,
+    EnvPreset, GameSettingTab, InstallSettings, OptionalPackageInfo,
 };
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
@@ -83,7 +83,6 @@ pub struct GameSettingsModal {
     pub(crate) delete_prefix_toggle: Entity<ToggleSwitch>,
     pub(crate) ack_toggle: Entity<ToggleSwitch>,
     pub(crate) is_uninstalling: bool,
-    pub(crate) media_mode: BackgroundMediaMode,
     pub(crate) available_optional_packages: Vec<OptionalPackageInfo>,
     pub(crate) selected_optional_packages: HashSet<String>,
     pub(crate) installed_optional_packages: HashSet<String>,
@@ -238,7 +237,6 @@ impl GameSettingsModal {
             runners,
             install_id: String::new(),
             active_tab: GameSettingTab::General,
-            media_mode: BackgroundMediaMode::Video,
             focus_handle,
             tab_focus_handles,
             xxmi_toggle_focus,
@@ -397,9 +395,7 @@ impl GameSettingsModal {
                 target_fps: 144,
                 xxmi_enabled: false,
                 xxmi_path: String::new(),
-                ..InstallSettings::default()
             });
-        self.media_mode = current_settings.background_media_mode;
 
         // 1. Text inputs
         self.executable_path_input.update(cx, |pi, cx| {

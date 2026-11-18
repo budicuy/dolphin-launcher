@@ -1,6 +1,6 @@
 //! Clean-room Linux GPUI binary entrypoint for HyperX Gaming Launcher.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Bounds, Entity, Focusable, QuitMode, TitlebarOptions, WindowBounds,
@@ -15,7 +15,7 @@ use hyperx_backend_linux::LinuxBackend;
 #[cfg(feature = "dev-mock")]
 use hyperx_backend_mock::MockBackend;
 use hyperx_ui_kit::tokens::{init_design_system, ThemeExt};
-use hyperx_ui_shell::assets::{BackgroundCache, HyperxAssetSource};
+use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
     spawn_event_dispatcher, LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity,
     SessionEntity,
@@ -91,8 +91,6 @@ fn launch_application(mode: LaunchBackendMode, args: CliArgs, cx: &mut App) {
         }
     };
 
-    let background_cache = Arc::new(Mutex::new(BackgroundCache::new(4)));
-
     let event_rx = backend.subscribe_events();
     let navigation = cx.new(|_| NavigationEntity::new());
     let library = cx.new(|_| LibraryEntity::new());
@@ -135,7 +133,6 @@ fn launch_application(mode: LaunchBackendMode, args: CliArgs, cx: &mut App) {
         queue.clone(),
         runners.clone(),
         session.clone(),
-        Arc::clone(&background_cache),
         cx,
     ) {
         eprintln!("Failed to open HyperX Gaming Launcher window: {err}");
@@ -178,7 +175,6 @@ fn open_launcher_window(
     queue: Entity<QueueUiEntity>,
     runners: Entity<RunnersEntity>,
     session: Entity<SessionEntity>,
-    background_cache: Arc<Mutex<BackgroundCache>>,
     cx: &mut App,
 ) -> gpui::Result<gpui::WindowHandle<RootShell>> {
     let tokens = *cx.tokens();
@@ -210,7 +206,6 @@ fn open_launcher_window(
                 queue,
                 runners,
                 session,
-                background_cache,
                 cx,
             )
         });

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    BackgroundMediaMode, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
+    GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
 };
 use hyperx_ui_kit::{DesignTokens, PathInput, TextInput, ToggleSwitch};
 use crate::state::session::SessionEntity;
@@ -327,34 +327,6 @@ impl IslandSettingsPanel {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
                         "Failed to save folder paths",
-                        true,
-                        Some(err.to_string()),
-                        "ui::settings",
-                    );
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    /// Updates the global default background media mode (`Video` or `Image`).
-    pub fn set_default_background_mode(
-        &mut self,
-        mode: BackgroundMediaMode,
-        cx: &mut Context<Self>,
-    ) {
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        cx.spawn(async move |_this, cx| {
-            let patch = GlobalSettingsPatch {
-                default_background_mode: Some(mode),
-                ..Default::default()
-            };
-            if let Err(err) = backend.update_global_settings(patch).await {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        "Failed to update background mode",
                         true,
                         Some(err.to_string()),
                         "ui::settings",

@@ -4,7 +4,7 @@ use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_shell::state::library::LibraryState;
 use hyperx_ui_shell::views::{
     clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries, inner_corner_radius,
-    pick_game_icon_path, resolve_background_asset_path,
+    pick_game_icon_path,
 };
 
 #[test]
@@ -96,31 +96,6 @@ fn catalog_filter_matches_title_and_description_case_insensitively() {
 
     // No match
     assert!(filter_catalog_entries(&entries, "nonexistent").is_empty());
-}
-
-#[test]
-fn background_asset_path_resolution_falls_back_gracefully() {
-    // When game provides a custom path or key
-    assert_eq!(
-        resolve_background_asset_path(Some("dev_bg/preview_02.webp"), None),
-        "dev_bg/preview_02.webp"
-    );
-
-    // When preset index is provided
-    assert_eq!(
-        resolve_background_asset_path(None, Some(1)),
-        "dev_bg/preview_01.webp"
-    );
-    assert_eq!(
-        resolve_background_asset_path(None, Some(5)),
-        "dev_bg/preview_05.webp"
-    );
-
-    // Default fallback when none provided
-    assert_eq!(
-        resolve_background_asset_path(None, None),
-        "dev_bg/preview_01.webp"
-    );
 }
 
 #[test]
@@ -220,7 +195,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 game_id: "g1".into(),
                 display_name: "Game 1".into(),
                 icon_path: Some(" game_icons/genshin.png ".into()),
-                background_path: None,
                 background_video_path: None,
                 installed_version: "1.0".into(),
                 latest_version: "1.0".into(),
@@ -231,7 +205,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 game_id: "g2".into(),
                 display_name: "Game 2".into(),
                 icon_path: Some("  ".into()),
-                background_path: None,
                 background_video_path: None,
                 installed_version: "1.0".into(),
                 latest_version: "1.0".into(),
@@ -242,7 +215,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 game_id: "g3".into(),
                 display_name: "Game 3".into(),
                 icon_path: None,
-                background_path: None,
                 background_video_path: None,
                 installed_version: "1.0".into(),
                 latest_version: "1.0".into(),
@@ -260,7 +232,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 banner_url: None,
                 icon_url: Some("game_icons/hsr.png".into()),
                 background_video_path: None,
-                media_mode: hyperx_domain::BackgroundMediaMode::Video,
                 version_synced: true,
                 install_path: "/games/g2".into(),
                 installed_size_bytes: 0,
