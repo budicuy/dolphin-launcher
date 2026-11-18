@@ -143,10 +143,13 @@ impl LinuxBackend {
                 running_state,
             };
 
-            // 2. Spawn non-blocking background synchronization tasks
+            // 2. Spawn deferred post-render background synchronization tasks (cache-aware)
             let inner_bg = Arc::clone(&inner);
             inner.handle.spawn(async move {
-                // (a) Recalculate installed_size_bytes on disk if changed
+                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+
+                // (a) Only calculate installed_size_bytes when missing (0), avoiding 100+ GB
+                // directory walks on every subsequent startup.
                 let mut size_changed = false;
                 let (installs_to_check, _selected_id) = {
                     let guard = inner_bg
@@ -157,6 +160,9 @@ impl LinuxBackend {
                 };
 
                 for inst in &installs_to_check {
+                    if !fast_startup::should_recalculate_install_size(inst.installed_size_bytes) {
+                        continue;
+                    }
                     let p = PathBuf::from(&inst.install_path);
                     if p.exists() {
                         let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&p))
@@ -190,7 +196,12 @@ impl LinuxBackend {
                     }
                 }
 
-                // (a2) Sync manifests, cache official media for all catalog games, and check latest_version for installed games
+                // (a2) Cache-aware manifest, video media, and latest_version sync
+                let mut sync_cache =
+                    fast_startup::StartupSyncCache::load(&inner_bg.config.dirs.cache_dir);
+                let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
+                let mut sync_cache_dirty = false;
+
                 let (installed_game_ids, repos_bg) = {
                     let guard = inner_bg
                         .schema
@@ -203,36 +214,53 @@ impl LinuxBackend {
                         .collect();
                     (gids, guard.repositories.clone())
                 };
-                if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
-                    &inner_bg.http,
-                    &inner_bg.config.dirs.manifests_dir(),
-                )
-                .await
-                    && !updated_files.is_empty()
-                {
-                    inner_bg.emit(BackendEvent::info_toast(format!(
-                        "Manifest source updated from GitHub: {}",
-                        updated_files.join(", ")
-                    )));
+                if sync_cache.should_sync_manifests(now_s) {
+                    if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
+                        &inner_bg.http,
+                        &inner_bg.config.dirs.manifests_dir(),
+                    )
+                    .await
+                        && !updated_files.is_empty()
+                    {
+                        inner_bg.emit(BackendEvent::info_toast(format!(
+                            "Manifest source updated from GitHub: {}",
+                            updated_files.join(", ")
+                        )));
+                    }
+                    sync_cache.mark_manifests_synced(now_s);
+                    sync_cache_dirty = true;
                 }
                 let registry = game_manifest::GameManifestRegistry::load_from_dir(
                     &inner_bg.config.dirs.manifests_dir(),
                     &repos_bg,
                 );
                 for spec in registry.all() {
-                    spawn_media_sync_task(Arc::clone(&inner_bg), spec.clone());
+                    let has_cached_video = inner_bg
+                        .media_cache
+                        .read_cached(&spec.game_id)
+                        .video_path
+                        .is_some();
+                    if sync_cache.should_sync_media(&spec.game_id, has_cached_video, now_s) {
+                        spawn_media_sync_task(Arc::clone(&inner_bg), spec.clone());
+                        sync_cache.mark_media_synced(&spec.game_id, now_s);
+                        sync_cache_dirty = true;
+                    }
                 }
                 if !installed_game_ids.is_empty() {
                     let mut fetched = HashMap::new();
                     for gid in installed_game_ids {
-                        if fetched.contains_key(&gid) {
+                        if fetched.contains_key(&gid)
+                            || !sync_cache.should_sync_latest_version(&gid, now_s)
+                        {
                             continue;
                         }
                         if let Some(spec) = registry.get(&gid)
                             && let Ok(ver) =
                                 resolve_latest_version_for_spec(&inner_bg.http, spec).await
                         {
-                            fetched.insert(gid, ver);
+                            fetched.insert(gid.clone(), ver);
+                            sync_cache.mark_latest_version_synced(&gid, now_s);
+                            sync_cache_dirty = true;
                         }
                     }
                     if !fetched.is_empty() {
@@ -267,27 +295,34 @@ impl LinuxBackend {
                     }
                 }
 
-                // (b) Refresh remote Proton releases index (no auto-download on startup;
-                //     first-run setup wizard schedules runtime & chosen Proton downloads)
-                if let Ok((groups, _meta, conn)) =
-                    inner_bg.catalog_service.refresh_remote(false).await
-                {
-                    inner_bg.emit(BackendEvent::RunnersSynced(groups));
-                    let mut conn_guard = inner_bg
-                        .connectivity
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if *conn_guard != conn {
-                        *conn_guard = conn;
-                        let running = *inner_bg
-                            .running_state
+                // (b) Refresh remote Proton releases index only when cache TTL expired
+                if sync_cache.should_sync_runners(now_s) {
+                    if let Ok((groups, _meta, conn)) =
+                        inner_bg.catalog_service.refresh_remote(false).await
+                    {
+                        inner_bg.emit(BackendEvent::RunnersSynced(groups));
+                        let mut conn_guard = inner_bg
+                            .connectivity
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        inner_bg.emit(BackendEvent::SessionChanged {
-                            connectivity: conn,
-                            running,
-                        });
+                        if *conn_guard != conn {
+                            *conn_guard = conn;
+                            let running = *inner_bg
+                                .running_state
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            inner_bg.emit(BackendEvent::SessionChanged {
+                                connectivity: conn,
+                                running,
+                            });
+                        }
                     }
+                    sync_cache.mark_runners_synced(now_s);
+                    sync_cache_dirty = true;
+                }
+
+                if sync_cache_dirty {
+                    let _ = sync_cache.save();
                 }
             });
 
