@@ -802,17 +802,31 @@ impl NotificationIsland {
     fn active_game_download_stats(&self, cx: &App) -> Option<(usize, f32)> {
         let queue_ent = self.hub_queue.as_ref()?;
         let q = queue_ent.read(cx);
-        let active_count = usize::from(q.snapshot.running.is_some()) + q.snapshot.queued.len();
+        let running_count = if !q.snapshot.active_jobs.is_empty() {
+            q.snapshot.active_jobs.len()
+        } else {
+            usize::from(q.snapshot.running.is_some())
+        };
+        let active_count = running_count + q.snapshot.queued.len();
         if active_count == 0 {
             return None;
         }
-        let progress = q
-            .snapshot
-            .running
-            .as_ref()
-            .map(|j| q.live_progress_for(&j.id, j.progress))
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0);
+        let progress = if !q.snapshot.active_jobs.is_empty() {
+            let sum: f32 = q
+                .snapshot
+                .active_jobs
+                .iter()
+                .map(|j| q.live_progress_for(&j.id, j.progress).clamp(0.0, 1.0))
+                .sum();
+            (sum / q.snapshot.active_jobs.len() as f32).clamp(0.0, 1.0)
+        } else {
+            q.snapshot
+                .running
+                .as_ref()
+                .map(|j| q.live_progress_for(&j.id, j.progress))
+                .unwrap_or(0.0)
+                .clamp(0.0, 1.0)
+        };
         Some((active_count, progress))
     }
 

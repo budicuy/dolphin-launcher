@@ -667,16 +667,12 @@ impl Render for HomeOverlaysView {
                 background_video_path: cat_entry.background_video_path.clone(),
                 sort_order: 0,
             };
-            let action_state = ActiveActionState {
-                button_type: ButtonType::Download,
-                progress: None,
-                bytes_downloaded: 0,
-                total_bytes: 0,
-                speed_bps: None,
-                active_job_id: None,
-                active_job_title: None,
-                is_pausing: false,
-            };
+            let queue_read = self.queue.read(cx);
+            let mut action_state =
+                resolve_active_action_state(&synthetic_card, None, None, queue_read);
+            if action_state.active_job_id.is_none() {
+                action_state.button_type = ButtonType::Download;
+            }
 
             let top_row = div()
                 .id("home_overlays_top_row")
@@ -700,17 +696,23 @@ impl Render for HomeOverlaysView {
                 cx,
             );
 
-            let nav_dl = self.navigation.clone();
-            let gid_dl = cat_entry.id.clone();
-            let dl_btn = Button::primary("Download")
-                .size(ButtonSize::Lg)
-                .tone(ButtonTone::Blue)
-                .on_click(move |_, _, cx| {
-                    let gid = gid_dl.clone();
-                    NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
-                        nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
-                    });
-                });
+            let action_el = if action_state.active_job_id.is_some() {
+                self.render_action_bar(&synthetic_card, &action_state, running_state, cx)
+                    .into_any_element()
+            } else {
+                let nav_dl = self.navigation.clone();
+                let gid_dl = cat_entry.id.clone();
+                Button::primary("Download")
+                    .size(ButtonSize::Lg)
+                    .tone(ButtonTone::Blue)
+                    .on_click(move |_, _, cx| {
+                        let gid = gid_dl.clone();
+                        NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
+                            nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
+                        });
+                    })
+                    .into_any_element()
+            };
 
             let bottom_row = div()
                 .id("home_overlays_bottom_row")
@@ -720,7 +722,7 @@ impl Render for HomeOverlaysView {
                 .justify_between()
                 .gap(t.scale.space_xl())
                 .child(game_info)
-                .child(dl_btn);
+                .child(action_el);
 
             return div()
                 .id("home_overlays_root")

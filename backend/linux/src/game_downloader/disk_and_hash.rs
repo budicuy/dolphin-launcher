@@ -81,6 +81,11 @@ pub(super) fn state_file_path(state_dir: &Path, install_id: &str) -> PathBuf {
     state_dir.join(format!("{id}.json"))
 }
 
+/// Removes persisted download resume state for `install_id` if present.
+pub fn remove_download_state(state_dir: &Path, install_id: &str) {
+    let _ = std::fs::remove_file(state_file_path(state_dir, install_id));
+}
+
 pub(super) fn save_state(state_dir: &Path, state: &PersistedDownloadState) -> Result<(), BackendError> {
     std::fs::create_dir_all(state_dir).map_err(|e| BackendError::Io(e.to_string()))?;
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| BackendError::Io(e.to_string()))?;

@@ -89,7 +89,7 @@ pub mod sophon_worker;
 
 pub use disk_and_hash::{
     available_disk_bytes, disk_space_for_path, load_incomplete_download_states,
-    load_managed_manifest,
+    load_managed_manifest, remove_download_state,
 };
 use disk_and_hash::{save_state, state_file_path};
 pub use pool_and_limiter::{FairJobGuard, FairWorkerPermit, FairWorkerPool, SharedRateLimiter};
