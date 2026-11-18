@@ -17,10 +17,10 @@ fn asset_source_lists_and_loads_embedded_assets() {
     let all_assets = source.list("").expect("failed to list assets");
     assert!(!all_assets.is_empty());
 
-    // Should contain icons, fonts, game icons, and dev backgrounds
+    // Should contain icons, fonts, and game icons, while excluding dev_bg/* from production binary
     assert!(all_assets.iter().any(|p| p.ends_with("hyperx-logo.svg") || p.contains("icons/")));
     assert!(all_assets.iter().any(|p| p.contains("fonts/")));
-    assert!(all_assets.iter().any(|p| p.contains("dev_bg/")));
+    assert!(!all_assets.iter().any(|p| p.contains("dev_bg/")));
     for game_icon in [
         "game_icons/genshin.png",
         "game_icons/hsr.png",
