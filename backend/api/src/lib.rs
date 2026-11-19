@@ -74,11 +74,6 @@ pub trait LauncherBackend: Send + Sync {
         prefix_name: &str,
         install_id: &str,
     ) -> BackendFuture<Result<(), BackendError>>;
-    fn toggle_manifest(
-        &self,
-        manifest_id: &str,
-        enabled: bool,
-    ) -> BackendFuture<Result<(), BackendError>>;
     fn update_global_settings(
         &self,
         patch: GlobalSettingsPatch,

@@ -134,7 +134,6 @@ impl LauncherBackend for StubBackend {
             display_name: id.to_string(),
             version: "1.0.0".into(),
             latest_version: Some("1.0.0".into()),
-            banner_url: None,
             icon_url: None,
             background_video_path: None,
             version_synced: true,
@@ -307,14 +306,6 @@ impl LauncherBackend for StubBackend {
         &self,
         _prefix_name: &str,
         _install_id: &str,
-    ) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn toggle_manifest(
-        &self,
-        _manifest_id: &str,
-        _enabled: bool,
     ) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }

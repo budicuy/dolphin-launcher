@@ -170,16 +170,6 @@ where
     resolve_root()
 }
 
-/// Determines whether the debug hot reload supervisor should wrap the application process.
-pub fn should_enter_watch_mode(
-    debug_build: bool,
-    cli: &CliArgs,
-    no_watch_env: Option<&str>,
-    workspace_root: Option<&Path>,
-) -> bool {
-    is_watch_requested(debug_build, cli, no_watch_env) && workspace_root.is_some()
-}
-
 #[cfg(debug_assertions)]
 mod supervisor {
     use std::io;
@@ -814,36 +804,19 @@ mod tests {
 
     #[test]
     fn watch_mode_respects_debug_flag_env_and_workspace_presence() {
-        let root = Path::new("/repo");
         let base = CliArgs::default();
-        assert!(should_enter_watch_mode(true, &base, None, Some(root)));
-        assert!(!should_enter_watch_mode(false, &base, None, Some(root)));
-        assert!(!should_enter_watch_mode(true, &base, Some("1"), Some(root)));
-        assert!(!should_enter_watch_mode(true, &base, None, None));
+        assert!(is_watch_requested(true, &base, None));
+        assert!(!is_watch_requested(false, &base, None));
+        assert!(!is_watch_requested(true, &base, Some("1")));
 
         let no_watch = CliArgs {
             no_watch: true,
             ..Default::default()
         };
-        assert!(!should_enter_watch_mode(true, &no_watch, None, Some(root)));
-        assert!(!should_enter_watch_mode(
-            true,
-            &base,
-            Some("true"),
-            Some(root)
-        ));
-        assert!(!should_enter_watch_mode(
-            true,
-            &base,
-            Some("TRUE"),
-            Some(root)
-        ));
-        assert!(should_enter_watch_mode(
-            true,
-            &base,
-            Some("false"),
-            Some(root)
-        ));
+        assert!(!is_watch_requested(true, &no_watch, None));
+        assert!(!is_watch_requested(true, &base, Some("true")));
+        assert!(!is_watch_requested(true, &base, Some("TRUE")));
+        assert!(is_watch_requested(true, &base, Some("false")));
     }
 
     #[test]

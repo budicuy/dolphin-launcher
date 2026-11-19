@@ -614,10 +614,6 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
         .await;
     assert!(matches!(err_queue, Err(BackendError::NotFound(_))));
 
-    // toggle_manifest on unknown repo returns NotFound
-    let err_toggle = backend.toggle_manifest("repo_1", true).await;
-    assert!(matches!(err_toggle, Err(BackendError::NotFound(_))));
-
     // open_external invalid dir
     let err_open_dir = backend
         .open_external(ExternalTarget::OpenDir("/nonexistent/directory/xyz".into()))
@@ -1247,33 +1243,33 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     .await;
 
     let config = create_test_config(&tmp, &server.base_url);
-    fs::create_dir_all(&config.dirs.config_dir).expect("create config_dir");
-    let seeded_config = serde_json::json!({
-        "schema_version": 1,
-        "repositories": [{
-            "id": "repo-local-test",
-            "name": "Local Test",
-            "url": format!("{}/repo.json", server.base_url),
-            "branch": "main",
-            "enabled": true,
-            "manifests": [{
-                "game_id": "wuwa",
-                "title": "Wuthering Waves",
-                "provider": "kuro_cdn",
-                "global_app_id": "G153",
-                "endpoint_url": format!("{}/wuwa/index.json", server.base_url),
-                "media_endpoint_url": format!("{}/launcher/launcher/50004_k/G153/index.json", server.base_url),
-                "extra_id": "50004_k",
-                "executable_rel_path": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
-                "default_preset_id": "wuwa"
-            }]
-        }]
-    });
+    let manifests_dir = config.dirs.manifests_dir();
+    fs::create_dir_all(&manifests_dir).expect("create manifests_dir");
     fs::write(
-        config.dirs.config_dir.join("config.json"),
-        serde_json::to_vec(&seeded_config).expect("serialize seeded config"),
+        manifests_dir.join("index.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "github_raw_base": "",
+            "games": ["wuwa.json"]
+        }))
+        .expect("serialize index.json"),
     )
-    .expect("write seeded config");
+    .expect("write index.json");
+    fs::write(
+        manifests_dir.join("wuwa.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "wuwa",
+            "title": "Wuthering Waves",
+            "provider": "kuro_cdn",
+            "app_id": "G153",
+            "branch": "50004_k",
+            "executable": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+            "preset": "wuwa",
+            "endpoint": format!("{}/wuwa/index.json", server.base_url),
+            "media_api": format!("{}/launcher/launcher/50004_k/G153/index.json", server.base_url)
+        }))
+        .expect("serialize wuwa.json"),
+    )
+    .expect("write wuwa.json");
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
 
     let game_dir = tmp.path().join("WuWaInstall");

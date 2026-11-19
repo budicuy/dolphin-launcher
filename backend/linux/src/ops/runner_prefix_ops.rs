@@ -346,36 +346,6 @@ impl LinuxBackend {
         })
     }
 
-    pub(crate) fn toggle_manifest_impl(
-        &self,
-        manifest_id: &str,
-        enabled: bool,
-    ) -> BackendFuture<Result<(), BackendError>> {
-        let manifest_id = manifest_id.to_string();
-        self.bridge(move |inner| async move {
-            let catalog = {
-                let mut guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let target = guard
-                    .repositories
-                    .iter_mut()
-                    .find(|r| r.id == manifest_id)
-                    .ok_or_else(|| {
-                        BackendError::NotFound(format!("Repository '{manifest_id}' not found"))
-                    })?;
-                target.enabled = enabled;
-                inner.store.save_atomic(&guard)?;
-                let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
-                inner.build_catalog(&cards, &guard.repositories)
-            };
-
-            inner.emit(BackendEvent::CatalogSynced(catalog));
-            Ok(())
-        })
-    }
-
     pub(crate) fn update_global_settings_impl(
         &self,
         patch: GlobalSettingsPatch,

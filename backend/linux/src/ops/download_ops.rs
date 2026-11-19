@@ -16,17 +16,8 @@ impl LinuxBackend {
         let game_id = game_id.trim().to_string();
         let install_dir = PathBuf::from(install_dir.trim());
         self.bridge(move |inner| async move {
-            let repos = {
-                inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .repositories
-                    .clone()
-            };
             let registry = game_manifest::GameManifestRegistry::load_from_dir(
                 &inner.config.dirs.manifests_dir(),
-                &repos,
             );
             let (available, total) = game_downloader::disk_space_for_path(&install_dir).unwrap_or((0, 0));
             let Some(spec) = registry.get(&game_id).cloned() else {
@@ -59,19 +50,13 @@ impl LinuxBackend {
                     updated_files.join(", ")
                 )));
             }
-            let (repos, specs_to_sync) = {
-                let guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                let repos = guard.repositories.clone();
-                let reg = game_manifest::GameManifestRegistry::load_from_dir(
-                    &inner.config.dirs.manifests_dir(),
-                    &repos,
-                );
-                let specs: Vec<_> = reg.all().into_iter().cloned().collect();
-                (repos, specs)
-            };
+            let specs_to_sync: Vec<_> = game_manifest::GameManifestRegistry::load_from_dir(
+                &inner.config.dirs.manifests_dir(),
+            )
+            .all()
+            .into_iter()
+            .cloned()
+            .collect();
 
             let mut updated_versions = HashMap::new();
             for spec in &specs_to_sync {
@@ -106,7 +91,7 @@ impl LinuxBackend {
                 inner.sync_cards_and_selected_details(&guard)
             };
 
-            let mut catalog = inner.build_catalog(&cards, &repos);
+            let mut catalog = inner.build_catalog(&cards);
             for entry in &mut catalog {
                 if let Some(ver) = updated_versions.get(&entry.id) {
                     entry.latest_version = ver.clone();
@@ -126,24 +111,22 @@ impl LinuxBackend {
     pub(crate) fn verify_install_impl(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
-            let (inst, repos) = {
+            let inst = {
                 let guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
-                let inst = guard
+                guard
                     .installs
                     .iter()
                     .find(|i| i.id == install_id)
                     .cloned()
                     .ok_or_else(|| {
                         BackendError::NotFound(format!("Install '{install_id}' not found"))
-                    })?;
-                (inst, guard.repositories.clone())
+                    })?
             };
             let registry = game_manifest::GameManifestRegistry::load_from_dir(
                 &inner.config.dirs.manifests_dir(),
-                &repos,
             );
             let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
                 BackendError::Validation(format!(
@@ -178,7 +161,7 @@ impl LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
-            let (inst, repos, updated_details) = {
+            let (inst, updated_details) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -192,7 +175,6 @@ impl LinuxBackend {
                     })?;
                 inst.selected_optional_packages = packages.clone();
                 let inst_clone = inst.clone();
-                let repos = guard.repositories.clone();
                 inner.store.save_atomic(&guard)?;
                 let latest = inner
                     .latest_versions
@@ -202,12 +184,11 @@ impl LinuxBackend {
                     .cloned();
                 let mut details = inst_clone.to_details(latest);
                 apply_cached_media_to_details(&mut details, &inner.media_cache);
-                (inst_clone, repos, details)
+                (inst_clone, details)
             };
 
             let registry = game_manifest::GameManifestRegistry::load_from_dir(
                 &inner.config.dirs.manifests_dir(),
-                &repos,
             );
             let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
                 BackendError::Validation(format!(
@@ -414,17 +395,8 @@ pub(crate) fn resume_game_job_from_state(inner: &Arc<LinuxBackendInner>, install
     let Some(st) = states.into_iter().find(|s| s.install_id == install_id) else {
         return;
     };
-    let repos = {
-        inner
-            .schema
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .repositories
-            .clone()
-    };
     let registry = game_manifest::GameManifestRegistry::load_from_dir(
         &inner.config.dirs.manifests_dir(),
-        &repos,
     );
     if let Some(spec) = registry.get(&st.game_id).cloned() {
         spawn_game_download_task(
@@ -593,7 +565,7 @@ pub(crate) fn spawn_game_download_task(
                         .unwrap_or_else(|p| p.into_inner());
                     lv.insert(spec.game_id.clone(), version.clone());
                 }
-                let (cards, repos, selected_details) = {
+                let (cards, selected_details) = {
                     let mut guard = inner
                         .schema
                         .lock()
@@ -609,10 +581,10 @@ pub(crate) fn spawn_game_download_task(
                         .unwrap_or_else(|p| p.into_inner())
                         .clone();
                     let _ = inner.store.save_atomic(&guard);
-                    (cards, guard.repositories.clone(), sel)
+                    (cards, sel)
                 };
                 inner.queue.complete(&job_id, &|ev| inner.emit(ev));
-                let catalog = inner.build_catalog(&cards, &repos);
+                let catalog = inner.build_catalog(&cards);
                 inner.emit(BackendEvent::LibrarySynced(cards));
                 inner.emit(BackendEvent::CatalogSynced(catalog));
                 if let Some(d) = selected_details {
@@ -635,7 +607,7 @@ pub(crate) fn spawn_game_download_task(
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
                 if mode == game_downloader::GameDownloadMode::FreshInstall {
-                    let (cards, repos) = {
+                    let cards = {
                         let mut guard = inner
                             .schema
                             .lock()
@@ -646,14 +618,13 @@ pub(crate) fn spawn_game_download_task(
                                 guard.installs.first().map(|i| i.id.clone());
                         }
                         let _ = inner.store.save_atomic(&guard);
-                        let cards: Vec<_> = guard
+                        guard
                             .installs
                             .iter()
                             .map(|i| i.to_card(&i.installed_version))
-                            .collect();
-                        (cards, guard.repositories.clone())
+                            .collect::<Vec<_>>()
                     };
-                    let catalog = inner.build_catalog(&cards, &repos);
+                    let catalog = inner.build_catalog(&cards);
                     inner.emit(BackendEvent::LibrarySynced(cards));
                     inner.emit(BackendEvent::CatalogSynced(catalog));
                 }

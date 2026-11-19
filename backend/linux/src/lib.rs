@@ -352,14 +352,6 @@ impl LauncherBackend for LinuxBackend {
         self.delete_game_data_in_prefix_impl(prefix_name, game_id)
     }
 
-    fn toggle_manifest(
-        &self,
-        repo_id: &str,
-        enabled: bool,
-    ) -> BackendFuture<Result<(), BackendError>> {
-        self.toggle_manifest_impl(repo_id, enabled)
-    }
-
     fn update_global_settings(
         &self,
         patch: GlobalSettingsPatch,

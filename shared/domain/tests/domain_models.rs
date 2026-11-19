@@ -184,7 +184,6 @@ fn preflight_and_media_asset_info_construct() {
         title: "Wuthering Waves".into(),
         description: None,
         icon_url: None,
-        banner_url: None,
         provider: ManifestProviderKind::KuroCdn,
         global_app_id: "G153".into(),
         launcher_id: None,

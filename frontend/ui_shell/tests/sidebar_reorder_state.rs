@@ -3,8 +3,7 @@ use hyperx_domain::{GameEntry, InstallCard, InstallDetails, InstallId};
 use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_shell::state::library::LibraryState;
 use hyperx_ui_shell::views::{
-    clamp_context_menu_y, compute_reordered_ids, filter_catalog_entries, inner_corner_radius,
-    pick_game_icon_path,
+    clamp_context_menu_y, compute_reordered_ids, inner_corner_radius, pick_game_icon_path,
 };
 
 #[test]
@@ -49,53 +48,6 @@ fn compute_reordered_ids_moves_forward_backward_and_ignores_invalid_bounds() {
     // Single item list -> no-op
     let single: Vec<InstallId> = vec!["solo".into()];
     assert_eq!(compute_reordered_ids(&single, 0, 0), single);
-}
-
-#[test]
-fn catalog_filter_matches_title_and_description_case_insensitively() {
-    let entries = vec![
-        GameEntry {
-            id: "game-1".into(),
-            title: "Cyber Odyssey".into(),
-            description: "Sci-fi RPG adventure".into(),
-            icon_url: None,
-            banner_url: None,
-            background_video_path: None,
-            latest_version: "1.0.0".into(),
-            installed: false,
-            download_size_bytes: 0,
-            installed_size_bytes: 0,
-        },
-        GameEntry {
-            id: "game-2".into(),
-            title: "Pixel Tactics".into(),
-            description: "Turn-based strategy with retro visuals".into(),
-            icon_url: None,
-            banner_url: None,
-            background_video_path: None,
-            latest_version: "0.9.1".into(),
-            installed: true,
-            download_size_bytes: 0,
-            installed_size_bytes: 0,
-        },
-    ];
-
-    // Empty query matches all
-    assert_eq!(filter_catalog_entries(&entries, "").len(), 2);
-    assert_eq!(filter_catalog_entries(&entries, "   ").len(), 2);
-
-    // Match by title
-    let cyber = filter_catalog_entries(&entries, "cyber");
-    assert_eq!(cyber.len(), 1);
-    assert_eq!(cyber[0].id, "game-1");
-
-    // Match by description
-    let strat = filter_catalog_entries(&entries, "STRATEGY");
-    assert_eq!(strat.len(), 1);
-    assert_eq!(strat[0].id, "game-2");
-
-    // No match
-    assert!(filter_catalog_entries(&entries, "nonexistent").is_empty());
 }
 
 #[test]
@@ -229,7 +181,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
                 display_name: "Game 2".into(),
                 version: "1.0".into(),
                 latest_version: None,
-                banner_url: None,
                 icon_url: Some("game_icons/hsr.png".into()),
                 background_video_path: None,
                 version_synced: true,
@@ -243,7 +194,6 @@ fn library_icon_for_install_resolves_card_details_and_catalog_priority() {
             title: "Game 3".into(),
             description: "Desc".into(),
             icon_url: Some("game_icons/zzz.png".into()),
-            banner_url: None,
             background_video_path: None,
             latest_version: "1.0".into(),
             installed: true,
