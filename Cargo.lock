@@ -2924,7 +2924,6 @@ dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
  "hyperx-backend-api",
- "hyperx-backend-mock",
  "hyperx-domain",
  "hyperx-ui-kit",
  "image",

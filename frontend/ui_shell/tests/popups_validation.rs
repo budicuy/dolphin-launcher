@@ -1,3 +1,5 @@
+mod common;
+
 use gpui::AppContext;
 use hyperx_domain::GameSettingTab;
 use hyperx_ui_shell::popups::{
@@ -168,9 +170,7 @@ fn download_game_modal_shared_prefix_and_exe_path_sync() {
 
             cx.spawn(async move |cx| {
                 let backend: std::sync::Arc<dyn hyperx_backend_api::LauncherBackend> =
-                    std::sync::Arc::new(hyperx_backend_mock::MockBackend::new(
-                        hyperx_domain::MockScenarioPreset::PopulatedIdle,
-                    ));
+                    std::sync::Arc::new(common::StubBackend::new());
 
                 cx.update(|cx| {
                     let nav = cx.new(|_| hyperx_ui_shell::state::NavigationEntity::default());
@@ -255,9 +255,7 @@ fn game_settings_modal_disables_delete_prefix_on_shared_prefix() {
 
             cx.spawn(async move |cx| {
                 let backend: std::sync::Arc<dyn hyperx_backend_api::LauncherBackend> =
-                    std::sync::Arc::new(hyperx_backend_mock::MockBackend::new(
-                        hyperx_domain::MockScenarioPreset::PopulatedIdle,
-                    ));
+                    std::sync::Arc::new(common::StubBackend::new());
 
                 cx.update(|cx| {
                     let nav = cx.new(|_| hyperx_ui_shell::state::NavigationEntity::default());
