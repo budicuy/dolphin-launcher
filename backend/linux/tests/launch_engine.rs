@@ -78,7 +78,7 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-umu-run");
+    let fake_umu = base.join("fake-steamrt-entry");
     fs::write(&fake_umu, "#!/bin/sh\nexit 0\n").unwrap();
     make_executable(&fake_umu);
 
@@ -98,7 +98,7 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
     make_executable(&proton_bin);
 
-    // Missing umu-run
+    // Missing steamrt entry point
     let bad_umu = base.join("non-existent-umu");
     let err_umu = prepare_launch_plan(
         &bad_umu,
@@ -176,7 +176,7 @@ async fn test_spawn_and_track_game_success_exit_after_launch_false() {
     let base = tmp.path();
 
     let out_file = base.join("captured_env.txt");
-    let fake_umu = base.join("fake-umu-run");
+    let fake_umu = base.join("fake-steamrt-entry");
 
     // Stub script that writes environment, PWD, and args to out_file, then sleeps 50ms and exits 0
     let script = format!(
@@ -284,7 +284,7 @@ async fn test_spawn_and_track_game_failure_exit_after_launch_false() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-umu-run");
+    let fake_umu = base.join("fake-steamrt-entry");
 
     // Stub script that exits with 1 and writes to stderr if --fail is passed
     let script = r#"#!/bin/sh
@@ -373,7 +373,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-umu-run");
+    let fake_umu = base.join("fake-steamrt-entry");
     fs::write(&fake_umu, "#!/bin/sh\nsleep 1\nexit 0\n").unwrap();
     make_executable(&fake_umu);
 
@@ -435,7 +435,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
 #[tokio::test]
 async fn test_terminate_running_process_session() {
     let tmp = tempfile::tempdir().unwrap();
-    let umu_run = tmp.path().join("umu-run");
+    let steamrt_entry = tmp.path().join("_v2-entry-point");
     let exe = tmp.path().join("game.exe");
     let prefix = tmp.path().join("pfx");
     let proton = tmp.path().join("proton");
@@ -443,16 +443,16 @@ async fn test_terminate_running_process_session() {
     std::fs::create_dir_all(&proton).unwrap();
     std::fs::write(proton.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::write(&exe, "MZ").unwrap();
-    std::fs::write(&umu_run, "#!/bin/sh\nsleep 30\n").unwrap();
+    std::fs::write(&steamrt_entry, "#!/bin/sh\nsleep 30\n").unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&umu_run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&steamrt_entry, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::set_permissions(proton.join("proton"), std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     let plan = LaunchPlan {
-        steamrt_entry_point: umu_run,
+        steamrt_entry_point: steamrt_entry,
         executable: exe,
         working_dir: tmp.path().to_path_buf(),
         wineprefix: prefix,
@@ -594,7 +594,7 @@ async fn test_drop_running_session_terminates_process_group() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-umu-run");
+    let fake_umu = base.join("fake-steamrt-entry");
     let script = r#"#!/bin/sh
 sleep 30 &
 wait
@@ -656,7 +656,7 @@ async fn test_detached_exit_after_launch_survives_terminate_if_attached_and_canc
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-umu-run");
+    let fake_umu = base.join("fake-steamrt-entry");
     let script = r#"#!/bin/sh
 sleep 30 &
 wait

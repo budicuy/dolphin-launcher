@@ -6,7 +6,7 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 
 - **Manajemen Pustaka & Katalog Game:** Mendukung instalasi langsung maupun impor folder game yang sudah ada untuk *Genshin Impact*, *Honkai: Star Rail*, *Zenless Zone Zero*, dan *Wuthering Waves*, lengkap dengan *Available Games Drawer*, urutan kartu sidebar yang bisa diatur ulang, serta pelacakan ukuran instalasi dan versi terbaru.
 - **Streaming Game Downloader & Delta Update:** Mendukung protokol HoYoverse Sophon (chunking + verifikasi MD5 streaming) dan Kuro CDN (HTTP Range resume). Pengunduhan menggunakan file staging `.hxpart` atomik, penjadwal worker adil (`FairWorkerPool`), pembatas kecepatan global (`SharedRateLimiter`), pause/resume persisten meski aplikasi ditutup, serta pengelolaan paket audio/kualitas opsional per game.
-- **Manajemen Runner, Steam Runtime & Wine Prefix:** Mengunduh dan memverifikasi runner Proton (`Proton-GE`, `Proton-CachyOS`, `DW-Proton`, `UMU-Proton`) beserta `Steam Linux Runtime 3.0 / 4.0`, mendukung prefix terisolasi per game maupun *shared prefix*, dan meluncurkan game melalui `umu-run` dengan pelacakan proses anak.
+- **Manajemen Runner, Steam Runtime & Wine Prefix:** Mengunduh dan memverifikasi runner Proton (`Proton-GE`, `Proton-CachyOS`, `DW-Proton`, `UMU-Proton`) beserta `Steam Linux Runtime 3.0 / 4.0`, mendukung prefix terisolasi per game maupun *shared prefix*, dan meluncurkan game langsung melalui Steam Linux Runtime (`_v2-entry-point`) dan Proton dengan pelacakan proses anak.
 - **Pengaturan Game 7 Tab:** Popup pengaturan per instalasi mencakup tab `General`, `Launch` (argumen, environment variables, preset), `XXMI Mods`, `FPS Unlock`, `Compatibility` (MangoHud, GameMode, Gamescope), `Manage` (cek update, verifikasi file, paket opsional, buka folder), dan `Uninstall` (hapus terkonfirmasi dengan opsi hapus file game/prefix).
 - **Dynamic Island HUD:** Pill interaktif di bagian atas untuk foto profil (preset atau impor gambar), jam 12-jam & tanggal, indikator progres download game/runner, notifikasi toast + riwayat log yang dapat disalin, serta panel terpadu untuk Downloads, Runners, dan Settings.
 - **Fast Startup & Cache TTL:** `StartupSyncCache` menyimpan timestamp sinkronisasi (`startup-cache-state.json`) dengan TTL 6 jam untuk manifest, katalog runner, dan versi game, serta 24 jam untuk video yang sudah ada di disk. Ukuran folder instalasi yang sudah tercatat tidak di-scan ulang saat startup berikutnya, dan sinkronisasi latar belakang ditunda sesaat agar jendela utama tampil seketika.
@@ -26,7 +26,6 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 - Rust toolchain dengan dukungan Edition 2024 (`rustc` & `cargo` terbaru)
 - Library development Wayland / X11 serta Vulkan/OpenGL yang dibutuhkan oleh GPUI di Linux
 - `ffmpeg` terpasang di `PATH` (untuk pemutaran video background)
-- `umu-run` (opsional saat build, dibutuhkan untuk menjalankan game via Proton/UMU)
 
 ## Development
 

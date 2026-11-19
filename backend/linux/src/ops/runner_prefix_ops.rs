@@ -436,7 +436,7 @@ impl LinuxBackend {
             inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global));
             inner.emit(BackendEvent::info_toast("Global settings saved"));
 
-            // If setup just completed and Steam Linux Runtime / umu-run is not installed yet,
+            // If setup just completed and Steam Linux Runtime is not installed yet,
             // schedule runtime preparation in background (syncs via RuntimeManager mutex).
             if just_completed_setup && !runtime_ready {
                 let inner_rt = Arc::clone(&inner);

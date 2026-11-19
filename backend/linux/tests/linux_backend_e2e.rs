@@ -324,7 +324,7 @@ async fn test_e2e_install_runner_and_launch_game() {
     let steamrt4 = config.dirs.steamrt_variant_dir(hyperx_domain::SteamRuntimeId::SteamRt4);
     fs::create_dir_all(&steamrt3).unwrap();
     fs::create_dir_all(&steamrt4).unwrap();
-    let record_file = tmp.path().join("umu_run_record.txt");
+    let record_file = tmp.path().join("steamrt_run_record.txt");
     let script = format!(
         "#!/bin/sh\necho \"ARGS: $@\" > \"{}\"\nexport -p >> \"{}\"\nexit 0\n",
         record_file.display(),
@@ -419,8 +419,8 @@ async fn test_e2e_install_runner_and_launch_game() {
     assert!(saw_running, "RunningState should transition to Running");
     assert!(saw_idle, "RunningState should transition back to Idle");
 
-    // Verify fake umu-run was called with correct arguments and env vars
-    assert!(record_file.exists(), "umu-run should have created record file");
+    // Verify fake _v2-entry-point was called with correct arguments and env vars
+    assert!(record_file.exists(), "steamrt entry point should have created record file");
     let record_content = fs::read_to_string(&record_file).expect("read record file");
 
     // Check args
@@ -710,7 +710,7 @@ async fn test_e2e_proton_install_queues_behind_runtime_bootstrap() {
     let rx = backend.subscribe_events();
 
     // Install runner without prior bootstrap; backend fetches catalog, queues Proton behind
-    // umu-run/steamrt3/steamrt4, and executes them in order.
+    // steamrt3/steamrt4, and executes them in order.
     backend
         .install_runner("GE-Proton10-20")
         .await
@@ -722,7 +722,7 @@ async fn test_e2e_proton_install_queues_behind_runtime_bootstrap() {
     }
 
     // Verify runner:GE-Proton10-20 was queued first while runtime jobs were queued/running,
-    // and only started running AFTER runtime:umu-run, runtime:steamrt3, and runtime:steamrt4 completed.
+    // and only started running AFTER runtime:steamrt3 and runtime:steamrt4 completed.
     let mut proton_queued_idx = None;
     let mut proton_running_idx = None;
     let mut rt4_completed_idx = None;
@@ -753,7 +753,7 @@ async fn test_e2e_proton_install_queues_behind_runtime_bootstrap() {
     assert!(q_idx < r_idx, "Proton runner must be queued before running");
     assert!(
         rt4_idx < r_idx,
-        "Proton runner must only start running after umu-run, steamrt3, and steamrt4 complete"
+        "Proton runner must only start running after steamrt3 and steamrt4 complete"
     );
 
     let last_snap = events
