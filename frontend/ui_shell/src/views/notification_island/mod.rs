@@ -394,11 +394,6 @@ impl NotificationIsland {
         }
     }
 
-    /// Returns the currently selected menu tab (remembered across collapses).
-    pub fn active_menu_tab(&self) -> IslandMenuTab {
-        self.last_menu_tab
-    }
-
     /// Returns the embedded Downloads panel entity when hub dependencies are wired.
     pub fn downloads_panel(&self) -> Option<&Entity<IslandDownloadsPanel>> {
         self.downloads_panel.as_ref()

@@ -37,26 +37,23 @@ impl LinuxBackend {
                         resume_job_with_preempt(&inner, &job_id, &install_id)
                     }
                     GameAction::Update | GameAction::Download => {
-                        let (inst, repos) = {
+                        let inst = {
                             let guard = inner
                                 .schema
                                 .lock()
                                 .unwrap_or_else(|p| p.into_inner());
-                            let inst = guard
+                            guard
                                 .installs
                                 .iter()
                                 .find(|i| i.id == install_id)
                                 .cloned()
                                 .ok_or_else(|| {
                                     BackendError::NotFound(format!("Install '{install_id}' not found"))
-                                })?;
-                            (inst, guard.repositories.clone())
+                                })?
                         };
-                        let registry =
-                            game_manifest::GameManifestRegistry::load_from_dir(
-                                &inner.config.dirs.manifests_dir(),
-                                &repos,
-                            );
+                        let registry = game_manifest::GameManifestRegistry::load_from_dir(
+                            &inner.config.dirs.manifests_dir(),
+                        );
                         let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
                             BackendError::Validation(format!(
                                 "Update/Download not supported for '{}'",

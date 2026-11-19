@@ -108,12 +108,8 @@ impl LinuxBackendInner {
         (cards, selected_details)
     }
 
-    pub fn build_catalog(
-        &self,
-        cards: &[hyperx_domain::InstallCard],
-        repos: &[game_manifest::PersistedRepoSpec],
-    ) -> Vec<hyperx_domain::GameEntry> {
-        let mut catalog = build_catalog_for_cards_and_repos(cards, repos);
+    pub fn build_catalog(&self, cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
+        let mut catalog = build_catalog_for_cards(cards);
         for entry in &mut catalog {
             let cached = self.media_cache.read_cached(&entry.id);
             if let Some(vid) = cached.video_path {
@@ -124,12 +120,11 @@ impl LinuxBackendInner {
     }
 }
 
-pub(crate) fn build_catalog_for_cards_and_repos(
+pub(crate) fn build_catalog_for_cards(
     cards: &[hyperx_domain::InstallCard],
-    repos: &[game_manifest::PersistedRepoSpec],
 ) -> Vec<hyperx_domain::GameEntry> {
     let mut catalog = builtin_catalog_entries();
-    let reg = game_manifest::GameManifestRegistry::merge_repositories(repos);
+    let reg = game_manifest::GameManifestRegistry::from_builtin();
     for spec in reg.all() {
         if let Some(existing) = catalog.iter_mut().find(|c| c.id == spec.game_id) {
             existing.title = spec.title.clone();
@@ -139,9 +134,6 @@ pub(crate) fn build_catalog_for_cards_and_repos(
             if let Some(ref icon) = spec.icon_url {
                 existing.icon_url = Some(icon.clone());
             }
-            if let Some(ref banner) = spec.banner_url {
-                existing.banner_url = Some(banner.clone());
-            }
         } else {
             catalog.push(hyperx_domain::GameEntry {
                 id: spec.game_id.clone(),
@@ -149,9 +141,8 @@ pub(crate) fn build_catalog_for_cards_and_repos(
                 description: spec
                     .description
                     .clone()
-                    .unwrap_or_else(|| "Custom repository game manifest.".to_string()),
+                    .unwrap_or_else(|| "Custom game manifest.".to_string()),
                 icon_url: spec.icon_url.clone(),
-                banner_url: spec.banner_url.clone(),
                 background_video_path: None,
                 latest_version: String::new(),
                 installed: false,

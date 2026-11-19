@@ -27,7 +27,7 @@ use gpui::{
     AnyElement, Div, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled, StyledImage, div,
     img, svg,
 };
-use hyperx_domain::{GameEntry, InstallId};
+use hyperx_domain::InstallId;
 use hyperx_ui_kit::tokens::DesignTokens;
 
 /// Selects the first non-empty trimmed icon path from priority candidates.
@@ -128,23 +128,6 @@ pub fn compute_reordered_ids(ids: &[InstallId], from_idx: usize, to_idx: usize) 
     let item = result.remove(from_idx);
     result.insert(to_idx, item);
     result
-}
-
-/// Filters game catalog entries by matching query text against title and description.
-///
-/// Query is trimmed and compared case-insensitively. An empty query matches all entries.
-pub fn filter_catalog_entries<'a>(entries: &'a [GameEntry], query: &str) -> Vec<&'a GameEntry> {
-    let clean = query.trim().to_lowercase();
-    if clean.is_empty() {
-        return entries.iter().collect();
-    }
-    entries
-        .iter()
-        .filter(|entry| {
-            entry.title.to_lowercase().contains(&clean)
-                || entry.description.to_lowercase().contains(&clean)
-        })
-        .collect()
 }
 
 /// Clamps the vertical anchor position of a floating context menu so it remains fully inside

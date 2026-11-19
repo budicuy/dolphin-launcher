@@ -107,18 +107,6 @@ pub struct RunnerVersion {
     pub progress: f32,
 }
 
-/// Manifest repository entry in the repository manager.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoEntry {
-    pub id: String,
-    pub name: String,
-    pub url: String,
-    pub branch: String,
-    pub enabled: bool,
-    pub game_count: usize,
-}
-
-
 /// Reusable environment variable & launch argument preset for a game or universal fallback.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EnvPreset {

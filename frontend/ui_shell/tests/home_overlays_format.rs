@@ -176,7 +176,6 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         display_name: "Honkai: Star Rail".into(),
         version: "4.6.0".into(),
         latest_version: Some("4.7.0".into()),
-        banner_url: None,
         icon_url: None,
         background_video_path: None,
         version_synced: true,

@@ -221,7 +221,6 @@ impl PersistedInstall {
             display_name: self.display_name.clone(),
             version: self.installed_version.clone(),
             latest_version,
-            banner_url: None,
             icon_url: self.icon_path.clone(),
             background_video_path: None,
             version_synced,
@@ -244,8 +243,6 @@ pub struct ConfigFileSchema {
     #[serde(default)]
     pub installs: Vec<PersistedInstall>,
     #[serde(default)]
-    pub repositories: Vec<crate::game_manifest::PersistedRepoSpec>,
-    #[serde(default)]
     pub latest_versions: std::collections::HashMap<String, String>,
 }
 
@@ -256,7 +253,6 @@ impl Default for ConfigFileSchema {
             global: PersistedGlobalSettings::default(),
             selected_install_id: None,
             installs: Vec::new(),
-            repositories: Vec::new(),
             latest_versions: std::collections::HashMap::new(),
         }
     }
@@ -274,7 +270,6 @@ impl ConfigFileSchema {
             },
             selected_install_id: None,
             installs: Vec::new(),
-            repositories: Vec::new(),
             latest_versions: std::collections::HashMap::new(),
         }
     }

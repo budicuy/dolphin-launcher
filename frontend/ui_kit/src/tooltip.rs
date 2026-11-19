@@ -59,25 +59,9 @@ impl TooltipWrapper {
         self
     }
 
-    /// Updates the tooltip placement side dynamically.
-    pub fn set_placement(&mut self, placement: TooltipPlacement, cx: &mut Context<Self>) {
-        if self.placement != placement {
-            self.placement = placement;
-            cx.notify();
-        }
-    }
-
     /// Returns the configured tooltip placement side.
     pub fn placement_mode(&self) -> TooltipPlacement {
         self.placement
-    }
-
-    /// Convenience constructor when wrapping a cloneable element.
-    pub fn for_element<E: IntoElement + Clone + 'static>(
-        element: E,
-        tooltip_text: impl Into<SharedString>,
-    ) -> Self {
-        Self::new(move |_window, _cx| element.clone(), tooltip_text)
     }
 
     /// Sets inner content builder.

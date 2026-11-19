@@ -25,7 +25,6 @@ impl LinuxBackend {
                 install_settings,
                 global_settings,
                 prefixes,
-                repo_specs,
             ) = {
                 let mut guard = inner
                     .schema
@@ -71,19 +70,17 @@ impl LinuxBackend {
                 }
 
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
-                let repo_specs = guard.repositories.clone();
                 (
                     installs,
                     active_id,
                     settings_map,
                     global_settings,
                     prefixes,
-                    repo_specs,
                 )
             };
             let active_install_id = active_id_opt;
 
-            let catalog = inner.build_catalog(&installs, &repo_specs);
+            let catalog = inner.build_catalog(&installs);
 
             // Restore any interrupted game downloads into paused_jobs (no silent auto-download)
             let incomplete = game_downloader::load_incomplete_download_states(
@@ -197,17 +194,16 @@ impl LinuxBackend {
                 let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
                 let mut sync_cache_dirty = false;
 
-                let (installed_game_ids, repos_bg) = {
+                let installed_game_ids = {
                     let guard = inner_bg
                         .schema
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let gids: Vec<String> = guard
+                    guard
                         .installs
                         .iter()
                         .map(|i| i.game_id.clone())
-                        .collect();
-                    (gids, guard.repositories.clone())
+                        .collect::<Vec<String>>()
                 };
                 if sync_cache.should_sync_manifests(now_s) {
                     if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
@@ -227,7 +223,6 @@ impl LinuxBackend {
                 }
                 let registry = game_manifest::GameManifestRegistry::load_from_dir(
                     &inner_bg.config.dirs.manifests_dir(),
-                    &repos_bg,
                 );
                 for spec in registry.all() {
                     let has_cached_video = inner_bg
@@ -379,17 +374,8 @@ impl LinuxBackend {
                 ));
             }
 
-            let repos_snapshot = {
-                inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .repositories
-                    .clone()
-            };
             let registry = game_manifest::GameManifestRegistry::load_from_dir(
                 &inner.config.dirs.manifests_dir(),
-                &repos_snapshot,
             );
             let spec_opt = registry.get(&game_id).cloned();
 
@@ -558,7 +544,7 @@ impl LinuxBackend {
                 (id, cards, details, install_settings, prefixes)
             };
 
-            let catalog = inner.build_catalog(&cards, &repos_snapshot);
+            let catalog = inner.build_catalog(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             inner.emit(BackendEvent::InstallSelected(details));
@@ -804,7 +790,7 @@ impl LinuxBackend {
                 (target.display_name, cards, next_details)
             };
 
-            let catalog = inner.build_catalog(&cards, &[]);
+            let catalog = inner.build_catalog(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             if let Some(details) = next_details {

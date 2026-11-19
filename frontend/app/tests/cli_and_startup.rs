@@ -228,7 +228,6 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             display_name: "Stale Game".into(),
             version: "1.0.0".into(),
             latest_version: Some("1.0.0".into()),
-            banner_url: None,
             icon_url: None,
             background_video_path: None,
             version_synced: true,
