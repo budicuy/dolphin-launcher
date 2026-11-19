@@ -1,7 +1,7 @@
 use hyperx_domain::{
     builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AuthkeyMode,
     BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
-    DialogRequest, GlobalSettings, InstallCard, MockScenarioPreset, QueueCommand, RunningState,
+    DialogRequest, GlobalSettings, InstallCard, QueueCommand, RunningState,
     TelemetrySample, BUILTIN_CATALOG_SEEDS,
 };
 
@@ -47,12 +47,8 @@ fn test_default_values_and_error_display() {
     let err_nf = BackendError::NotFound("Game 404".into());
     assert_eq!(format!("{err_nf}"), "Not found: Game 404");
 
-    let err_mock = BackendError::MockFailure("Network timeout".into());
-    assert_eq!(format!("{err_mock}"), "Mock failure: Network timeout");
-
     assert_eq!(ConnectivityStatus::default(), ConnectivityStatus::Online);
     assert_eq!(RunningState::default(), RunningState::Idle);
-    assert_eq!(MockScenarioPreset::default(), MockScenarioPreset::PopulatedIdle);
     assert_eq!(ButtonType::default(), ButtonType::Download);
     assert_eq!(AuthkeyMode::default(), AuthkeyMode::Url);
 

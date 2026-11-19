@@ -3,7 +3,6 @@ resolver = "2"
 members = [
     "shared/domain",
     "backend/api",
-    "backend/mock",
     "backend/linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
@@ -18,7 +17,6 @@ license = "MIT"
 [workspace.dependencies]
 hyperx-domain = { path = "shared/domain" }
 hyperx-backend-api = { path = "backend/api" }
-hyperx-backend-mock = { path = "backend/mock" }
 hyperx-backend-linux = { path = "backend/linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
