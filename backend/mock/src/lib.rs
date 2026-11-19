@@ -11,11 +11,10 @@ use std::time::Duration;
 use async_channel::{Receiver, Sender};
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
-    AddRepoRequest, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
-    CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GameEntry, GlobalSettingsPatch,
-    InstallCard, InstallDetails, InstallId, InstallSettingPatch, InstallSettings, JobId,
-    JobProgressSample, MockScenarioPreset, QueueCommand, QueueJob, QueueSnapshot, RepoEntry,
-    RepoInfo, RunningState, UninstallOptions,
+    AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, EnvPreset,
+    ExternalTarget, GameAction, GameEntry, GlobalSettingsPatch, InstallCard, InstallDetails,
+    InstallId, InstallSettingPatch, InstallSettings, JobId, JobProgressSample, MockScenarioPreset,
+    QueueCommand, QueueJob, QueueSnapshot, RunningState, UninstallOptions,
 };
 
 use crate::fixtures::{DEFAULT_MOCK_SPEED_BPS, LaunchProgress, MockState};
@@ -87,7 +86,6 @@ impl MockBackend {
                 },
                 BackendEvent::LibrarySynced(guard.installs.clone()),
                 BackendEvent::CatalogSynced(guard.catalog.clone()),
-                BackendEvent::RepositoriesSynced(guard.repositories.clone()),
                 BackendEvent::QueueUpdated(guard.queue.clone()),
             ];
 
@@ -960,60 +958,6 @@ impl LauncherBackend for MockBackend {
         })
     }
 
-    fn add_repository(&self, req: AddRepoRequest) -> BackendFuture<Result<RepoInfo, BackendError>> {
-        self.mutate(move |state| {
-            let url = validate_repo_url(&req.url)?;
-            if state.repositories.iter().any(|repo| repo.url == url) {
-                return Err(BackendError::Validation(format!(
-                    "Repository '{url}' is already registered"
-                )));
-            }
-
-            let branch = req
-                .branch
-                .as_deref()
-                .map(str::trim)
-                .filter(|b| !b.is_empty())
-                .unwrap_or("main")
-                .to_string();
-
-            let name = req
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|n| !n.is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| derive_repo_name(url));
-
-            let id = next_id(state, "repo");
-            let entry = RepoEntry {
-                id: id.clone(),
-                name: name.clone(),
-                url: url.to_string(),
-                branch: branch.clone(),
-                enabled: true,
-                game_count: 2,
-            };
-            state.repositories.push(entry);
-
-            let info = RepoInfo {
-                id,
-                name: name.clone(),
-                url: url.to_string(),
-                branch,
-                game_count: 2,
-            };
-
-            Ok((
-                info,
-                vec![
-                    BackendEvent::RepositoriesSynced(state.repositories.clone()),
-                    BackendEvent::info_toast(format!("Added repository '{name}'")),
-                ],
-            ))
-        })
-    }
-
     fn toggle_manifest(
         &self,
         manifest_id: &str,
@@ -1033,10 +977,9 @@ impl LauncherBackend for MockBackend {
             let name = repo.name.clone();
             Ok((
                 (),
-                vec![
-                    BackendEvent::RepositoriesSynced(state.repositories.clone()),
-                    BackendEvent::info_toast(format!("{label} repository '{name}'")),
-                ],
+                vec![BackendEvent::info_toast(format!(
+                    "{label} repository '{name}'"
+                ))],
             ))
         })
     }
@@ -1636,20 +1579,6 @@ fn validate_repo_url(raw: &str) -> Result<&str, BackendError> {
         ));
     }
     Ok(trimmed)
-}
-
-fn derive_repo_name(url: &str) -> String {
-    let candidate = url
-        .trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .unwrap_or("Custom Repository")
-        .trim_end_matches(".git");
-    if candidate.is_empty() {
-        "Custom Repository".to_string()
-    } else {
-        title_from_id(candidate)
-    }
 }
 
 fn title_from_id(raw: &str) -> String {

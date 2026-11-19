@@ -600,7 +600,7 @@ async fn test_e2e_reorder_installs() {
 
 #[tokio::test]
 async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
-    use hyperx_domain::{AddRepoRequest, ExternalTarget, QueueCommand};
+    use hyperx_domain::{ExternalTarget, QueueCommand};
 
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
@@ -613,16 +613,6 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
         .queue_command(QueueCommand::Pause("job-1".to_string()))
         .await;
     assert!(matches!(err_queue, Err(BackendError::NotFound(_))));
-
-    // add_repository rejects git@ SSH URLs
-    let err_repo = backend
-        .add_repository(AddRepoRequest {
-            url: "git@github.com:example/repo.git".into(),
-            branch: None,
-            name: None,
-        })
-        .await;
-    assert!(matches!(err_repo, Err(BackendError::Validation(_))));
 
     // toggle_manifest on unknown repo returns NotFound
     let err_toggle = backend.toggle_manifest("repo_1", true).await;
@@ -1257,15 +1247,34 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     .await;
 
     let config = create_test_config(&tmp, &server.base_url);
+    fs::create_dir_all(&config.dirs.config_dir).expect("create config_dir");
+    let seeded_config = serde_json::json!({
+        "schema_version": 1,
+        "repositories": [{
+            "id": "repo-local-test",
+            "name": "Local Test",
+            "url": format!("{}/repo.json", server.base_url),
+            "branch": "main",
+            "enabled": true,
+            "manifests": [{
+                "game_id": "wuwa",
+                "title": "Wuthering Waves",
+                "provider": "kuro_cdn",
+                "global_app_id": "G153",
+                "endpoint_url": format!("{}/wuwa/index.json", server.base_url),
+                "media_endpoint_url": format!("{}/launcher/launcher/50004_k/G153/index.json", server.base_url),
+                "extra_id": "50004_k",
+                "executable_rel_path": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+                "default_preset_id": "wuwa"
+            }]
+        }]
+    });
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&seeded_config).expect("serialize seeded config"),
+    )
+    .expect("write seeded config");
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
-    backend
-        .add_repository(hyperx_domain::AddRepoRequest {
-            url: format!("{}/repo.json", server.base_url),
-            branch: None,
-            name: Some("Local Test".into()),
-        })
-        .await
-        .expect("add repo");
 
     let game_dir = tmp.path().join("WuWaInstall");
     let preflight = backend

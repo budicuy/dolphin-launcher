@@ -4,9 +4,9 @@ use futures_lite::future::block_on;
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{
-    AddRepoRequest, AuthkeyMode, BackendError, BackendEvent, ConnectivityStatus,
-    CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch, InstallSettingPatch,
-    MockScenarioPreset, QueueCommand, RunningState, UninstallOptions,
+    AuthkeyMode, BackendError, BackendEvent, ConnectivityStatus, CreateInstallRequest,
+    ExternalTarget, GameAction, GlobalSettingsPatch, InstallSettingPatch, MockScenarioPreset,
+    QueueCommand, RunningState, UninstallOptions,
 };
 
 #[test]
@@ -14,14 +14,6 @@ fn mock_presets_validate_repos_and_isolate_job_cancellation() {
     let empty = MockBackend::new(MockScenarioPreset::EmptyLibrary);
     let snap = block_on(empty.bootstrap()).unwrap();
     assert!(snap.installs.is_empty());
-
-    let err = block_on(empty.add_repository(AddRepoRequest {
-        url: "   ".into(),
-        branch: None,
-        name: None,
-    }))
-    .unwrap_err();
-    assert!(matches!(err, BackendError::Validation(_)));
 
     let dl = MockBackend::new(MockScenarioPreset::DownloadingAndQueued);
     let rx = dl.subscribe_events();
@@ -72,7 +64,6 @@ fn all_five_presets_expose_expected_linux_clean_slate_state() {
     assert!(empty_snap.installs.is_empty());
     assert!(empty_snap.active_install_id.is_none());
     assert!(!empty_snap.runners.is_empty());
-    assert!(!empty_snap.repositories.is_empty());
     assert!(
         empty_snap
             .global_settings
@@ -335,24 +326,7 @@ fn library_queue_runner_repo_settings_and_multi_subscriber_work() {
     block_on(backend.install_runner("Proton-GE-8-25")).unwrap();
     block_on(backend.remove_runner("Proton-GE-9-20")).unwrap();
 
-    let bad_scheme = block_on(backend.add_repository(AddRepoRequest {
-        url: "ftp://invalid.example/repo.git".into(),
-        branch: None,
-        name: None,
-    }))
-    .unwrap_err();
-    assert!(matches!(bad_scheme, BackendError::Validation(_)));
-
-    let repo = block_on(backend.add_repository(AddRepoRequest {
-        url: "https://github.com/hyperx/manifests.git".into(),
-        branch: Some("nightly".into()),
-        name: None,
-    }))
-    .unwrap();
-    assert_eq!(repo.branch, "nightly");
-    assert_eq!(repo.name, "Manifests");
-
-    block_on(backend.toggle_manifest(&repo.id, false)).unwrap();
+    block_on(backend.toggle_manifest("repo-official", false)).unwrap();
 
     let bad_global = block_on(backend.update_global_settings(GlobalSettingsPatch {
         max_concurrent_downloads: Some(0),
@@ -531,40 +505,6 @@ fn backend_syncs_catalog_repositories_and_install_settings_events() {
     assert!(
         saw_updated_fps,
         "update_install_setting must emit InstallSettingsUpdated"
-    );
-
-    let added_repo = block_on(backend.add_repository(AddRepoRequest {
-        url: "https://example.invalid/manifests.git".into(),
-        branch: Some("main".into()),
-        name: Some("CustomRepo".into()),
-    }))
-    .unwrap();
-
-    let mut saw_repo_added = false;
-    while let Ok(ev) = rx.try_recv() {
-        if let BackendEvent::RepositoriesSynced(repos) = ev
-            && repos.iter().any(|r| r.id == added_repo.id && r.enabled)
-        {
-            saw_repo_added = true;
-        }
-    }
-    assert!(
-        saw_repo_added,
-        "add_repository must emit RepositoriesSynced"
-    );
-
-    block_on(backend.toggle_manifest(&added_repo.id, false)).unwrap();
-    let mut saw_repo_disabled = false;
-    while let Ok(ev) = rx.try_recv() {
-        if let BackendEvent::RepositoriesSynced(repos) = ev
-            && repos.iter().any(|r| r.id == added_repo.id && !r.enabled)
-        {
-            saw_repo_disabled = true;
-        }
-    }
-    assert!(
-        saw_repo_disabled,
-        "toggle_manifest must emit RepositoriesSynced with updated enabled state"
     );
 
     block_on(backend.remove_install(&imported_id, UninstallOptions {

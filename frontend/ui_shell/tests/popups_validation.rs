@@ -2,36 +2,11 @@ use gpui::AppContext;
 use hyperx_domain::GameSettingTab;
 use hyperx_ui_shell::popups::{
     build_download_request, can_confirm_uninstall, extract_runner_options, next_focus_index,
-    sync_runner_selection_index, validate_repo_form, GAME_SETTING_TABS,
+    sync_runner_selection_index, GAME_SETTING_TABS,
 };
 
 #[test]
-fn repo_form_uninstall_ack_and_import_existing_validation() {
-    assert!(validate_repo_form("", "", "").is_err());
-    assert!(validate_repo_form("   ", "", "").is_err());
-    assert!(validate_repo_form("ftp://bad.example/repo", "", "").is_err());
-    assert!(validate_repo_form("javascript:alert(1)", "", "").is_err());
-
-    let req = validate_repo_form(
-        "https://github.com/example/manifests.git",
-        "main",
-        "Community",
-    )
-    .unwrap();
-    assert_eq!(req.url, "https://github.com/example/manifests.git");
-    assert_eq!(req.branch.as_deref(), Some("main"));
-    assert_eq!(req.name.as_deref(), Some("Community"));
-
-    // Reject git@ and public http:// URLs; allow https:// and optional branch/name
-    assert!(validate_repo_form("git@github.com:example/repo.git", "  ", "").is_err());
-    assert!(validate_repo_form("http://example.com/manifest.json", "  ", "").is_err());
-
-    let req_minimal =
-        validate_repo_form("https://example.com/manifest.json", "  ", "").unwrap();
-    assert_eq!(req_minimal.url, "https://example.com/manifest.json");
-    assert_eq!(req_minimal.branch, None);
-    assert_eq!(req_minimal.name, None);
-
+fn uninstall_ack_and_import_existing_validation() {
     // Uninstall confirmation gate
     assert!(!can_confirm_uninstall(false));
     assert!(can_confirm_uninstall(true));

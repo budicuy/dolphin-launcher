@@ -257,7 +257,6 @@ fn session_state_separates_active_and_history_preserves_across_bootstrap_and_for
         active_install_id: None,
         queue: Default::default(),
         runners: Vec::new(),
-        repositories: Vec::new(),
         catalog: Vec::new(),
         install_settings: Default::default(),
         global_settings: GlobalSettings::default(),

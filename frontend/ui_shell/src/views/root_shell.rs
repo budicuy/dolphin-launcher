@@ -10,9 +10,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, RunningState};
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
-use crate::popups::{
-    AddRepoModal, DialogOverlay, DownloadGameModal, GameSettingsModal, RepoManagerModal,
-};
+use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
 use crate::state::queue::QueueUiEntity;
@@ -23,7 +21,6 @@ use crate::views::notification_island::{IslandHubDeps, NotificationIsland};
 use crate::views::background_stage::BackgroundStage;
 use crate::views::home_overlays::HomeOverlaysView;
 use crate::views::install_context_menu::InstallContextMenu;
-use crate::views::manifests_drawer::ManifestsDrawer;
 use crate::views::setup_screen::SetupScreen;
 use crate::views::sidebar::Sidebar;
 
@@ -48,10 +45,7 @@ pub struct RootShell {
     notification_island: Entity<NotificationIsland>,
     home_overlays: Entity<HomeOverlaysView>,
     sidebar: Entity<Sidebar>,
-    manifests_drawer: Entity<ManifestsDrawer>,
     install_context_menu: Entity<InstallContextMenu>,
-    repo_manager_modal: Entity<RepoManagerModal>,
-    add_repo_modal: Entity<AddRepoModal>,
     download_game_modal: Entity<DownloadGameModal>,
     game_settings_modal: Entity<GameSettingsModal>,
     dialog_overlay: Entity<DialogOverlay>,
@@ -157,37 +151,7 @@ impl RootShell {
             )
         });
 
-        // Layer 3: Manifests Drawer
-        let manifests_drawer = cx.new(|cx| {
-            ManifestsDrawer::new(
-                library.clone(),
-                navigation.clone(),
-                Arc::clone(&backend),
-                cx,
-            )
-        });
-
         // Layer 5 & 6 Modal Popups and Dialogs
-        let repo_manager_modal = cx.new(|cx| {
-            RepoManagerModal::new(
-                Arc::clone(&backend),
-                library.clone(),
-                navigation.clone(),
-                session.clone(),
-                cx,
-            )
-        });
-
-        let add_repo_modal = cx.new(|cx| {
-            AddRepoModal::new(
-                Arc::clone(&backend),
-                navigation.clone(),
-                session.clone(),
-                library.clone(),
-                cx,
-            )
-        });
-
         let download_game_modal = cx.new(|cx| {
             DownloadGameModal::new(
                 Arc::clone(&backend),
@@ -235,8 +199,6 @@ impl RootShell {
         // 2. Observe navigation state for reactive layer dismissals, popup syncing, and route switching
         let dl_modal_for_nav = download_game_modal.clone();
         let gs_modal_for_nav = game_settings_modal.clone();
-        let rm_modal_for_nav = repo_manager_modal.clone();
-        let ar_modal_for_nav = add_repo_modal.clone();
         let sess_for_nav = session.clone();
 
         cx.observe(&navigation, move |_this, nav_entity, cx| {
@@ -260,16 +222,6 @@ impl RootShell {
                     let tab = *initial_tab;
                     gs_modal_for_nav.update(cx, |modal, cx| {
                         modal.sync_for_install(&iid, tab, cx);
-                    });
-                }
-                ActivePopup::RepoManager => {
-                    rm_modal_for_nav.update(cx, |modal, cx| {
-                        modal.sync_repos(cx);
-                    });
-                }
-                ActivePopup::AddRepo => {
-                    ar_modal_for_nav.update(cx, |modal, cx| {
-                        modal.reset_form(cx);
                     });
                 }
                 ActivePopup::None => {}
@@ -303,10 +255,7 @@ impl RootShell {
             notification_island,
             home_overlays,
             sidebar,
-            manifests_drawer,
             install_context_menu,
-            repo_manager_modal,
-            add_repo_modal,
             download_game_modal,
             game_settings_modal,
             dialog_overlay,
@@ -329,24 +278,9 @@ impl RootShell {
         &self.sidebar
     }
 
-    /// Accessor for the manifests drawer entity.
-    pub fn manifests_drawer(&self) -> &Entity<ManifestsDrawer> {
-        &self.manifests_drawer
-    }
-
     /// Accessor for the install context menu entity.
     pub fn install_context_menu(&self) -> &Entity<InstallContextMenu> {
         &self.install_context_menu
-    }
-
-    /// Accessor for the repo manager modal entity.
-    pub fn repo_manager_modal(&self) -> &Entity<RepoManagerModal> {
-        &self.repo_manager_modal
-    }
-
-    /// Accessor for the add repo modal entity.
-    pub fn add_repo_modal(&self) -> &Entity<AddRepoModal> {
-        &self.add_repo_modal
     }
 
     /// Accessor for the download game modal entity.
@@ -379,14 +313,6 @@ impl RootShell {
             ActiveOverlay::Dialog => {
                 self.dialog_overlay
                     .update(cx, |dlg, cx| dlg.focus_initial(window, cx));
-            }
-            ActiveOverlay::Popup(ActivePopup::RepoManager) => {
-                self.repo_manager_modal
-                    .update(cx, |m, cx| m.focus_initial(window, cx));
-            }
-            ActiveOverlay::Popup(ActivePopup::AddRepo) => {
-                self.add_repo_modal
-                    .update(cx, |m, cx| m.focus_initial(window, cx));
             }
             ActiveOverlay::Popup(ActivePopup::DownloadGame { .. }) => {
                 self.download_game_modal
@@ -543,12 +469,6 @@ impl Render for RootShell {
 
         // Layer 5: Popup Modal Host
         match &active_popup {
-            ActivePopup::RepoManager => {
-                root = root.child(self.repo_manager_modal.clone());
-            }
-            ActivePopup::AddRepo => {
-                root = root.child(self.add_repo_modal.clone());
-            }
             ActivePopup::DownloadGame { .. } => {
                 root = root.child(self.download_game_modal.clone());
             }
