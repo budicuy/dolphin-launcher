@@ -1,3 +1,5 @@
+mod common;
+
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
@@ -12,9 +14,8 @@ use gpui::{
     WindowOptions, bounds, div, point, px, size,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{
-    MockScenarioPreset, QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion,
+    QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion,
 };
 use hyperx_ui_kit::DesignTokens;
 use hyperx_ui_shell::assets::HyperxAssetSource;
@@ -101,7 +102,7 @@ fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
                     Entity<SessionEntity>,
                     gpui::AnyWindowHandle,
                 ) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let mut initial = SessionState::default()
                         .with_file_logger(logger)
@@ -195,7 +196,7 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                 });
 
                 let (island, session, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session =
                         cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
@@ -379,7 +380,7 @@ fn history_expanded_opens_log_dir_clears_active_and_clears_history() {
                 });
 
                 let (island, session, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session =
                         cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
@@ -498,7 +499,7 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
                 });
 
                 let (island, session, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session =
                         cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
@@ -616,7 +617,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                     Entity<SessionEntity>,
                     gpui::AnyWindowHandle,
                 ) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session =
                         cx.new(|_| SessionEntity(SessionState::default().with_file_logger(logger)));
@@ -827,11 +828,11 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
 
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                    Arc::new(common::StubBackend::new());
                 let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
                 let (island, queue, runners, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session = cx.new(|_| {
                         SessionEntity(
@@ -994,11 +995,11 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
 
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                    Arc::new(common::StubBackend::new());
                 let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
                 let (island, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_w, "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session = cx.new(|_| {
                         SessionEntity(
@@ -1128,7 +1129,7 @@ fn notification_popup_toggle_and_auto_hide_expiration() {
 
             cx.spawn(async move |cx| {
                 let (session, island, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_inner.clone(), "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_inner.clone(), "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_inner.clone());
                     let session = cx.new(|_| {
                         SessionEntity(
@@ -1232,11 +1233,11 @@ fn game_download_widens_island_for_two_seconds_then_minimizes() {
 
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                    Arc::new(common::StubBackend::new());
                 let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
                 let (queue, island, window) = cx.update(|cx| {
-                    let logger = SessionFileLogger::init(log_dir_inner.clone(), "MockBackend");
+                    let logger = SessionFileLogger::init(log_dir_inner.clone(), "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_inner.clone());
                     let session = cx.new(|_| {
                         SessionEntity(

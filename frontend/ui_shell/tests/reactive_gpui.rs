@@ -2,6 +2,8 @@
 //! store notifications, toggle observations, global DesignTokens reactivity,
 //! and settings save/discard behavior using `gpui_platform::headless()`.
 
+mod common;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -14,9 +16,8 @@ use gpui::{
     WindowBounds, WindowOptions, bounds, div, point, px, size, uniform_list,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{
-    ActivePopup, BackendEvent, DialogRequest, GameSettingTab, JobProgressSample, MockScenarioPreset,
+    ActivePopup, BackendEvent, DialogRequest, GameSettingTab, JobProgressSample,
     QueueJob, QueueSnapshot,
 };
 use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
@@ -168,7 +169,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
         .run(|cx| {
             cx.set_global(DesignTokens::default());
 
-            let backend_concrete = Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+            let backend_concrete = Arc::new(common::StubBackend::new());
             let backend: Arc<dyn LauncherBackend> = backend_concrete;
             let events_rx = backend.subscribe_events();
 

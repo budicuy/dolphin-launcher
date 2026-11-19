@@ -1,3 +1,5 @@
+mod common;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -8,9 +10,8 @@ use gpui::{
     WindowBounds, WindowOptions, bounds, div, point, px, size,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_mock::MockBackend;
 use hyperx_domain::{
-    BackendEvent, JobProgressSample, MockScenarioPreset, QueueJob, QueueSnapshot, TelemetrySample,
+    BackendEvent, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample,
 };
 use hyperx_ui_kit::{DesignTokens, RootPalette};
 use hyperx_ui_shell::assets::HyperxAssetSource;
@@ -57,7 +58,7 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
 
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                    Arc::new(common::StubBackend::new());
                 let events_rx = backend.subscribe_events();
                 let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
                 let first_install_id = snapshot.installs[0].id.clone();
@@ -226,7 +227,7 @@ fn runners_panel_filters_versions_switches_groups_and_opens_directory() {
 
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                    Arc::new(common::StubBackend::new());
                 let events_rx = backend.subscribe_events();
                 let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
@@ -310,7 +311,7 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
 
             cx.spawn(async move |cx| {
                 let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(MockBackend::new(MockScenarioPreset::PopulatedIdle));
+                    Arc::new(common::StubBackend::new());
                 let _snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
                 let (panel, window) = cx.update(|cx| {

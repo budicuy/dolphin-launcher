@@ -25,7 +25,7 @@ fn make_temp_dir(prefix: &str) -> PathBuf {
 #[test]
 fn session_file_logger_writes_header_records_and_flushes_to_disk() {
     let dir = make_temp_dir("logger_basic");
-    let logger = SessionFileLogger::init(dir.clone(), "MockBackend");
+    let logger = SessionFileLogger::init(dir.clone(), "LinuxBackend");
 
     logger.record(SessionLogRecord {
         timestamp_epoch_secs: 1_763_196_800,
@@ -54,7 +54,7 @@ fn session_file_logger_writes_header_records_and_flushes_to_disk() {
     assert!(content.contains("Version:"));
     assert!(content.contains("OS:"));
     assert!(content.contains("Arch:"));
-    assert!(content.contains("Backend: MockBackend"));
+    assert!(content.contains("Backend: LinuxBackend"));
     assert!(content.contains("[INFO] [ui] Sync completed"));
     assert!(content.contains("[ERROR] [backend] Install checksum mismatch"));
     assert!(content.contains("Detail: file=game.pak expected=abc actual=def"));
@@ -73,7 +73,7 @@ fn session_file_logger_rotates_on_size_and_enforces_max_7_files() {
     }
 
     // Use small byte limit (350 bytes) to verify rotation cleanly in test.
-    let logger = SessionFileLogger::init_with_limits(dir.clone(), "MockBackend", 350, 7);
+    let logger = SessionFileLogger::init_with_limits(dir.clone(), "LinuxBackend", 350, 7);
     for i in 0..8 {
         logger.record(SessionLogRecord {
             timestamp_epoch_secs: 1_763_196_800 + i,
@@ -116,7 +116,7 @@ fn session_file_logger_handles_unwritable_dir_without_panic_or_loop() {
     let blocking_file = base.join("not_a_directory");
     fs::write(&blocking_file, b"occupy").expect("create blocking regular file");
 
-    let logger = SessionFileLogger::init(blocking_file.clone(), "MockBackend");
+    let logger = SessionFileLogger::init(blocking_file.clone(), "LinuxBackend");
     let mut session = SessionState::default().with_file_logger(logger);
 
     // Push initial toast; logger failure must never recursively push additional toasts.
@@ -217,7 +217,7 @@ fn user_profile_store_roundtrip_import_downscale_reset_and_missing_fallback() {
 #[test]
 fn session_state_separates_active_and_history_preserves_across_bootstrap_and_formats_copy() {
     let dir = make_temp_dir("session_state");
-    let logger = SessionFileLogger::init(dir.clone(), "MockBackend");
+    let logger = SessionFileLogger::init(dir.clone(), "LinuxBackend");
     let log_file = logger.current_log_file().to_path_buf();
 
     let mut session = SessionState::default().with_file_logger(logger);
