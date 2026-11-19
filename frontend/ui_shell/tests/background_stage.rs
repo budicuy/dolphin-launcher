@@ -4,7 +4,7 @@ use gpui::{AppContext, QuitMode};
 use hyperx_ui_kit::tokens::DesignTokens;
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::views::background_stage::BackgroundStage;
-use hyperx_ui_shell::views::video_decoder::resolve_ffmpeg_binary;
+use hyperx_ui_shell::views::video_decoder::{ensure_embedded_ffmpeg, resolve_ffmpeg_binary};
 
 fn create_temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -18,7 +18,7 @@ fn create_temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn resolve_ffmpeg_binary_respects_precedence_order() {
+fn resolve_ffmpeg_binary_ignores_host_path_and_respects_local_precedence() {
     let root = create_temp_dir("ffmpeg_prio");
     let exe_dir = root.join("exe");
     let exe_bin_dir = exe_dir.join("bin");
@@ -35,45 +35,61 @@ fn resolve_ffmpeg_binary_respects_precedence_order() {
     let p_exe_bin = exe_bin_dir.join("ffmpeg");
     let p_exe = exe_dir.join("ffmpeg");
 
+    // Host $PATH must never be used.
     std::fs::write(&p_path, b"path").unwrap();
     assert_eq!(
-        resolve_ffmpeg_binary(
-            Some(&exe_dir),
-            Some(&data_dir),
-            Some(path_dir.to_str().unwrap())
-        ),
-        Some(p_path.clone())
+        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
+        None
     );
 
     std::fs::write(&p_tools, b"tools").unwrap();
     assert_eq!(
-        resolve_ffmpeg_binary(
-            Some(&exe_dir),
-            Some(&data_dir),
-            Some(path_dir.to_str().unwrap())
-        ),
+        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
         Some(p_tools.clone())
     );
 
     std::fs::write(&p_exe_bin, b"exe_bin").unwrap();
     assert_eq!(
-        resolve_ffmpeg_binary(
-            Some(&exe_dir),
-            Some(&data_dir),
-            Some(path_dir.to_str().unwrap())
-        ),
+        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
         Some(p_exe_bin.clone())
     );
 
     std::fs::write(&p_exe, b"exe").unwrap();
     assert_eq!(
-        resolve_ffmpeg_binary(
-            Some(&exe_dir),
-            Some(&data_dir),
-            Some(path_dir.to_str().unwrap())
-        ),
+        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
         Some(p_exe)
     );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn embedded_ffmpeg_extracts_atomically_reuses_and_runs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = create_temp_dir("ffmpeg_embed");
+    let tools_dir = root.join("tools");
+
+    let first_path = ensure_embedded_ffmpeg(&tools_dir).expect("extract embedded ffmpeg");
+    assert!(first_path.is_file(), "extracted ffmpeg must exist");
+    let file_name = first_path.file_name().unwrap().to_string_lossy();
+    assert!(
+        file_name.starts_with("ffmpeg-"),
+        "extracted binary must be versioned by hash: {file_name}"
+    );
+    let mode = std::fs::metadata(&first_path).unwrap().permissions().mode();
+    assert_ne!(mode & 0o111, 0, "extracted ffmpeg must be executable");
+
+    let second_path = ensure_embedded_ffmpeg(&tools_dir).expect("reuse embedded ffmpeg");
+    assert_eq!(first_path, second_path);
+
+    let output = std::process::Command::new(&first_path)
+        .arg("-version")
+        .output()
+        .expect("run embedded ffmpeg -version");
+    assert!(output.status.success(), "embedded ffmpeg -version must succeed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("ffmpeg version"), "unexpected -version output: {stdout}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
