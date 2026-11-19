@@ -5,10 +5,9 @@ use std::ops::{Deref, DerefMut};
 
 use hyperx_domain::{
     BootstrapSnapshot, GameEntry, InstallCard, InstallDetails, InstallId, InstallSettings,
-    RepoEntry,
 };
 
-/// Reactive game library state holding cards, active selection, and repositories.
+/// Reactive game library state holding cards and active selection.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LibraryState {
     pub catalog: Vec<GameEntry>,
@@ -17,7 +16,6 @@ pub struct LibraryState {
     pub selected_catalog_game_id: Option<String>,
     pub details: HashMap<InstallId, InstallDetails>,
     pub settings: HashMap<InstallId, InstallSettings>,
-    pub repositories: Vec<RepoEntry>,
 }
 
 impl LibraryState {
@@ -31,7 +29,6 @@ impl LibraryState {
         } else {
             None
         };
-        self.repositories = snapshot.repositories.clone();
         self.catalog = snapshot.catalog.clone();
         self.settings = snapshot.install_settings.clone();
     }
@@ -124,11 +121,6 @@ impl LibraryState {
         {
             self.active_install_id = self.installs.first().map(|card| card.id.clone());
         }
-    }
-
-    /// Sets the available repository manifests list.
-    pub fn set_repositories(&mut self, repos: Vec<RepoEntry>) {
-        self.repositories = repos;
     }
 
     /// Sets the catalog of installable games for the drawer.

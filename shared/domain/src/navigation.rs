@@ -9,8 +9,6 @@ pub type JobId = String;
 pub enum ActivePopup {
     #[default]
     None,
-    RepoManager,
-    AddRepo,
     DownloadGame {
         game_id: GameId,
     },

@@ -1,8 +1,7 @@
 use gpui::AssetSource;
 use hyperx_domain::{
     BackendEvent, ConnectivityStatus, GameEntry, InstallCard, InstallDetails, InstallSettings,
-    JobProgressSample, QueueJob, QueueSnapshot, RepoEntry, RunnerGroup, RunnerVersion,
-    RunningState,
+    JobProgressSample, QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion, RunningState,
 };
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
@@ -226,7 +225,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     assert_eq!(session.notification_history.len(), 1);
     assert_eq!(session.unread_count, 1);
 
-    // 8. CatalogSynced, RepositoriesSynced, InstallSettingsUpdated
+    // 8. CatalogSynced, InstallSettingsUpdated
     let target = dispatch_backend_event_sync(
         BackendEvent::CatalogSynced(vec![GameEntry {
             id: "g1".into(),
@@ -247,24 +246,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     );
     assert_eq!(target, DispatchTarget::Library);
     assert_eq!(library.catalog.len(), 1);
-
-    let target = dispatch_backend_event_sync(
-        BackendEvent::RepositoriesSynced(vec![RepoEntry {
-            id: "repo-1".into(),
-            name: "Main Repo".into(),
-            url: "https://example.invalid/repo.git".into(),
-            branch: "main".into(),
-            enabled: false,
-            game_count: 2,
-        }]),
-        &mut library,
-        &mut queue,
-        &mut runners,
-        &mut session,
-    );
-    assert_eq!(target, DispatchTarget::Library);
-    assert_eq!(library.repositories.len(), 1);
-    assert!(!library.repositories[0].enabled);
 
     let target = dispatch_backend_event_sync(
         BackendEvent::InstallSettingsUpdated {

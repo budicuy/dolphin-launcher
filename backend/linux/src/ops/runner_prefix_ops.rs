@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use hyperx_backend_api::BackendFuture;
 use hyperx_domain::{
-    AddRepoRequest, BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, PrefixEntryInfo,
-    RepoInfo, RunningState, SteamRuntimeId,
+    BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, PrefixEntryInfo, RunningState,
+    SteamRuntimeId,
 };
 
 use crate::state::LinuxBackendInner;
@@ -346,74 +346,6 @@ impl LinuxBackend {
         })
     }
 
-    pub(crate) fn add_repository_impl(
-        &self,
-        req: AddRepoRequest,
-    ) -> BackendFuture<Result<RepoInfo, BackendError>> {
-        self.bridge(move |inner| async move {
-            let (resolved, remote_name, manifests) = game_manifest::fetch_remote_manifest_repo(
-                &inner.http,
-                &req.url,
-                req.branch.as_deref(),
-            )
-            .await?;
-
-            let repo_id = format!(
-                "repo-{}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0)
-            );
-            let display_name = req
-                .name
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .or(remote_name)
-                .unwrap_or_else(|| resolved.original_url.clone());
-
-            let entry = game_manifest::PersistedRepoSpec {
-                id: repo_id.clone(),
-                name: display_name.clone(),
-                url: resolved.original_url.clone(),
-                branch: resolved.branch.clone(),
-                enabled: true,
-                manifests,
-            };
-            let game_count = entry.manifests.len();
-
-            let (repo_entries, catalog) = {
-                let mut guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard.repositories.push(entry);
-                inner.store.save_atomic(&guard)?;
-                let repo_entries: Vec<hyperx_domain::RepoEntry> =
-                    guard.repositories.iter().map(|r| r.to_domain()).collect();
-                let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
-                let catalog = inner.build_catalog(&cards, &guard.repositories);
-                (repo_entries, catalog)
-            };
-
-            inner.emit(BackendEvent::RepositoriesSynced(repo_entries));
-            inner.emit(BackendEvent::CatalogSynced(catalog));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Added repository {display_name} ({game_count} manifests)"
-            )));
-
-            Ok(RepoInfo {
-                id: repo_id,
-                name: display_name,
-                url: resolved.original_url,
-                branch: resolved.branch,
-                game_count,
-            })
-        })
-    }
-
     pub(crate) fn toggle_manifest_impl(
         &self,
         manifest_id: &str,
@@ -421,7 +353,7 @@ impl LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let manifest_id = manifest_id.to_string();
         self.bridge(move |inner| async move {
-            let (repo_entries, catalog) = {
+            let catalog = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -435,14 +367,10 @@ impl LinuxBackend {
                     })?;
                 target.enabled = enabled;
                 inner.store.save_atomic(&guard)?;
-                let repo_entries: Vec<hyperx_domain::RepoEntry> =
-                    guard.repositories.iter().map(|r| r.to_domain()).collect();
                 let cards: Vec<_> = guard.installs.iter().map(|i| i.to_card("")).collect();
-                let catalog = inner.build_catalog(&cards, &guard.repositories);
-                (repo_entries, catalog)
+                inner.build_catalog(&cards, &guard.repositories)
             };
 
-            inner.emit(BackendEvent::RepositoriesSynced(repo_entries));
             inner.emit(BackendEvent::CatalogSynced(catalog));
             Ok(())
         })

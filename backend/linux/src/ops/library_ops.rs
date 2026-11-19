@@ -25,7 +25,6 @@ impl LinuxBackend {
                 install_settings,
                 global_settings,
                 prefixes,
-                repositories,
                 repo_specs,
             ) = {
                 let mut guard = inner
@@ -72,8 +71,6 @@ impl LinuxBackend {
                 }
 
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
-                let repositories: Vec<hyperx_domain::RepoEntry> =
-                    guard.repositories.iter().map(|r| r.to_domain()).collect();
                 let repo_specs = guard.repositories.clone();
                 (
                     installs,
@@ -81,7 +78,6 @@ impl LinuxBackend {
                     settings_map,
                     global_settings,
                     prefixes,
-                    repositories,
                     repo_specs,
                 )
             };
@@ -132,7 +128,6 @@ impl LinuxBackend {
                 active_install_id,
                 queue: inner.queue.snapshot(),
                 runners,
-                repositories,
                 catalog,
                 install_settings,
                 global_settings,

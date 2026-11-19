@@ -40,10 +40,6 @@ pub fn dispatch_backend_event_sync(
             library.set_catalog(catalog);
             DispatchTarget::Library
         }
-        BackendEvent::RepositoriesSynced(repos) => {
-            library.set_repositories(repos);
-            DispatchTarget::Library
-        }
         BackendEvent::InstallSelected(details) => {
             library.select_install(details.id.clone());
             library.set_details(details);
@@ -164,12 +160,6 @@ pub fn spawn_event_dispatcher(
                 BackendEvent::CatalogSynced(catalog) => {
                     library.update(cx, |lib, cx| {
                         lib.set_catalog(catalog);
-                        cx.notify();
-                    });
-                }
-                BackendEvent::RepositoriesSynced(repos) => {
-                    library.update(cx, |lib, cx| {
-                        lib.set_repositories(repos);
                         cx.notify();
                     });
                 }

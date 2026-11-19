@@ -118,15 +118,6 @@ pub struct RepoEntry {
     pub game_count: usize,
 }
 
-/// Information returned after adding or querying a repository.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoInfo {
-    pub id: String,
-    pub name: String,
-    pub url: String,
-    pub branch: String,
-    pub game_count: usize,
-}
 
 /// Reusable environment variable & launch argument preset for a game or universal fallback.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -140,13 +131,6 @@ pub struct EnvPreset {
     pub builtin: bool,
 }
 
-/// Request to add a new manifest repository.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct AddRepoRequest {
-    pub url: String,
-    pub branch: Option<String>,
-    pub name: Option<String>,
-}
 
 /// External link/action destination.
 #[derive(Debug, Clone, PartialEq, Eq)]

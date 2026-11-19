@@ -26,7 +26,6 @@ use hyperx_ui_kit::tooltip::TooltipWrapper;
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::runners::{runner_family_directory, runner_version_directory};
 use hyperx_ui_shell::views::IslandMenuTab;
-use hyperx_ui_shell::popups::add_repo::AddRepoModal;
 use hyperx_ui_shell::state::library::LibraryEntity;
 use hyperx_ui_shell::state::navigation::NavigationEntity;
 use hyperx_ui_shell::state::queue::QueueUiEntity;
@@ -39,16 +38,6 @@ fn draw_window(window: AnyWindowHandle, cx: &mut App) {
         .update_window(window, |_, win, app| win.draw(app))
         .expect("headless window draw succeeds");
     arena.clear(cx);
-}
-
-struct AddRepoHarness {
-    modal: gpui::Entity<AddRepoModal>,
-}
-
-impl Render for AddRepoHarness {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.modal.clone())
-    }
 }
 
 struct CenteredModalHarness {
@@ -204,16 +193,13 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     root_window,
                     root_entity,
                     sidebar,
-                    drawer,
                     settings_panel,
                     downloads_panel,
                     runners_panel,
                     dialog_overlay,
                     dl_modal,
                     gs_modal,
-                    add_repo_modal,
                     sidebar_hits,
-                    drawer_hits,
                     root_hits,
                     settings_panel_hits,
                     downloads_panel_hits,
@@ -258,7 +244,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     let root_entity = root_window.entity(cx).expect("root entity exists");
 
                     let sidebar_hits = Rc::new(Cell::new(0usize));
-                    let drawer_hits = Rc::new(Cell::new(0usize));
                     let root_hits = Rc::new(Cell::new(0usize));
                     let settings_panel_hits = Rc::new(Cell::new(0usize));
                     let downloads_panel_hits = Rc::new(Cell::new(0usize));
@@ -269,7 +254,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
                     let root_read = root_entity.read(cx);
                     let sidebar = root_read.sidebar().clone();
-                    let drawer = root_read.manifests_drawer().clone();
                     let island_read = root_read.notification_island().read(cx);
                     let settings_panel = island_read.settings_panel().expect("settings panel").clone();
                     let downloads_panel = island_read.downloads_panel().expect("downloads panel").clone();
@@ -277,15 +261,10 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     let dialog_overlay = root_read.dialog_overlay().clone();
                     let dl_modal = root_read.download_game_modal().clone();
                     let gs_modal = root_read.game_settings_modal().clone();
-                    let add_repo_modal = root_read.add_repo_modal().clone();
 
                     {
                         let h = sidebar_hits.clone();
                         cx.observe(&sidebar, move |_, _| h.set(h.get() + 1)).detach();
-                    }
-                    {
-                        let h = drawer_hits.clone();
-                        cx.observe(&drawer, move |_, _| h.set(h.get() + 1)).detach();
                     }
                     {
                         let h = root_hits.clone();
@@ -332,16 +311,13 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         root_window,
                         root_entity,
                         sidebar,
-                        drawer,
                         settings_panel,
                         downloads_panel,
                         runners_panel,
                         dialog_overlay,
                         dl_modal,
                         gs_modal,
-                        add_repo_modal,
                         sidebar_hits,
-                        drawer_hits,
                         root_hits,
                         settings_panel_hits,
                         downloads_panel_hits,
@@ -354,7 +330,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
                 let _keep_alive = (
                     &sidebar,
-                    &drawer,
                     &settings_panel,
                     &downloads_panel,
                     &runners_panel,
@@ -366,13 +341,12 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                 });
 
-                // 1. Critical #1 & #2: Navigation/Library notifications reach Sidebar & Drawer
+                // 1. Critical #1 & #2: Navigation/Library notifications reach Sidebar
                 let s0 = sidebar_hits.get();
-                let d0 = drawer_hits.get();
                 let r0 = root_hits.get();
                 cx.update(|cx| {
                     NavigationEntity::update_and_notify(&navigation, cx, |state| {
-                        state.toggle_manifests_drawer();
+                        state.set_context_menu(true);
                     });
                 });
                 cx.background_executor().timer(Duration::from_millis(10)).await;
@@ -394,14 +368,10 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     sidebar_hits.get() > s1,
                     "Sidebar must observe LibraryEntity"
                 );
-                assert!(
-                    drawer_hits.get() > d0,
-                    "ManifestsDrawer must observe LibraryEntity & NavigationEntity"
-                );
 
                 cx.update(|cx| {
                     NavigationEntity::update_and_notify(&navigation, cx, |state| {
-                        state.toggle_manifests_drawer();
+                        state.set_context_menu(false);
                     });
                     draw_window(any_root, cx);
                 });
@@ -434,89 +404,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     gs_modal_hits.get() > gs0,
                     "GameSettingsModal must observe ack_toggle"
                 );
-
-                // 3. Important #2: RootShell hands focus into AddRepoModal on open, Tab advances to branch_input, close returns focus to RootShell
-                cx.update(|cx| {
-                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
-                        state.open_popup(ActivePopup::AddRepo);
-                    });
-                    draw_window(any_root, cx);
-                    draw_window(any_root, cx);
-                });
-                cx.update(|cx| {
-                    cx.update_window(any_root, |_, win, app| {
-                        let url_focus = add_repo_modal.read(app).url_input_focus(app);
-                        assert!(
-                            url_focus.is_focused(win),
-                            "RootShell must call focus_initial moving focus to url_input on AddRepo open"
-                        );
-                    })
-                    .unwrap();
-                });
-
-                cx.update(|cx| {
-                    cx.update_window(any_root, |_, win, app| {
-                        win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    cx.update_window(any_root, |_, win, app| {
-                        let branch_focus = add_repo_modal.read(app).branch_input_focus(app);
-                        assert!(
-                            branch_focus.is_focused(win),
-                            "Tab from url_input must advance focus cleanly to branch_input"
-                        );
-                    })
-                    .unwrap();
-                });
-
-                // Close back to None -> RootShell focus restores
-                cx.update(|cx| {
-                    NavigationEntity::update_and_notify(&navigation, cx, |state| {
-                        state.close_popup();
-                    });
-                    draw_window(any_root, cx);
-                });
-                cx.update(|cx| {
-                    cx.update_window(any_root, |_, win, app| {
-                        assert!(
-                            root_entity.read(app).focus_handle(app).is_focused(win),
-                            "Closing modal must return focus to RootShell"
-                        );
-                    })
-                    .unwrap();
-                });
-
-                // 4. Important #2: Standalone unfocused AddRepoModal Tab enters url_input at index 0 (never skips!)
-                cx.update(|cx| {
-                    let harness_win = cx
-                        .open_window(WindowOptions::default(), |_w, cx| {
-                            let nav_c = navigation.clone();
-                            let sess_c = session.clone();
-                            let lib_c = library.clone();
-                            let be_c = Arc::clone(&backend);
-                            let modal = cx.new(|cx| AddRepoModal::new(be_c, nav_c, sess_c, lib_c, cx));
-                            cx.new(|_| AddRepoHarness { modal })
-                        })
-                        .expect("standalone AddRepo harness window opens");
-                    let any_h: AnyWindowHandle = harness_win.into();
-                    draw_window(any_h, cx);
-                    let harness_entity = harness_win.entity(cx).unwrap();
-                    let modal = harness_entity.read(cx).modal.clone();
-                    assert_eq!(modal.read(cx).focused_control_idx(), None);
-
-                    cx.update_window(any_h, |_, win, app| {
-                        modal.update(app, |m, cx| m.cycle_focus(false, win, cx));
-                        assert_eq!(modal.read(app).focused_control_idx(), Some(0));
-                        assert!(
-                            modal.read(app).url_input_focus(app).is_focused(win),
-                            "First Tab on unfocused AddRepoModal must focus url_input (idx 0)"
-                        );
-                    })
-                    .unwrap();
-                    cx.update_window(any_h, |_, win, _| win.remove_window())
-                        .unwrap();
-                });
 
                 // 5. Important #2: DialogOverlay destructive focus -> Cancel, and Enter never silently confirms when unfocused
                 cx.update(|cx| {

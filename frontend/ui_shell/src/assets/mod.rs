@@ -6,10 +6,9 @@ use std::sync::Arc;
 use gpui::{AssetSource, RenderImage, SharedString};
 use rust_embed::RustEmbed;
 
-/// Embedded asset provider packaging icons and fonts (excluding unused `dev_bg/*` artwork).
+/// Embedded asset provider packaging icons and fonts.
 #[derive(RustEmbed)]
 #[folder = "../../assets"]
-#[exclude = "dev_bg/*"]
 #[exclude = "ATTRIBUTION.md"]
 pub struct HyperxAssets;
 

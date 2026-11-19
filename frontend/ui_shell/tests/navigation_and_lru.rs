@@ -4,8 +4,9 @@ use hyperx_ui_shell::state::{NavigationState, QueueState};
 #[test]
 fn dismiss_top_layer_closes_one_layer_in_exact_priority_order() {
     let mut nav = NavigationState {
-        popup: ActivePopup::AddRepo,
-        manifests_drawer_open: true,
+        popup: ActivePopup::DownloadGame {
+            game_id: "genshin".into(),
+        },
         context_menu_open: true,
         dialog_queue: vec![DialogRequest::confirm("Delete?", "Confirm")],
     };
@@ -16,13 +17,7 @@ fn dismiss_top_layer_closes_one_layer_in_exact_priority_order() {
     assert!(!nav.context_menu_open);
 
     assert!(nav.dismiss_top_layer());
-    assert!(matches!(nav.popup, ActivePopup::RepoManager));
-
-    assert!(nav.dismiss_top_layer());
     assert!(matches!(nav.popup, ActivePopup::None));
-
-    assert!(nav.dismiss_top_layer());
-    assert!(!nav.manifests_drawer_open);
 
     assert!(!nav.dismiss_top_layer());
 }

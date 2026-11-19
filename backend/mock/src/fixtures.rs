@@ -199,7 +199,6 @@ impl MockState {
             active_install_id: self.active_install_id.clone(),
             queue: self.queue.clone(),
             runners: self.runners.clone(),
-            repositories: self.repositories.clone(),
             catalog: self.catalog.clone(),
             install_settings: self.install_settings.clone(),
             global_settings: self.global_settings.clone(),

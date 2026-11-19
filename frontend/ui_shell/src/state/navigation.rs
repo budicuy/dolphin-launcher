@@ -8,7 +8,6 @@ use hyperx_domain::{ActivePopup, DialogRequest};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationState {
     pub popup: ActivePopup,
-    pub manifests_drawer_open: bool,
     pub context_menu_open: bool,
     pub dialog_queue: Vec<DialogRequest>,
 }
@@ -17,7 +16,6 @@ impl Default for NavigationState {
     fn default() -> Self {
         Self {
             popup: ActivePopup::None,
-            manifests_drawer_open: false,
             context_menu_open: false,
             dialog_queue: Vec::new(),
         }
@@ -28,8 +26,7 @@ impl NavigationState {
     /// Dismisses the uppermost active UI layer in strict priority order:
     /// 1. Pending dialogs (`dialog_queue`)
     /// 2. Context menus (`context_menu_open`)
-    /// 3. Popups: `AddRepo` returns to `RepoManager`, all other popups close to `None`
-    /// 4. Manifests drawer (`manifests_drawer_open`)
+    /// 3. Popups (`popup` closes to `None`)
     ///
     /// Returns `true` if any layer was dismissed, or `false` if already idle.
     pub fn dismiss_top_layer(&mut self) -> bool {
@@ -42,20 +39,8 @@ impl NavigationState {
             return true;
         }
 
-        match self.popup {
-            ActivePopup::AddRepo => {
-                self.popup = ActivePopup::RepoManager;
-                return true;
-            }
-            ActivePopup::None => {}
-            _ => {
-                self.popup = ActivePopup::None;
-                return true;
-            }
-        }
-
-        if self.manifests_drawer_open {
-            self.manifests_drawer_open = false;
+        if self.popup != ActivePopup::None {
+            self.popup = ActivePopup::None;
             return true;
         }
 
@@ -70,16 +55,6 @@ impl NavigationState {
     /// Closes any active modal popup.
     pub fn close_popup(&mut self) {
         self.popup = ActivePopup::None;
-    }
-
-    /// Toggles the sidebar manifests drawer visibility.
-    pub fn toggle_manifests_drawer(&mut self) {
-        self.manifests_drawer_open = !self.manifests_drawer_open;
-    }
-
-    /// Explicitly sets manifests drawer open state.
-    pub fn set_manifests_drawer(&mut self, open: bool) {
-        self.manifests_drawer_open = open;
     }
 
     /// Explicitly sets context menu open state.

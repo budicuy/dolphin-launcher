@@ -1,16 +1,12 @@
 //! Modal popups, dialog overlay, and validation helpers for HyperX Gaming Launcher.
 
-pub mod add_repo;
 pub mod dialog_overlay;
 pub mod download_game;
 pub mod game_settings;
-pub mod repo_manager;
 
-pub use add_repo::AddRepoModal;
 pub use dialog_overlay::DialogOverlay;
 pub use download_game::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
-pub use repo_manager::RepoManagerModal;
 
 use std::rc::Rc;
 
@@ -18,7 +14,7 @@ use gpui::{
     div, App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Styled, Window,
 };
-use hyperx_domain::{AddRepoRequest, CreateInstallRequest, EnvPreset, GameSettingTab, RunnerGroup};
+use hyperx_domain::{CreateInstallRequest, EnvPreset, GameSettingTab, RunnerGroup};
 use hyperx_ui_kit::button::Button;
 use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::ThemeExt;
@@ -33,42 +29,6 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
     GameSettingTab::Manage,
     GameSettingTab::Uninstall,
 ];
-
-/// Validates manifest repository addition form fields.
-pub fn validate_repo_form(url: &str, branch: &str, name: &str) -> Result<AddRepoRequest, String> {
-    let url_trimmed = url.trim();
-    if url_trimmed.is_empty() {
-        return Err("Repository URL cannot be empty.".into());
-    }
-
-    let is_valid_url = url_trimmed.starts_with("https://")
-        || url_trimmed.starts_with("http://127.0.0.1")
-        || url_trimmed.starts_with("http://localhost");
-
-    if !is_valid_url {
-        return Err("Repository URL must use https:// (or localhost http:// for local dev).".into());
-    }
-
-    let branch_trimmed = branch.trim();
-    let branch_opt = if branch_trimmed.is_empty() {
-        None
-    } else {
-        Some(branch_trimmed.to_string())
-    };
-
-    let name_trimmed = name.trim();
-    let name_opt = if name_trimmed.is_empty() {
-        None
-    } else {
-        Some(name_trimmed.to_string())
-    };
-
-    Ok(AddRepoRequest {
-        url: url_trimmed.to_string(),
-        branch: branch_opt,
-        name: name_opt,
-    })
-}
 
 /// Builds a structured installation creation request.
 #[allow(clippy::too_many_arguments)]

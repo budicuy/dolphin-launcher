@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::library::{GameEntry, InstallCard, InstallDetails};
 use crate::navigation::InstallId;
 use crate::queue::{JobProgressSample, QueueSnapshot};
-use crate::settings::{EnvPreset, GlobalSettings, InstallSettings, RepoEntry, RunnerGroup};
+use crate::settings::{EnvPreset, GlobalSettings, InstallSettings, RunnerGroup};
 
 /// Identifier for supported Steam Linux Runtime container versions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,7 +60,6 @@ pub struct BootstrapSnapshot {
     pub active_install_id: Option<InstallId>,
     pub queue: QueueSnapshot,
     pub runners: Vec<RunnerGroup>,
-    pub repositories: Vec<RepoEntry>,
     pub catalog: Vec<GameEntry>,
     pub install_settings: HashMap<InstallId, InstallSettings>,
     pub global_settings: GlobalSettings,
@@ -133,7 +132,6 @@ impl std::error::Error for BackendError {}
 pub enum BackendEvent {
     LibrarySynced(Vec<InstallCard>),
     CatalogSynced(Vec<GameEntry>),
-    RepositoriesSynced(Vec<RepoEntry>),
     RunnersSynced(Vec<RunnerGroup>),
     InstallSelected(InstallDetails),
     InstallSettingsUpdated {

@@ -42,10 +42,10 @@ use std::sync::Arc;
 
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
-    builtin_catalog_entries, AddRepoRequest, AuthkeyMode, BackendError, BackendEvent,
-    BootstrapSnapshot, CreateInstallRequest, EnvPreset, ExternalTarget, GameAction,
-    GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch, JobId,
-    QueueCommand, QueueJob, RepoInfo, RunningState, SteamRuntimeId, UninstallOptions,
+    builtin_catalog_entries, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
+    CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GlobalSettingsPatch,
+    InstallDetails, InstallId, InstallSettingPatch, JobId, QueueCommand, QueueJob, RunningState,
+    SteamRuntimeId, UninstallOptions,
 };
 
 
@@ -350,13 +350,6 @@ impl LauncherBackend for LinuxBackend {
         game_id: &str,
     ) -> BackendFuture<Result<(), BackendError>> {
         self.delete_game_data_in_prefix_impl(prefix_name, game_id)
-    }
-
-    fn add_repository(
-        &self,
-        req: AddRepoRequest,
-    ) -> BackendFuture<Result<RepoInfo, BackendError>> {
-        self.add_repository_impl(req)
     }
 
     fn toggle_manifest(
