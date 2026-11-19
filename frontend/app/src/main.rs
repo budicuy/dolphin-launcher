@@ -22,7 +22,7 @@ use hyperx_ui_shell::views::RootShell;
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
 
-    let cli = match parse_cli_command(raw_args) {
+    let cli = match parse_cli_command(raw_args.iter().cloned()) {
         Ok(CliCommand::Help) => {
             println!("{}", usage_text());
             return;
@@ -42,6 +42,26 @@ fn main() {
             Err(err) => {
                 eprintln!("Warning: failed to reset launcher state (--fresh): {err}");
             }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    {
+        let workspace_root = hyperx_app::watch::resolve_workspace_root();
+        let no_watch_env = std::env::var("HYPERX_NO_WATCH").ok();
+        if let Some(ws_root) = workspace_root.as_deref()
+            && hyperx_app::watch::should_enter_watch_mode(
+                true,
+                &cli,
+                no_watch_env.as_deref(),
+                Some(ws_root),
+            )
+        {
+            let child_args = hyperx_app::watch::build_child_args(&raw_args);
+            std::process::exit(hyperx_app::watch::run_watch_supervisor(
+                ws_root,
+                &child_args,
+            ));
         }
     }
 
