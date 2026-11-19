@@ -90,23 +90,11 @@ pub enum RunningState {
     Running,
 }
 
-/// Preset scenarios for testing UI-first flows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum MockScenarioPreset {
-    #[default]
-    PopulatedIdle,
-    EmptyLibrary,
-    DownloadingAndQueued,
-    RunnerInstalling,
-    LimitedOffline,
-}
-
 /// Domain errors produced by launcher operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendError {
     Validation(String),
     NotFound(String),
-    MockFailure(String),
     Io(String),
     Network(String),
     Runtime(String),
@@ -117,7 +105,6 @@ impl std::fmt::Display for BackendError {
         match self {
             Self::Validation(msg) => write!(f, "Validation error: {msg}"),
             Self::NotFound(msg) => write!(f, "Not found: {msg}"),
-            Self::MockFailure(msg) => write!(f, "Mock failure: {msg}"),
             Self::Io(msg) => write!(f, "IO error: {msg}"),
             Self::Network(msg) => write!(f, "Network error: {msg}"),
             Self::Runtime(msg) => write!(f, "Runtime error: {msg}"),

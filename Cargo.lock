@@ -2876,16 +2876,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyperx-backend-mock"
-version = "0.1.0"
-dependencies = [
- "async-channel",
- "futures-lite",
- "hyperx-backend-api",
- "hyperx-domain",
-]
-
-[[package]]
 name = "hyperx-domain"
 version = "0.1.0"
 dependencies = [
