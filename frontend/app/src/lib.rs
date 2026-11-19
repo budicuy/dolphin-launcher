@@ -1,6 +1,7 @@
 //! Application library exposing CLI parsing, font collection, and store hydration helpers.
 
 pub mod cli;
+pub mod fresh;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -8,9 +9,7 @@ use std::sync::Arc;
 
 use gpui::{AppContext, AssetSource, Entity};
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{
-    BootstrapSnapshot, GameEntry, InstallId, InstallSettings, MockScenarioPreset,
-};
+use hyperx_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
     LibraryEntity, LibraryState, QueueState, QueueUiEntity, RunnersEntity, RunnersState,
@@ -65,7 +64,7 @@ pub fn hydrate_library_state(
 }
 
 /// Resets and hydrates queue store state from a bootstrap snapshot so prior telemetry
-/// samples and per-job progress caches never leak across preset switches.
+/// samples and per-job progress caches never leak across bootstrap refreshes.
 pub fn hydrate_queue_state(queue: &mut QueueState, snapshot: &BootstrapSnapshot) {
     *queue = QueueState::default();
     queue.update_snapshot(snapshot.queue.clone());
@@ -83,14 +82,9 @@ pub fn hydrate_runners_state(runners: &mut RunnersState, snapshot: &BootstrapSna
     runners.apply_bootstrap(snapshot.runners.clone());
 }
 
-/// Hydrates session store state and active preset label from a bootstrap snapshot.
-pub fn hydrate_session_state(
-    session: &mut SessionState,
-    snapshot: &BootstrapSnapshot,
-    preset: MockScenarioPreset,
-) {
+/// Hydrates session store state from a bootstrap snapshot.
+pub fn hydrate_session_state(session: &mut SessionState, snapshot: &BootstrapSnapshot) {
     session.apply_bootstrap(snapshot);
-    session.set_preset(preset);
 }
 
 /// Applies a fresh [`BootstrapSnapshot`] and auxiliary catalog/settings data to raw store states.
@@ -99,7 +93,6 @@ pub fn hydrate_store_states(
     snapshot: &BootstrapSnapshot,
     catalog: Vec<GameEntry>,
     install_settings: HashMap<InstallId, InstallSettings>,
-    preset: MockScenarioPreset,
     library: &mut LibraryState,
     queue: &mut QueueState,
     runners: &mut RunnersState,
@@ -108,7 +101,7 @@ pub fn hydrate_store_states(
     hydrate_library_state(library, snapshot, catalog, install_settings);
     hydrate_queue_state(queue, snapshot);
     hydrate_runners_state(runners, snapshot);
-    hydrate_session_state(session, snapshot, preset);
+    hydrate_session_state(session, snapshot);
 }
 
 /// Applies a fresh [`BootstrapSnapshot`] and auxiliary catalog/settings data into UI stores.
@@ -117,7 +110,6 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
     snapshot: &BootstrapSnapshot,
     catalog: Vec<GameEntry>,
     install_settings: HashMap<InstallId, InstallSettings>,
-    preset: MockScenarioPreset,
     library: &Entity<LibraryEntity>,
     queue: &Entity<QueueUiEntity>,
     runners: &Entity<RunnersEntity>,
@@ -140,7 +132,7 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
     });
 
     session.update(cx, |s, cx| {
-        hydrate_session_state(s, snapshot, preset);
+        hydrate_session_state(s, snapshot);
         cx.notify();
     });
 }
@@ -157,7 +149,6 @@ pub fn spawn_bootstrap_sync(
     session: Entity<SessionEntity>,
     cx: &mut gpui::App,
 ) {
-    let active_preset = session.read(cx).active_preset;
     let bg_backend = Arc::clone(&backend);
     let bootstrap_task = cx
         .background_executor()
@@ -189,7 +180,6 @@ pub fn spawn_bootstrap_sync(
                 &snapshot,
                 snapshot.catalog.clone(),
                 snapshot.install_settings.clone(),
-                active_preset,
                 &library,
                 &queue,
                 &runners,

@@ -1,6 +1,6 @@
 //! Command-line argument parsing and initial install focus resolution.
 
-use hyperx_domain::{InstallCard, InstallId, MockScenarioPreset};
+use hyperx_domain::{InstallCard, InstallId};
 
 const HELP_TEXT: &str = "\
 HyperX Gaming Launcher (Linux)
@@ -10,24 +10,16 @@ USAGE:
 
 OPTIONS:
     --install <ID>          Focus an installation card on startup
-    --mock-preset <NAME>    Select initial Phase 1 mock scenario preset:
-                            populated | empty | downloading | runner | limited
+    --fresh                 Reset launcher XDG/UMU runtime state before startup
+    --no-watch              Disable dev file-watcher mode (no-op for direct binary)
     -h, --help              Print this help message and exit";
 
 /// Parsed startup arguments for `hyperx-launcher`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliArgs {
     pub install_id: Option<String>,
-    pub mock_preset: MockScenarioPreset,
-}
-
-impl Default for CliArgs {
-    fn default() -> Self {
-        Self {
-            install_id: None,
-            mock_preset: MockScenarioPreset::PopulatedIdle,
-        }
-    }
+    pub fresh: bool,
+    pub no_watch: bool,
 }
 
 /// Top-level CLI parse result distinguishing normal launch from `--help`.
@@ -51,24 +43,17 @@ pub fn parse_cli_command<I: IntoIterator<Item = String>>(args: I) -> Result<CliC
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
-            "--real" => {}
+            "--fresh" => parsed.fresh = true,
+            "--no-watch" => parsed.no_watch = true,
             "--install" => {
                 let value = iter
                     .next()
                     .ok_or_else(|| "Missing value for --install".to_string())?;
                 parsed.install_id = Some(validate_install_id(&value)?);
             }
-            "--mock-preset" => {
-                let value = iter
-                    .next()
-                    .ok_or_else(|| "Missing value for --mock-preset".to_string())?;
-                parsed.mock_preset = parse_mock_preset(&value)?;
-            }
             _ => {
                 if let Some(value) = arg.strip_prefix("--install=") {
                     parsed.install_id = Some(validate_install_id(value)?);
-                } else if let Some(value) = arg.strip_prefix("--mock-preset=") {
-                    parsed.mock_preset = parse_mock_preset(value)?;
                 } else if arg.starts_with('-') {
                     return Err(format!("Unknown flag '{arg}'"));
                 } else {
@@ -102,25 +87,6 @@ fn validate_install_id(raw: &str) -> Result<String, String> {
     Ok(raw.to_string())
 }
 
-pub fn parse_mock_preset(raw: &str) -> Result<MockScenarioPreset, String> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "populated" | "populated-idle" | "populated_idle" => Ok(MockScenarioPreset::PopulatedIdle),
-        "empty" | "empty-library" | "empty_library" => Ok(MockScenarioPreset::EmptyLibrary),
-        "downloading" | "downloading-and-queued" | "downloading_and_queued" => {
-            Ok(MockScenarioPreset::DownloadingAndQueued)
-        }
-        "runner" | "runner-installing" | "runner_installing" => {
-            Ok(MockScenarioPreset::RunnerInstalling)
-        }
-        "limited" | "offline" | "limited-offline" | "limited_offline" => {
-            Ok(MockScenarioPreset::LimitedOffline)
-        }
-        _ => Err(format!(
-            "Unknown mock preset '{raw}'. Expected one of: populated, empty, downloading, runner, limited"
-        )),
-    }
-}
-
 /// Resolves an optional `--install <ID>` target against the bootstrapped library cards.
 pub fn resolve_initial_install_focus(
     args: &CliArgs,
@@ -134,16 +100,5 @@ pub fn resolve_initial_install_focus(
         Ok(Some(card.id.clone()))
     } else {
         Err(format!("Unknown install ID '{target_id}'"))
-    }
-}
-
-/// Advances to the next [`MockScenarioPreset`] in deterministic development cycle order.
-pub fn next_mock_preset(current: MockScenarioPreset) -> MockScenarioPreset {
-    match current {
-        MockScenarioPreset::PopulatedIdle => MockScenarioPreset::EmptyLibrary,
-        MockScenarioPreset::EmptyLibrary => MockScenarioPreset::DownloadingAndQueued,
-        MockScenarioPreset::DownloadingAndQueued => MockScenarioPreset::RunnerInstalling,
-        MockScenarioPreset::RunnerInstalling => MockScenarioPreset::LimitedOffline,
-        MockScenarioPreset::LimitedOffline => MockScenarioPreset::PopulatedIdle,
     }
 }

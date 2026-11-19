@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use hyperx_app::cli::{
-    next_mock_preset, parse_cli_args, parse_cli_command, resolve_initial_install_focus,
-    usage_text, CliArgs, CliCommand,
+    parse_cli_args, parse_cli_command, resolve_initial_install_focus, usage_text, CliArgs,
+    CliCommand,
 };
 use hyperx_app::{collect_embedded_fonts, hydrate_store_states};
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallCard, InstallDetails,
-    JobProgressSample, MockScenarioPreset, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
+    JobProgressSample, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
 use hyperx_ui_shell::state::{LibraryState, QueueState, RunnersState, SessionState};
 
@@ -47,73 +47,48 @@ fn contains_standalone_px_call(line: &str) -> bool {
 }
 
 #[test]
-fn cli_args_parse_defaults_equals_syntax_and_all_presets() {
+fn cli_args_parse_defaults_fresh_no_watch_and_reject_legacy_mock_flags() {
     let defaults = parse_cli_args(["hyperx-launcher".to_string()]).unwrap();
     assert_eq!(
         defaults,
         CliArgs {
             install_id: None,
-            mock_preset: MockScenarioPreset::PopulatedIdle,
+            fresh: false,
+            no_watch: false,
         }
     );
 
-    let space_args = parse_cli_args([
+    let parsed = parse_cli_args([
+        "hyperx-launcher".into(),
+        "--fresh".into(),
+        "--no-watch".into(),
+        "--install=hsr".into(),
+    ])
+    .unwrap();
+    assert!(parsed.fresh);
+    assert!(parsed.no_watch);
+    assert_eq!(parsed.install_id.as_deref(), Some("hsr"));
+
+    let space_install = parse_cli_args([
         "hyperx-launcher".into(),
         "--install".into(),
         "game_1".into(),
-        "--mock-preset".into(),
-        "downloading".into(),
     ])
     .unwrap();
-    assert_eq!(space_args.install_id.as_deref(), Some("game_1"));
-    assert_eq!(
-        space_args.mock_preset,
-        MockScenarioPreset::DownloadingAndQueued
-    );
+    assert_eq!(space_install.install_id.as_deref(), Some("game_1"));
+    assert!(!space_install.fresh);
+    assert!(!space_install.no_watch);
 
-    let eq_args = parse_cli_args([
-        "hyperx-launcher".into(),
-        "--install=hsr".into(),
-        "--mock-preset=LIMITED_OFFLINE".into(),
-    ])
-    .unwrap();
-    assert_eq!(eq_args.install_id.as_deref(), Some("hsr"));
-    assert_eq!(eq_args.mock_preset, MockScenarioPreset::LimitedOffline);
-
-    let preset_cases = [
-        ("populated", MockScenarioPreset::PopulatedIdle),
-        ("populated-idle", MockScenarioPreset::PopulatedIdle),
-        ("populated_idle", MockScenarioPreset::PopulatedIdle),
-        ("empty", MockScenarioPreset::EmptyLibrary),
-        ("empty-library", MockScenarioPreset::EmptyLibrary),
-        ("empty_library", MockScenarioPreset::EmptyLibrary),
-        ("downloading", MockScenarioPreset::DownloadingAndQueued),
-        (
-            "downloading-and-queued",
-            MockScenarioPreset::DownloadingAndQueued,
-        ),
-        (
-            "downloading_and_queued",
-            MockScenarioPreset::DownloadingAndQueued,
-        ),
-        ("runner", MockScenarioPreset::RunnerInstalling),
-        ("runner-installing", MockScenarioPreset::RunnerInstalling),
-        ("runner_installing", MockScenarioPreset::RunnerInstalling),
-        ("limited", MockScenarioPreset::LimitedOffline),
-        ("offline", MockScenarioPreset::LimitedOffline),
-        ("limited-offline", MockScenarioPreset::LimitedOffline),
-        ("limited_offline", MockScenarioPreset::LimitedOffline),
-    ];
-
-    for (raw, expected) in preset_cases {
-        let parsed =
-            parse_cli_args(["hyperx-launcher".into(), "--mock-preset".into(), raw.into()]).unwrap();
-        assert_eq!(parsed.mock_preset, expected, "preset alias '{raw}' failed");
+    for legacy in ["--mock-preset", "--mock-preset=populated", "--real"] {
+        assert!(
+            parse_cli_args(["hyperx-launcher".into(), legacy.into()]).is_err(),
+            "legacy flag {legacy} must be rejected"
+        );
     }
 }
 
 #[test]
-fn cli_args_reject_missing_values_empty_install_unknown_presets_and_unknown_flags() {
+fn cli_args_reject_missing_values_empty_install_and_unknown_flags() {
     let invalid_cases = [
         vec!["hyperx-launcher".into(), "--install".into()],
         vec!["hyperx-launcher".into(), "--install".into(), "".into()],
@@ -121,18 +96,7 @@ fn cli_args_reject_missing_values_empty_install_unknown_presets_and_unknown_flag
         vec!["hyperx-launcher".into(), "--install=".into()],
         vec!["hyperx-launcher".into(), "--install".into(), "--help".into()],
         vec!["hyperx-launcher".into(), "--install=-h".into()],
-        vec![
-            "hyperx-launcher".into(),
-            "--install".into(),
-            "--mock-preset".into(),
-        ],
-        vec!["hyperx-launcher".into(), "--mock-preset".into()],
-        vec!["hyperx-launcher".into(), "--mock-preset=".into()],
-        vec![
-            "hyperx-launcher".into(),
-            "--mock-preset".into(),
-            "nonexistent".into(),
-        ],
+        vec!["hyperx-launcher".into(), "--install".into(), "--fresh".into()],
         vec!["hyperx-launcher".into(), "--bogus-flag".into()],
         vec!["hyperx-launcher".into(), "unexpected_positional".into()],
     ];
@@ -151,8 +115,7 @@ fn cli_install_handles_known_unknown_and_none_ids() {
         "hyperx-launcher".into(),
         "--install".into(),
         "game_1".into(),
-        "--mock-preset".into(),
-        "downloading".into(),
+        "--no-watch".into(),
     ])
     .unwrap();
     assert_eq!(
@@ -175,27 +138,6 @@ fn cli_install_handles_known_unknown_and_none_ids() {
 }
 
 #[test]
-fn mock_preset_cycle_visits_all_five_variants() {
-    let mut visited = Vec::new();
-    let mut current = MockScenarioPreset::PopulatedIdle;
-    for _ in 0..5 {
-        visited.push(current);
-        current = next_mock_preset(current);
-    }
-    assert_eq!(current, MockScenarioPreset::PopulatedIdle);
-    assert_eq!(
-        visited,
-        vec![
-            MockScenarioPreset::PopulatedIdle,
-            MockScenarioPreset::EmptyLibrary,
-            MockScenarioPreset::DownloadingAndQueued,
-            MockScenarioPreset::RunnerInstalling,
-            MockScenarioPreset::LimitedOffline,
-        ]
-    );
-}
-
-#[test]
 fn cli_help_and_embedded_fonts_are_available() {
     assert_eq!(
         parse_cli_command(["hyperx-launcher".into(), "--help".into()]).unwrap(),
@@ -205,8 +147,14 @@ fn cli_help_and_embedded_fonts_are_available() {
         parse_cli_command(["hyperx-launcher".into(), "-h".into()]).unwrap(),
         CliCommand::Help
     );
+    assert_eq!(
+        parse_cli_command(["hyperx-launcher".into(), "--fresh".into(), "--help".into()]).unwrap(),
+        CliCommand::Help
+    );
     assert!(usage_text().contains("--install"));
-    assert!(usage_text().contains("--mock-preset"));
+    assert!(usage_text().contains("--fresh"));
+    assert!(usage_text().contains("--no-watch"));
+    assert!(!usage_text().contains("--mock-preset"));
 
     let err = parse_cli_args(["hyperx-launcher".into(), "--help".into()]).unwrap_err();
     assert!(err.contains("USAGE:"));
@@ -349,7 +297,6 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
         &next_snapshot,
         Vec::new(),
         HashMap::new(),
-        MockScenarioPreset::DownloadingAndQueued,
         &mut library,
         &mut queue,
         &mut runners,
@@ -372,10 +319,6 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
     assert_eq!(
         queue.snapshot.running.as_ref().map(|j| j.id.as_str()),
         Some("fresh-job")
-    );
-    assert_eq!(
-        session.active_preset,
-        MockScenarioPreset::DownloadingAndQueued
     );
 }
 
@@ -415,7 +358,7 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
     let mut session = hyperx_app::create_configured_session_state(
         log_dir.clone(),
         profile_dir.clone(),
-        "MockBackend",
+        "LinuxBackend",
     );
 
     assert_eq!(session.user_profile.display_name, "Budi");
@@ -429,7 +372,7 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
         .expect("session log file initialized");
     assert!(log_file.exists(), "log file should be created on disk");
     let header_text = std::fs::read_to_string(&log_file).expect("read session log header");
-    assert!(header_text.contains("MockBackend"));
+    assert!(header_text.contains("LinuxBackend"));
 
     session.push_notification(
         "Bootstrap error check",
