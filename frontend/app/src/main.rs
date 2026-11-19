@@ -7,7 +7,6 @@ use gpui::{
     WindowOptions, size,
 };
 use hyperx_app::cli::{parse_cli_command, usage_text, CliArgs, CliCommand};
-use hyperx_app::fresh::reset_launcher_state;
 use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
@@ -33,34 +32,6 @@ fn main() {
             std::process::exit(2);
         }
     };
-
-    if cli.fresh {
-        match reset_launcher_state() {
-            Ok(()) => {
-                eprintln!("Fresh reset complete: cleared launcher XDG and UMU runtime state.");
-            }
-            Err(err) => {
-                eprintln!("Warning: failed to reset launcher state (--fresh): {err}");
-            }
-        }
-    }
-
-    #[cfg(debug_assertions)]
-    if !cli.no_watch {
-        let no_watch_env = std::env::var("HYPERX_NO_WATCH").ok();
-        if let Some(ws_root) = hyperx_app::watch::resolve_watch_workspace_with(
-            true,
-            &cli,
-            no_watch_env.as_deref(),
-            hyperx_app::watch::resolve_workspace_root,
-        ) {
-            let child_args = hyperx_app::watch::build_child_args(&raw_args);
-            std::process::exit(hyperx_app::watch::run_watch_supervisor(
-                &ws_root,
-                &child_args,
-            ));
-        }
-    }
 
     gpui_platform::application()
         .with_assets(HyperxAssetSource)
@@ -221,27 +192,25 @@ mod tests {
     }
 
     #[test]
-    fn cli_command_fresh_and_no_watch_set_flags() {
+    fn cli_command_install_flag_and_rejects_removed_watch_fresh_flags() {
         let cmd = parse_cli_command([
             "hyperx-launcher".to_string(),
-            "--fresh".to_string(),
-            "--no-watch".to_string(),
             "--install".to_string(),
             "wuwa".to_string(),
         ])
-        .expect("parse fresh and no-watch");
+        .expect("parse --install");
         assert_eq!(
             cmd,
             CliCommand::Run(CliArgs {
                 install_id: Some("wuwa".to_string()),
-                fresh: true,
-                no_watch: true,
             })
         );
+        assert!(parse_cli_command(["hyperx-launcher".to_string(), "--fresh".to_string()]).is_err());
+        assert!(parse_cli_command(["hyperx-launcher".to_string(), "--no-watch".to_string()]).is_err());
     }
 
     #[test]
-    fn cli_command_help_short_circuits_even_with_fresh() {
+    fn cli_command_help_short_circuits() {
         assert_eq!(
             parse_cli_command(["hyperx-launcher".to_string(), "--help".to_string()])
                 .expect("parse --help"),
@@ -250,15 +219,6 @@ mod tests {
         assert_eq!(
             parse_cli_command(["hyperx-launcher".to_string(), "-h".to_string()])
                 .expect("parse -h"),
-            CliCommand::Help
-        );
-        assert_eq!(
-            parse_cli_command([
-                "hyperx-launcher".to_string(),
-                "--fresh".to_string(),
-                "--help".to_string(),
-            ])
-            .expect("parse --fresh --help"),
             CliCommand::Help
         );
     }

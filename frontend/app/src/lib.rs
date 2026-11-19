@@ -1,8 +1,6 @@
 //! Application library exposing CLI parsing, font collection, and store hydration helpers.
 
 pub mod cli;
-pub mod fresh;
-pub mod watch;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
