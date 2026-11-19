@@ -177,7 +177,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 let snapshot = backend
                     .bootstrap()
                     .await
-                    .expect("mock backend bootstraps cleanly");
+                    .expect("stub backend bootstraps cleanly");
                 let first_install_id = snapshot.installs[0].id.clone();
                 let alt_install_id = snapshot
                     .installs

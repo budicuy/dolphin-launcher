@@ -1,20 +1,22 @@
 //! Safe XDG and UMU launcher runtime state reset for `--fresh` launches.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
-fn env_dir(name: &str) -> Option<PathBuf> {
-    std::env::var_os(name)
+fn env_dir(value: Option<OsString>) -> Option<PathBuf> {
+    value
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
 }
 
 fn resolve_dir(override_dir: Option<&Path>, home_dir: Option<&Path>, fallback_rel: &[&str]) -> Option<PathBuf> {
-    if let Some(dir) = override_dir {
+    if let Some(dir) = override_dir.filter(|path| path.is_absolute()) {
         return Some(dir.to_path_buf());
     }
-    let home = home_dir?;
+    let home = home_dir.filter(|path| path.is_absolute())?;
     let mut path = home.to_path_buf();
     for segment in fallback_rel {
         path.push(segment);
@@ -78,14 +80,15 @@ fn remove_path_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Resets HyperX launcher XDG and UMU runtime state directories using process environment paths,
-/// without touching user game installation directories.
-pub fn reset_launcher_state() -> io::Result<()> {
-    let config_home = env_dir("XDG_CONFIG_HOME");
-    let data_home = env_dir("XDG_DATA_HOME");
-    let cache_home = env_dir("XDG_CACHE_HOME");
-    let state_home = env_dir("XDG_STATE_HOME");
-    let home_dir = env_dir("HOME");
+fn reset_launcher_state_with<F>(mut get_env: F) -> io::Result<()>
+where
+    F: FnMut(&str) -> Option<OsString>,
+{
+    let config_home = env_dir(get_env("XDG_CONFIG_HOME"));
+    let data_home = env_dir(get_env("XDG_DATA_HOME"));
+    let cache_home = env_dir(get_env("XDG_CACHE_HOME"));
+    let state_home = env_dir(get_env("XDG_STATE_HOME"));
+    let home_dir = env_dir(get_env("HOME"));
 
     reset_launcher_state_for_dirs(
         config_home.as_deref(),
@@ -94,6 +97,12 @@ pub fn reset_launcher_state() -> io::Result<()> {
         state_home.as_deref(),
         home_dir.as_deref(),
     )
+}
+
+/// Resets HyperX launcher XDG and UMU runtime state directories using process environment paths,
+/// without touching user game installation directories.
+pub fn reset_launcher_state() -> io::Result<()> {
+    reset_launcher_state_with(|name| std::env::var_os(name))
 }
 
 /// Resets HyperX launcher XDG and UMU runtime state under explicit root directories.
@@ -236,5 +245,66 @@ mod tests {
         // Next call is idempotent when all targets are already absent.
         reset_launcher_state_for_dirs(None, None, None, None, Some(&home))
             .expect("idempotent second reset");
+    }
+
+    #[test]
+    fn relative_xdg_env_vars_and_overrides_are_ignored_in_favor_of_home_dir() {
+        assert_eq!(env_dir(Some(OsString::from("relative/config"))), None);
+        assert_eq!(env_dir(Some(OsString::from("./relative/data"))), None);
+        assert_eq!(env_dir(Some(OsString::from(""))), None);
+        assert_eq!(
+            env_dir(Some(OsString::from("/tmp/abs-xdg"))),
+            Some(PathBuf::from("/tmp/abs-xdg"))
+        );
+
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        let home = tmp.path().join("home");
+
+        let home_config = home.join(".config/hyperx-launcher/settings.json");
+        let home_runners = home.join(".local/share/hyperx-launcher/runners/proton/bin");
+        let home_steamrt3 = home.join(".local/share/umu/steamrt3/manifest");
+        let home_cache = home.join(".cache/hyperx-launcher/http/item");
+        let home_state = home.join(".local/state/hyperx-launcher/logs/day.log");
+        let home_game = home.join("games/HSR/game.exe");
+
+        for path in [
+            &home_config,
+            &home_runners,
+            &home_steamrt3,
+            &home_cache,
+            &home_state,
+            &home_game,
+        ] {
+            create_file(path, "data");
+        }
+
+        reset_launcher_state_with(|name| match name {
+            "XDG_CONFIG_HOME" => Some(OsString::from("rel-config")),
+            "XDG_DATA_HOME" => Some(OsString::from("./rel-data")),
+            "XDG_CACHE_HOME" => Some(OsString::from("rel-cache")),
+            "XDG_STATE_HOME" => Some(OsString::from("nested/rel-state")),
+            "HOME" => Some(home.as_os_str().to_os_string()),
+            _ => None,
+        })
+        .expect("reset ignores relative XDG env paths");
+
+        assert!(!home.join(".config/hyperx-launcher").exists());
+        assert!(!home.join(".local/share/hyperx-launcher/runners").exists());
+        assert!(!home.join(".local/share/umu/steamrt3").exists());
+        assert!(!home.join(".cache/hyperx-launcher").exists());
+        assert!(!home.join(".local/state/hyperx-launcher").exists());
+        assert!(home_game.exists());
+
+        // Direct calls with relative override paths also fall back to home_dir.
+        create_file(&home_config, "data");
+        reset_launcher_state_for_dirs(
+            Some(Path::new("rel-config")),
+            None,
+            None,
+            None,
+            Some(&home),
+        )
+        .expect("reset ignores relative override path");
+        assert!(!home.join(".config/hyperx-launcher").exists());
     }
 }

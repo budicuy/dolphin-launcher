@@ -20,6 +20,7 @@ hyperx-ui-kit = { workspace = true }
 hyperx-ui-shell = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
+libc = { workspace = true }
 notify = { workspace = true }
 
 [dev-dependencies]
