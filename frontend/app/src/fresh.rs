@@ -42,6 +42,7 @@ fn launcher_state_paths(
         targets.push(launcher_data.join("runners"));
         targets.push(launcher_data.join("prefixes"));
         targets.push(launcher_data.join("runtime"));
+        targets.push(launcher_data.join("downloads"));
         targets.push(launcher_data.join("active-session.json"));
 
         let umu_data = data_root.join("umu");
@@ -145,6 +146,7 @@ mod tests {
         let runners_file = data.join("hyperx-launcher/runners/proton-ge/proton");
         let prefixes_file = data.join("hyperx-launcher/prefixes/ww/drive_c/user.reg");
         let runtime_file = data.join("hyperx-launcher/runtime/umu-run");
+        let downloads_file = data.join("hyperx-launcher/downloads/zzz.json");
         let active_session = data.join("hyperx-launcher/active-session.json");
         let steamrt3 = data.join("umu/steamrt3/manifest");
         let steamrt4 = data.join("umu/steamrt4/manifest");
@@ -152,6 +154,7 @@ mod tests {
         let state_file = state.join("hyperx-launcher/logs/hyperx.log");
 
         let game_exe = home.join("games/WutheringWaves/game.exe");
+        let data_game_exe = data.join("hyperx-launcher/games/ZZZ/ZenlessZoneZero.exe");
         let sibling_data_file = data.join("hyperx-launcher/user-note.txt");
         let sibling_umu_file = data.join("umu/custom-keep.txt");
 
@@ -160,12 +163,14 @@ mod tests {
             &runners_file,
             &prefixes_file,
             &runtime_file,
+            &downloads_file,
             &active_session,
             &steamrt3,
             &steamrt4,
             &cache_file,
             &state_file,
             &game_exe,
+            &data_game_exe,
             &sibling_data_file,
             &sibling_umu_file,
         ] {
@@ -189,6 +194,7 @@ mod tests {
         assert!(!data.join("hyperx-launcher/runners").exists());
         assert!(!data.join("hyperx-launcher/prefixes").exists());
         assert!(!data.join("hyperx-launcher/runtime").exists());
+        assert!(!data.join("hyperx-launcher/downloads").exists());
         assert!(!active_session.exists());
         assert!(!steamrt3.exists());
         assert!(!steamrt4.exists());
@@ -196,6 +202,7 @@ mod tests {
         assert!(!state.join("hyperx-launcher").exists());
 
         assert!(game_exe.exists(), "user game folder must never be touched even across symlinks");
+        assert!(data_game_exe.exists(), "default data_dir/games folder must never be touched");
         assert!(sibling_data_file.exists(), "non-state files under data/hyperx-launcher must remain");
         assert!(sibling_umu_file.exists(), "non-steamrt files under data/umu must remain");
     }
