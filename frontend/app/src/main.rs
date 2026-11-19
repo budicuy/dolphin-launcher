@@ -6,7 +6,7 @@ use gpui::{
     App, AppContext, Bounds, Entity, Focusable, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, size,
 };
-use hyperx_app::cli::{parse_cli_command, usage_text, CliArgs, CliCommand};
+use hyperx_app::cli::{parse_cli_command, usage_text, CliCommand};
 use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
@@ -21,25 +21,25 @@ use hyperx_ui_shell::views::RootShell;
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
 
-    let cli = match parse_cli_command(raw_args.iter().cloned()) {
+    match parse_cli_command(raw_args.iter().cloned()) {
         Ok(CliCommand::Help) => {
             println!("{}", usage_text());
             return;
         }
-        Ok(CliCommand::Run(cli)) => cli,
+        Ok(CliCommand::Run) => {}
         Err(err) => {
             eprintln!("Error: {err}\n\n{}", usage_text());
             std::process::exit(2);
         }
-    };
+    }
 
     gpui_platform::application()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::LastWindowClosed)
-        .run(move |cx| launch_application(cli, cx));
+        .run(launch_application);
 }
 
-fn launch_application(args: CliArgs, cx: &mut App) {
+fn launch_application(cx: &mut App) {
     register_embedded_fonts(cx);
     init_design_system(cx);
 
@@ -91,7 +91,6 @@ fn launch_application(args: CliArgs, cx: &mut App) {
 
     spawn_bootstrap_sync(
         Arc::clone(&backend),
-        Some(args),
         library,
         queue,
         runners,
@@ -188,25 +187,17 @@ mod tests {
     #[test]
     fn cli_command_no_args_selects_default_run() {
         let cmd = parse_cli_command(["hyperx-launcher".to_string()]).expect("parse without args");
-        assert_eq!(cmd, CliCommand::Run(CliArgs::default()));
+        assert_eq!(cmd, CliCommand::Run);
     }
 
     #[test]
-    fn cli_command_install_flag_and_rejects_removed_watch_fresh_flags() {
-        let cmd = parse_cli_command([
-            "hyperx-launcher".to_string(),
-            "--install".to_string(),
-            "wuwa".to_string(),
-        ])
-        .expect("parse --install");
-        assert_eq!(
-            cmd,
-            CliCommand::Run(CliArgs {
-                install_id: Some("wuwa".to_string()),
-            })
-        );
-        assert!(parse_cli_command(["hyperx-launcher".to_string(), "--fresh".to_string()]).is_err());
-        assert!(parse_cli_command(["hyperx-launcher".to_string(), "--no-watch".to_string()]).is_err());
+    fn cli_command_rejects_removed_flags() {
+        for flag in ["--install", "--install=wuwa", "--fresh", "--no-watch"] {
+            assert!(
+                parse_cli_command(["hyperx-launcher".to_string(), flag.to_string()]).is_err(),
+                "flag {flag} must be rejected"
+            );
+        }
     }
 
     #[test]
