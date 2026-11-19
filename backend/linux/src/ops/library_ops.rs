@@ -82,24 +82,33 @@ impl LinuxBackend {
 
             let catalog = inner.build_catalog(&installs);
 
-            // Restore any interrupted game downloads into paused_jobs (no silent auto-download)
-            let incomplete = game_downloader::load_incomplete_download_states(
-                &inner.config.dirs.downloads_state_dir(),
-            );
+            // Restore any interrupted game downloads into paused_jobs (no silent auto-download),
+            // and prune orphaned download states whose install is no longer present in config.json.
+            let downloads_state_dir = inner.config.dirs.downloads_state_dir();
+            let incomplete = game_downloader::load_incomplete_download_states(&downloads_state_dir);
             if !incomplete.is_empty() {
-                let paused_jobs: Vec<QueueJob> = incomplete
-                    .into_iter()
-                    .map(|st| QueueJob {
-                        id: format!("game:{}", st.install_id),
-                        install_id: st.install_id,
-                        title: format!("{} ({})", st.game_id, st.target_version),
-                        progress: 0.0,
-                        bytes_downloaded: 0,
-                        total_bytes: 0,
-                        speed_bps: 0,
-                    })
-                    .collect();
-                inner.queue.restore_paused_jobs(paused_jobs);
+                let mut paused_jobs = Vec::new();
+                for st in incomplete {
+                    if installs.iter().any(|card| card.id == st.install_id) {
+                        paused_jobs.push(QueueJob {
+                            id: format!("game:{}", st.install_id),
+                            install_id: st.install_id,
+                            title: format!("{} ({})", st.game_id, st.target_version),
+                            progress: 0.0,
+                            bytes_downloaded: 0,
+                            total_bytes: 0,
+                            speed_bps: 0,
+                        });
+                    } else {
+                        game_downloader::remove_download_state(
+                            &downloads_state_dir,
+                            &st.install_id,
+                        );
+                    }
+                }
+                if !paused_jobs.is_empty() {
+                    inner.queue.restore_paused_jobs(paused_jobs);
+                }
             }
 
             let (runners, _) = inner.catalog_service.load_cached_with_disk();

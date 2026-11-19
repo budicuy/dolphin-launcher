@@ -165,6 +165,13 @@ impl QueueCoordinator {
             .cloned()
     }
 
+    pub fn has_control(&self, job_id: &JobId) -> bool {
+        self.controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(job_id)
+    }
+
     pub fn snapshot(&self) -> QueueSnapshot {
         self.state
             .lock()
