@@ -15,8 +15,6 @@ use hyperx_ui_shell::state::{
     SessionEntity, SessionState,
 };
 
-use crate::cli::{resolve_initial_install_focus, CliArgs};
-
 /// Initializes runtime session state with a disk file logger and persisted user profile store.
 pub fn create_configured_session_state(
     log_dir: std::path::PathBuf,
@@ -137,11 +135,9 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
 }
 
 /// Runs `backend.bootstrap()` on GPUI's background executor, hydrates all stores,
-/// applies optional CLI `--install` selection, and loads active install details asynchronously.
-#[allow(clippy::too_many_arguments)]
+/// and loads active install details asynchronously.
 pub fn spawn_bootstrap_sync(
     backend: Arc<dyn LauncherBackend>,
-    cli_args: Option<CliArgs>,
     library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
     runners: Entity<RunnersEntity>,
@@ -155,25 +151,7 @@ pub fn spawn_bootstrap_sync(
 
     cx.spawn(async move |cx| match bootstrap_task.await {
         Ok(snapshot) => {
-            let target_install_id = match cli_args.as_ref() {
-                Some(args) => match resolve_initial_install_focus(args, &snapshot.installs) {
-                    Ok(Some(id)) => Some(id),
-                    Ok(None) => snapshot.active_install_id.clone(),
-                    Err(warning_msg) => {
-                        session.update(cx, |sess, cx| {
-                            sess.push_notification(
-                                warning_msg.clone(),
-                                true,
-                                Some(warning_msg),
-                                "app::bootstrap",
-                            );
-                            cx.notify();
-                        });
-                        snapshot.active_install_id.clone()
-                    }
-                },
-                None => snapshot.active_install_id.clone(),
-            };
+            let target_install_id = snapshot.active_install_id.clone();
 
             hydrate_stores_from_snapshot(
                 &snapshot,

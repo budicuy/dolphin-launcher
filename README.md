@@ -99,10 +99,10 @@ make build
 make build-production
 ```
 
-Jika ingin menjalankan aplikasi sekali tanpa mode *watching* (mis. dengan argumen CLI tertentu):
+Jika ingin menjalankan aplikasi sekali tanpa mode *watching*:
 
 ```bash
-cargo run -- --install wuwa
+cargo run
 ```
 
 ### Opsi CLI
@@ -111,7 +111,6 @@ cargo run -- --install wuwa
 hyperx-launcher [OPTIONS]
 
 OPTIONS:
-    --install <ID>          Fokus pada kartu instalasi tertentu saat startup
     -h, --help              Tampilkan bantuan dan keluar
 ```
 
