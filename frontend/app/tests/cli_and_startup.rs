@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use hyperx_app::cli::{parse_cli_command, usage_text, CliCommand};
-use hyperx_app::{collect_embedded_fonts, hydrate_store_states};
+use hyperx_app::hydrate_store_states;
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallCard, InstallDetails,
     JobProgressSample, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
@@ -41,50 +40,6 @@ fn contains_standalone_px_call(line: &str) -> bool {
         search_from = idx + 3;
     }
     false
-}
-
-#[test]
-fn cli_command_parses_defaults_and_rejects_removed_or_unknown_flags() {
-    assert_eq!(
-        parse_cli_command(["hyperx-launcher".to_string()]).unwrap(),
-        CliCommand::Run
-    );
-
-    for invalid in [
-        vec!["hyperx-launcher".into(), "--install".into()],
-        vec!["hyperx-launcher".into(), "--install=hsr".into()],
-        vec!["hyperx-launcher".into(), "--fresh".into()],
-        vec!["hyperx-launcher".into(), "--no-watch".into()],
-        vec!["hyperx-launcher".into(), "--mock-preset".into()],
-        vec!["hyperx-launcher".into(), "--mock-preset=populated".into()],
-        vec!["hyperx-launcher".into(), "--real".into()],
-        vec!["hyperx-launcher".into(), "--bogus-flag".into()],
-        vec!["hyperx-launcher".into(), "unexpected_positional".into()],
-    ] {
-        let res = parse_cli_command(invalid.clone());
-        assert!(res.is_err(), "expected error for args {invalid:?}, got {res:?}");
-    }
-}
-
-#[test]
-fn cli_help_and_embedded_fonts_are_available() {
-    assert_eq!(
-        parse_cli_command(["hyperx-launcher".into(), "--help".into()]).unwrap(),
-        CliCommand::Help
-    );
-    assert_eq!(
-        parse_cli_command(["hyperx-launcher".into(), "-h".into()]).unwrap(),
-        CliCommand::Help
-    );
-    assert!(usage_text().contains("--help"));
-    assert!(!usage_text().contains("--install"));
-    assert!(!usage_text().contains("--fresh"));
-    assert!(!usage_text().contains("--no-watch"));
-    assert!(!usage_text().contains("--mock-preset"));
-
-    let fonts = collect_embedded_fonts();
-    assert_eq!(fonts.len(), 7, "expected all 7 bundled .ttf fonts");
-    assert!(fonts.iter().all(|font| !font.is_empty()));
 }
 
 fn is_allowed_token_file(root: &Path, candidate: &Path) -> bool {

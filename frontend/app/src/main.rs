@@ -6,7 +6,6 @@ use gpui::{
     App, AppContext, Bounds, Entity, Focusable, QuitMode, TitlebarOptions, WindowBounds,
     WindowOptions, size,
 };
-use hyperx_app::cli::{parse_cli_command, usage_text, CliCommand};
 use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
@@ -19,20 +18,6 @@ use hyperx_ui_shell::state::{
 use hyperx_ui_shell::views::RootShell;
 
 fn main() {
-    let raw_args: Vec<String> = std::env::args().collect();
-
-    match parse_cli_command(raw_args.iter().cloned()) {
-        Ok(CliCommand::Help) => {
-            println!("{}", usage_text());
-            return;
-        }
-        Ok(CliCommand::Run) => {}
-        Err(err) => {
-            eprintln!("Error: {err}\n\n{}", usage_text());
-            std::process::exit(2);
-        }
-    }
-
     gpui_platform::application()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::LastWindowClosed)
@@ -178,50 +163,4 @@ fn register_global_shortcuts(navigation: Entity<NavigationEntity>, cx: &mut App)
         }
     })
     .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cli_command_no_args_selects_default_run() {
-        let cmd = parse_cli_command(["hyperx-launcher".to_string()]).expect("parse without args");
-        assert_eq!(cmd, CliCommand::Run);
-    }
-
-    #[test]
-    fn cli_command_rejects_removed_flags() {
-        for flag in ["--install", "--install=wuwa", "--fresh", "--no-watch"] {
-            assert!(
-                parse_cli_command(["hyperx-launcher".to_string(), flag.to_string()]).is_err(),
-                "flag {flag} must be rejected"
-            );
-        }
-    }
-
-    #[test]
-    fn cli_command_help_short_circuits() {
-        assert_eq!(
-            parse_cli_command(["hyperx-launcher".to_string(), "--help".to_string()])
-                .expect("parse --help"),
-            CliCommand::Help
-        );
-        assert_eq!(
-            parse_cli_command(["hyperx-launcher".to_string(), "-h".to_string()])
-                .expect("parse -h"),
-            CliCommand::Help
-        );
-    }
-
-    #[test]
-    fn cli_command_rejects_legacy_mock_flags() {
-        assert!(parse_cli_command([
-            "hyperx-launcher".to_string(),
-            "--mock-preset".to_string(),
-            "populated".to_string(),
-        ])
-        .is_err());
-        assert!(parse_cli_command(["hyperx-launcher".to_string(), "--real".to_string()]).is_err());
-    }
 }
