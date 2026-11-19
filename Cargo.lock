@@ -2900,10 +2900,10 @@ dependencies = [
  "gpui_ce_platform",
  "hyperx-backend-api",
  "hyperx-backend-linux",
- "hyperx-backend-mock",
  "hyperx-domain",
  "hyperx-ui-kit",
  "hyperx-ui-shell",
+ "tempfile",
 ]
 
 [[package]]

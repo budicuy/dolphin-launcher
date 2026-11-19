@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use hyperx_domain::{
-    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, MockScenarioPreset,
-    PrefixEntryInfo, RunningState, SteamRuntimeInfo,
+    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, PrefixEntryInfo,
+    RunningState, SteamRuntimeInfo,
 };
 
 use crate::state::logger::{SessionFileLogger, SessionLogRecord, resolve_log_dir};
@@ -46,7 +46,6 @@ pub struct SessionState {
     pub user_profile: UserProfile,
     pub log_dir_path: PathBuf,
     pub startup_warning: Option<String>,
-    pub active_preset: MockScenarioPreset,
     file_logger: Option<SessionFileLogger>,
     next_toast_id: u64,
 }
@@ -67,7 +66,6 @@ impl Default for SessionState {
             user_profile: UserProfile::default(),
             log_dir_path: resolve_log_dir(),
             startup_warning: None,
-            active_preset: MockScenarioPreset::default(),
             file_logger: None,
             next_toast_id: 1,
         }
@@ -248,11 +246,6 @@ impl SessionState {
     /// Updates current game launch/running state.
     pub fn update_running(&mut self, state: RunningState) {
         self.running_state = state;
-    }
-
-    /// Updates active mock preset scenario for UI development.
-    pub fn set_preset(&mut self, preset: MockScenarioPreset) {
-        self.active_preset = preset;
     }
 
     /// Updates application-wide global settings.
