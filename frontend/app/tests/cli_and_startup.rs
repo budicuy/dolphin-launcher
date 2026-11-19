@@ -47,42 +47,27 @@ fn contains_standalone_px_call(line: &str) -> bool {
 }
 
 #[test]
-fn cli_args_parse_defaults_fresh_no_watch_and_reject_legacy_mock_flags() {
+fn cli_args_parse_defaults_install_and_reject_removed_or_legacy_flags() {
     let defaults = parse_cli_args(["hyperx-launcher".to_string()]).unwrap();
-    assert_eq!(
-        defaults,
-        CliArgs {
-            install_id: None,
-            fresh: false,
-            no_watch: false,
-        }
-    );
+    assert_eq!(defaults, CliArgs { install_id: None });
 
-    let parsed = parse_cli_args([
-        "hyperx-launcher".into(),
-        "--fresh".into(),
-        "--no-watch".into(),
-        "--install=hsr".into(),
-    ])
-    .unwrap();
-    assert!(parsed.fresh);
-    assert!(parsed.no_watch);
+    let parsed = parse_cli_args(["hyperx-launcher".into(), "--install=hsr".into()]).unwrap();
     assert_eq!(parsed.install_id.as_deref(), Some("hsr"));
 
-    let space_install = parse_cli_args([
-        "hyperx-launcher".into(),
-        "--install".into(),
-        "game_1".into(),
-    ])
-    .unwrap();
+    let space_install =
+        parse_cli_args(["hyperx-launcher".into(), "--install".into(), "game_1".into()]).unwrap();
     assert_eq!(space_install.install_id.as_deref(), Some("game_1"));
-    assert!(!space_install.fresh);
-    assert!(!space_install.no_watch);
 
-    for legacy in ["--mock-preset", "--mock-preset=populated", "--real"] {
+    for removed_or_legacy in [
+        "--fresh",
+        "--no-watch",
+        "--mock-preset",
+        "--mock-preset=populated",
+        "--real",
+    ] {
         assert!(
-            parse_cli_args(["hyperx-launcher".into(), legacy.into()]).is_err(),
-            "legacy flag {legacy} must be rejected"
+            parse_cli_args(["hyperx-launcher".into(), removed_or_legacy.into()]).is_err(),
+            "flag {removed_or_legacy} must be rejected"
         );
     }
 }
@@ -111,13 +96,8 @@ fn cli_args_reject_missing_values_empty_install_and_unknown_flags() {
 fn cli_install_handles_known_unknown_and_none_ids() {
     let installs = vec![InstallCard::test_stub("game_1", "Genshin Impact")];
 
-    let good = parse_cli_args([
-        "hyperx-launcher".into(),
-        "--install".into(),
-        "game_1".into(),
-        "--no-watch".into(),
-    ])
-    .unwrap();
+    let good = parse_cli_args(["hyperx-launcher".into(), "--install".into(), "game_1".into()])
+        .unwrap();
     assert_eq!(
         resolve_initial_install_focus(&good, &installs)
             .unwrap()
@@ -147,13 +127,9 @@ fn cli_help_and_embedded_fonts_are_available() {
         parse_cli_command(["hyperx-launcher".into(), "-h".into()]).unwrap(),
         CliCommand::Help
     );
-    assert_eq!(
-        parse_cli_command(["hyperx-launcher".into(), "--fresh".into(), "--help".into()]).unwrap(),
-        CliCommand::Help
-    );
     assert!(usage_text().contains("--install"));
-    assert!(usage_text().contains("--fresh"));
-    assert!(usage_text().contains("--no-watch"));
+    assert!(!usage_text().contains("--fresh"));
+    assert!(!usage_text().contains("--no-watch"));
     assert!(!usage_text().contains("--mock-preset"));
 
     let err = parse_cli_args(["hyperx-launcher".into(), "--help".into()]).unwrap_err();

@@ -10,16 +10,12 @@ USAGE:
 
 OPTIONS:
     --install <ID>          Focus an installation card on startup
-    --fresh                 Reset launcher XDG/UMU runtime state before startup
-    --no-watch              Disable dev file-watcher mode (no-op for direct binary)
     -h, --help              Print this help message and exit";
 
 /// Parsed startup arguments for `hyperx-launcher`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CliArgs {
     pub install_id: Option<String>,
-    pub fresh: bool,
-    pub no_watch: bool,
 }
 
 /// Top-level CLI parse result distinguishing normal launch from `--help`.
@@ -43,8 +39,6 @@ pub fn parse_cli_command<I: IntoIterator<Item = String>>(args: I) -> Result<CliC
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => return Ok(CliCommand::Help),
-            "--fresh" => parsed.fresh = true,
-            "--no-watch" => parsed.no_watch = true,
             "--install" => {
                 let value = iter
                     .next()

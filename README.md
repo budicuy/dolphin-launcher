@@ -60,27 +60,50 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 
 Bagian ini ditujukan untuk pengembangan lokal, debugging UI, dan kontribusi kode.
 
-### Menjalankan Mode Development
+### Prasyarat Wajib
 
-Gunakan perintah Cargo secara langsung. Pada build debug, `hyperx-launcher` otomatis menjalankan supervisor *hot reload* berbasis `notify` yang memantau perubahan file sumber/aset (`frontend/`, `backend/`, `shared/`, `assets/`, dan `Cargo.toml`) lalu me-rebuild dan me-restart aplikasi secara otomatis:
+Untuk mode *watching* (`make dev` dan `make fresh`), Anda **wajib** menginstal `watchexec` terlebih dahulu secara terpisah (tidak termasuk di `Cargo.toml`):
 
 ```bash
-# Jalankan dengan backend Linux nyata sekaligus hot reload debug
-cargo run
+# Install melalui Cargo (disarankan)
+cargo install watchexec-cli
 
-# Fokus pada kartu instalasi tertentu saat startup
-cargo run -- --install wuwa
-
-# Reset state launcher (Proton, Steam RT, prefix, cache, config) ke Setup Screen
-# tanpa menghapus folder game, lalu aktifkan hot reload (alias dari `cargo run -- --fresh`)
-cargo fresh
-
-# Jalankan sekali tanpa supervisor hot reload (mis. saat debugging langsung atau via IDE)
-cargo run -- --no-watch
-cargo fresh --no-watch
+# Atau melalui package manager distro Linux (contoh Arch Linux)
+sudo pacman -S watchexec
 ```
 
-> **Catatan:** Alias `cargo fresh` sudah menyertakan `-- --fresh` (dikonfigurasi di `.cargo/config.toml`), sehingga argumen tambahan dapat langsung ditulis setelah `cargo fresh` (mis. `cargo fresh --help` atau `cargo fresh --install wuwa`). Build `--release` tidak menyertakan supervisor *hot reload*.
+Pastikan `~/.cargo/bin` berada di `PATH` Anda sehingga perintah `watchexec` dapat dipanggil dari terminal.
+
+### Perintah `Makefile`
+
+Gunakan perintah `make` berikut dari root workspace:
+
+```bash
+# Jalankan mode development dengan hot-reload (watchexec memantau frontend, backend, shared, assets, Cargo.toml)
+make dev
+
+# Reset state XDG & UMU launcher sekali (config, runner, prefix, runtime, downloads, cache, state)
+# tanpa menghapus folder game, lalu langsung lanjut ke mode watching
+make fresh
+
+# Jalankan seluruh unit & integration test workspace
+make test
+
+# Jalankan linter Clippy untuk seluruh target workspace (strict -D warnings)
+make clippy
+
+# Build binary profil development
+make build
+
+# Build binary profil production (--release)
+make build-production
+```
+
+Jika ingin menjalankan aplikasi sekali tanpa mode *watching* (mis. dengan argumen CLI tertentu):
+
+```bash
+cargo run -- --install wuwa
+```
 
 ### Opsi CLI
 
@@ -89,16 +112,14 @@ hyperx-launcher [OPTIONS]
 
 OPTIONS:
     --install <ID>          Fokus pada kartu instalasi tertentu saat startup
-    --fresh                 Reset state runtime XDG/UMU launcher sebelum startup
-    --no-watch              Nonaktifkan mode file-watcher hot reload pada build debug
     -h, --help              Tampilkan bantuan dan keluar
 ```
 
 ### Pengujian & Audit Kode
 
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+make clippy
+make test
 ```
 
 ## Credits & Open Source Libraries
