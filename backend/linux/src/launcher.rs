@@ -1,4 +1,4 @@
-//! Game execution engine using `umu-run`, env/args parsing, and process lifecycle monitoring.
+//! Game execution engine using Steam Linux Runtime (`_v2-entry-point`), env/args parsing, and process lifecycle monitoring.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -218,7 +218,7 @@ impl LogTailBuffer {
 }
 
 /// Persisted metadata for an active game session so it survives launcher restarts
-/// and can be reliably terminated across `umu-run` / `steamrt` / Wine process groups.
+/// and can be reliably terminated across `_v2-entry-point` / `steamrt` / Wine process groups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSessionInfo {
     pub install_id: String,
@@ -395,7 +395,7 @@ fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
     }
 }
 
-/// Reliably terminates all processes associated with `info` (`umu-run`, `steamrt`/`bwrap`, `wineserver`, and the game `.exe`).
+/// Reliably terminates all processes associated with `info` (`_v2-entry-point`, `steamrt`/`bwrap`, `wineserver`, and the game `.exe`).
 pub fn terminate_session_processes(info: &PersistedSessionInfo) {
     let initial_pids = find_session_pids(info);
     send_signal_to_targets("-TERM", info.pgid, &initial_pids);
@@ -499,7 +499,7 @@ pub fn attach_persisted_session(
     }
 }
 
-/// Spawns the game via `umu-run` and monitors its execution lifecycle.
+/// Spawns the game via Steam Linux Runtime (`_v2-entry-point`) and monitors its execution lifecycle.
 ///
 /// Emits state transitions:
 /// - `RunningState::Preparing`
