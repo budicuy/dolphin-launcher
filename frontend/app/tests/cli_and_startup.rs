@@ -219,7 +219,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
     let mut runners = RunnersState::default();
     let mut session = SessionState::default();
 
-    // Seed stale details, job progress cache, and telemetry samples from a prior preset.
+    // Seed stale details, job progress cache, and telemetry samples from a prior session.
     library.details.insert(
         "stale-game".into(),
         InstallDetails {

@@ -46,20 +46,17 @@ fn main() {
     }
 
     #[cfg(debug_assertions)]
-    {
-        let workspace_root = hyperx_app::watch::resolve_workspace_root();
+    if !cli.no_watch {
         let no_watch_env = std::env::var("HYPERX_NO_WATCH").ok();
-        if let Some(ws_root) = workspace_root.as_deref()
-            && hyperx_app::watch::should_enter_watch_mode(
-                true,
-                &cli,
-                no_watch_env.as_deref(),
-                Some(ws_root),
-            )
-        {
+        if let Some(ws_root) = hyperx_app::watch::resolve_watch_workspace_with(
+            true,
+            &cli,
+            no_watch_env.as_deref(),
+            hyperx_app::watch::resolve_workspace_root,
+        ) {
             let child_args = hyperx_app::watch::build_child_args(&raw_args);
             std::process::exit(hyperx_app::watch::run_watch_supervisor(
-                ws_root,
+                &ws_root,
                 &child_args,
             ));
         }
