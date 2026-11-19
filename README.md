@@ -28,34 +28,6 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 - `ffmpeg` terpasang di `PATH` (untuk pemutaran video background)
 - `umu-run` (opsional saat build, dibutuhkan untuk menjalankan game via Proton/UMU)
 
-## Cara Clone & Install (Production)
-
-1. **Clone repositori:**
-
-   ```bash
-   git clone https://github.com/budicuy/hyperx-launcher.git
-   cd hyperx-launcher
-   ```
-
-2. **Build binary production:**
-
-   ```bash
-   cargo build --release -p hyperx-launcher
-   ```
-
-   Profil `[profile.release]` menggunakan `opt-level = 3`, `lto = "fat"`, `panic = "abort"`, `strip = true`, dan `codegen-units = 1`, serta mengecualikan aset development (`dev_bg/*`) dari binary.
-
-3. **Jalankan atau install secara lokal:**
-
-   ```bash
-   # Jalankan langsung dari hasil build
-   ./target/release/hyperx-launcher
-
-   # Atau salin ke ~/.local/bin agar bisa dipanggil dari mana saja
-   install -Dm755 target/release/hyperx-launcher ~/.local/bin/hyperx-launcher
-   hyperx-launcher
-   ```
-
 ## Development
 
 Bagian ini ditujukan untuk pengembangan lokal, debugging UI, dan kontribusi kode.
@@ -97,28 +69,6 @@ make build
 
 # Build binary profil production (--release)
 make build-production
-```
-
-Jika ingin menjalankan aplikasi sekali tanpa mode *watching*:
-
-```bash
-cargo run
-```
-
-### Opsi CLI
-
-```text
-hyperx-launcher [OPTIONS]
-
-OPTIONS:
-    -h, --help              Tampilkan bantuan dan keluar
-```
-
-### Pengujian & Audit Kode
-
-```bash
-make clippy
-make test
 ```
 
 ## Credits & Open Source Libraries
