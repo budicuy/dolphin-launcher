@@ -62,24 +62,25 @@ Bagian ini ditujukan untuk pengembangan lokal, debugging UI, dan kontribusi kode
 
 ### Menjalankan Mode Development
 
-Gunakan skrip `./dev.sh` atau `cargo run`:
+Gunakan perintah Cargo secara langsung. Pada build debug, `hyperx-launcher` otomatis menjalankan supervisor *hot reload* berbasis `notify` yang memantau perubahan file sumber/aset (`frontend/`, `backend/`, `shared/`, `assets/`, dan `Cargo.toml`) lalu me-rebuild dan me-restart aplikasi secara otomatis:
 
 ```bash
-# Mode mock UI (default memakai fitur dev-mock dan preset populated)
-./dev.sh
-./dev.sh --mock-preset downloading
+# Jalankan dengan backend Linux nyata sekaligus hot reload debug
+cargo run
 
-# Auto-rebuild dan restart saat file berubah
-./dev.sh watch
-./dev.sh watch --real
+# Fokus pada kartu instalasi tertentu saat startup
+cargo run -- --install wuwa
 
-# Jalankan dengan backend Linux nyata tanpa mock
-./dev.sh --real
-cargo run -p hyperx-launcher
+# Reset state launcher (Proton, Steam RT, prefix, cache, config) ke Setup Screen
+# tanpa menghapus folder game, lalu aktifkan hot reload (alias dari `cargo run -- --fresh`)
+cargo fresh
 
-# Reset state launcher (Proton, Steam RT, prefix, cache, config) ke Setup Screen tanpa menghapus folder game
-./dev.sh --fresh --real
+# Jalankan sekali tanpa supervisor hot reload (mis. saat debugging langsung atau via IDE)
+cargo run -- --no-watch
+cargo fresh --no-watch
 ```
+
+> **Catatan:** Alias `cargo fresh` sudah menyertakan `-- --fresh` (dikonfigurasi di `.cargo/config.toml`), sehingga argumen tambahan dapat langsung ditulis setelah `cargo fresh` (mis. `cargo fresh --help` atau `cargo fresh --install wuwa`). Build `--release` tidak menyertakan supervisor *hot reload*.
 
 ### Opsi CLI
 
@@ -87,17 +88,16 @@ cargo run -p hyperx-launcher
 hyperx-launcher [OPTIONS]
 
 OPTIONS:
-    --real                  Gunakan backend Linux native (default)
     --install <ID>          Fokus pada kartu instalasi tertentu saat startup
-    --mock-preset <NAME>    Pilih preset skenario mock (butuh fitur dev-mock):
-                            populated | empty | downloading | runner | limited
+    --fresh                 Reset state runtime XDG/UMU launcher sebelum startup
+    --no-watch              Nonaktifkan mode file-watcher hot reload pada build debug
     -h, --help              Tampilkan bantuan dan keluar
 ```
 
 ### Pengujian & Audit Kode
 
 ```bash
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 

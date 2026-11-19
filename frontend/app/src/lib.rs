@@ -2,6 +2,7 @@
 
 pub mod cli;
 pub mod fresh;
+pub mod watch;
 
 use std::borrow::Cow;
 use std::collections::HashMap;

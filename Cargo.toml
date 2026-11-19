@@ -44,6 +44,7 @@ walkdir = "2.5"
 rand = "0.8"
 shell-words = "1.1"
 tempfile = "3.14"
+notify = "8.2.2"
 
 # Fast incremental workspace rebuilds while keeping file:line panic backtraces
 [profile.dev]
