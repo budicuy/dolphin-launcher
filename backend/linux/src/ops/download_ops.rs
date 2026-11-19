@@ -220,6 +220,12 @@ impl LinuxBackend {
             {
                 return resume_job_with_preempt(&inner, job_id, install_id);
             }
+            let cancel_without_worker_install_id = match &cmd {
+                QueueCommand::Cancel(job_id) if !inner.queue.has_control(job_id) => {
+                    job_id.strip_prefix("game:").map(ToOwned::to_owned)
+                }
+                _ => None,
+            };
             let notify_slots = matches!(
                 cmd,
                 QueueCommand::Pause(_) | QueueCommand::Cancel(_) | QueueCommand::Prioritize(_)
@@ -227,6 +233,14 @@ impl LinuxBackend {
             let res = inner
                 .queue
                 .handle_command(cmd, &|ev| inner.emit(ev));
+            if res.is_ok()
+                && let Some(install_id) = cancel_without_worker_install_id
+            {
+                game_downloader::remove_download_state(
+                    &inner.config.dirs.downloads_state_dir(),
+                    &install_id,
+                );
+            }
             if notify_slots {
                 inner.download_slots.notify.notify_waiters();
             }

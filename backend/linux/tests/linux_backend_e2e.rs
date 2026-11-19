@@ -1383,6 +1383,26 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
+    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+        id: "wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        installed_version: String::new(),
+        sort_order: 0,
+        install_path: tmp.path().join("wuwa").to_string_lossy().into_owned(),
+        executable_path: tmp.path().join("wuwa/Client.exe").to_string_lossy().into_owned(),
+        installed_size_bytes: 0,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
     fs::create_dir_all(config.dirs.downloads_state_dir()).unwrap();
     fs::write(
         config.dirs.downloads_state_dir().join("wuwa.json"),
@@ -1476,6 +1496,103 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
     assert_eq!(
         cards[0].latest_version, "3.8.0",
         "reorder_installs must preserve latest_version from latest_versions instead of resetting to installed_version"
+    );
+}
+
+#[tokio::test]
+async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orphan_on_bootstrap() {
+    use hyperx_domain::QueueCommand;
+
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+    fs::create_dir_all(&config.dirs.config_dir).expect("create config_dir");
+    fs::create_dir_all(config.dirs.downloads_state_dir()).expect("create downloads_state_dir");
+
+    let game_dir = tmp.path().join("HsrGame");
+    fs::create_dir_all(&game_dir).unwrap();
+    let exe_path = game_dir.join("StarRail.exe");
+    fs::write(&exe_path, b"exe").unwrap();
+
+    let mut schema = hyperx_backend_linux::store::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(hyperx_backend_linux::store::PersistedInstall {
+        id: "hsr".into(),
+        game_id: "hsr".into(),
+        display_name: "Honkai: Star Rail".into(),
+        icon_path: None,
+        installed_version: "4.6.0".into(),
+        sort_order: 0,
+        install_path: game_dir.to_string_lossy().into_owned(),
+        executable_path: exe_path.to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    // Seed an orphaned download state for an install not present in config.json,
+    // plus a valid paused download state for `hsr`.
+    let orphan_state_path = config.dirs.downloads_state_dir().join("ghost_zzz.json");
+    let valid_state_path = config.dirs.downloads_state_dir().join("hsr.json");
+    fs::write(
+        &orphan_state_path,
+        serde_json::to_vec(&serde_json::json!({
+            "install_id": "ghost_zzz",
+            "game_id": "zzz",
+            "install_dir": tmp.path().join("ZZZ").to_string_lossy(),
+            "target_version": "3.3.0",
+            "mode": "FreshInstall"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &valid_state_path,
+        serde_json::to_vec(&serde_json::json!({
+            "install_id": "hsr",
+            "game_id": "hsr",
+            "install_dir": game_dir.to_string_lossy(),
+            "target_version": "4.7.0",
+            "mode": "Update"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let snap = backend.bootstrap().await.expect("bootstrap");
+
+    assert!(
+        !snap.queue.paused_jobs.iter().any(|j| j.install_id == "ghost_zzz"),
+        "orphaned download state must not be restored into paused_jobs"
+    );
+    assert!(
+        !orphan_state_path.exists(),
+        "orphaned download state file should be pruned on bootstrap"
+    );
+    assert!(
+        snap.queue.paused_jobs.iter().any(|j| j.install_id == "hsr"),
+        "valid paused download state should be restored"
+    );
+
+    backend
+        .queue_command(QueueCommand::Cancel("game:hsr".into()))
+        .await
+        .expect("cancel paused download");
+
+    assert!(
+        !valid_state_path.exists(),
+        "cancelling a paused download must remove its persisted state file"
+    );
+
+    let snap_after = backend.bootstrap().await.expect("bootstrap after cancel");
+    assert!(
+        snap_after.queue.paused_jobs.is_empty(),
+        "cancelled paused download must not reappear on next bootstrap"
     );
 }
 
