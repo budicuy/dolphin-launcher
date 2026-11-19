@@ -1,11 +1,16 @@
 //! Minimal ffmpeg sidecar decoder for looping background videos into GPUI BGRA frames.
 
+use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 
 use gpui::RenderImage;
+use sha2::{Digest, Sha256};
+
+const EMBEDDED_FFMPEG_ZST: &[u8] = include_bytes!("../../../../assets/bin/ffmpeg-linux-x86_64.zst");
 
 /// Fixed output width for decoded background video frames.
 pub const VIDEO_FRAME_WIDTH: u32 = 1920;
@@ -20,15 +25,13 @@ pub trait VideoFrameSource: Send + 'static {
     fn next_frame(&mut self) -> Result<Option<Arc<RenderImage>>, String>;
 }
 
-/// Resolves the `ffmpeg` binary path using HyperX Launcher's precedence order:
+/// Resolves a local `ffmpeg` binary path without consulting host `$PATH`:
 /// 1. `<exe_dir>/ffmpeg`
 /// 2. `<exe_dir>/bin/ffmpeg`
 /// 3. `<data_dir>/tools/ffmpeg`
-/// 4. `$PATH/ffmpeg`
 pub fn resolve_ffmpeg_binary(
     exe_dir: Option<&Path>,
     data_dir: Option<&Path>,
-    path_env: Option<&str>,
 ) -> Option<PathBuf> {
     if let Some(dir) = exe_dir {
         let direct = dir.join("ffmpeg");
@@ -48,32 +51,87 @@ pub fn resolve_ffmpeg_binary(
         }
     }
 
-    if let Some(path_str) = path_env {
-        for entry in std::env::split_paths(path_str) {
-            let candidate = entry.join("ffmpeg");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
     None
 }
 
-/// Convenience helper resolving `ffmpeg` from the current executable directory,
-/// XDG data directory, and `PATH` environment variable.
+fn embedded_ffmpeg_tag() -> String {
+    let digest = Sha256::digest(EMBEDDED_FFMPEG_ZST);
+    let mut tag = String::with_capacity(8);
+    for byte in &digest[..4] {
+        let _ = write!(&mut tag, "{byte:02x}");
+    }
+    tag
+}
+
+/// Ensures the embedded minimal `ffmpeg` binary is extracted into `tools_dir`
+/// with executable permissions and returns its path.
+pub fn ensure_embedded_ffmpeg(tools_dir: &Path) -> Result<PathBuf, String> {
+    let tag = embedded_ffmpeg_tag();
+    let target = tools_dir.join(format!("ffmpeg-{tag}"));
+    if target.is_file() {
+        return Ok(target);
+    }
+
+    std::fs::create_dir_all(tools_dir)
+        .map_err(|err| format!("failed to create tools directory: {err}"))?;
+
+    let tmp_path = tools_dir.join(format!(".ffmpeg-{tag}.{}.tmp", std::process::id()));
+    let mut tmp_file = File::create(&tmp_path)
+        .map_err(|err| format!("failed to create temp ffmpeg file: {err}"))?;
+
+    if let Err(err) = zstd::stream::copy_decode(EMBEDDED_FFMPEG_ZST, &mut tmp_file) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to decompress embedded ffmpeg: {err}"));
+    }
+
+    drop(tmp_file);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) =
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o755))
+        {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("failed to chmod embedded ffmpeg: {err}"));
+        }
+    }
+
+    match std::fs::rename(&tmp_path, &target) {
+        Ok(()) => Ok(target),
+        Err(err) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            if target.is_file() {
+                Ok(target)
+            } else {
+                Err(format!("failed to install embedded ffmpeg: {err}"))
+            }
+        }
+    }
+}
+
+/// Resolves a bundled local `ffmpeg` binary or extracts the embedded minimal `ffmpeg`
+/// into `<XDG_DATA_HOME>/hyperx-launcher/tools/` (never falling back to host `$PATH`).
 pub fn find_ffmpeg_binary() -> Option<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|p| p.parent().map(Path::to_path_buf));
     let data_dir = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share"))
         })
         .map(|base| base.join("hyperx-launcher"));
-    let path_env = std::env::var("PATH").ok();
-    resolve_ffmpeg_binary(exe_dir.as_deref(), data_dir.as_deref(), path_env.as_deref())
+
+    if let Some(bundled) = resolve_ffmpeg_binary(exe_dir.as_deref(), data_dir.as_deref()) {
+        return Some(bundled);
+    }
+
+    let tools_dir = data_dir
+        .map(|base| base.join("tools"))
+        .unwrap_or_else(|| std::env::temp_dir().join("hyperx-launcher-tools"));
+    ensure_embedded_ffmpeg(&tools_dir).ok()
 }
 
 /// Sidecar `ffmpeg` process streaming looped raw BGRA frames over stdout.

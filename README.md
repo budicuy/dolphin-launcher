@@ -17,7 +17,7 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 - **UI & Rendering:** `gpui-ce` & `gpui_ce_platform` (Wayland / X11, wgpu)
 - **Async Runtime & Concurrency:** `tokio` (multi-threaded runtime), `async-channel`
 - **Networking & TLS:** `reqwest` dengan `rustls-tls`, `gzip`, `stream`, `json`
-- **Media & Video:** `ffmpeg` (sidecar decoder untuk video background), `image` (PNG, JPEG, WebP)
+- **Media & Video:** `ffmpeg` minimal tertanam (*embedded* terkompresi `zstd` untuk video background), `image` (PNG, JPEG, WebP)
 - **Serialisasi & Arsip:** `serde`, `serde_json`, `tar`, `flate2`, `xz2`, `zstd`
 - **Integritas & Utilitas Sistem:** `sha2`, `md-5`, `hex`, `libc` (`statvfs`), `walkdir`, `shell-words`, `chrono`, `rust-embed`
 
@@ -25,7 +25,6 @@ Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](ht
 
 - Rust toolchain dengan dukungan Edition 2024 (`rustc` & `cargo` terbaru)
 - Library development Wayland / X11 serta Vulkan/OpenGL yang dibutuhkan oleh GPUI di Linux
-- `ffmpeg` terpasang di `PATH` (untuk pemutaran video background)
 
 ## Development
 

@@ -2918,6 +2918,8 @@ dependencies = [
  "hyperx-ui-kit",
  "image",
  "rust-embed",
+ "sha2 0.10.9",
+ "zstd",
 ]
 
 [[package]]
