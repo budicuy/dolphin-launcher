@@ -4,10 +4,9 @@ pub mod after_launch;
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use gpui::{AppContext, AssetSource, Entity};
-use hyperx_backend_api::LauncherBackend;
+use hyperx_backend_linux::LinuxBackend;
 use hyperx_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
@@ -134,55 +133,34 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
     });
 }
 
-/// Runs `backend.bootstrap()` on GPUI's background executor, hydrates all stores,
-/// and loads active install details asynchronously.
-pub fn spawn_bootstrap_sync(
-    backend: Arc<dyn LauncherBackend>,
-    library: Entity<LibraryEntity>,
-    queue: Entity<QueueUiEntity>,
-    runners: Entity<RunnersEntity>,
-    session: Entity<SessionEntity>,
+/// Synchronously executes local initial bootstrap and active-install hydration before opening
+/// the main GPUI window so Frame 1 renders directly without an empty-library flash.
+pub fn hydrate_initial_bootstrap_blocking(
+    backend: &LinuxBackend,
+    library: &Entity<LibraryEntity>,
+    queue: &Entity<QueueUiEntity>,
+    runners: &Entity<RunnersEntity>,
+    session: &Entity<SessionEntity>,
     cx: &mut gpui::App,
 ) {
-    let bg_backend = Arc::clone(&backend);
-    let bootstrap_task = cx
-        .background_executor()
-        .spawn(async move { bg_backend.bootstrap().await });
-
-    cx.spawn(async move |cx| match bootstrap_task.await {
-        Ok(snapshot) => {
+    match backend.bootstrap_initial_snapshot_blocking() {
+        Ok((snapshot, details_result)) => {
             let target_install_id = snapshot.active_install_id.clone();
 
             hydrate_stores_from_snapshot(
                 &snapshot,
                 snapshot.catalog.clone(),
                 snapshot.install_settings.clone(),
-                &library,
-                &queue,
-                &runners,
-                &session,
+                library,
+                queue,
+                runners,
+                session,
                 cx,
             );
 
             if let Some(install_id) = target_install_id {
-                library.update(cx, |lib, cx| {
-                    lib.select_install(install_id.clone());
-                    cx.notify();
-                });
-
-                let sel_backend = Arc::clone(&backend);
-                let sel_task = cx
-                    .background_executor()
-                    .spawn(async move { sel_backend.select_install(&install_id).await });
-
-                match sel_task.await {
-                    Ok(details) => {
-                        library.update(cx, |lib, cx| {
-                            lib.select_install(details.id.clone());
-                            lib.set_details(details);
-                            cx.notify();
-                        });
-                    }
+                let details_opt = match details_result {
+                    Ok(details) => details,
                     Err(err) => {
                         let detail = format!("Failed to fetch initial install details: {err:?}");
                         session.update(cx, |sess, cx| {
@@ -194,8 +172,17 @@ pub fn spawn_bootstrap_sync(
                             );
                             cx.notify();
                         });
+                        None
                     }
-                }
+                };
+                library.update(cx, |lib, cx| {
+                    lib.select_install(install_id);
+                    if let Some(details) = details_opt {
+                        lib.select_install(details.id.clone());
+                        lib.set_details(details);
+                    }
+                    cx.notify();
+                });
             }
         }
         Err(err) => {
@@ -206,6 +193,5 @@ pub fn spawn_bootstrap_sync(
                 cx.notify();
             });
         }
-    })
-    .detach();
+    }
 }

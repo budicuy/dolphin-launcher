@@ -509,3 +509,78 @@ fn active_downloads_block_tray_handoff_to_preserve_downloads_and_checkpoints() {
     );
     assert!(!ctrl.is_window_open());
 }
+
+#[test]
+fn pre_hydration_populates_stores_and_active_details_before_window_render() {
+    use std::sync::{Arc, Mutex};
+
+    use gpui::{AppContext, QuitMode};
+    use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
+    use hyperx_ui_shell::state::{LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity};
+    use tempfile::TempDir;
+
+    let tmp = TempDir::new().expect("create temp dir");
+    let root = tmp.path();
+    let dirs = LinuxDirs {
+        config_dir: root.join("config"),
+        data_dir: root.join("data"),
+        cache_dir: root.join("cache"),
+        umu_data_dir: root.join("umu"),
+    };
+    let linux = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs))
+        .expect("init LinuxBackend with temp dirs");
+
+    let catalog_len = Arc::new(Mutex::new(0usize));
+    let has_active_catalog = Arc::new(Mutex::new(false));
+    let setup_completed = Arc::new(Mutex::new(true));
+
+    let catalog_len_out = Arc::clone(&catalog_len);
+    let has_active_out = Arc::clone(&has_active_catalog);
+    let setup_out = Arc::clone(&setup_completed);
+
+    gpui_platform::headless()
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            let library = cx.new(|_| LibraryEntity::default());
+            let queue = cx.new(|_| QueueUiEntity::default());
+            let runners = cx.new(|_| RunnersEntity::default());
+            let session = cx.new(|_| SessionEntity::default());
+
+            hyperx_app::hydrate_initial_bootstrap_blocking(
+                &linux, &library, &queue, &runners, &session, cx,
+            );
+
+            let lib = library.read(cx);
+            *catalog_len_out.lock().unwrap() = lib.catalog.len();
+            *has_active_out.lock().unwrap() = lib.active_catalog_entry().is_some();
+            *setup_out.lock().unwrap() = session.read(cx).global_settings.setup_completed;
+
+            cx.spawn(async move |cx| {
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(
+        *catalog_len.lock().unwrap() > 0,
+        "Pre-hydration must populate catalog before opening GPUI window"
+    );
+    assert!(
+        *has_active_catalog.lock().unwrap(),
+        "Pre-hydration must auto-select first catalog entry before opening GPUI window"
+    );
+    assert!(
+        !*setup_completed.lock().unwrap(),
+        "Pre-hydration must propagate fresh config setup_completed == false before Frame 1"
+    );
+
+    let app_src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for file in walk_rs_files(&app_src_dir) {
+        let content = std::fs::read_to_string(&file).expect("read frontend/app/src file");
+        assert!(
+            !content.contains("spawn_bootstrap_sync"),
+            "Legacy async spawn_bootstrap_sync must be removed from {}",
+            file.display()
+        );
+    }
+}
