@@ -1,16 +1,24 @@
-//! Unified After Launch lifecycle coordinator: System Tray (`ksni`), GPU/VRAM-free
-//! window hide-on-play / restore-on-exit, and manual close behavior.
+//! Unified After Launch lifecycle coordinator:
+//! - Headless Supervisor process holding `ksni` System Tray (`0 MiB` VRAM, `0%` GPU, minimal RAM)
+//! - GPUI UI Child process (`HYPERX_UI_CHILD=1`) that exits with `EXIT_HIDE_TO_TRAY` (`42`) on
+//!   game start in `AfterLaunchAction::SystemTray` mode so the kernel releases `/dev/nvidia0`/WGPU.
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use gpui::{
     App, AppContext, Bounds, Entity, Focusable, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, size,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{AfterLaunchAction, GameAction, RunningState};
+use hyperx_backend_linux::{
+    LinuxDirs, PersistedSessionInfo, is_session_alive, terminate_session_processes,
+};
+use hyperx_domain::{AfterLaunchAction, RunningState};
 use hyperx_ui_kit::tokens::ThemeExt;
 use hyperx_ui_shell::state::{
     LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
@@ -18,7 +26,24 @@ use hyperx_ui_shell::state::{
 use hyperx_ui_shell::views::RootShell;
 use ksni::blocking::TrayMethods;
 
-/// Side-effect returned by [`AfterLaunchController::sync_session`].
+/// Exit status emitted by the UI child process to hand off an active game session to the
+/// lightweight System Tray supervisor (releasing GPU/Vulkan/VRAM completely).
+pub const EXIT_HIDE_TO_TRAY: i32 = 42;
+
+/// Environment flag indicating the current process should run the GPUI UI child rather than the
+/// lightweight tray supervisor.
+pub const ENV_UI_CHILD: &str = "HYPERX_UI_CHILD";
+
+/// Session token passed by the supervisor when reopening the UI via "Show Launcher" mid-game so
+/// the UI child does not immediately hide itself again for that same running game session.
+pub const ENV_SKIP_TRAY_SESSION_TOKEN: &str = "HYPERX_SKIP_TRAY_SESSION_TOKEN";
+
+/// Returns `true` when invoked as the GPUI UI child process under the tray supervisor.
+pub fn is_ui_child_process() -> bool {
+    std::env::var_os(ENV_UI_CHILD).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Side-effect returned by [`AfterLaunchController::sync_session_with_token`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AfterLaunchEffect {
     None,
@@ -34,13 +59,14 @@ pub enum TrayCommand {
     Quit,
 }
 
-/// Pure state machine coordinating GPUI window visibility and tray activation across game runs.
+/// Pure state machine coordinating GPUI window visibility and tray handoff across game runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AfterLaunchController {
     last_running_state: RunningState,
     window_open: bool,
     hidden_for_game: bool,
     tray_active: bool,
+    skip_tray_session_token: Option<String>,
 }
 
 impl Default for AfterLaunchController {
@@ -52,12 +78,28 @@ impl Default for AfterLaunchController {
 impl AfterLaunchController {
     /// Creates a new controller given whether the initial launcher window is open.
     pub fn new(window_open: bool) -> Self {
+        Self::new_with_skip_token(window_open, None)
+    }
+
+    /// Creates a new controller with an optional active-session token to keep visible on reopen.
+    pub fn new_with_skip_token(window_open: bool, skip_tray_session_token: Option<String>) -> Self {
         Self {
             last_running_state: RunningState::Idle,
             window_open,
             hidden_for_game: false,
             tray_active: false,
+            skip_tray_session_token: skip_tray_session_token.filter(|s| !s.is_empty()),
         }
+    }
+
+    /// Updates or clears the active-session token guarded against automatic tray handoff.
+    pub fn set_skip_tray_for_active_session(&mut self, token: Option<String>) {
+        self.skip_tray_session_token = token.filter(|s| !s.is_empty());
+    }
+
+    /// Returns the currently skipped active-session token, if any.
+    pub fn skip_tray_session_token(&self) -> Option<&str> {
+        self.skip_tray_session_token.as_deref()
     }
 
     /// Returns whether the launcher window is currently open.
@@ -75,33 +117,61 @@ impl AfterLaunchController {
         self.tray_active
     }
 
-    /// Processes a session running-state or setting transition and returns the required window effect.
+    /// Processes a session running-state or setting transition without an active session token.
     pub fn sync_session(
         &mut self,
         running_state: RunningState,
         action: AfterLaunchAction,
     ) -> AfterLaunchEffect {
-        let was_playing = self.last_running_state != RunningState::Idle;
-        let is_playing = running_state != RunningState::Idle;
+        self.sync_session_with_token(running_state, action, None)
+    }
+
+    /// Processes a session running-state or setting transition with the active session token,
+    /// returning the required lifecycle side-effect.
+    ///
+    /// Handoff (`HideToTray`) only triggers on entering `RunningState::Running` (after launch
+    /// validation succeeded and `active-session.json` is saved), unless `active_session_token`
+    /// matches `skip_tray_session_token` from a manual "Show Launcher" reopen.
+    pub fn sync_session_with_token(
+        &mut self,
+        running_state: RunningState,
+        action: AfterLaunchAction,
+        active_session_token: Option<&str>,
+    ) -> AfterLaunchEffect {
+        let prev_state = self.last_running_state;
         self.last_running_state = running_state;
 
-        if !was_playing && is_playing {
-            if action == AfterLaunchAction::SystemTray && self.window_open {
-                self.window_open = false;
-                self.hidden_for_game = true;
-                self.tray_active = true;
-                return AfterLaunchEffect::HideToTray;
+        if running_state == RunningState::Idle {
+            // Reset skip guard when returning to Idle so subsequent launches hide normally.
+            self.skip_tray_session_token = None;
+            if prev_state != RunningState::Idle {
+                self.tray_active = false;
+                if self.hidden_for_game {
+                    self.hidden_for_game = false;
+                    self.window_open = true;
+                    return AfterLaunchEffect::RestoreFromTray;
+                }
             }
             return AfterLaunchEffect::None;
         }
 
-        if was_playing && !is_playing {
-            self.tray_active = false;
-            if self.hidden_for_game {
-                self.hidden_for_game = false;
-                self.window_open = true;
-                return AfterLaunchEffect::RestoreFromTray;
+        if prev_state != RunningState::Running
+            && running_state == RunningState::Running
+            && action == AfterLaunchAction::SystemTray
+            && self.window_open
+        {
+            let skip_current = match (&self.skip_tray_session_token, active_session_token) {
+                (Some(skip), Some(active)) => skip == active,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if skip_current {
+                return AfterLaunchEffect::None;
             }
+            self.window_open = false;
+            self.hidden_for_game = true;
+            self.tray_active = true;
+            return AfterLaunchEffect::HideToTray;
         }
 
         AfterLaunchEffect::None
@@ -127,7 +197,7 @@ impl AfterLaunchController {
     }
 }
 
-/// Dependencies needed to open or reopen the launcher GPUI window cleanly.
+/// Dependencies needed to open the launcher GPUI window cleanly.
 #[derive(Clone)]
 pub struct LauncherWindowDeps {
     pub backend: Arc<dyn LauncherBackend>,
@@ -139,9 +209,17 @@ pub struct LauncherWindowDeps {
 }
 
 struct HyperxTray {
-    tx: async_channel::Sender<TrayCommand>,
+    tx: Mutex<mpsc::Sender<TrayCommand>>,
     game_running: bool,
     icon: Vec<ksni::Icon>,
+}
+
+impl HyperxTray {
+    fn send(&self, cmd: TrayCommand) {
+        if let Ok(tx) = self.tx.lock() {
+            let _ = tx.send(cmd);
+        }
+    }
 }
 
 impl ksni::Tray for HyperxTray {
@@ -162,7 +240,7 @@ impl ksni::Tray for HyperxTray {
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.tx.try_send(TrayCommand::ShowLauncher);
+        self.send(TrayCommand::ShowLauncher);
     }
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -172,7 +250,7 @@ impl ksni::Tray for HyperxTray {
             StandardItem {
                 label: "Show Launcher".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    let _ = this.tx.try_send(TrayCommand::ShowLauncher);
+                    this.send(TrayCommand::ShowLauncher);
                 }),
                 ..Default::default()
             }
@@ -182,7 +260,7 @@ impl ksni::Tray for HyperxTray {
                 enabled: self.game_running,
                 visible: self.game_running,
                 activate: Box::new(|this: &mut Self| {
-                    let _ = this.tx.try_send(TrayCommand::StopGame);
+                    this.send(TrayCommand::StopGame);
                 }),
                 ..Default::default()
             }
@@ -191,7 +269,7 @@ impl ksni::Tray for HyperxTray {
             StandardItem {
                 label: "Quit".to_string(),
                 activate: Box::new(|this: &mut Self| {
-                    let _ = this.tx.try_send(TrayCommand::Quit);
+                    this.send(TrayCommand::Quit);
                 }),
                 ..Default::default()
             }
@@ -237,46 +315,179 @@ fn build_tray_icon_pixmap() -> Vec<ksni::Icon> {
     }]
 }
 
+enum TrayStandbyOutcome {
+    RespawnUi { skip_token: Option<String> },
+    Quit(i32),
+}
+
+fn spawn_ui_child(
+    exe: &Path,
+    skip_session_token: Option<&str>,
+) -> std::io::Result<std::process::Child> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(std::env::args_os().skip(1));
+    cmd.env(ENV_UI_CHILD, "1");
+    if let Some(token) = skip_session_token {
+        cmd.env(ENV_SKIP_TRAY_SESSION_TOKEN, token);
+    } else {
+        cmd.env_remove(ENV_SKIP_TRAY_SESSION_TOKEN);
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // Terminate UI child immediately if the supervisor dies (e.g. watchexec restart).
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                Ok(())
+            });
+        }
+    }
+
+    cmd.spawn()
+}
+
+fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
+    let Some(initial_info) = PersistedSessionInfo::load_from_file(session_file) else {
+        return TrayStandbyOutcome::RespawnUi { skip_token: None };
+    };
+    if !is_session_alive(&initial_info) {
+        PersistedSessionInfo::remove_file(session_file);
+        return TrayStandbyOutcome::RespawnUi { skip_token: None };
+    }
+
+    let (tx, rx) = mpsc::channel::<TrayCommand>();
+    let tray = HyperxTray {
+        tx: Mutex::new(tx),
+        game_running: true,
+        icon: build_tray_icon_pixmap(),
+    };
+    let tray_handle = match tray.spawn() {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            eprintln!("Warning: failed to initialize system tray icon: {err}");
+            None
+        }
+    };
+
+    let poll_interval = Duration::from_millis(400);
+    let outcome = loop {
+        match rx.recv_timeout(poll_interval) {
+            Ok(TrayCommand::ShowLauncher) => {
+                let skip_token = PersistedSessionInfo::load_from_file(session_file)
+                    .filter(is_session_alive)
+                    .map(|info| info.session_token);
+                if skip_token.is_none() {
+                    PersistedSessionInfo::remove_file(session_file);
+                }
+                break TrayStandbyOutcome::RespawnUi { skip_token };
+            }
+            Ok(TrayCommand::StopGame) => {
+                if let Some(info) = PersistedSessionInfo::load_from_file(session_file) {
+                    terminate_session_processes(&info);
+                }
+                PersistedSessionInfo::remove_file(session_file);
+                break TrayStandbyOutcome::RespawnUi { skip_token: None };
+            }
+            Ok(TrayCommand::Quit) => {
+                if let Some(info) = PersistedSessionInfo::load_from_file(session_file) {
+                    terminate_session_processes(&info);
+                }
+                PersistedSessionInfo::remove_file(session_file);
+                break TrayStandbyOutcome::Quit(0);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                match PersistedSessionInfo::load_from_file(session_file) {
+                    Some(info) if is_session_alive(&info) => continue,
+                    _ => {
+                        PersistedSessionInfo::remove_file(session_file);
+                        break TrayStandbyOutcome::RespawnUi { skip_token: None };
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                loop {
+                    std::thread::sleep(poll_interval);
+                    match PersistedSessionInfo::load_from_file(session_file) {
+                        Some(info) if is_session_alive(&info) => continue,
+                        _ => {
+                            PersistedSessionInfo::remove_file(session_file);
+                            break;
+                        }
+                    }
+                }
+                break TrayStandbyOutcome::RespawnUi { skip_token: None };
+            }
+        }
+    };
+
+    if let Some(handle) = tray_handle {
+        handle.shutdown().wait();
+    }
+    outcome
+}
+
+/// Runs the lightweight parent supervisor process without initializing GPUI or Vulkan/WGPU.
+///
+/// Spawns the GPUI UI child (`HYPERX_UI_CHILD=1`) and holds only the `ksni` System Tray icon
+/// when the UI child exits with `EXIT_HIDE_TO_TRAY` (`42`), releasing GPU memory completely while
+/// a game runs. Returns the process exit code once the user closes or quits the launcher.
+pub fn run_tray_supervisor() -> i32 {
+    let exe = match std::env::current_exe() {
+        Ok(path) => path,
+        Err(err) => {
+            eprintln!("Failed to resolve launcher executable path: {err}");
+            return 1;
+        }
+    };
+    let session_file = LinuxDirs::resolve_from_env().active_session_file();
+    let mut skip_token_for_next_child: Option<String> = None;
+
+    loop {
+        let mut child = match spawn_ui_child(&exe, skip_token_for_next_child.as_deref()) {
+            Ok(child) => child,
+            Err(err) => {
+                eprintln!("Failed to spawn HyperX UI child process: {err}");
+                return 1;
+            }
+        };
+
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(err) => {
+                eprintln!("Failed waiting on HyperX UI child process: {err}");
+                return 1;
+            }
+        };
+
+        if status.code() == Some(EXIT_HIDE_TO_TRAY) {
+            match wait_in_tray_until_restore(&session_file) {
+                TrayStandbyOutcome::RespawnUi { skip_token } => {
+                    skip_token_for_next_child = skip_token;
+                    continue;
+                }
+                TrayStandbyOutcome::Quit(code) => return code,
+            }
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            if let Some(code) = status.code() {
+                return code;
+            }
+            if let Some(sig) = status.signal() {
+                return 128 + sig;
+            }
+        }
+        return status.code().unwrap_or(1);
+    }
+}
+
 struct SharedLifecycleState {
     controller: AfterLaunchController,
     window: Option<WindowHandle<RootShell>>,
-    tray_handle: Option<ksni::blocking::Handle<HyperxTray>>,
-}
-
-fn ensure_tray_started(
-    state: &mut SharedLifecycleState,
-    tx: &async_channel::Sender<TrayCommand>,
-    game_running: bool,
-) {
-    if let Some(ref handle) = state.tray_handle {
-        if !handle.is_closed() {
-            let _ = handle.update(|tray| {
-                tray.game_running = game_running;
-            });
-            return;
-        }
-        state.tray_handle = None;
-    }
-
-    let tray = HyperxTray {
-        tx: tx.clone(),
-        game_running,
-        icon: build_tray_icon_pixmap(),
-    };
-    match tray.spawn() {
-        Ok(handle) => {
-            state.tray_handle = Some(handle);
-        }
-        Err(err) => {
-            eprintln!("Warning: failed to initialize system tray icon: {err}");
-        }
-    }
-}
-
-fn shutdown_tray(state: &mut SharedLifecycleState) {
-    if let Some(handle) = state.tray_handle.take() {
-        handle.shutdown().wait();
-    }
 }
 
 /// Opens the primary GPUI launcher window and binds its manual close (`X`) quit handler.
@@ -334,7 +545,6 @@ fn open_launcher_window(
         window.on_window_should_close(cx, move |_, cx| {
             let mut st = shared_for_close.borrow_mut();
             st.window = None;
-            shutdown_tray(&mut st);
             if st.controller.on_manual_window_close() {
                 cx.quit();
             }
@@ -345,134 +555,48 @@ fn open_launcher_window(
     Ok(handle)
 }
 
-/// Initializes window opening, After Launch session observer, and System Tray event handling.
+/// Initializes window opening and the After Launch UI child handoff observer.
 pub fn init_after_launch_coordinator(
     deps: LauncherWindowDeps,
     cx: &mut App,
 ) -> gpui::Result<WindowHandle<RootShell>> {
+    let skip_token = std::env::var(ENV_SKIP_TRAY_SESSION_TOKEN)
+        .ok()
+        .filter(|s| !s.is_empty());
     let shared = Rc::new(RefCell::new(SharedLifecycleState {
-        controller: AfterLaunchController::new(true),
+        controller: AfterLaunchController::new_with_skip_token(true, skip_token),
         window: None,
-        tray_handle: None,
     }));
 
     let initial_window = open_launcher_window(&deps, &shared, cx)?;
     shared.borrow_mut().window = Some(initial_window);
 
-    let (tray_tx, tray_rx) = async_channel::unbounded::<TrayCommand>();
-
-    // Observe session state changes to hide window into System Tray while playing
-    // and restore it automatically when the game exits.
+    let session_file = LinuxDirs::resolve_from_env().active_session_file();
     let shared_obs = Rc::clone(&shared);
-    let deps_obs = deps.clone();
-    let tx_obs = tray_tx.clone();
     cx.observe(&deps.session, move |sess_entity, cx| {
         let (running_state, action) = {
             let sess = sess_entity.read(cx);
             (sess.running_state, sess.global_settings.after_launch)
         };
-        let is_playing = running_state != RunningState::Idle;
+        let active_token = (running_state == RunningState::Running)
+            .then(|| PersistedSessionInfo::load_from_file(&session_file))
+            .flatten()
+            .map(|info| info.session_token);
 
-        let effect = {
-            let mut st = shared_obs.borrow_mut();
-            let eff = st.controller.sync_session(running_state, action);
-            if let Some(ref tray) = st.tray_handle {
-                let _ = tray.update(|t| t.game_running = is_playing);
-            }
-            eff
-        };
+        let effect = shared_obs
+            .borrow_mut()
+            .controller
+            .sync_session_with_token(running_state, action, active_token.as_deref());
 
-        match effect {
-            AfterLaunchEffect::HideToTray => {
-                let win_to_close = {
-                    let mut st = shared_obs.borrow_mut();
-                    ensure_tray_started(&mut st, &tx_obs, true);
-                    st.window.take()
-                };
-                if let Some(win) = win_to_close {
-                    let _ = win.update(cx, |_, window, _| {
-                        window.remove_window();
-                    });
-                }
+        if effect == AfterLaunchEffect::HideToTray {
+            if let Some(win) = shared_obs.borrow_mut().window.take() {
+                let _ = win.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
             }
-            AfterLaunchEffect::RestoreFromTray => {
-                {
-                    let mut st = shared_obs.borrow_mut();
-                    shutdown_tray(&mut st);
-                }
-                match open_launcher_window(&deps_obs, &shared_obs, cx) {
-                    Ok(win) => {
-                        shared_obs.borrow_mut().window = Some(win);
-                        cx.activate(true);
-                    }
-                    Err(err) => {
-                        eprintln!("Failed to reopen launcher window after game exit: {err}");
-                    }
-                }
-            }
-            AfterLaunchEffect::None => {
-                if !is_playing {
-                    let mut st = shared_obs.borrow_mut();
-                    if !st.controller.is_tray_active() {
-                        shutdown_tray(&mut st);
-                    }
-                }
-            }
-        }
-    })
-    .detach();
-
-    // Process System Tray menu actions inside GPUI's foreground executor.
-    let shared_tray = Rc::clone(&shared);
-    let deps_tray = deps;
-    cx.spawn(async move |cx| {
-        while let Ok(cmd) = tray_rx.recv().await {
-            match cmd {
-                TrayCommand::ShowLauncher => {
-                    cx.update(|cx| {
-                        let should_open = shared_tray.borrow_mut().controller.on_tray_show_requested();
-                        if should_open {
-                            match open_launcher_window(&deps_tray, &shared_tray, cx) {
-                                Ok(win) => {
-                                    shared_tray.borrow_mut().window = Some(win);
-                                }
-                                Err(err) => {
-                                    eprintln!("Failed to reopen window from system tray: {err}");
-                                }
-                            }
-                        } else if let Some(win) = shared_tray.borrow().window {
-                            let _ = win.update(cx, |root, window, cx| {
-                                let fh = root.focus_handle(cx);
-                                window.focus(&fh, cx);
-                            });
-                        }
-                        cx.activate(true);
-                    });
-                }
-                TrayCommand::StopGame => {
-                    let backend = Arc::clone(&deps_tray.backend);
-                    cx.background_executor()
-                        .spawn(async move {
-                            let _ = backend
-                                .trigger_game_action("__session__", GameAction::Cancel)
-                                .await;
-                        })
-                        .detach();
-                }
-                TrayCommand::Quit => {
-                    cx.update(|cx| {
-                        let mut st = shared_tray.borrow_mut();
-                        if let Some(win) = st.window.take() {
-                            let _ = win.update(cx, |_, window, _| {
-                                window.remove_window();
-                            });
-                        }
-                        shutdown_tray(&mut st);
-                        cx.quit();
-                    });
-                    break;
-                }
-            }
+            // Exit with handoff code 42 without tearing down the detached game session so the
+            // lightweight supervisor takes over the tray at 0 MiB VRAM and 0.0% CPU.
+            std::process::exit(EXIT_HIDE_TO_TRAY);
         }
     })
     .detach();

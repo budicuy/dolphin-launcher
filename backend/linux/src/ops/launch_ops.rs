@@ -166,7 +166,7 @@ impl LinuxBackend {
                 armed: true,
             };
 
-            let (inst, exit_after_launch, allow_downloads_while_playing) = {
+            let (inst, after_launch, allow_downloads_while_playing) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -181,10 +181,12 @@ impl LinuxBackend {
                     })?;
                 (
                     inst,
-                    guard.global.resolved_after_launch().exits_launcher(),
+                    guard.global.resolved_after_launch(),
                     guard.global.allow_downloads_while_playing,
                 )
             };
+            let exit_after_launch = after_launch.exits_launcher();
+            let null_stdio = after_launch.uses_system_tray();
 
             // Resolve runner directory
             let runner_version = inst.settings.runner_version.trim();
@@ -340,11 +342,12 @@ impl LinuxBackend {
             let inner_for_events = Arc::clone(&inner);
             let exited_install_id = inst.id.clone();
             let session_file = inner.config.dirs.active_session_file();
-            let handle = spawn_and_track_game(
+            let handle = crate::launcher::spawn_and_track_game_with_options(
                 inst.id.clone(),
                 session_file,
                 plan,
                 connectivity,
+                null_stdio,
                 move |event| {
                 if let BackendEvent::SessionChanged {
                     running,

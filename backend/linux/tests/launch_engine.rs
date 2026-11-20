@@ -727,3 +727,113 @@ wait
     q.cancel_all();
     assert!(c1.is_cancelled() && c2.is_cancelled());
 }
+
+#[tokio::test]
+async fn test_null_stdio_mode_binds_dev_null_and_survives_noisy_output_without_sigpipe() {
+    use hyperx_backend_linux::{spawn_and_track_game_with_options, PersistedSessionInfo};
+    use std::sync::{Arc, Mutex};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let marker_file = base.join("stdio_targets.txt");
+    let fake_umu = base.join("fake-steamrt-entry");
+    let script = r#"#!/bin/sh
+i=0
+while [ "$i" -lt 200 ]; do
+  echo "noisy stdout line $i"
+  echo "noisy stderr line $i" >&2
+  i=$((i + 1))
+done
+(
+  readlink /proc/$$/fd/1 2>/dev/null || echo unknown
+  readlink /proc/$$/fd/2 2>/dev/null || echo unknown
+) > "$HX_MARKER_FILE"
+"#;
+    fs::write(&fake_umu, script).unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
+    fs::create_dir_all(&proton_path).unwrap();
+
+    let plan = LaunchPlan {
+        steamrt_entry_point: fake_umu,
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix,
+        proton_path,
+        args: vec![],
+        env_pairs: vec![(
+            "HX_MARKER_FILE".to_string(),
+            marker_file.to_string_lossy().to_string(),
+        )],
+        exit_after_launch: false,
+    };
+
+    let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+    let events_cb = Arc::clone(&events);
+    let session_file = base.join("active-session.json");
+    let _session = spawn_and_track_game_with_options(
+        "test-null-stdio".to_string(),
+        session_file.clone(),
+        plan,
+        ConnectivityStatus::Online,
+        true,
+        move |ev| {
+            events_cb.lock().unwrap().push(ev);
+        },
+    )
+    .expect("spawn_and_track_game_with_options");
+
+    for _ in 0..50 {
+        if marker_file.exists() && !session_file.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    let targets = fs::read_to_string(&marker_file).expect("marker_file written");
+    let lines: Vec<&str> = targets.lines().collect();
+    assert_eq!(
+        lines,
+        vec!["/dev/null", "/dev/null"],
+        "null_stdio mode must bind stdout and stderr directly to /dev/null to avoid SIGPIPE on UI child exit"
+    );
+
+    let recorded = events.lock().unwrap();
+    let states: Vec<RunningState> = recorded
+        .iter()
+        .filter_map(|e| match e {
+            BackendEvent::SessionChanged { running, .. } => Some(*running),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            RunningState::Preparing,
+            RunningState::Launching,
+            RunningState::Running,
+            RunningState::Idle,
+        ]
+    );
+    assert!(
+        recorded
+            .iter()
+            .all(|e| !matches!(e, BackendEvent::Toast { .. })),
+        "Unexpected error toast: {:?}",
+        *recorded
+    );
+    assert!(
+        PersistedSessionInfo::load_from_file(&session_file).is_none(),
+        "session file should be cleaned up once the process completes"
+    );
+}

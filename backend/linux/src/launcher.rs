@@ -507,13 +507,37 @@ pub fn attach_persisted_session(
 /// - `RunningState::Running`
 /// - When `exit_after_launch == true`: detaches in a separate process group with null stdio,
 ///   emits `BackendEvent::ExitRequested`, and exits.
-/// - When `exit_after_launch == false`: pipes stdio, collects tail stdout/stderr (up to 64 KiB / 200 lines),
-///   awaits completion, returns to `RunningState::Idle`, and emits `BackendEvent::Toast` if exit code is non-zero.
+/// - When `exit_after_launch == false`: tracks completion in its own process group, returns to
+///   `RunningState::Idle`, and emits `BackendEvent::Toast` if exit code is non-zero; pipes stdio
+///   (collecting tail stdout/stderr up to 64 KiB / 200 lines) unless `null_stdio` is enabled.
 pub fn spawn_and_track_game(
     install_id: String,
     session_file: PathBuf,
     plan: LaunchPlan,
     connectivity: ConnectivityStatus,
+    on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
+) -> Result<RunningProcessSession, BackendError> {
+    spawn_and_track_game_with_options(
+        install_id,
+        session_file,
+        plan,
+        connectivity,
+        false,
+        on_event,
+    )
+}
+
+/// Variant of [`spawn_and_track_game`] allowing the caller to detach game stdio to `/dev/null`
+/// (`null_stdio = true`) even when `exit_after_launch == false`.
+///
+/// Prevents `SIGPIPE` when handing off a running game session from an exiting UI child process to
+/// a tray supervisor.
+pub fn spawn_and_track_game_with_options(
+    install_id: String,
+    session_file: PathBuf,
+    plan: LaunchPlan,
+    connectivity: ConnectivityStatus,
+    null_stdio: bool,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<RunningProcessSession, BackendError> {
     let on_event = Arc::new(on_event);
@@ -616,8 +640,13 @@ pub fn spawn_and_track_game(
         }
     } else {
         cmd.stdin(Stdio::null());
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
+        if null_stdio {
+            cmd.stdout(Stdio::null());
+            cmd.stderr(Stdio::null());
+        } else {
+            cmd.stdout(Stdio::piped());
+            cmd.stderr(Stdio::piped());
+        }
         #[cfg(unix)]
         cmd.process_group(0);
 
