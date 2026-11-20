@@ -88,6 +88,7 @@ impl IslandSettingsPanel {
             .border_color(t.colors.border_subtle)
             .flex()
             .items_center()
+            .self_start()
             .gap(t.scale.space_xxs());
 
         for (label, id, action) in options {
@@ -109,13 +110,14 @@ impl IslandSettingsPanel {
 
         div()
             .w_full()
+            .min_w_0()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_sm())
+            .flex_col()
+            .gap(t.scale.space_xs())
             .child(
                 div()
-                    .flex_1()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_xxs())
