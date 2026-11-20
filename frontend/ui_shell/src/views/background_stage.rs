@@ -19,6 +19,19 @@ use crate::views::video_decoder::{
 /// Maximum number of decoded first-frame video posters retained in memory.
 pub const MAX_VIDEO_POSTER_CACHE: usize = 8;
 
+/// Factory producing a frame source for a background video path (defaulting to the embedded `ffmpeg` sidecar).
+pub type FrameSourceFactory =
+    Arc<dyn Fn(&Path) -> Result<Box<dyn VideoFrameSource>, String> + Send + Sync>;
+
+fn default_frame_source_factory() -> FrameSourceFactory {
+    Arc::new(|video_path: &Path| {
+        let ffmpeg_bin =
+            find_ffmpeg_binary().ok_or_else(|| "embedded ffmpeg binary unavailable".to_string())?;
+        let decoder = FfmpegSidecarDecoder::spawn(&ffmpeg_bin, video_path)?;
+        Ok(Box::new(decoder))
+    })
+}
+
 /// Full-bleed pure-video background view implementing Layer 0 of the launcher Z-stack.
 pub struct BackgroundStage {
     video_path: Option<String>,
@@ -29,6 +42,7 @@ pub struct BackgroundStage {
     transition_id: u64,
     video_generation: u64,
     paused: bool,
+    frame_source_factory: FrameSourceFactory,
 }
 
 impl BackgroundStage {
@@ -45,7 +59,13 @@ impl BackgroundStage {
             transition_id: 1,
             video_generation: 0,
             paused: false,
+            frame_source_factory: default_frame_source_factory(),
         }
+    }
+
+    /// Overrides the frame source factory (intended for deterministic headless tests).
+    pub fn set_frame_source_factory(&mut self, factory: FrameSourceFactory) {
+        self.frame_source_factory = factory;
     }
 
     fn retire_frame_if_uncached(&mut self, frame: CachedImageHandle) {
@@ -84,9 +104,13 @@ impl BackgroundStage {
             if let Some(poster) = self.video_poster_cache.get(&vp).cloned() {
                 self.video_frame = Some(poster);
                 self.transition_id = self.transition_id.wrapping_add(1);
-            }
-            if !self.paused {
-                self.start_video_loop(vp, self.video_generation, cx);
+                if !self.paused {
+                    self.start_video_loop(vp, self.video_generation, false, cx);
+                }
+            } else {
+                // Even when paused (e.g. reopened mid-game via System Tray), decode a single static
+                // poster frame if uncached so the background remains visible without continuous ffmpeg CPU.
+                self.start_video_loop(vp, self.video_generation, self.paused, cx);
             }
         } else {
             self.video_frame = None;
@@ -100,8 +124,8 @@ impl BackgroundStage {
 
     /// Pauses or resumes background video decoding (used by Game Focus mode).
     ///
-    /// When paused, terminates any active `ffmpeg` sidecar decoder immediately and releases
-    /// extra retained frame textures while holding at most one static frame.
+    /// When paused, terminates any active `ffmpeg` sidecar decoder immediately and retains
+    /// a single static poster frame (decoding one frame if not yet cached).
     pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
         if self.paused == paused {
             return;
@@ -114,10 +138,21 @@ impl BackgroundStage {
             if let Some(prev) = self.previous_frame.take() {
                 self.retire_frame_if_uncached(prev);
             }
+            if self.video_frame.is_none()
+                && let Some(vp) = self.video_path.clone()
+                && Path::new(&vp).is_file()
+            {
+                if let Some(poster) = self.video_poster_cache.get(&vp).cloned() {
+                    self.video_frame = Some(poster);
+                    self.transition_id = self.transition_id.wrapping_add(1);
+                } else {
+                    self.start_video_loop(vp, self.video_generation, true, cx);
+                }
+            }
         } else if let Some(vp) = self.video_path.clone()
             && Path::new(&vp).is_file()
         {
-            self.start_video_loop(vp, self.video_generation, cx);
+            self.start_video_loop(vp, self.video_generation, false, cx);
         }
 
         cx.notify();
@@ -148,27 +183,31 @@ impl BackgroundStage {
         self.video_frame.is_some()
     }
 
-    /// Starts looping video playback via the sidecar `ffmpeg` decoder in the background.
+    /// Starts looping video playback (or single-frame poster fetch when `poster_only == true`)
+    /// via the configured frame source factory in the background.
     fn start_video_loop(
         &mut self,
         video_path: String,
         generation: u64,
+        poster_only: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(ffmpeg_bin) = find_ffmpeg_binary() else {
-            self.video_frame = None;
-            cx.notify();
-            return;
-        };
+        let factory = Arc::clone(&self.frame_source_factory);
 
         cx.spawn(async move |entity, cx| {
             let vp_for_spawn = video_path.clone();
             let decoder_res = cx
                 .background_executor()
-                .spawn(async move { FfmpegSidecarDecoder::spawn(&ffmpeg_bin, Path::new(&vp_for_spawn)) })
+                .spawn(async move { factory(Path::new(&vp_for_spawn)) })
                 .await;
 
             let Ok(mut decoder) = decoder_res else {
+                let _ = entity.update(cx, |this, cx| {
+                    if this.video_generation == generation {
+                        this.video_frame = None;
+                        cx.notify();
+                    }
+                });
                 return;
             };
 
@@ -176,7 +215,7 @@ impl BackgroundStage {
             loop {
                 let keep_going = entity
                     .read_with(cx, |this, _| {
-                        this.video_generation == generation && !this.paused
+                        this.video_generation == generation && (poster_only || !this.paused)
                     })
                     .unwrap_or(false);
                 if !keep_going {
@@ -197,7 +236,9 @@ impl BackgroundStage {
                         let vp_key = video_path.clone();
                         let updated = entity
                             .update(cx, |this, cx| {
-                                if this.video_generation == generation && !this.paused {
+                                if this.video_generation == generation
+                                    && (poster_only || !this.paused)
+                                {
                                     let is_first_frame = this.video_frame.is_none();
                                     if !cached_poster {
                                         if this.video_poster_cache.len() >= MAX_VIDEO_POSTER_CACHE
@@ -225,7 +266,7 @@ impl BackgroundStage {
                                 }
                             })
                             .unwrap_or(false);
-                        if !updated {
+                        if !updated || poster_only {
                             break;
                         }
                     }
