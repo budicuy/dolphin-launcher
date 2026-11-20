@@ -616,15 +616,53 @@ pub fn init_after_launch_coordinator(
     let skip_token = std::env::var(ENV_SKIP_TRAY_SESSION_TOKEN)
         .ok()
         .filter(|s| !s.is_empty());
+    let session_file = LinuxDirs::resolve_from_env().active_session_file();
+
+    let (initial_running_state, initial_action) = {
+        let sess = deps.session.read(cx);
+        (sess.running_state, sess.global_settings.after_launch)
+    };
+    let initial_has_downloads = deps.queue.read(cx).has_running_or_queued_downloads();
+    let initial_active_token = (initial_running_state == RunningState::Running)
+        .then(|| PersistedSessionInfo::load_from_file(&session_file))
+        .flatten()
+        .map(|info| info.session_token);
+
+    let mut initial_controller = AfterLaunchController::new_with_skip_token(true, skip_token);
+    let initial_effect = initial_controller.sync_session_with_options(
+        initial_running_state,
+        initial_action,
+        initial_active_token.as_deref(),
+        initial_has_downloads,
+    );
+    if initial_effect == AfterLaunchEffect::HideToTray {
+        if let Some(logger) = deps.session.read(cx).file_logger() {
+            logger.flush();
+        }
+        std::process::exit(EXIT_HIDE_TO_TRAY);
+    }
+    if initial_has_downloads
+        && initial_action == AfterLaunchAction::SystemTray
+        && initial_running_state == RunningState::Running
+        && initial_active_token.as_deref() != initial_controller.skip_tray_session_token()
+    {
+        deps.session.update(cx, |sess, cx| {
+            sess.push_toast(
+                "Active downloads running in background; keeping launcher open instead of hiding to tray.",
+                false,
+            );
+            cx.notify();
+        });
+    }
+
     let shared = Rc::new(RefCell::new(SharedLifecycleState {
-        controller: AfterLaunchController::new_with_skip_token(true, skip_token),
+        controller: initial_controller,
         window: None,
     }));
 
     let initial_window = open_launcher_window(&deps, &shared, cx)?;
     shared.borrow_mut().window = Some(initial_window);
 
-    let session_file = LinuxDirs::resolve_from_env().active_session_file();
     let shared_obs = Rc::clone(&shared);
     let queue_obs = deps.queue.clone();
     let session_for_toast = deps.session.clone();

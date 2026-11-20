@@ -6,7 +6,7 @@ use gpui::{App, AppContext, Entity, QuitMode};
 use hyperx_app::after_launch::{
     init_after_launch_coordinator, is_ui_child_process, run_tray_supervisor, LauncherWindowDeps,
 };
-use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
+use hyperx_app::{collect_embedded_fonts, hydrate_initial_bootstrap_blocking};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
 use hyperx_ui_kit::tokens::init_design_system;
@@ -38,10 +38,9 @@ fn launch_application(cx: &mut App) {
             std::process::exit(1);
         }
     };
-    let backend: Arc<dyn LauncherBackend> = Arc::new(linux);
     let backend_label = "LinuxBackend";
 
-    let event_rx = backend.subscribe_events();
+    let event_rx = linux.subscribe_events();
     let navigation = cx.new(|_| NavigationEntity::new());
     let library = cx.new(|_| LibraryEntity::new());
     let queue = cx.new(|_| QueueUiEntity::new());
@@ -52,6 +51,10 @@ fn launch_application(cx: &mut App) {
         backend_label,
     );
     let session = cx.new(|_| SessionEntity(configured_session));
+
+    hydrate_initial_bootstrap_blocking(&linux, &library, &queue, &runners, &session, cx);
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(linux);
 
     spawn_event_dispatcher(
         event_rx,
@@ -77,15 +80,6 @@ fn launch_application(cx: &mut App) {
         cx.quit();
         return;
     }
-
-    spawn_bootstrap_sync(
-        Arc::clone(&backend),
-        library,
-        queue,
-        runners,
-        session,
-        cx,
-    );
 
     register_global_shortcuts(navigation, cx);
 
