@@ -218,6 +218,36 @@ impl LinuxBackend {
         })
     }
 
+    fn block_on_backend<T: Send + 'static>(
+        &self,
+        fut: BackendFuture<Result<T, BackendError>>,
+    ) -> Result<T, BackendError> {
+        let handle = self.inner.handle.clone();
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::spawn(move || handle.block_on(fut))
+                .join()
+                .map_err(|_| BackendError::Runtime("Backend bootstrap thread panicked".into()))?
+        } else {
+            handle.block_on(fut)
+        }
+    }
+
+    /// Synchronously executes local initial `bootstrap()` and `select_install()` before opening
+    /// the UI window so Frame 1 renders fully populated without empty-state flicker.
+    pub fn bootstrap_initial_snapshot_blocking(
+        &self,
+    ) -> Result<(BootstrapSnapshot, Result<Option<InstallDetails>, BackendError>), BackendError>
+    {
+        let snapshot = self.block_on_backend(self.bootstrap_impl())?;
+        let details_res = match snapshot.active_install_id.as_deref() {
+            Some(install_id) => self
+                .block_on_backend(self.select_install_impl(install_id))
+                .map(Some),
+            None => Ok(None),
+        };
+        Ok((snapshot, details_res))
+    }
+
     /// Bridges asynchronous calls from the caller's executor (e.g. GPUI executor)
     /// into the internal Tokio runtime using an isolated `async_channel`.
     pub(crate) fn bridge<F, Fut, T>(&self, f: F) -> BackendFuture<Result<T, BackendError>>
