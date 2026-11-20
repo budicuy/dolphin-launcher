@@ -395,3 +395,47 @@ fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
     assert!(!reopened.is_window_open());
     assert!(!reopened.is_tray_active());
 }
+
+#[test]
+fn manual_hide_to_tray_bypasses_skip_token_only_while_running_in_tray_mode() {
+    use hyperx_app::after_launch::{AfterLaunchController, AfterLaunchEffect};
+    use hyperx_domain::AfterLaunchAction;
+
+    // Reopened mid-game with active skip token: automatic sync stays open,
+    // while explicit "Hide to Tray" button request triggers HideToTray again.
+    let mut ctrl =
+        AfterLaunchController::new_with_skip_token(true, Some("hx-session-2".to_string()));
+    assert_eq!(
+        ctrl.sync_session_with_token(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            Some("hx-session-2")
+        ),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+
+    // Disallowed when Idle or when After Launch mode is KeepOpen / ExitLauncher.
+    assert_eq!(
+        ctrl.request_manual_hide_to_tray(RunningState::Idle, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert_eq!(
+        ctrl.request_manual_hide_to_tray(RunningState::Running, AfterLaunchAction::KeepOpen),
+        AfterLaunchEffect::None
+    );
+    assert_eq!(
+        ctrl.request_manual_hide_to_tray(RunningState::Running, AfterLaunchAction::ExitLauncher),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+
+    // Allowed when Running + SystemTray even though skip_tray_session_token matches.
+    assert_eq!(
+        ctrl.request_manual_hide_to_tray(RunningState::Running, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::HideToTray
+    );
+    assert!(!ctrl.is_window_open());
+    assert!(ctrl.is_hidden_for_game());
+    assert!(ctrl.is_tray_active());
+}

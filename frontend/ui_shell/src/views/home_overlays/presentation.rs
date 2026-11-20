@@ -1,6 +1,6 @@
 use hyperx_domain::{
-    ButtonDetermineInput, ButtonType, ConnectivityStatus, GameAction, InstallCard, InstallDetails,
-    InstallSettings, JobId, RunningState, determine_button_type,
+    AfterLaunchAction, ButtonDetermineInput, ButtonType, ConnectivityStatus, GameAction,
+    InstallCard, InstallDetails, InstallSettings, JobId, RunningState, determine_button_type,
 };
 use hyperx_ui_kit::button::ButtonTone;
 use crate::state::queue::QueueState;
@@ -146,6 +146,17 @@ pub fn primary_button_presentation(
             action: None,
         },
     }
+}
+
+/// Returns `true` when the single "Hide to Tray" action bar button should appear beside "End Session".
+pub fn should_show_hide_to_tray_button(
+    button_type: ButtonType,
+    running_state: RunningState,
+    after_launch: AfterLaunchAction,
+) -> bool {
+    button_type == ButtonType::Launch
+        && running_state == RunningState::Running
+        && after_launch.uses_system_tray()
 }
 
 /// Banner metadata displayed for non-online connectivity conditions.
