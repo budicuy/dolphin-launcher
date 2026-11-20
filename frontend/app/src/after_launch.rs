@@ -16,7 +16,8 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::{
-    LinuxDirs, PersistedSessionInfo, is_session_alive, terminate_session_processes,
+    LinuxDirs, PersistedSessionInfo, find_primary_session_pid, is_pid_alive_non_zombie,
+    is_session_alive, terminate_session_processes,
 };
 use hyperx_domain::{AfterLaunchAction, RunningState};
 use hyperx_ui_kit::tokens::ThemeExt;
@@ -352,7 +353,8 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
     let Some(initial_info) = PersistedSessionInfo::load_from_file(session_file) else {
         return TrayStandbyOutcome::RespawnUi { skip_token: None };
     };
-    if !is_session_alive(&initial_info) {
+    let mut tracked_pid = find_primary_session_pid(&initial_info);
+    if tracked_pid.is_none() {
         PersistedSessionInfo::remove_file(session_file);
         return TrayStandbyOutcome::RespawnUi { skip_token: None };
     }
@@ -371,7 +373,21 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
         }
     };
 
-    let poll_interval = Duration::from_millis(400);
+    let poll_interval = Duration::from_millis(1000);
+    let mut is_active_tick = || -> bool {
+        if !session_file.exists() {
+            return false;
+        }
+        if tracked_pid.is_some_and(is_pid_alive_non_zombie) {
+            return true;
+        }
+        let Some(info) = PersistedSessionInfo::load_from_file(session_file) else {
+            return false;
+        };
+        tracked_pid = find_primary_session_pid(&info);
+        tracked_pid.is_some()
+    };
+
     let outcome = loop {
         match rx.recv_timeout(poll_interval) {
             Ok(TrayCommand::ShowLauncher) => {
@@ -398,23 +414,17 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
                 break TrayStandbyOutcome::Quit(0);
             }
             Err(RecvTimeoutError::Timeout) => {
-                match PersistedSessionInfo::load_from_file(session_file) {
-                    Some(info) if is_session_alive(&info) => continue,
-                    _ => {
-                        PersistedSessionInfo::remove_file(session_file);
-                        break TrayStandbyOutcome::RespawnUi { skip_token: None };
-                    }
+                if !is_active_tick() {
+                    PersistedSessionInfo::remove_file(session_file);
+                    break TrayStandbyOutcome::RespawnUi { skip_token: None };
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
                 loop {
                     std::thread::sleep(poll_interval);
-                    match PersistedSessionInfo::load_from_file(session_file) {
-                        Some(info) if is_session_alive(&info) => continue,
-                        _ => {
-                            PersistedSessionInfo::remove_file(session_file);
-                            break;
-                        }
+                    if !is_active_tick() {
+                        PersistedSessionInfo::remove_file(session_file);
+                        break;
                     }
                 }
                 break TrayStandbyOutcome::RespawnUi { skip_token: None };
