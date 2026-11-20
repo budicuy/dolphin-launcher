@@ -215,21 +215,28 @@ impl ProgressTracker {
         }
     }
 
+    /// Rolls back tentative file bytes when a partial download is truncated or verify fails.
+    pub(super) fn rollback_file_progress(&self, resumed_bytes: u64, active_bytes: u64) {
+        let total_drop = resumed_bytes.saturating_add(active_bytes);
+        if total_drop > 0 {
+            let _ = self
+                .total_done
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(total_drop))
+                });
+        }
+        if active_bytes > 0 {
+            let _ = self
+                .cum_done_active
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(active_bytes))
+                });
+        }
+    }
+
     /// Rolls back tentative verification progress when a same-size local file fails MD5 check.
     pub(super) fn rollback_verify_progress(&self, bytes: u64) {
-        if bytes == 0 {
-            return;
-        }
-        let _ = self
-            .total_done
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                Some(cur.saturating_sub(bytes))
-            });
-        let _ = self
-            .cum_done_active
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-                Some(cur.saturating_sub(bytes))
-            });
+        self.rollback_file_progress(0, bytes);
     }
 
     fn compute_rates_and_snapshot(

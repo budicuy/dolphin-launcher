@@ -53,7 +53,8 @@ pub(super) async fn process_kuro_file(
 
     let mut last_err = None;
     let mut downloaded_ok = false;
-    let mut counted_existing = false;
+    let mut file_resumed_reported: u64 = 0;
+    let mut file_active_reported: u64 = 0;
 
     let initial_part_len = tokio::fs::metadata(&part_path)
         .await
@@ -126,10 +127,12 @@ pub(super) async fn process_kuro_file(
 
         let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let mut f = if is_partial && existing_len > 0 {
-            if !counted_existing {
-                tracker.add_resumed_offset(existing_len);
+            let already_reported = file_resumed_reported.saturating_add(file_active_reported);
+            let delta_resume = existing_len.saturating_sub(already_reported);
+            if delta_resume > 0 {
+                tracker.add_resumed_offset(delta_resume);
+                file_resumed_reported = file_resumed_reported.saturating_add(delta_resume);
                 tracker.maybe_emit(false);
-                counted_existing = true;
             }
             tokio::fs::OpenOptions::new()
                 .append(true)
@@ -137,6 +140,12 @@ pub(super) async fn process_kuro_file(
                 .await
                 .map_err(|e| BackendError::Io(e.to_string()))?
         } else {
+            if file_resumed_reported > 0 || file_active_reported > 0 {
+                tracker.rollback_file_progress(file_resumed_reported, file_active_reported);
+                file_resumed_reported = 0;
+                file_active_reported = 0;
+                tracker.maybe_emit(true);
+            }
             tokio::fs::File::create(&part_path)
                 .await
                 .map_err(|e| BackendError::Io(e.to_string()))?
@@ -175,6 +184,7 @@ pub(super) async fn process_kuro_file(
             f.write_all(&chunk)
                 .await
                 .map_err(|e| BackendError::Io(e.to_string()))?;
+            file_active_reported = file_active_reported.saturating_add(chunk_len);
             tracker.add_net_and_disk(chunk_len, chunk_len, chunk_len);
             tracker.maybe_emit(false);
         }

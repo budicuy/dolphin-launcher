@@ -175,7 +175,7 @@ pub(super) async fn file_matches_size_and_md5_with_progress(
         && let Some(ref t) = tracker_for_rollback
     {
         t.rollback_verify_progress(added_bytes);
-        t.maybe_emit(false);
+        t.maybe_emit(true);
     }
     matched
 }
