@@ -229,3 +229,48 @@ fn format_install_version_badge_handles_imported_and_semver() {
     assert_eq!(format_install_version_badge("v1.0.0"), "v1.0.0");
     assert_eq!(format_install_version_badge(""), "");
 }
+
+#[test]
+fn hide_to_tray_button_visibility_strictly_matches_running_system_tray_state() {
+    use hyperx_domain::AfterLaunchAction;
+    use hyperx_ui_shell::views::home_overlays::should_show_hide_to_tray_button;
+
+    assert!(should_show_hide_to_tray_button(
+        ButtonType::Launch,
+        RunningState::Running,
+        AfterLaunchAction::SystemTray
+    ));
+
+    // Must not appear before Running or in other After Launch modes or non-Launch button states.
+    for state in [
+        RunningState::Idle,
+        RunningState::Preparing,
+        RunningState::Launching,
+    ] {
+        assert!(!should_show_hide_to_tray_button(
+            ButtonType::Launch,
+            state,
+            AfterLaunchAction::SystemTray
+        ));
+    }
+    for action in [AfterLaunchAction::KeepOpen, AfterLaunchAction::ExitLauncher] {
+        assert!(!should_show_hide_to_tray_button(
+            ButtonType::Launch,
+            RunningState::Running,
+            action
+        ));
+    }
+    for btype in [
+        ButtonType::Download,
+        ButtonType::Update,
+        ButtonType::Resume,
+        ButtonType::Pause,
+        ButtonType::Queued,
+    ] {
+        assert!(!should_show_hide_to_tray_button(
+            btype,
+            RunningState::Running,
+            AfterLaunchAction::SystemTray
+        ));
+    }
+}

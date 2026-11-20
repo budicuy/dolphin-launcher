@@ -178,6 +178,26 @@ impl AfterLaunchController {
         AfterLaunchEffect::None
     }
 
+    /// Explicit user click on "Hide to Tray" while a game is running returns to System Tray
+    /// even if this UI window was reopened mid-game via `skip_tray_session_token`.
+    pub fn request_manual_hide_to_tray(
+        &mut self,
+        running_state: RunningState,
+        action: AfterLaunchAction,
+    ) -> AfterLaunchEffect {
+        if running_state == RunningState::Running
+            && action == AfterLaunchAction::SystemTray
+            && self.window_open
+        {
+            self.last_running_state = running_state;
+            self.window_open = false;
+            self.hidden_for_game = true;
+            self.tray_active = true;
+            return AfterLaunchEffect::HideToTray;
+        }
+        AfterLaunchEffect::None
+    }
+
     /// Handles "Show Launcher" from the System Tray; returns `true` when the window must be opened.
     pub fn on_tray_show_requested(&mut self) -> bool {
         self.hidden_for_game = false;
@@ -583,20 +603,36 @@ pub fn init_after_launch_coordinator(
 
     let session_file = LinuxDirs::resolve_from_env().active_session_file();
     let shared_obs = Rc::clone(&shared);
+    let mut last_manual_hide_nonce = deps.session.read(cx).manual_tray_hide_nonce;
     cx.observe(&deps.session, move |sess_entity, cx| {
-        let (running_state, action) = {
+        let (running_state, action, manual_hide_nonce) = {
             let sess = sess_entity.read(cx);
-            (sess.running_state, sess.global_settings.after_launch)
+            (
+                sess.running_state,
+                sess.global_settings.after_launch,
+                sess.manual_tray_hide_nonce,
+            )
         };
         let active_token = (running_state == RunningState::Running)
             .then(|| PersistedSessionInfo::load_from_file(&session_file))
             .flatten()
             .map(|info| info.session_token);
 
-        let effect = shared_obs
-            .borrow_mut()
-            .controller
-            .sync_session_with_token(running_state, action, active_token.as_deref());
+        let effect = {
+            let mut st = shared_obs.borrow_mut();
+            let mut eff = st.controller.sync_session_with_token(
+                running_state,
+                action,
+                active_token.as_deref(),
+            );
+            if manual_hide_nonce != last_manual_hide_nonce {
+                last_manual_hide_nonce = manual_hide_nonce;
+                if eff == AfterLaunchEffect::None {
+                    eff = st.controller.request_manual_hide_to_tray(running_state, action);
+                }
+            }
+            eff
+        };
 
         if effect == AfterLaunchEffect::HideToTray {
             if let Some(win) = shared_obs.borrow_mut().window.take() {

@@ -11,8 +11,8 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    ActivePopup, BackendError, ButtonType, GameAction, GameEntry, GameSettingTab, InstallCard,
-    InstallDetails, InstallSettings, QueueCommand, RunningState,
+    ActivePopup, AfterLaunchAction, BackendError, ButtonType, GameAction, GameEntry,
+    GameSettingTab, InstallCard, InstallDetails, InstallSettings, QueueCommand, RunningState,
 };
 use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
 use hyperx_ui_kit::tokens::DesignTokens;
@@ -24,7 +24,7 @@ pub use crate::formatting::{
 pub use presentation::{
     ActiveActionState, ConnectivityBannerInfo, PrimaryButtonPresentation,
     connectivity_banner_info, format_install_version_badge, map_button_tone,
-    primary_button_presentation, resolve_active_action_state,
+    primary_button_presentation, resolve_active_action_state, should_show_hide_to_tray_button,
 };
 use presentation::clamped_percent;
 
@@ -430,6 +430,7 @@ impl HomeOverlaysView {
         card: &InstallCard,
         action_state: &ActiveActionState,
         running_state: RunningState,
+        after_launch: AfterLaunchAction,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = *cx.tokens();
@@ -632,6 +633,25 @@ impl HomeOverlaysView {
                 }
             }));
 
+        if should_show_hide_to_tray_button(action_state.button_type, running_state, after_launch) {
+            let hide_tray_btn = Button::secondary("Hide to Tray")
+                .id("action_bar_hide_tray_btn")
+                .size(ButtonSize::Lg)
+                .icon(
+                    svg()
+                        .path("icons/tray.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.text_primary),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.session.update(cx, |sess, cx| {
+                        sess.request_hide_to_tray();
+                        cx.notify();
+                    });
+                }));
+            buttons_row = buttons_row.child(hide_tray_btn);
+        }
+
         buttons_row = buttons_row.child(
             div()
                 .min_w(t.scale.hud_action_btn_min_width())
@@ -649,6 +669,7 @@ impl Render for HomeOverlaysView {
         let session_read = self.session.read(cx);
         let connectivity = session_read.connectivity;
         let running_state = session_read.running_state;
+        let after_launch = session_read.global_settings.after_launch;
         let banner_opt = connectivity_banner_info(connectivity);
 
         let library_read = self.library.read(cx);
@@ -697,8 +718,14 @@ impl Render for HomeOverlaysView {
             );
 
             let action_el = if action_state.active_job_id.is_some() {
-                self.render_action_bar(&synthetic_card, &action_state, running_state, cx)
-                    .into_any_element()
+                self.render_action_bar(
+                    &synthetic_card,
+                    &action_state,
+                    running_state,
+                    after_launch,
+                    cx,
+                )
+                .into_any_element()
             } else {
                 let nav_dl = self.navigation.clone();
                 let gid_dl = cat_entry.id.clone();
@@ -820,6 +847,7 @@ impl Render for HomeOverlaysView {
             &card,
             &action_state,
             running_state,
+            after_launch,
             cx,
         );
 

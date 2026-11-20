@@ -46,6 +46,8 @@ pub struct SessionState {
     pub user_profile: UserProfile,
     pub log_dir_path: PathBuf,
     pub startup_warning: Option<String>,
+    /// Monotonic counter incremented when the user explicitly requests hiding back to System Tray.
+    pub manual_tray_hide_nonce: u64,
     file_logger: Option<SessionFileLogger>,
     next_toast_id: u64,
 }
@@ -66,6 +68,7 @@ impl Default for SessionState {
             user_profile: UserProfile::default(),
             log_dir_path: resolve_log_dir(),
             startup_warning: None,
+            manual_tray_hide_nonce: 0,
             file_logger: None,
             next_toast_id: 1,
         }
@@ -119,6 +122,11 @@ impl SessionState {
 
     pub fn set_prefixes(&mut self, prefixes: Vec<PrefixEntryInfo>) {
         self.prefixes = prefixes;
+    }
+
+    /// Signals the app lifecycle coordinator to minimize an active game launcher UI back into the System Tray.
+    pub fn request_hide_to_tray(&mut self) {
+        self.manual_tray_hide_nonce = self.manual_tray_hide_nonce.wrapping_add(1);
     }
 
     /// Records a new persistent notification (newest first), updates unread count,
