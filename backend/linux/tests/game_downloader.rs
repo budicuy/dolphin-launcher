@@ -742,6 +742,7 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
     )
     .await
     .expect("verify-only succeeds");
+    srv.abort();
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     {
         let vs = verify_samples.lock().unwrap();
@@ -758,12 +759,38 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
         );
     }
 
-    // (b) Same-size MD5 mismatch rollback before re-download
+    // (b) Same-size MD5 mismatch rollback must emit immediately (bypassing 250ms throttle)
+    //     and keep bytes_downloaded bounded during delayed re-download.
     let corrupt_payload = vec![0xAAu8; valid_payload.len()];
     std::fs::write(install_dir.join("corrupt.pak"), &corrupt_payload).unwrap();
+
+    let mismatch_hits = Arc::new(AtomicUsize::new(0));
+    let mh_srv = Arc::clone(&mismatch_hits);
+    let m_payload = Arc::new(valid_payload.clone());
+    let m_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let m_addr = m_listener.local_addr().unwrap();
+    let m_base = format!("http://{m_addr}");
+    let m_srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = m_listener.accept().await {
+            mh_srv.fetch_add(1, Ordering::SeqCst);
+            let p = Arc::clone(&m_payload);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    p.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&p).await;
+            });
+        }
+    });
+
     let mismatch_plan = DownloadPlan::Kuro(KuroResolvedRelease {
         version: "3.8.0".into(),
-        cdn_base_urls: vec![base],
+        cdn_base_urls: vec![m_base],
         resources_base_path: "res".into(),
         total_size_bytes: valid_payload.len() as u64,
         files: vec![KuroFilePlan {
@@ -795,9 +822,9 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
     )
     .await
     .expect("re-downloads corrupt same-size file cleanly");
-    srv.abort();
+    m_srv.abort();
 
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(mismatch_hits.load(Ordering::SeqCst), 1);
     assert_eq!(std::fs::read(install_dir.join("corrupt.pak")).unwrap(), valid_payload);
     let ms = mismatch_samples.lock().unwrap();
     assert!(
@@ -805,7 +832,199 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
         "bytes_downloaded must never exceed total_bytes after mismatch rollback: {:?}",
         *ms
     );
+    assert!(
+        ms.windows(2).any(|w| {
+            w[0].bytes_downloaded == valid_payload.len() as u64 && w[1].bytes_downloaded == 0
+        }),
+        "MD5 mismatch must emit an immediate post-rollback drop to 0 bytes bypassing 250ms throttle: {:?}",
+        *ms
+    );
     assert_eq!(ms.last().unwrap().bytes_downloaded, valid_payload.len() as u64);
+}
+
+#[tokio::test]
+async fn test_kuro_cdn_fallback_prevents_double_count_on_206_and_200_truncate() {
+    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use std::sync::Mutex;
+
+    let tmp = tempdir().unwrap();
+    let payload: Vec<u8> = (0..262_144usize).map(|i| (i % 233) as u8).collect();
+    let total_len = payload.len();
+
+    // Case A: CDN #1 delivers 64 KiB then drops mid-stream; CDN #2 resumes via 206 Partial Content
+    let install_a = tmp.path().join("case_a");
+    let state_a = tmp.path().join("state_a");
+    let p1 = Arc::new(payload.clone());
+    let l1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let u1 = format!("http://{}", l1.local_addr().unwrap());
+    let s1 = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = l1.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(&p1[..65_536]).await;
+            let _ = sock.flush().await;
+            // Drop socket abruptly to trigger premature EOF mid-stream
+        }
+    });
+
+    let p2 = Arc::new(payload.clone());
+    let l2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let u2 = format!("http://{}", l2.local_addr().unwrap());
+    let s2 = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = l2.accept().await {
+            let mut buf = [0u8; 2048];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(
+                req.contains("range: bytes=65536-") || req.contains("Range: bytes=65536-"),
+                "CDN #2 must receive Range from byte 65536, got:\n{req}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(260)).await;
+            let rem = &p2[65_536..];
+            let hdr = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 65536-{}/{total_len}\r\nConnection: close\r\n\r\n",
+                rem.len(),
+                total_len - 1
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(rem).await;
+        }
+    });
+
+    let plan_a = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![u1, u2],
+        resources_base_path: "res".into(),
+        total_size_bytes: total_len as u64,
+        files: vec![KuroFilePlan {
+            dest: "fallback.pak".into(),
+            md5: md5_hex(&payload),
+            size: total_len as u64,
+        }],
+    });
+    let samples_a: Arc<Mutex<Vec<JobProgressSample>>> = Arc::new(Mutex::new(Vec::new()));
+    let sa_cb = Arc::clone(&samples_a);
+    let out_a = run_game_download_job(
+        reqwest::Client::new(),
+        &state_a,
+        plan_a,
+        GameDownloadMode::FreshInstall,
+        "inst-cdn-206",
+        "wuwa",
+        &[],
+        &install_a,
+        "job-cdn-206",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(s) = ev {
+                sa_cb.lock().unwrap().push(s);
+            }
+        },
+    )
+    .await
+    .expect("CDN 206 fallback completes");
+    s1.abort();
+    s2.abort();
+    assert!(matches!(out_a, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_a.join("fallback.pak")).unwrap(), payload);
+    {
+        let sa = samples_a.lock().unwrap();
+        assert!(
+            sa.iter()
+                .all(|s| s.bytes_downloaded <= total_len as u64 && s.total_bytes == total_len as u64),
+            "CDN #2 206 fallback must never double-count CDN #1 bytes beyond {total_len}: {:?}",
+            *sa
+        );
+    }
+
+    // Case B: CDN #1 delivers 128 KiB then drops; CDN #2 ignores Range and returns 200 OK (truncating .hxpart)
+    let install_b = tmp.path().join("case_b");
+    let state_b = tmp.path().join("state_b");
+    let pb1 = Arc::new(payload.clone());
+    let lb1 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ub1 = format!("http://{}", lb1.local_addr().unwrap());
+    let sb1 = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = lb1.accept().await {
+            let mut buf = [0u8; 1024];
+            let _ = sock.read(&mut buf).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(&pb1[..131_072]).await;
+            let _ = sock.flush().await;
+        }
+    });
+
+    let pb2 = Arc::new(payload.clone());
+    let lb2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ub2 = format!("http://{}", lb2.local_addr().unwrap());
+    let sb2 = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = lb2.accept().await {
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(&pb2[..65_536]).await;
+            let _ = sock.flush().await;
+            tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+            let _ = sock.write_all(&pb2[65_536..]).await;
+        }
+    });
+
+    let plan_b = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![ub1, ub2],
+        resources_base_path: "res".into(),
+        total_size_bytes: total_len as u64,
+        files: vec![KuroFilePlan {
+            dest: "truncate.pak".into(),
+            md5: md5_hex(&payload),
+            size: total_len as u64,
+        }],
+    });
+    let samples_b: Arc<Mutex<Vec<JobProgressSample>>> = Arc::new(Mutex::new(Vec::new()));
+    let sb_cb = Arc::clone(&samples_b);
+    let out_b = run_game_download_job(
+        reqwest::Client::new(),
+        &state_b,
+        plan_b,
+        GameDownloadMode::FreshInstall,
+        "inst-cdn-200",
+        "wuwa",
+        &[],
+        &install_b,
+        "job-cdn-200",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(s) = ev {
+                sb_cb.lock().unwrap().push(s);
+            }
+        },
+    )
+    .await
+    .expect("CDN 200 truncate fallback completes");
+    sb1.abort();
+    sb2.abort();
+    assert!(matches!(out_b, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_b.join("truncate.pak")).unwrap(), payload);
+    let sb = samples_b.lock().unwrap();
+    assert!(
+        sb.iter()
+            .all(|s| s.bytes_downloaded <= total_len as u64 && s.total_bytes == total_len as u64),
+        "CDN #2 200 OK truncation must roll back prior partial bytes and never exceed {total_len}: {:?}",
+        *sb
+    );
 }
 
 #[tokio::test]
