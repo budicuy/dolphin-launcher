@@ -186,7 +186,6 @@ impl LinuxBackend {
                 )
             };
             let exit_after_launch = after_launch.exits_launcher();
-            let null_stdio = after_launch.uses_system_tray();
 
             // Resolve runner directory
             let runner_version = inst.settings.runner_version.trim();
@@ -332,6 +331,9 @@ impl LinuxBackend {
                     > 0
             {
                 inner.download_slots.notify.notify_waiters();
+                // Allow active download workers to observe the pause flag and flush `.state`
+                // checkpoints cleanly before the UI child can exit to tray on Running.
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
             }
 
             let connectivity = *inner
@@ -342,12 +344,13 @@ impl LinuxBackend {
             let inner_for_events = Arc::clone(&inner);
             let exited_install_id = inst.id.clone();
             let session_file = inner.config.dirs.active_session_file();
-            let handle = crate::launcher::spawn_and_track_game_with_options(
+            let game_log_file = inner.config.dirs.cache_dir.join("game-session.log");
+            let handle = crate::launcher::spawn_and_track_game_to_log(
                 inst.id.clone(),
                 session_file,
+                game_log_file,
                 plan,
                 connectivity,
-                null_stdio,
                 move |event| {
                 if let BackendEvent::SessionChanged {
                     running,

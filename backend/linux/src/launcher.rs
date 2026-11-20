@@ -1,6 +1,7 @@
 //! Game execution engine using Steam Linux Runtime (`_v2-entry-point`), env/args parsing, and process lifecycle monitoring.
 
 use std::collections::{HashSet, VecDeque};
+use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -215,6 +216,42 @@ impl LogTailBuffer {
         }
         s
     }
+}
+
+fn read_log_tail(path: &Path) -> String {
+    const MAX_TAIL_BYTES: usize = 64 * 1024;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let start_offset = file
+        .metadata()
+        .map(|m| m.len().saturating_sub(MAX_TAIL_BYTES as u64))
+        .unwrap_or(0);
+    if start_offset > 0 && file.seek(SeekFrom::Start(start_offset)).is_err() {
+        return String::new();
+    }
+
+    let mut reader = std::io::BufReader::new(file);
+    if start_offset > 0 {
+        let mut partial = Vec::new();
+        let _ = reader.read_until(b'\n', &mut partial);
+    }
+
+    let mut tail = LogTailBuffer::new(200, MAX_TAIL_BYTES);
+    let mut raw_line = Vec::new();
+    loop {
+        raw_line.clear();
+        match reader.read_until(b'\n', &mut raw_line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                while matches!(raw_line.last(), Some(b'\n' | b'\r')) {
+                    raw_line.pop();
+                }
+                tail.push_line(String::from_utf8_lossy(&raw_line).into_owned());
+            }
+        }
+    }
+    tail.into_string()
 }
 
 /// Persisted metadata for an active game session so it survives launcher restarts
@@ -559,12 +596,13 @@ pub fn spawn_and_track_game(
     connectivity: ConnectivityStatus,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<RunningProcessSession, BackendError> {
-    spawn_and_track_game_with_options(
+    spawn_and_track_game_inner(
         install_id,
         session_file,
         plan,
         connectivity,
         false,
+        None,
         on_event,
     )
 }
@@ -580,6 +618,49 @@ pub fn spawn_and_track_game_with_options(
     plan: LaunchPlan,
     connectivity: ConnectivityStatus,
     null_stdio: bool,
+    on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
+) -> Result<RunningProcessSession, BackendError> {
+    spawn_and_track_game_inner(
+        install_id,
+        session_file,
+        plan,
+        connectivity,
+        null_stdio,
+        None,
+        on_event,
+    )
+}
+
+/// Spawns and tracks a game while redirecting non-detached stdout/stderr directly to `log_file`.
+///
+/// Binding game stdio to a regular file rather than pipes eliminates `SIGPIPE` on UI child exit
+/// regardless of runtime switches (`KeepOpen` -> `SystemTray`) while preserving crash tails.
+pub fn spawn_and_track_game_to_log(
+    install_id: String,
+    session_file: PathBuf,
+    log_file: PathBuf,
+    plan: LaunchPlan,
+    connectivity: ConnectivityStatus,
+    on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
+) -> Result<RunningProcessSession, BackendError> {
+    spawn_and_track_game_inner(
+        install_id,
+        session_file,
+        plan,
+        connectivity,
+        false,
+        Some(log_file),
+        on_event,
+    )
+}
+
+fn spawn_and_track_game_inner(
+    install_id: String,
+    session_file: PathBuf,
+    plan: LaunchPlan,
+    connectivity: ConnectivityStatus,
+    null_stdio: bool,
+    log_file: Option<PathBuf>,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<RunningProcessSession, BackendError> {
     let on_event = Arc::new(on_event);
@@ -682,13 +763,33 @@ pub fn spawn_and_track_game_with_options(
         }
     } else {
         cmd.stdin(Stdio::null());
-        if null_stdio {
+        let active_log_file = if let Some(ref path) = log_file {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::File::create(path)
+                .and_then(|out_f| out_f.try_clone().map(|err_f| (out_f, err_f)))
+            {
+                Ok((out_f, err_f)) => {
+                    cmd.stdout(Stdio::from(out_f));
+                    cmd.stderr(Stdio::from(err_f));
+                    Some(path.clone())
+                }
+                Err(_) => {
+                    cmd.stdout(Stdio::null());
+                    cmd.stderr(Stdio::null());
+                    None
+                }
+            }
+        } else if null_stdio {
             cmd.stdout(Stdio::null());
             cmd.stderr(Stdio::null());
+            None
         } else {
             cmd.stdout(Stdio::piped());
             cmd.stderr(Stdio::piped());
-        }
+            None
+        };
         #[cfg(unix)]
         cmd.process_group(0);
 
@@ -767,8 +868,17 @@ pub fn spawn_and_track_game_with_options(
                     (res, true)
                 }
             };
-            let (_stdout_log, stderr_log) = tokio::join!(stdout_task, stderr_task);
-            let stderr_text = stderr_log.unwrap_or_default();
+            let (_stdout_log, piped_stderr_log) = tokio::join!(stdout_task, stderr_task);
+            let stderr_text = if !was_terminated
+                && !wait_res.as_ref().is_ok_and(|s| s.success())
+                && let Some(log_path) = active_log_file
+            {
+                tokio::task::spawn_blocking(move || read_log_tail(&log_path))
+                    .await
+                    .unwrap_or_default()
+            } else {
+                piped_stderr_log.unwrap_or_default()
+            };
             PersistedSessionInfo::remove_file(&session_file_for_task);
 
             on_event(BackendEvent::SessionChanged {

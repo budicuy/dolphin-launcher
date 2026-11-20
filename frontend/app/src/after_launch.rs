@@ -129,15 +129,25 @@ impl AfterLaunchController {
 
     /// Processes a session running-state or setting transition with the active session token,
     /// returning the required lifecycle side-effect.
-    ///
-    /// Handoff (`HideToTray`) only triggers on entering `RunningState::Running` (after launch
-    /// validation succeeded and `active-session.json` is saved), unless `active_session_token`
-    /// matches `skip_tray_session_token` from a manual "Show Launcher" reopen.
     pub fn sync_session_with_token(
         &mut self,
         running_state: RunningState,
         action: AfterLaunchAction,
         active_session_token: Option<&str>,
+    ) -> AfterLaunchEffect {
+        self.sync_session_with_options(running_state, action, active_session_token, false)
+    }
+
+    /// Processes a session transition with awareness of whether active downloads are running.
+    ///
+    /// When `has_active_downloads` is `true`, automatic tray exit (`42`) is suppressed so background
+    /// download workers managed by `LinuxBackend` are never terminated mid-transfer.
+    pub fn sync_session_with_options(
+        &mut self,
+        running_state: RunningState,
+        action: AfterLaunchAction,
+        active_session_token: Option<&str>,
+        has_active_downloads: bool,
     ) -> AfterLaunchEffect {
         let prev_state = self.last_running_state;
         self.last_running_state = running_state;
@@ -160,6 +170,7 @@ impl AfterLaunchController {
             && running_state == RunningState::Running
             && action == AfterLaunchAction::SystemTray
             && self.window_open
+            && !has_active_downloads
         {
             let skip_current = match (&self.skip_tray_session_token, active_session_token) {
                 (Some(skip), Some(active)) => skip == active,
@@ -185,9 +196,21 @@ impl AfterLaunchController {
         running_state: RunningState,
         action: AfterLaunchAction,
     ) -> AfterLaunchEffect {
+        self.request_manual_hide_to_tray_with_downloads(running_state, action, false)
+    }
+
+    /// Variant of [`Self::request_manual_hide_to_tray`] that keeps the window open while
+    /// downloads are actively running or queued so background transfers are not aborted.
+    pub fn request_manual_hide_to_tray_with_downloads(
+        &mut self,
+        running_state: RunningState,
+        action: AfterLaunchAction,
+        has_active_downloads: bool,
+    ) -> AfterLaunchEffect {
         if running_state == RunningState::Running
             && action == AfterLaunchAction::SystemTray
             && self.window_open
+            && !has_active_downloads
         {
             self.last_running_state = running_state;
             self.window_open = false;
@@ -603,7 +626,10 @@ pub fn init_after_launch_coordinator(
 
     let session_file = LinuxDirs::resolve_from_env().active_session_file();
     let shared_obs = Rc::clone(&shared);
+    let queue_obs = deps.queue.clone();
+    let session_for_toast = deps.session.clone();
     let mut last_manual_hide_nonce = deps.session.read(cx).manual_tray_hide_nonce;
+    let mut last_observed_running = deps.session.read(cx).running_state;
     cx.observe(&deps.session, move |sess_entity, cx| {
         let (running_state, action, manual_hide_nonce) = {
             let sess = sess_entity.read(cx);
@@ -613,28 +639,40 @@ pub fn init_after_launch_coordinator(
                 sess.manual_tray_hide_nonce,
             )
         };
+        let has_active_downloads = queue_obs.read(cx).has_running_or_queued_downloads();
         let active_token = (running_state == RunningState::Running)
             .then(|| PersistedSessionInfo::load_from_file(&session_file))
             .flatten()
             .map(|info| info.session_token);
 
+        let manual_clicked = manual_hide_nonce != last_manual_hide_nonce;
+        last_manual_hide_nonce = manual_hide_nonce;
+        let entered_running =
+            last_observed_running != RunningState::Running && running_state == RunningState::Running;
+        last_observed_running = running_state;
+
         let effect = {
             let mut st = shared_obs.borrow_mut();
-            let mut eff = st.controller.sync_session_with_token(
+            let mut eff = st.controller.sync_session_with_options(
                 running_state,
                 action,
                 active_token.as_deref(),
+                has_active_downloads,
             );
-            if manual_hide_nonce != last_manual_hide_nonce {
-                last_manual_hide_nonce = manual_hide_nonce;
-                if eff == AfterLaunchEffect::None {
-                    eff = st.controller.request_manual_hide_to_tray(running_state, action);
-                }
+            if manual_clicked && eff == AfterLaunchEffect::None {
+                eff = st.controller.request_manual_hide_to_tray_with_downloads(
+                    running_state,
+                    action,
+                    has_active_downloads,
+                );
             }
             eff
         };
 
         if effect == AfterLaunchEffect::HideToTray {
+            if let Some(logger) = sess_entity.read(cx).file_logger() {
+                logger.flush();
+            }
             if let Some(win) = shared_obs.borrow_mut().window.take() {
                 let _ = win.update(cx, |_, window, _| {
                     window.remove_window();
@@ -643,6 +681,25 @@ pub fn init_after_launch_coordinator(
             // Exit with handoff code 42 without tearing down the detached game session so the
             // lightweight supervisor takes over the tray at 0 MiB VRAM and 0.0% CPU.
             std::process::exit(EXIT_HIDE_TO_TRAY);
+        }
+
+        if has_active_downloads
+            && action == AfterLaunchAction::SystemTray
+            && running_state == RunningState::Running
+            && (manual_clicked || (entered_running && active_token.as_deref() != shared_obs.borrow().controller.skip_tray_session_token()))
+        {
+            let msg = if manual_clicked {
+                "Finish or pause active downloads before hiding to System Tray."
+            } else {
+                "Active downloads running in background; keeping launcher open instead of hiding to tray."
+            };
+            let sess_toast = session_for_toast.clone();
+            cx.defer(move |cx| {
+                sess_toast.update(cx, |sess, cx| {
+                    sess.push_toast(msg, false);
+                    cx.notify();
+                });
+            });
         }
     })
     .detach();
