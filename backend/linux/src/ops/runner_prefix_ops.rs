@@ -419,6 +419,9 @@ impl LinuxBackend {
                 if let Some(use_shared_prefix) = patch.use_shared_prefix {
                     guard.global.use_shared_prefix = use_shared_prefix;
                 }
+                if let Some(allow_downloads_while_playing) = patch.allow_downloads_while_playing {
+                    guard.global.allow_downloads_while_playing = allow_downloads_while_playing;
+                }
                 if let Some(setup_completed) = patch.setup_completed {
                     guard.global.setup_completed = setup_completed;
                 }

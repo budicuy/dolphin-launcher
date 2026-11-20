@@ -10,6 +10,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, RunningState};
 use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
 
+use crate::game_focus::GameFocusController;
 use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;
@@ -193,6 +194,19 @@ impl RootShell {
                 stage.set_background_video(video_path, cx);
             });
             cx.notify();
+        })
+        .detach();
+
+        // 1b. Observe session running_state transitions to toggle Game Focus on BackgroundStage
+        let bg_stage_for_focus = background_stage.clone();
+        let mut game_focus = GameFocusController::new();
+        cx.observe(&session, move |_this, sess_entity, cx| {
+            let running_state = sess_entity.read(cx).running_state;
+            if let Some(focus_active) = game_focus.sync_running_state(running_state) {
+                bg_stage_for_focus.update(cx, |stage, cx| {
+                    stage.set_paused(focus_active, cx);
+                });
+            }
         })
         .detach();
 

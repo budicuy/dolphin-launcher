@@ -16,8 +16,6 @@ const EMBEDDED_FFMPEG_ZST: &[u8] = include_bytes!("../../../../assets/bin/ffmpeg
 pub const VIDEO_FRAME_WIDTH: u32 = 1920;
 /// Fixed output height for decoded background video frames.
 pub const VIDEO_FRAME_HEIGHT: u32 = 1080;
-/// Target playback frame rate for background video loops.
-pub const VIDEO_FRAME_FPS: u32 = 24;
 
 /// Trait abstracting a frame-by-frame video decoder for background rendering and testing.
 pub trait VideoFrameSource: Send + 'static {
@@ -144,21 +142,21 @@ pub struct FfmpegSidecarDecoder {
 }
 
 impl FfmpegSidecarDecoder {
-    /// Spawns a looped `ffmpeg` decoder outputting `1920x1080` 24fps BGRA frames.
+    /// Spawns a looped `ffmpeg` decoder outputting `1920x1080` BGRA frames at native frame rate.
     pub fn spawn(ffmpeg_bin: &Path, video_path: &Path) -> Result<Self, String> {
         let vf_filter = format!(
-            "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{},fps={}",
+            "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
             VIDEO_FRAME_WIDTH,
             VIDEO_FRAME_HEIGHT,
             VIDEO_FRAME_WIDTH,
-            VIDEO_FRAME_HEIGHT,
-            VIDEO_FRAME_FPS
+            VIDEO_FRAME_HEIGHT
         );
 
         let mut child = Command::new(ffmpeg_bin)
             .arg("-nostdin")
             .arg("-loglevel")
             .arg("error")
+            .arg("-re")
             .arg("-stream_loop")
             .arg("-1")
             .arg("-i")

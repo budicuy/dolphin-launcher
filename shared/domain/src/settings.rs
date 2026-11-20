@@ -51,6 +51,7 @@ pub struct GlobalSettings {
     pub default_prefix_dir: String,
     pub default_runner: String,
     pub use_shared_prefix: bool,
+    pub allow_downloads_while_playing: bool,
     pub runners_dir: String,
     pub setup_completed: bool,
     pub runtime_ready: bool,
@@ -68,6 +69,7 @@ impl Default for GlobalSettings {
             default_prefix_dir: String::new(),
             default_runner: String::new(),
             use_shared_prefix: false,
+            allow_downloads_while_playing: false,
             runners_dir: String::new(),
             setup_completed: true,
             runtime_ready: true,
@@ -87,6 +89,7 @@ pub struct GlobalSettingsPatch {
     pub default_prefix_dir: Option<String>,
     pub default_runner: Option<String>,
     pub use_shared_prefix: Option<bool>,
+    pub allow_downloads_while_playing: Option<bool>,
     pub setup_completed: Option<bool>,
 }
 

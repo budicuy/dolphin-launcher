@@ -146,6 +146,7 @@ fn builtin_catalog_and_new_events_work() {
 
     let global_settings = GlobalSettings::default();
     assert!(!global_settings.use_shared_prefix);
+    assert!(!global_settings.allow_downloads_while_playing);
     assert_eq!(global_settings.runners_dir, "");
     let ev_settings = BackendEvent::GlobalSettingsUpdated(global_settings.clone());
     assert_eq!(ev_settings, BackendEvent::GlobalSettingsUpdated(global_settings));

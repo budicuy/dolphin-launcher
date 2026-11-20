@@ -37,6 +37,8 @@ pub struct PersistedGlobalSettings {
     #[serde(default)]
     pub use_shared_prefix: bool,
     #[serde(default)]
+    pub allow_downloads_while_playing: bool,
+    #[serde(default)]
     pub exit_after_launch: bool,
     #[serde(default = "default_locale", alias = "language")]
     pub locale: String,
@@ -57,6 +59,7 @@ impl Default for PersistedGlobalSettings {
             default_prefix_dir: String::new(),
             default_runner: String::new(),
             use_shared_prefix: false,
+            allow_downloads_while_playing: false,
             exit_after_launch: false,
             locale: default_locale(),
             max_concurrent_downloads: default_max_concurrent_downloads(),
@@ -74,6 +77,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             default_prefix_dir: s.default_prefix_dir.clone(),
             default_runner: s.default_runner.clone(),
             use_shared_prefix: s.use_shared_prefix,
+            allow_downloads_while_playing: s.allow_downloads_while_playing,
             exit_after_launch: s.exit_after_launch,
             locale: s.locale.clone(),
             max_concurrent_downloads: s.max_concurrent_downloads,
@@ -96,6 +100,7 @@ impl PersistedGlobalSettings {
             default_prefix_dir: self.default_prefix_dir.clone(),
             default_runner: self.default_runner.clone(),
             use_shared_prefix: self.use_shared_prefix,
+            allow_downloads_while_playing: self.allow_downloads_while_playing,
             runners_dir: runners_dir.into(),
             setup_completed: self.setup_completed,
             runtime_ready: false,

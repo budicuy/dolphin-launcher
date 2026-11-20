@@ -236,7 +236,10 @@ impl NotificationIsland {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let Ok(()) = this.update(cx, |island, cx| {
-                    island.sync_clock_tick(cx);
+                    let running_state = island.session.read(cx).running_state;
+                    if !crate::game_focus::should_pause_clock_ticks(running_state) {
+                        island.sync_clock_tick(cx);
+                    }
                 }) else {
                     break;
                 };

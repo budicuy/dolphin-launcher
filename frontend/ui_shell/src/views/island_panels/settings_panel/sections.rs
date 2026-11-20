@@ -250,6 +250,36 @@ impl Render for IslandSettingsPanel {
                             )
                             .child(self.speed_limit_input.clone()),
                     ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .pt(t.scale.space_xs())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Download while playing"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Keep background downloads running while a game is active (off by default to save CPU/RAM)."),
+                            ),
+                    )
+                    .child(self.allow_downloads_while_playing_toggle.clone()),
             );
 
         if let Some(err) = &self.downloads_error {
