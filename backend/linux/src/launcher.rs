@@ -296,8 +296,43 @@ pub fn environ_matches_session(environ_bytes: &[u8], info: &PersistedSessionInfo
     false
 }
 
-/// Scans `/proc` for all live PIDs belonging to `info` (descendants of `pgid` + env-matched Wine/Proton processes).
-pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
+fn read_live_ppid_from_status(status: &str) -> Option<u32> {
+    let mut is_zombie = false;
+    let mut ppid = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("State:") {
+            if rest.trim_start().starts_with('Z') {
+                is_zombie = true;
+                break;
+            }
+        } else if let Some(rest) = line.strip_prefix("PPid:")
+            && let Ok(parsed) = rest.trim().parse::<u32>()
+        {
+            ppid = Some(parsed);
+        }
+    }
+    if is_zombie {
+        None
+    } else {
+        Some(ppid.unwrap_or(0))
+    }
+}
+
+fn read_live_ppid(pid: u32) -> Option<u32> {
+    let status_path = Path::new("/proc").join(pid.to_string()).join("status");
+    let status = std::fs::read_to_string(status_path).ok()?;
+    read_live_ppid_from_status(&status)
+}
+
+/// Returns `true` if `pid` currently exists in `/proc` and is not in zombie (`Z`) state.
+pub fn is_pid_alive_non_zombie(pid: u32) -> bool {
+    read_live_ppid(pid).is_some()
+}
+
+fn find_session_pids_internal(
+    info: &PersistedSessionInfo,
+    stop_on_descendants: bool,
+) -> Vec<u32> {
     let self_pid = std::process::id();
     let mut pids = HashSet::new();
     let mut pid_ppid_pairs = Vec::new();
@@ -317,26 +352,11 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
         if pid == self_pid {
             continue;
         }
-        if let Ok(status) = std::fs::read_to_string(entry.path().join("status")) {
-            let is_zombie = status
-                .lines()
-                .find_map(|l| l.strip_prefix("State:"))
-                .is_some_and(|s| s.trim_start().starts_with('Z'));
-            if is_zombie {
-                continue;
-            }
-            live_pids.insert(pid);
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("PPid:")
-                    && let Ok(ppid) = rest.trim().parse::<u32>()
-                {
-                    pid_ppid_pairs.push((pid, ppid));
-                    break;
-                }
-            }
-        } else {
+        let Some(ppid) = read_live_ppid(pid) else {
             continue;
-        }
+        };
+        live_pids.insert(pid);
+        pid_ppid_pairs.push((pid, ppid));
     }
 
     if let Some(pgid) = info.pgid {
@@ -345,6 +365,12 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
                 pids.insert(desc);
             }
         }
+    }
+
+    if stop_on_descendants && !pids.is_empty() {
+        let mut out: Vec<u32> = pids.into_iter().collect();
+        out.sort_unstable();
+        return out;
     }
 
     for &pid in &live_pids {
@@ -364,9 +390,25 @@ pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
     out
 }
 
+/// Scans `/proc` for all live PIDs belonging to `info` (descendants of `pgid` + env-matched Wine/Proton processes).
+pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
+    find_session_pids_internal(info, false)
+}
+
+/// Returns a representative live PID (preferring leaf child processes) for fast O(1) polling.
+pub fn find_primary_session_pid(info: &PersistedSessionInfo) -> Option<u32> {
+    find_session_pids_internal(info, true).into_iter().max()
+}
+
 /// Returns `true` if any process belonging to `info` is still running.
 pub fn is_session_alive(info: &PersistedSessionInfo) -> bool {
-    !find_session_pids(info).is_empty()
+    if info
+        .pgid
+        .is_some_and(|pgid| pgid != std::process::id() && is_pid_alive_non_zombie(pgid))
+    {
+        return true;
+    }
+    !find_session_pids_internal(info, true).is_empty()
 }
 
 fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {

@@ -837,3 +837,63 @@ done
         "session file should be cleaned up once the process completes"
     );
 }
+
+#[test]
+fn test_primary_session_pid_and_o1_alive_check() {
+    use hyperx_backend_linux::{
+        find_primary_session_pid, is_pid_alive_non_zombie, is_session_alive,
+        terminate_session_processes, PersistedSessionInfo,
+    };
+
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", "sleep 30 & wait"])
+        .spawn()
+        .expect("spawn dummy session process");
+    std::thread::sleep(std::time::Duration::from_millis(80));
+
+    let info = PersistedSessionInfo {
+        install_id: "test-o1".to_string(),
+        session_token: "hx-o1-unused-env-token".to_string(),
+        pgid: Some(child.id()),
+        wineprefix: String::new(),
+        proton_path: String::new(),
+        executable: String::new(),
+    };
+
+    let primary_pid = find_primary_session_pid(&info).expect("primary session pid must exist");
+    assert!(
+        is_pid_alive_non_zombie(primary_pid),
+        "primary session pid {primary_pid} should be alive and non-zombie"
+    );
+    assert!(
+        is_pid_alive_non_zombie(child.id()),
+        "root shell pid should be alive"
+    );
+    assert!(
+        is_session_alive(&info),
+        "is_session_alive must return true while pgid or descendants are alive"
+    );
+
+    terminate_session_processes(&info);
+    // Do NOT reap `child` immediately so we also verify zombie state `'Z'` returns false.
+    for _ in 0..40 {
+        if !is_pid_alive_non_zombie(child.id()) && !is_pid_alive_non_zombie(primary_pid) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+
+    assert!(
+        !is_pid_alive_non_zombie(child.id()),
+        "terminated or zombie pid must report false"
+    );
+    assert!(
+        !is_pid_alive_non_zombie(primary_pid),
+        "terminated descendant pid must report false"
+    );
+    let _ = child.wait();
+    assert!(
+        !is_session_alive(&info),
+        "is_session_alive must return false after termination"
+    );
+}
