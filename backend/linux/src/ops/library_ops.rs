@@ -9,8 +9,8 @@ use hyperx_domain::{
 };
 
 use crate::ops::download_ops::{
-    detect_local_game_version, resolve_latest_version_for_spec, resolve_preflight_for_spec,
-    spawn_game_download_task, spawn_media_sync_task,
+    resolve_latest_version_for_spec, resolve_preflight_for_spec, spawn_game_download_task,
+    spawn_media_sync_task,
 };
 use crate::state::{apply_cached_media_to_card, apply_cached_media_to_details};
 use crate::*;
@@ -390,45 +390,22 @@ impl LinuxBackend {
 
             let install_dir_path = PathBuf::from(&install_dir);
 
-            let (exe_path, detected_version, installed_size_bytes) = if req.existing_install {
-                let executable_rel = req.executable_path.trim();
-                if executable_rel.is_empty() {
-                    return Err(BackendError::Validation(
-                        "Executable path cannot be empty".to_string(),
-                    ));
-                }
-                let exe_path = if Path::new(executable_rel).is_absolute() {
-                    PathBuf::from(executable_rel)
-                } else {
-                    install_dir_path.join(executable_rel)
-                };
-                if !exe_path.exists() {
-                    return Err(BackendError::NotFound(format!(
-                        "Executable not found at {}",
-                        exe_path.display()
-                    )));
-                }
-                let exe_path = if exe_path.file_name().and_then(|n| n.to_str()) == Some("Wuthering Waves.exe") {
-                    if let Some(ref spec) = spec_opt {
-                        let preferred = install_dir_path.join(&spec.executable_rel_path);
-                        if preferred.is_file() {
-                            preferred
-                        } else {
-                            exe_path
-                        }
-                    } else {
-                        exe_path
-                    }
-                } else {
-                    exe_path
-                };
-                let ver = detect_local_game_version(spec_opt.as_ref(), &install_dir_path)
+            let (install_dir_path, exe_path, detected_version, installed_size_bytes) = if req.existing_install {
+                let explicit_exe = (!req.executable_path.trim().is_empty())
+                    .then(|| PathBuf::from(req.executable_path.trim()));
+                let resolved = game_import::resolve_existing_install(
+                    &install_dir_path,
+                    explicit_exe.as_deref(),
+                    spec_opt.as_ref(),
+                )?;
+                let ver = resolved
+                    .detected_version
                     .unwrap_or_else(|| "Imported".to_string());
-                let dir_for_size = install_dir_path.clone();
+                let dir_for_size = resolved.root_dir.clone();
                 let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&dir_for_size))
                     .await
                     .unwrap_or(0);
-                (exe_path, ver, size)
+                (resolved.root_dir, resolved.executable_path, ver, size)
             } else {
                 let spec = spec_opt.clone().ok_or_else(|| {
                     BackendError::Validation(format!(
@@ -452,7 +429,7 @@ impl LinuxBackend {
                     )));
                 }
                 let exe_path = install_dir_path.join(&spec.executable_rel_path);
-                (exe_path, "0.0.0".to_string(), 0u64)
+                (install_dir_path, exe_path, "0.0.0".to_string(), 0u64)
             };
 
             let (use_shared_prefix, default_pfx_dir, default_runner) = {
