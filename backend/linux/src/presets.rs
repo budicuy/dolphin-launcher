@@ -60,7 +60,7 @@ pub struct PresetsFileSchema {
 }
 
 fn default_presets_version() -> u32 {
-    4
+    5
 }
 
 /// Built-in curated environment presets seeded into `presets.json` on first run.
@@ -81,9 +81,9 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             name: "Wuthering Waves (Linux / Proton)".to_string(),
             game_id: Some("wuwa".to_string()),
             description:
-                "Argumen -krqlv=hd -SkipSplash untuk menjalankan Wuthering Waves tanpa launcher resmi Kuro."
+                "Argumen -krqlv=hd -SkipSplash dan WINEDLLOVERRIDES untuk menjalankan Wuthering Waves via Proton non-Steam tanpa crash lsteamclient."
                     .to_string(),
-            env_vars: String::new(),
+            env_vars: "WINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d\"".to_string(),
             launch_args: "-krqlv=hd -SkipSplash".to_string(),
             builtin: true,
         },
@@ -91,8 +91,8 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "genshin".to_string(),
             name: "Genshin Impact (Linux / Proton)".to_string(),
             game_id: Some("genshin".to_string()),
-            description: "Preset minimal Genshin Impact dengan PROTONFIXES_DISABLE=1.".to_string(),
-            env_vars: "PROTONFIXES_DISABLE=1".to_string(),
+            description: "Preset minimal Genshin Impact dengan PROTONFIXES_DISABLE=1 dan lsteamclient=d.".to_string(),
+            env_vars: "PROTONFIXES_DISABLE=1\nWINEDLLOVERRIDES=\"lsteamclient=d\"".to_string(),
             launch_args: String::new(),
             builtin: true,
         },
@@ -232,7 +232,8 @@ mod tests {
         let wuwa = resolve_preset(&presets, "wuwa", None).expect("wuwa preset");
         assert_eq!(wuwa.id, "wuwa");
         assert_eq!(wuwa.launch_args, "-krqlv=hd -SkipSplash");
-        assert!(wuwa.env_vars.is_empty());
+        assert!(wuwa.env_vars.contains("lsteamclient=d"));
+        assert!(wuwa.env_vars.contains("KRSDKExternal.exe=d"));
 
         // Matches HSR by game_id with minimal Twintail-verified env vars
         let hsr = resolve_preset(&presets, "hsr", None).expect("hsr preset");
@@ -289,5 +290,45 @@ mod tests {
         let custom = presets.iter().find(|p| p.id == "my-custom").unwrap();
         assert_eq!(custom.env_vars, "FOO=bar");
         assert_eq!(custom.launch_args, "-custom");
+    }
+
+    #[test]
+    fn presets_store_upgrades_v4_wuwa_and_genshin_while_preserving_custom_presets() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("presets.json");
+        let v4_json = serde_json::json!({
+            "version": 4,
+            "presets": [
+                {
+                    "id": "wuwa",
+                    "name": "Wuthering Waves (Linux / Proton)",
+                    "game_id": "wuwa",
+                    "description": "old v4",
+                    "env_vars": "",
+                    "launch_args": "-krqlv=hd -SkipSplash",
+                    "builtin": true
+                },
+                {
+                    "id": "custom-wuwa-sd",
+                    "name": "wuwa Custom",
+                    "game_id": "wuwa",
+                    "description": "user custom",
+                    "env_vars": "",
+                    "launch_args": "-krqlv=sd -SkipSplash",
+                    "builtin": false
+                }
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec_pretty(&v4_json).unwrap()).unwrap();
+
+        let store = LinuxPresetsStore::new(path);
+        let presets = store.load_or_seed().expect("upgrade v4 presets");
+
+        let wuwa = presets.iter().find(|p| p.id == "wuwa").unwrap();
+        assert!(wuwa.env_vars.contains("lsteamclient=d"));
+        assert!(wuwa.env_vars.contains("KRSDKExternal.exe=d"));
+
+        let custom = presets.iter().find(|p| p.id == "custom-wuwa-sd").unwrap();
+        assert_eq!(custom.launch_args, "-krqlv=sd -SkipSplash");
     }
 }

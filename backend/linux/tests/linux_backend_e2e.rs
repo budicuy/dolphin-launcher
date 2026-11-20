@@ -813,7 +813,8 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
     let wuwa_settings = snap2.install_settings.get(&wuwa_id).expect("wuwa settings");
     assert!(wuwa_settings.launch_args.contains("-krqlv=hd"));
     assert!(wuwa_settings.launch_args.contains("-SkipSplash"));
-    assert!(wuwa_settings.env_vars.trim().is_empty());
+    assert!(wuwa_settings.env_vars.contains("lsteamclient=d"));
+    assert!(wuwa_settings.env_vars.contains("KRSDKExternal.exe=d"));
 
     // 2. Fallback to universal-default for unknown game
     let unknown_id = backend
