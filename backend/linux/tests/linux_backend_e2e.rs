@@ -1825,3 +1825,163 @@ async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heu
     );
 }
 
+#[tokio::test]
+async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_completes() {
+    use hyperx_domain::QueueCommand;
+    use md5::{Digest, Md5};
+
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"RESUMED_WUWA_EXE_BINARY";
+    let exe_md5 = hex::encode(Md5::digest(exe_bytes));
+
+    let server = start_mock_server(move |base_url| {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/wuwa/index.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "default": {
+                        "version": "3.8.0",
+                        "resourcesBasePath": "res",
+                        "cdnList": [{ "P": 100, "url": format!("{base_url}/cdn/") }],
+                        "config": { "indexFile": "indexFile.json", "size": exe_bytes.len() }
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/cdn/indexFile.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "resource": [{
+                        "dest": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+                        "md5": exe_md5,
+                        "size": exe_bytes.len()
+                    }]
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/cdn/res/Client/Binaries/Win64/Client-Win64-Shipping.exe".into(),
+            ("application/octet-stream".into(), exe_bytes.to_vec()),
+        );
+        routes
+    })
+    .await;
+
+    let config = create_test_config(&tmp, &server.base_url);
+    let manifests_dir = config.dirs.manifests_dir();
+    fs::create_dir_all(&manifests_dir).unwrap();
+    fs::write(
+        manifests_dir.join("index.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "github_raw_base": "",
+            "games": ["wuwa.json"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        manifests_dir.join("wuwa.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "wuwa",
+            "title": "Wuthering Waves",
+            "provider": "kuro_cdn",
+            "app_id": "G153",
+            "branch": "50004_k",
+            "executable": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+            "preset": "wuwa",
+            "endpoint": format!("{}/wuwa/index.json", server.base_url)
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let game_dir = tmp.path().join("WuWaResume");
+    let exe_path = game_dir.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
+    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+        id: "wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        installed_version: "3.7.0".into(),
+        sort_order: 0,
+        install_path: game_dir.to_string_lossy().into_owned(),
+        executable_path: exe_path.to_string_lossy().into_owned(),
+        installed_size_bytes: 0,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    fs::create_dir_all(config.dirs.downloads_state_dir()).unwrap();
+    let state_path = config.dirs.downloads_state_dir().join("wuwa.json");
+    fs::write(
+        &state_path,
+        serde_json::to_vec(&hyperx_backend_linux::game_downloader::PersistedDownloadState {
+            install_id: "wuwa".into(),
+            game_id: "wuwa".into(),
+            install_dir: game_dir.to_string_lossy().into_owned(),
+            target_version: "3.8.0".into(),
+            mode: hyperx_backend_linux::game_downloader::GameDownloadMode::VerifyRepair,
+            selected_components: vec![],
+            completed_keys: Default::default(),
+            created_files: vec![],
+            part_files: Default::default(),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+
+    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let snap = backend.bootstrap().await.expect("boot");
+    assert!(snap.queue.running.is_none());
+    assert!(snap.queue.paused_jobs.iter().any(|j| j.id == "game:wuwa"));
+
+    backend
+        .queue_command(QueueCommand::Resume("game:wuwa".into()))
+        .await
+        .expect("resume cold-started paused job");
+
+    // Repeated Resume while queued/running must remain idempotent and actually complete.
+    backend
+        .queue_command(QueueCommand::Resume("game:wuwa".into()))
+        .await
+        .expect("second resume remains safe");
+
+    let mut completed = false;
+    let mut last_snap = None;
+    for _ in 0..80 {
+        let s = backend.bootstrap().await.expect("boot poll");
+        if s.installs
+            .iter()
+            .any(|c| c.id == "wuwa" && c.installed_version == "3.8.0")
+            && !state_path.exists()
+        {
+            completed = true;
+            last_snap = Some(s);
+            break;
+        }
+        last_snap = Some(s);
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+
+    assert!(
+        completed,
+        "cold-started paused job must actually resume and complete instead of getting stuck in queued: {:?}",
+        last_snap.as_ref().map(|s| &s.queue)
+    );
+    assert_eq!(fs::read(&exe_path).expect("downloaded exe"), exe_bytes);
+}
+
+

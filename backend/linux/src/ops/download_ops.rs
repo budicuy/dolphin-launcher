@@ -325,17 +325,50 @@ pub(crate) fn resume_job_with_preempt(
     job_id: &JobId,
     install_id: &str,
 ) -> Result<(), BackendError> {
+    let cold_resume = if !inner.queue.has_control(job_id) {
+        if let Some((spec, mode, selected_components)) = prepare_resumed_game_job(inner, install_id)
+        {
+            inner
+                .queue
+                .register_control_if_absent(job_id)
+                .map(|ctrl| (ctrl, spec, mode, selected_components))
+        } else if inner.queue.is_active(job_id) {
+            return Err(BackendError::NotFound(format!(
+                "Persisted download state or manifest for '{install_id}' not found"
+            )));
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let max_c = inner.download_slots.max_concurrent();
     if inner.queue.active_count() >= max_c {
         inner
             .queue
             .preempt_oldest_active_to_queued(job_id, &|ev| inner.emit(ev));
     }
-    inner
+    if let Err(err) = inner
         .queue
-        .handle_command(QueueCommand::Resume(job_id.clone()), &|ev| inner.emit(ev))?;
+        .handle_command(QueueCommand::Resume(job_id.clone()), &|ev| inner.emit(ev))
+    {
+        if cold_resume.is_some() {
+            inner.queue.unregister_control(job_id);
+        }
+        return Err(err);
+    }
     inner.download_slots.notify.notify_waiters();
-    resume_game_job_from_state(inner, install_id);
+    if let Some((ctrl, spec, mode, selected_components)) = cold_resume {
+        spawn_game_download_task_with_control(
+            Arc::clone(inner),
+            install_id.to_string(),
+            spec,
+            mode,
+            selected_components,
+            ctrl,
+        );
+    }
     Ok(())
 }
 
@@ -402,25 +435,23 @@ pub(crate) fn spawn_media_sync_task(
     });
 }
 
-pub(crate) fn resume_game_job_from_state(inner: &Arc<LinuxBackendInner>, install_id: &str) {
+fn prepare_resumed_game_job(
+    inner: &Arc<LinuxBackendInner>,
+    install_id: &str,
+) -> Option<(
+    hyperx_domain::GameManifestSpec,
+    game_downloader::GameDownloadMode,
+    Vec<String>,
+)> {
     let states = game_downloader::load_incomplete_download_states(
         &inner.config.dirs.downloads_state_dir(),
     );
-    let Some(st) = states.into_iter().find(|s| s.install_id == install_id) else {
-        return;
-    };
+    let st = states.into_iter().find(|s| s.install_id == install_id)?;
     let registry = game_manifest::GameManifestRegistry::load_from_dir(
         &inner.config.dirs.manifests_dir(),
     );
-    if let Some(spec) = registry.get(&st.game_id).cloned() {
-        spawn_game_download_task(
-            Arc::clone(inner),
-            install_id.to_string(),
-            spec,
-            st.mode,
-            st.selected_components,
-        );
-    }
+    let spec = registry.get(&st.game_id).cloned()?;
+    Some((spec, st.mode, st.selected_components))
 }
 
 pub(crate) fn spawn_game_download_task(
@@ -430,12 +461,31 @@ pub(crate) fn spawn_game_download_task(
     mode: game_downloader::GameDownloadMode,
     selected_components: Vec<String>,
 ) {
+    let job_id: JobId = format!("game:{install_id}");
+    let Some(ctrl) = inner.queue.register_control_if_inactive(&job_id) else {
+        return;
+    };
+    spawn_game_download_task_with_control(
+        inner,
+        install_id,
+        spec,
+        mode,
+        selected_components,
+        ctrl,
+    );
+}
+
+fn spawn_game_download_task_with_control(
+    inner: Arc<LinuxBackendInner>,
+    install_id: String,
+    spec: hyperx_domain::GameManifestSpec,
+    mode: game_downloader::GameDownloadMode,
+    selected_components: Vec<String>,
+    ctrl: Arc<queue::JobControl>,
+) {
     let handle = inner.handle.clone();
     handle.spawn(async move {
         let job_id: JobId = format!("game:{install_id}");
-        let Some(ctrl) = inner.queue.register_control_if_inactive(&job_id) else {
-            return;
-        };
         struct CtrlDrop {
             q: Arc<QueueCoordinator>,
             id: JobId,
