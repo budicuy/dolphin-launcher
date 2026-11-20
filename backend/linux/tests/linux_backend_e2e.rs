@@ -1658,3 +1658,57 @@ fn test_pause_all_active_and_queued_moves_jobs_to_paused_and_sets_control() {
     assert!(snap.paused_jobs.iter().all(|j| j.speed_bps == 0));
 }
 
+#[test]
+fn test_e2e_bootstrap_initial_snapshot_blocking_hydrates_install_and_catalog() {
+    let tmp = tempdir().expect("tempdir");
+    let dirs = LinuxDirs {
+        config_dir: tmp.path().join("cfg"),
+        data_dir: tmp.path().join("data"),
+        cache_dir: tmp.path().join("cache"),
+        umu_data_dir: tmp.path().join("umu"),
+    };
+    let backend = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+
+    // 1. Fresh install: catalog is populated immediately while no install exists yet.
+    let (snap_empty, details_empty) = backend
+        .bootstrap_initial_snapshot_blocking()
+        .expect("blocking bootstrap succeeds on empty config");
+    assert!(!snap_empty.catalog.is_empty(), "catalog should be populated synchronously");
+    assert!(snap_empty.installs.is_empty());
+    assert_eq!(snap_empty.active_install_id, None);
+    assert_eq!(details_empty.expect("no details error"), None);
+
+    // 2. With an installed game: blocking bootstrap returns both install card and selected InstallDetails.
+    let game_dir = tmp.path().join("Genshin");
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::write(game_dir.join("GenshinImpact.exe"), b"MZ").unwrap();
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let id = rt
+        .block_on(backend.add_install(CreateInstallRequest {
+            game_id: "genshin".into(),
+            install_dir: game_dir.to_string_lossy().to_string(),
+            executable_path: "GenshinImpact.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            runner_version: None,
+            preset_id: None,
+            ..Default::default()
+        }))
+        .expect("import install");
+
+    let (snap_ready, details_res) = backend
+        .bootstrap_initial_snapshot_blocking()
+        .expect("blocking bootstrap succeeds with install");
+    assert_eq!(snap_ready.installs.len(), 1);
+    assert_eq!(snap_ready.active_install_id.as_deref(), Some(id.as_str()));
+    let details = details_res
+        .expect("select_install succeeds")
+        .expect("active install details populated synchronously");
+    assert_eq!(details.id, id);
+}
+
