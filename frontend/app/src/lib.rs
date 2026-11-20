@@ -1,4 +1,6 @@
-//! Application library exposing font collection and store hydration helpers.
+//! Application library exposing font collection, After Launch lifecycle, and store hydration helpers.
+
+pub mod after_launch;
 
 use std::borrow::Cow;
 use std::collections::HashMap;

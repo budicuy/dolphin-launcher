@@ -38,42 +38,6 @@ impl Render for IslandSettingsPanel {
             );
         }
 
-        let lifecycle_pill = div()
-            .p(t.scale.space_xxs())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_input)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .flex()
-            .items_center()
-            .gap(t.scale.space_xxs())
-            .child(
-                Button::new("Keep Open")
-                    .id("settings_lifecycle_keep_open")
-                    .tone(if !self.exit_after_launch {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Ghost
-                    })
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_exit_after_launch(false, cx);
-                    })),
-            )
-            .child(
-                Button::new("Exit Launcher")
-                    .id("settings_lifecycle_exit")
-                    .tone(if self.exit_after_launch {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Ghost
-                    })
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_exit_after_launch(true, cx);
-                    })),
-            );
-
         let popup_notif_enabled = self.popup_notifications_enabled(cx);
         let popup_notif_pill = div()
             .p(t.scale.space_xxs())
@@ -136,22 +100,7 @@ impl Render for IslandSettingsPanel {
                     )
                     .child(swatches),
             )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_sm())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child("After Launch"),
-                    )
-                    .child(lifecycle_pill),
-            )
+            .child(self.render_after_launch_row(&t, cx))
             .child(
                 div()
                     .w_full()

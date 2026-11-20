@@ -1,4 +1,4 @@
-use hyperx_domain::{GlobalSettings, QueueJob, RunnerGroup, RunnerVersion};
+use hyperx_domain::{AfterLaunchAction, GlobalSettings, QueueJob, RunnerGroup, RunnerVersion};
 use hyperx_ui_shell::formatting::{format_bytes, format_eta, format_speed};
 use hyperx_ui_shell::state::{
     RunnerSyncUpdate, SettingsSyncDiff, collect_runner_names, compute_runner_sync,
@@ -133,7 +133,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
     let default_settings = GlobalSettings::default();
     let arrived_settings = GlobalSettings {
         locale: "en_US".into(),
-        exit_after_launch: true,
+        after_launch: AfterLaunchAction::ExitLauncher,
         max_concurrent_downloads: 5,
         max_download_speed_kbps: 25_000,
         default_install_dir: "/games/hyperx".into(),
@@ -149,7 +149,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
     assert_eq!(
         diff,
         SettingsSyncDiff {
-            exit_after_launch: Some(true),
+            after_launch: Some(AfterLaunchAction::ExitLauncher),
             max_concurrent_downloads: Some(5),
             download_workers: None,
             max_download_speed_kbps: Some(25_000),

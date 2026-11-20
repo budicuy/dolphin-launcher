@@ -2,25 +2,22 @@
 
 use std::sync::Arc;
 
-use gpui::{
-    App, AppContext, Bounds, Entity, Focusable, QuitMode, TitlebarOptions, WindowBounds,
-    WindowOptions, size,
-};
+use gpui::{App, AppContext, Entity, QuitMode};
+use hyperx_app::after_launch::{init_after_launch_coordinator, LauncherWindowDeps};
 use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
-use hyperx_ui_kit::tokens::{init_design_system, ThemeExt};
+use hyperx_ui_kit::tokens::init_design_system;
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
     spawn_event_dispatcher, LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity,
     SessionEntity,
 };
-use hyperx_ui_shell::views::RootShell;
 
 fn main() {
     gpui_platform::application()
         .with_assets(HyperxAssetSource)
-        .with_quit_mode(QuitMode::LastWindowClosed)
+        .with_quit_mode(QuitMode::Explicit)
         .run(launch_application);
 }
 
@@ -60,15 +57,16 @@ fn launch_application(cx: &mut App) {
     )
     .detach();
 
-    if let Err(err) = open_launcher_window(
-        Arc::clone(&backend),
-        navigation.clone(),
-        library.clone(),
-        queue.clone(),
-        runners.clone(),
-        session.clone(),
-        cx,
-    ) {
+    let window_deps = LauncherWindowDeps {
+        backend: Arc::clone(&backend),
+        navigation: navigation.clone(),
+        library: library.clone(),
+        queue: queue.clone(),
+        runners: runners.clone(),
+        session: session.clone(),
+    };
+
+    if let Err(err) = init_after_launch_coordinator(window_deps, cx) {
         eprintln!("Failed to open HyperX Gaming Launcher window: {err}");
         cx.quit();
         return;
@@ -98,53 +96,6 @@ fn register_embedded_fonts(cx: &mut App) {
     if let Err(err) = cx.text_system().add_fonts(fonts) {
         eprintln!("Warning: failed to register embedded fonts: {err}");
     }
-}
-
-fn open_launcher_window(
-    backend: Arc<dyn LauncherBackend>,
-    navigation: Entity<NavigationEntity>,
-    library: Entity<LibraryEntity>,
-    queue: Entity<QueueUiEntity>,
-    runners: Entity<RunnersEntity>,
-    session: Entity<SessionEntity>,
-    cx: &mut App,
-) -> gpui::Result<gpui::WindowHandle<RootShell>> {
-    let tokens = *cx.tokens();
-    let min_width = tokens.scale.pixels(tokens.scale.window_min_width_px);
-    let min_height = tokens.scale.pixels(tokens.scale.window_min_height_px);
-    let window_size = size(min_width, min_height);
-
-    let window_options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            window_size,
-            cx,
-        ))),
-        window_min_size: Some(window_size),
-        titlebar: Some(TitlebarOptions {
-            title: Some("HyperX Gaming Launcher".into()),
-            ..Default::default()
-        }),
-        app_id: Some("hyperx-launcher".to_string()),
-        ..Default::default()
-    };
-
-    cx.open_window(window_options, move |window, cx| {
-        let root_view = cx.new(|cx| {
-            RootShell::new(
-                backend,
-                navigation,
-                library,
-                queue,
-                runners,
-                session,
-                cx,
-            )
-        });
-        let focus_handle = root_view.read(cx).focus_handle(cx);
-        window.focus(&focus_handle, cx);
-        root_view
-    })
 }
 
 fn register_global_shortcuts(navigation: Entity<NavigationEntity>, cx: &mut App) {

@@ -388,8 +388,9 @@ impl LinuxBackend {
                 if let Some(locale) = patch.locale {
                     guard.global.locale = locale;
                 }
-                if let Some(exit_after_launch) = patch.exit_after_launch {
-                    guard.global.exit_after_launch = exit_after_launch;
+                if let Some(after_launch) = patch.after_launch {
+                    guard.global.after_launch = Some(after_launch.into());
+                    guard.global.exit_after_launch = after_launch.exits_launcher();
                 }
                 if let Some(max_concurrent_downloads) = patch.max_concurrent_downloads {
                     guard.global.max_concurrent_downloads = max_concurrent_downloads;

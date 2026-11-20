@@ -313,7 +313,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     // 11. GlobalSettingsUpdated
     let updated_global = hyperx_domain::GlobalSettings {
         locale: "id_ID".into(),
-        exit_after_launch: true,
+        after_launch: hyperx_domain::AfterLaunchAction::ExitLauncher,
         max_concurrent_downloads: 4,
         max_download_speed_kbps: 15_000,
         default_install_dir: "/data/games".into(),

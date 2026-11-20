@@ -218,3 +218,33 @@ fn test_is_safe_user_subdir_for_removal() {
     assert!(is_safe_user_subdir_for_removal(Path::new("/home/user/.local/share/hyperx-launcher/prefixes/HSR123")));
     assert!(is_safe_user_subdir_for_removal(Path::new("/mnt/games/prefixes/HSR123")));
 }
+
+#[test]
+fn test_after_launch_persisted_migration_and_default() {
+    use hyperx_backend_linux::PersistedGlobalSettings;
+    use hyperx_domain::AfterLaunchAction;
+
+    let default_persisted = PersistedGlobalSettings::default();
+    assert_eq!(
+        default_persisted.to_domain("/tmp/runners").after_launch,
+        AfterLaunchAction::SystemTray
+    );
+
+    let legacy_exit: PersistedGlobalSettings = serde_json::from_str(
+        r#"{"exit_after_launch": true}"#,
+    )
+    .expect("deserialize legacy exit config");
+    assert_eq!(
+        legacy_exit.to_domain("/tmp/runners").after_launch,
+        AfterLaunchAction::ExitLauncher
+    );
+
+    let explicit_keep: PersistedGlobalSettings = serde_json::from_str(
+        r#"{"after_launch": "keep_open", "exit_after_launch": true}"#,
+    )
+    .expect("deserialize explicit keep_open");
+    assert_eq!(
+        explicit_keep.to_domain("/tmp/runners").after_launch,
+        AfterLaunchAction::KeepOpen
+    );
+}
