@@ -137,6 +137,21 @@ impl QueueCoordinator {
         Some(ctrl)
     }
 
+    /// Registers and returns a `JobControl` handle only if `job_id` does not already
+    /// have a live control entry (used when spawning a worker for a restored paused/queued job).
+    pub fn register_control_if_absent(&self, job_id: &JobId) -> Option<Arc<JobControl>> {
+        let mut controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if controls.contains_key(job_id) {
+            return None;
+        }
+        let ctrl = Arc::new(JobControl::default());
+        controls.insert(job_id.clone(), Arc::clone(&ctrl));
+        Some(ctrl)
+    }
+
     /// Unregisters the `JobControl` handle for `job_id`.
     pub fn unregister_control(&self, job_id: &JobId) {
         let mut controls = self
@@ -210,12 +225,14 @@ impl QueueCoordinator {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let mut changed = false;
             for job in jobs {
-                let already_running = guard
+                let already_present = guard
                     .running
                     .as_ref()
-                    .is_some_and(|r| r.id == job.id);
-                let already_queued = guard.queued.iter().any(|q| q.id == job.id);
-                if !already_running && !already_queued {
+                    .is_some_and(|r| r.id == job.id)
+                    || guard.active_jobs.iter().any(|a| a.id == job.id)
+                    || guard.queued.iter().any(|q| q.id == job.id)
+                    || guard.paused_jobs.iter().any(|p| p.id == job.id);
+                if !already_present {
                     guard.queued.push(job);
                     changed = true;
                 }
