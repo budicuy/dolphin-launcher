@@ -208,12 +208,28 @@ fn download_game_modal_shared_prefix_and_exe_path_sync() {
                         assert_eq!(p.len(), "/prefixes/HSR".len() + 10);
                     });
 
-                    // 3. Setting .exe auto-updates install_dir when install_dir was default
+                    // 3. Folder-first Import: hiding exe override by default & never clobbering install_dir
                     modal.update(cx, |m, cx| {
-                        m.set_executable_path("/mnt/external/StarRail/Games/StarRail.exe", cx);
+                        m.set_game("wuwa".into(), "/games", "/prefixes", true, cx);
+                        m.install_dir_input().update(cx, |pi, cx| {
+                            pi.set_path("/games/WuWa", cx);
+                        });
+                        m.existing_install_toggle().update(cx, |t, cx| {
+                            t.checked = true;
+                            cx.notify();
+                        });
+                        assert!(
+                            !m.show_executable_override(),
+                            "Import Existing must hide manual executable override by default"
+                        );
+                        m.set_executable_path(
+                            "/mnt/external/WuWa/Client/Binaries/Win64/Client-Win64-Shipping.exe",
+                            cx,
+                        );
                         assert_eq!(
                             m.install_dir_input().read(cx).path(cx),
-                            "/mnt/external/StarRail/Games"
+                            "/games/WuWa",
+                            "Setting optional executable override must never overwrite install_dir"
                         );
                     });
 
@@ -288,4 +304,64 @@ fn game_settings_modal_disables_delete_prefix_on_shared_prefix() {
         });
 
     assert!(completed.get());
+}
+
+#[test]
+fn folder_import_rules_hide_exe_by_default_and_open_override_on_ambiguity() {
+    use hyperx_ui_shell::popups::download_game::import_rules::{
+        build_modal_submit_request, should_reveal_exe_override_on_error, ImportFormState,
+    };
+
+    let mut rules = ImportFormState::default();
+    assert!(!rules.show_executable_override());
+    assert!(!rules.is_import_ready("   "));
+    assert!(rules.is_import_ready("/games/WuWa"));
+
+    let req_folder_only = build_modal_submit_request(
+        "wuwa",
+        "/games/WuWa/Client/Binaries/Win64",
+        "/games/WuWa/ignored.exe",
+        "/prefixes/SHARED",
+        true,
+        false,
+        false,
+        Some("cachyos-11"),
+        None,
+        &[],
+        &rules,
+    );
+    assert_eq!(req_folder_only.install_dir, "/games/WuWa/Client/Binaries/Win64");
+    assert_eq!(
+        req_folder_only.executable_path, "",
+        "Folder-first import must leave executable_path empty when override is disabled"
+    );
+
+    rules.reveal_exe_override(Some("Multiple game executables found".into()));
+    assert!(rules.show_executable_override());
+
+    let req_with_override = build_modal_submit_request(
+        "custom",
+        "/games/Custom",
+        "/games/Custom/GameB.exe",
+        "/prefixes/SHARED",
+        true,
+        false,
+        true,
+        Some("cachyos-11"),
+        Some("universal-default".into()),
+        &["hd".to_string()],
+        &rules,
+    );
+    assert_eq!(req_with_override.install_dir, "/games/Custom");
+    assert_eq!(req_with_override.executable_path, "/games/Custom/GameB.exe");
+    assert!(req_with_override.verify_on_import);
+    assert!(req_with_override.selected_optional_packages.is_empty());
+
+    assert!(should_reveal_exe_override_on_error(
+        "Multiple game executables found in /games/Custom. Select the main executable manually."
+    ));
+    assert!(should_reveal_exe_override_on_error(
+        "No game executable found in /games/Custom."
+    ));
+    assert!(!should_reveal_exe_override_on_error("Network timeout"));
 }

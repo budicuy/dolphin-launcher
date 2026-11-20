@@ -50,7 +50,7 @@ impl Render for DownloadGameModal {
                         div()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
-                            .child("Point to already installed files to skip downloading game archives."),
+                            .child("Point to your existing game folder to skip downloading game archives."),
                     ),
             )
             .child(focusable_toggle(
@@ -63,25 +63,7 @@ impl Render for DownloadGameModal {
 
         body = body.child(existing_card);
 
-        // 1.5 Executable Path (.exe) - visible when existing_install is true
-        if existing_install {
-            let exe_path_row = div()
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xxs())
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_secondary)
-                        .child("Game Executable Path (.exe) *"),
-                )
-                .child(self.executable_path_input.clone());
-
-            body = body.child(exe_path_row);
-        }
-
-        // 2. Installation Path
+        // 2. Installation Path (always primary for both Direct Download and Folder-First Import)
         let install_path_row = div()
             .flex()
             .flex_col()
@@ -199,6 +181,68 @@ impl Render for DownloadGameModal {
                         cx,
                     )),
             );
+
+            let show_override = self.import_state.show_executable_override();
+            let toggle_override_entity = cx.entity().clone();
+            let override_label = if show_override {
+                "Hide Executable Override"
+            } else {
+                "Override Executable (.exe)"
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child("Main executable is auto-detected from the game folder."),
+                    )
+                    .child(
+                        Button::secondary(override_label)
+                            .id("download_toggle_exe_override_btn")
+                            .size(ButtonSize::Sm)
+                            .tone(ButtonTone::Ghost)
+                            .on_click(move |_ev, _window, cx| {
+                                toggle_override_entity.update(cx, |this, cx| {
+                                    this.toggle_executable_override(cx);
+                                });
+                            }),
+                    ),
+            );
+
+            if show_override {
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_secondary)
+                                .child("Executable Override (.exe, optional)"),
+                        )
+                        .child(self.executable_path_input.clone()),
+                );
+            }
+
+            if let Some(err_msg) = self.import_state.error_message() {
+                body = body.child(
+                    div()
+                        .p(t.scale.space_sm())
+                        .bg(t.colors.danger_soft)
+                        .border_1()
+                        .border_color(t.colors.danger)
+                        .rounded(t.radius.md)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.danger)
+                        .child(err_msg.to_string()),
+                );
+            }
         }
 
         // 5 & 6. Direct download preflight, Optional Audio Packs, Skip Hash, and Disk space estimate

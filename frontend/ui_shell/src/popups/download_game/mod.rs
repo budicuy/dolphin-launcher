@@ -14,8 +14,7 @@ use hyperx_ui_kit::toggle_switch::ToggleSwitch;
 use hyperx_ui_kit::tokens::DesignTokens;
 
 use super::{
-    build_download_request, build_preset_dropdown_options, cycle_modal_focus,
-    extract_runner_options, EnvPresetOption,
+    build_preset_dropdown_options, cycle_modal_focus, extract_runner_options, EnvPresetOption,
 };
 use crate::state::navigation::NavigationEntity;
 use crate::state::runners::RunnersEntity;
@@ -38,16 +37,12 @@ fn generate_10_digit_suffix() -> u64 {
     (x % 9_000_000_000) + 1_000_000_000
 }
 
-fn parent_dir_of_path(path: &str) -> Option<String> {
-    let trimmed = path.trim();
-    let (parent, _) = trimmed
-        .rsplit_once('/')
-        .or_else(|| trimmed.rsplit_once('\\'))?;
-    (!parent.is_empty()).then(|| parent.to_string())
-}
-
+/// Independent rules and state helpers for folder-first Existing Game Import flows.
+pub mod import_rules;
 /// Modal view for installing or importing an existing game on Linux.
 pub mod view;
+
+use import_rules::{build_modal_submit_request, should_reveal_exe_override_on_error, ImportFormState};
 
 pub struct DownloadGameModal {
     pub(super) backend: Arc<dyn LauncherBackend>,
@@ -64,6 +59,7 @@ pub struct DownloadGameModal {
     pub(super) existing_install_toggle: Entity<ToggleSwitch>,
     pub(super) skip_hash_toggle: Entity<ToggleSwitch>,
     pub(super) verify_on_import_toggle: Entity<ToggleSwitch>,
+    pub(super) import_state: ImportFormState,
     pub(super) disk_estimate: DiskSpaceEstimate,
     pub(super) preflight: Option<GamePreflightInfo>,
     pub(super) is_loading_preflight: bool,
@@ -132,8 +128,14 @@ impl DownloadGameModal {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
 
+        cx.observe(&install_dir_input, |this, _, cx| {
+            this.import_state.set_error(None);
+            cx.notify();
+        })
+        .detach();
+
         cx.observe(&executable_path_input, |this, _, cx| {
-            this.sync_install_dir_from_executable(cx);
+            this.import_state.set_error(None);
             cx.notify();
         })
         .detach();
@@ -178,6 +180,7 @@ impl DownloadGameModal {
             existing_install_toggle,
             skip_hash_toggle,
             verify_on_import_toggle,
+            import_state: ImportFormState::default(),
             disk_estimate,
             preflight: None,
             is_loading_preflight: false,
@@ -195,26 +198,23 @@ impl DownloadGameModal {
         }
     }
 
-    fn sync_install_dir_from_executable(&mut self, cx: &mut Context<Self>) {
-        let exe = self.executable_path_input.read(cx).path(cx).trim().to_string();
-        if !(exe.ends_with(".exe") || exe.ends_with(".EXE")) {
-            return;
-        }
-        let current_install = self.install_dir_input.read(cx).path(cx).trim().to_string();
-        let is_default = current_install.is_empty() || current_install == self.auto_default_install_dir;
-        if let Some(parent) = parent_dir_of_path(&exe).filter(|_| is_default) {
-            self.install_dir_input.update(cx, |pi, cx| {
-                pi.set_path(parent, cx);
-            });
-        }
+    /// Returns whether optional manual `.exe` override input is currently visible.
+    pub fn show_executable_override(&self) -> bool {
+        self.import_state.show_executable_override()
     }
 
-    /// Sets the executable path and synchronizes the installation directory if applicable.
+    /// Toggles visibility of the optional manual `.exe` override field.
+    pub fn toggle_executable_override(&mut self, cx: &mut Context<Self>) {
+        self.import_state.toggle_exe_override();
+        cx.notify();
+    }
+
+    /// Sets the optional executable override path without modifying `install_dir_input`.
     pub fn set_executable_path(&mut self, path: impl Into<String>, cx: &mut Context<Self>) {
         self.executable_path_input.update(cx, |pi, cx| {
             pi.set_path(path, cx);
         });
-        self.sync_install_dir_from_executable(cx);
+        self.import_state.set_error(None);
         cx.notify();
     }
 
@@ -342,6 +342,7 @@ impl DownloadGameModal {
             t.checked = false;
             cx.notify();
         });
+        self.import_state.reset();
         self.selected_optional_packages.clear();
         self.preflight = None;
         self.preflight_error = None;
@@ -442,34 +443,42 @@ impl DownloadGameModal {
         let executable_path = self.executable_path_input.read(cx).path(cx).to_string();
         let prefix_dir = self.prefix_dir_input.read(cx).path(cx).to_string();
         let existing = self.existing_install_toggle.read(cx).checked;
+        if existing && !self.import_state.is_import_ready(&install_dir) {
+            self.import_state
+                .set_error(Some("Please select an existing game directory.".to_string()));
+            cx.notify();
+            return;
+        }
+
         let skip_hash = self.skip_hash_toggle.read(cx).checked;
+        let verify_on_import = self.verify_on_import_toggle.read(cx).checked;
         let selected_runner = self
             .runner_dropdown
             .read(cx)
             .selected_item()
             .cloned();
+        let preset_id = self
+            .preset_dropdown
+            .read(cx)
+            .selected_item()
+            .and_then(|o| o.id.clone());
+        let selected_optional: Vec<String> = self.selected_optional_packages.iter().cloned().collect();
 
-        let mut req = build_download_request(
+        let req = build_modal_submit_request(
             &self.game_id,
             &install_dir,
             &executable_path,
             &prefix_dir,
             existing,
             skip_hash,
+            verify_on_import,
             selected_runner.as_deref(),
+            preset_id,
+            &selected_optional,
+            &self.import_state,
         );
-        req.preset_id = self
-            .preset_dropdown
-            .read(cx)
-            .selected_item()
-            .and_then(|o| o.id.clone());
-        req.verify_on_import = existing && self.verify_on_import_toggle.read(cx).checked;
-        req.selected_optional_packages = if existing {
-            Vec::new()
-        } else {
-            self.selected_optional_packages.iter().cloned().collect()
-        };
 
+        self.import_state.set_error(None);
         self.is_submitting = true;
         cx.notify();
 
@@ -487,6 +496,7 @@ impl DownloadGameModal {
                 Ok(_install_id) => {
                     let _ = this.update(cx, |modal, cx| {
                         modal.is_submitting = false;
+                        modal.import_state.reset();
                         cx.notify();
                     });
 
@@ -508,13 +518,19 @@ impl DownloadGameModal {
                     });
                 }
                 Err(err) => {
+                    let err_msg = err.to_string();
                     let _ = this.update(cx, |modal, cx| {
                         modal.is_submitting = false;
+                        if existing && should_reveal_exe_override_on_error(&err_msg) {
+                            modal.import_state.reveal_exe_override(Some(err_msg.clone()));
+                        } else {
+                            modal.import_state.set_error(Some(err_msg.clone()));
+                        }
                         cx.notify();
                     });
 
                     session.update(cx, |sess, cx| {
-                        sess.push_toast(format!("Failed to install game: {err}"), true);
+                        sess.push_toast(format!("Failed to install game: {err_msg}"), true);
                         cx.notify();
                     });
                 }
@@ -538,12 +554,12 @@ impl DownloadGameModal {
         let existing = self.existing_install_toggle.read(cx).checked;
         let mut handles = vec![
             self.existing_install_toggle_focus.clone(),
+            self.install_dir_input.read(cx).focus_handle(cx),
         ];
-        if existing {
+        if existing && self.import_state.show_executable_override() {
             handles.push(self.executable_path_input.read(cx).focus_handle(cx));
         }
         handles.extend(vec![
-            self.install_dir_input.read(cx).focus_handle(cx),
             self.prefix_dir_input.read(cx).focus_handle(cx),
             self.runner_dropdown.read(cx).focus_handle(cx),
             self.preset_dropdown.read(cx).focus_handle(cx),
