@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hyperx_domain::BackendError;
@@ -9,9 +8,9 @@ use crate::kuro_cdn::KuroResolvedRelease;
 use crate::queue::JobControl;
 use crate::sophon::validate_safe_relative_path;
 
-use super::disk_and_hash::file_matches_size_and_md5;
+use super::disk_and_hash::file_matches_size_and_md5_with_progress;
 use super::pool_and_limiter::SharedRateLimiter;
-use super::PersistedDownloadState;
+use super::{PersistedDownloadState, ProgressTracker};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn process_kuro_file(
@@ -22,12 +21,20 @@ pub(super) async fn process_kuro_file(
     ctrl: &JobControl,
     rate_limiter: Option<&SharedRateLimiter>,
     state: &Arc<Mutex<PersistedDownloadState>>,
-    bytes_done: &Arc<AtomicU64>,
+    tracker: &Arc<ProgressTracker>,
 ) -> Result<Option<String>, BackendError> {
     let rel = validate_safe_relative_path(&file_plan.dest)?;
     let target_path = install_dir.join(&rel);
-    if file_matches_size_and_md5(&target_path, file_plan.size, &file_plan.md5).await {
-        bytes_done.fetch_add(file_plan.size, Ordering::Relaxed);
+    if file_matches_size_and_md5_with_progress(
+        &target_path,
+        file_plan.size,
+        &file_plan.md5,
+        Some(Arc::clone(tracker)),
+        true,
+    )
+    .await
+    {
+        tracker.maybe_emit(false);
         return Ok(Some(rel.to_string_lossy().into_owned()));
     }
 
@@ -54,9 +61,16 @@ pub(super) async fn process_kuro_file(
         .unwrap_or(0);
     if initial_part_len >= file_plan.size {
         if initial_part_len == file_plan.size
-            && file_matches_size_and_md5(&part_path, file_plan.size, &file_plan.md5).await
+            && file_matches_size_and_md5_with_progress(
+                &part_path,
+                file_plan.size,
+                &file_plan.md5,
+                Some(Arc::clone(tracker)),
+                true,
+            )
+            .await
         {
-            bytes_done.fetch_add(file_plan.size, Ordering::Relaxed);
+            tracker.maybe_emit(false);
             tokio::fs::rename(&part_path, &target_path)
                 .await
                 .map_err(|e| BackendError::Io(e.to_string()))?;
@@ -113,7 +127,8 @@ pub(super) async fn process_kuro_file(
         let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
         let mut f = if is_partial && existing_len > 0 {
             if !counted_existing {
-                bytes_done.fetch_add(existing_len, Ordering::Relaxed);
+                tracker.add_resumed_offset(existing_len);
+                tracker.maybe_emit(false);
                 counted_existing = true;
             }
             tokio::fs::OpenOptions::new()
@@ -153,13 +168,15 @@ pub(super) async fn process_kuro_file(
                 downloaded_ok = true;
                 break;
             };
+            let chunk_len = chunk.len() as u64;
             if let Some(rl) = rate_limiter {
-                rl.throttle(chunk.len() as u64).await;
+                rl.throttle(chunk_len).await;
             }
             f.write_all(&chunk)
                 .await
                 .map_err(|e| BackendError::Io(e.to_string()))?;
-            bytes_done.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+            tracker.add_net_and_disk(chunk_len, chunk_len, chunk_len);
+            tracker.maybe_emit(false);
         }
         let _ = f.flush().await;
         drop(f);
@@ -181,7 +198,15 @@ pub(super) async fn process_kuro_file(
         }));
     }
 
-    if !file_matches_size_and_md5(&part_path, file_plan.size, &file_plan.md5).await {
+    if !file_matches_size_and_md5_with_progress(
+        &part_path,
+        file_plan.size,
+        &file_plan.md5,
+        Some(Arc::clone(tracker)),
+        false,
+    )
+    .await
+    {
         let _ = tokio::fs::remove_file(&part_path).await;
         return Err(BackendError::Validation(format!(
             "MD5 verification failed for {}",

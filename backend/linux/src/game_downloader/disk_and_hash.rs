@@ -2,13 +2,14 @@ use std::ffi::CString;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use hyperx_domain::BackendError;
 use md5::{Digest, Md5};
 
 use crate::fs_ops::atomic_write_bytes;
 
-use super::{HyperxManagedManifest, PersistedDownloadState};
+use super::{HyperxManagedManifest, PersistedDownloadState, ProgressTracker};
 
 /// Returns `(available_bytes, total_bytes)` for `path` (walking up to the nearest existing ancestor).
 pub fn disk_space_for_path(path: &Path) -> Result<(u64, u64), BackendError> {
@@ -93,21 +94,62 @@ pub(super) fn save_state(state_dir: &Path, state: &PersistedDownloadState) -> Re
         .map_err(|e| BackendError::Io(e.to_string()))
 }
 
-pub(super) fn compute_file_md5_blocking(path: PathBuf) -> std::io::Result<String> {
-    let mut f = std::fs::File::open(path)?;
-    let mut hasher = Md5::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
+fn compute_file_md5_and_report(
+    path: PathBuf,
+    tracker: Option<Arc<ProgressTracker>>,
+    report_progress: bool,
+) -> (std::io::Result<String>, u64) {
+    const REPORT_BATCH_BYTES: u64 = 1024 * 1024;
+    let mut added_progress_bytes = 0u64;
+    let res = (|| -> std::io::Result<String> {
+        let mut f = std::fs::File::open(path)?;
+        let mut hasher = Md5::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut batch = 0u64;
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                if batch > 0
+                    && let Some(ref t) = tracker
+                {
+                    t.add_verify_disk(batch, report_progress);
+                    if report_progress {
+                        added_progress_bytes += batch;
+                    }
+                    t.maybe_emit(false);
+                }
+                break;
+            }
+            hasher.update(&buf[..n]);
+            batch += n as u64;
+            if batch >= REPORT_BATCH_BYTES
+                && let Some(ref t) = tracker
+            {
+                t.add_verify_disk(batch, report_progress);
+                if report_progress {
+                    added_progress_bytes += batch;
+                }
+                t.maybe_emit(false);
+                batch = 0;
+            }
         }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+        Ok(hex::encode(hasher.finalize()))
+    })();
+    (res, added_progress_bytes)
 }
 
+#[allow(dead_code)]
 pub(super) async fn file_matches_size_and_md5(path: &Path, expected_size: u64, expected_md5: &str) -> bool {
+    file_matches_size_and_md5_with_progress(path, expected_size, expected_md5, None, false).await
+}
+
+pub(super) async fn file_matches_size_and_md5_with_progress(
+    path: &Path,
+    expected_size: u64,
+    expected_md5: &str,
+    tracker: Option<Arc<ProgressTracker>>,
+    report_progress: bool,
+) -> bool {
     let Ok(meta) = tokio::fs::metadata(path).await else {
         return false;
     };
@@ -119,9 +161,21 @@ pub(super) async fn file_matches_size_and_md5(path: &Path, expected_size: u64, e
     }
     let path_owned = path.to_path_buf();
     let expected = expected_md5.to_ascii_lowercase();
-    tokio::task::spawn_blocking(move || compute_file_md5_blocking(path_owned))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .is_some_and(|actual| actual == expected)
+    let tracker_for_rollback = tracker.clone();
+    let Ok((res, added_bytes)) =
+        tokio::task::spawn_blocking(move || compute_file_md5_and_report(path_owned, tracker, report_progress))
+            .await
+    else {
+        return false;
+    };
+    let matched = res.is_ok_and(|actual| actual == expected);
+    if !matched
+        && report_progress
+        && added_bytes > 0
+        && let Some(ref t) = tracker_for_rollback
+    {
+        t.rollback_verify_progress(added_bytes);
+        t.maybe_emit(false);
+    }
+    matched
 }
