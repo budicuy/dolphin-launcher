@@ -274,3 +274,66 @@ fn hide_to_tray_button_visibility_strictly_matches_running_system_tray_state() {
         ));
     }
 }
+
+#[test]
+fn home_overlays_has_no_legacy_welcome_screen_and_renders_clean_empty_fallback() {
+    use std::path::Path;
+    use std::sync::Arc;
+    use gpui::{AppContext, QuitMode, WindowOptions};
+    use hyperx_backend_api::LauncherBackend;
+    use hyperx_ui_kit::tokens::DesignTokens;
+    use hyperx_ui_shell::assets::HyperxAssetSource;
+    use hyperx_ui_shell::state::{LibraryEntity, NavigationEntity, SessionEntity, SessionState};
+    use hyperx_ui_shell::views::home_overlays::HomeOverlaysView;
+
+    #[allow(dead_code)]
+    #[path = "common/mod.rs"]
+    mod test_common;
+
+    let src_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views/home_overlays/mod.rs");
+    let src = std::fs::read_to_string(&src_path).expect("read home_overlays/mod.rs");
+    for forbidden in [
+        "render_empty_library",
+        "Welcome to HyperX",
+        "home_empty_library_prompt",
+        "empty_library_open_catalog_btn",
+    ] {
+        assert!(
+            !src.contains(forbidden),
+            "Legacy welcome artifact `{forbidden}` must be removed from {}",
+            src_path.display()
+        );
+    }
+
+    // Even in extreme fallback (both installs and catalog empty), HomeOverlaysView draws cleanly.
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let backend: Arc<dyn LauncherBackend> = Arc::new(test_common::StubBackend::new());
+        let nav = cx.new(|_| NavigationEntity::new());
+        let lib = cx.new(|_| LibraryEntity::new());
+        let queue = cx.new(|_| hyperx_ui_shell::state::QueueUiEntity::new());
+        let mut sess_state = SessionState::default();
+        sess_state.connectivity = ConnectivityStatus::Offline;
+        let sess = cx.new(|_| SessionEntity(sess_state));
+
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                let win = cx
+                    .open_window(WindowOptions::default(), move |_, cx| {
+                        cx.new(|cx| HomeOverlaysView::new(backend, nav, lib, queue, sess, cx))
+                    })
+                    .expect("open headless HomeOverlaysView window");
+                let any_win: gpui::AnyWindowHandle = win.into();
+                let arena = cx
+                    .update_window(any_win, |_, w, app| w.draw(app))
+                    .expect("draw clean empty fallback without Welcome card");
+                arena.clear(cx);
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}

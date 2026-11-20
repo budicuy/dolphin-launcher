@@ -160,82 +160,6 @@ impl HomeOverlaysView {
             )
     }
 
-    fn render_empty_library(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let t = *cx.tokens();
-
-        div()
-            .id("home_empty_library_prompt")
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(t.scale.space_md())
-            .p(t.scale.space_xxl())
-            .child(
-                div()
-                    .px(t.scale.space_xl())
-                    .py(t.scale.space_xl())
-                    .bg(t.colors.bg_hud_pill)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .rounded(t.radius.xl)
-                    .max_w(t.scale.modal_max_width())
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(t.scale.space_md())
-                    .child(
-                        svg()
-                            .path("icons/hyperx-logo.svg")
-                            .size(t.scale.hud_game_icon_size())
-                            .text_color(t.colors.accent_primary),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.hero())
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.colors.text_primary)
-                            .child("Welcome to HyperX"),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.body())
-                            .text_color(t.colors.text_secondary)
-                            .child(
-                                "No game installations configured yet. Open the catalog to download or import an existing Linux installation.",
-                            ),
-                    )
-                    .child(
-                        div().pt(t.scale.space_xs()).child(
-                            Button::primary("Open Catalog")
-                                .id("empty_library_open_catalog_btn")
-                                .size(ButtonSize::Lg)
-                                .icon(
-                                    svg()
-                                        .path("icons/plus.svg")
-                                        .size(t.scale.icon_sm())
-                                        .text_color(t.colors.text_on_accent),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    let first_game_id = this
-                                        .library
-                                        .read(cx)
-                                        .catalog
-                                        .first()
-                                        .map(|e| e.id.clone())
-                                        .unwrap_or_else(|| "genshin".to_string());
-                                    this.update_navigation(cx, |nav| {
-                                        nav.open_popup(hyperx_domain::ActivePopup::DownloadGame {
-                                            game_id: first_game_id,
-                                        });
-                                    });
-                                })),
-                        ),
-                    ),
-            )
-    }
-
     fn render_game_info_overlay(
         &self,
         card: &InstallCard,
@@ -763,14 +687,11 @@ impl Render for HomeOverlaysView {
                 .child(bottom_row);
         }
 
-        let installs_empty = library_read.installs.is_empty();
+        let card_opt = active_card_opt
+            .or_else(|| library_read.installs.first().cloned());
 
-        if installs_empty {
-            let mut empty_stage = div()
-                .id("home_overlays_root")
-                .size_full()
-                .relative()
-                .child(self.render_empty_library(cx));
+        let Some(card) = card_opt else {
+            let mut empty_stage = div().id("home_overlays_root").size_full().relative();
 
             if let Some(banner) = banner_opt {
                 empty_stage = empty_stage.child(
@@ -783,13 +704,6 @@ impl Render for HomeOverlaysView {
                 );
             }
             return empty_stage;
-        }
-
-        let card_opt = active_card_opt
-            .or_else(|| library_read.installs.first().cloned());
-
-        let Some(card) = card_opt else {
-            return div().id("home_overlays_root").size_full();
         };
 
         let details_opt = library_read.details.get(&card.id).cloned();
