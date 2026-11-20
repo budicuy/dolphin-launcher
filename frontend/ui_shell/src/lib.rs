@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod formatting;
+pub mod game_focus;
 pub mod popups;
 pub mod state;
 pub mod views;

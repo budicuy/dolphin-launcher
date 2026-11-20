@@ -130,6 +130,12 @@ fn background_stage_pure_video_handles_missing_video_without_glitch_transition()
                         "transition_id must not advance until an actual video frame is ready"
                     );
                 });
+                assert!(!stage_check.read(cx).is_paused());
+                stage_check.update(cx, |s, cx| s.set_paused(true, cx));
+                assert!(stage_check.read(cx).is_paused());
+                assert!(!stage_check.read(cx).has_previous_frame());
+                stage_check.update(cx, |s, cx| s.set_paused(false, cx));
+                assert!(!stage_check.read(cx).is_paused());
                 cx.quit();
             });
         })
@@ -137,4 +143,27 @@ fn background_stage_pure_video_handles_missing_video_without_glitch_transition()
     });
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn game_focus_controller_transitions() {
+    use hyperx_domain::RunningState;
+    use hyperx_ui_shell::game_focus::{
+        GameFocusController, is_game_focus_active, should_pause_background_video,
+        should_pause_clock_ticks,
+    };
+
+    assert!(!is_game_focus_active(RunningState::Idle));
+    assert!(is_game_focus_active(RunningState::Preparing));
+    assert!(should_pause_background_video(RunningState::Launching));
+    assert!(should_pause_clock_ticks(RunningState::Running));
+
+    let mut ctrl = GameFocusController::new();
+    assert!(!ctrl.is_active());
+    assert_eq!(ctrl.sync_running_state(RunningState::Idle), None);
+    assert_eq!(ctrl.sync_running_state(RunningState::Preparing), Some(true));
+    assert!(ctrl.is_active());
+    assert_eq!(ctrl.sync_running_state(RunningState::Running), None);
+    assert_eq!(ctrl.sync_running_state(RunningState::Idle), Some(false));
+    assert!(!ctrl.is_active());
 }

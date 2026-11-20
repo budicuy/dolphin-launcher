@@ -1596,3 +1596,65 @@ async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orpha
     );
 }
 
+#[test]
+fn test_pause_all_active_and_queued_moves_jobs_to_paused_and_sets_control() {
+    use hyperx_domain::QueueJob;
+
+    let q = hyperx_backend_linux::queue::QueueCoordinator::new();
+    let active_ctrl = q.register_control(&"game:hsr".into());
+    let queued_ctrl = q.register_control(&"game:zzz".into());
+
+    let emitted = std::sync::Mutex::new(Vec::new());
+    let emit = |ev: BackendEvent| {
+        emitted.lock().unwrap().push(ev);
+    };
+
+    q.enqueue(
+        vec![
+            QueueJob {
+                id: "game:hsr".into(),
+                install_id: "hsr".into(),
+                title: "HSR".into(),
+                progress: 0.25,
+                bytes_downloaded: 100,
+                total_bytes: 400,
+                speed_bps: 500,
+            },
+            QueueJob {
+                id: "game:zzz".into(),
+                install_id: "zzz".into(),
+                title: "ZZZ".into(),
+                progress: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 500,
+                speed_bps: 0,
+            },
+        ],
+        &emit,
+    );
+    q.start(
+        QueueJob {
+            id: "game:hsr".into(),
+            install_id: "hsr".into(),
+            title: "HSR".into(),
+            progress: 0.25,
+            bytes_downloaded: 100,
+            total_bytes: 400,
+            speed_bps: 500,
+        },
+        &emit,
+    );
+
+    let paused_count = q.pause_all_active_and_queued(&emit);
+    assert_eq!(paused_count, 2);
+    assert!(active_ctrl.is_paused());
+    assert!(queued_ctrl.is_paused());
+
+    let snap = q.snapshot();
+    assert!(snap.running.is_none());
+    assert!(snap.active_jobs.is_empty());
+    assert!(snap.queued.is_empty());
+    assert_eq!(snap.paused_jobs.len(), 2);
+    assert!(snap.paused_jobs.iter().all(|j| j.speed_bps == 0));
+}
+

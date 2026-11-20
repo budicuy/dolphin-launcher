@@ -427,6 +427,44 @@ impl QueueCoordinator {
             .len()
     }
 
+    /// Pauses all currently active and queued jobs (used by Game Focus on launch).
+    pub fn pause_all_active_and_queued(&self, emit: &dyn Fn(BackendEvent)) -> usize {
+        let mut paused_ids = Vec::new();
+        let snap = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut active = std::mem::take(&mut guard.active_jobs);
+            let mut queued = std::mem::take(&mut guard.queued);
+            guard.running = None;
+            for mut job in active.drain(..) {
+                job.speed_bps = 0;
+                paused_ids.push(job.id.clone());
+                guard.paused_jobs.push(job);
+            }
+            for mut job in queued.drain(..) {
+                job.speed_bps = 0;
+                paused_ids.push(job.id.clone());
+                guard.paused_jobs.push(job);
+            }
+            if paused_ids.is_empty() {
+                None
+            } else {
+                Some(guard.clone())
+            }
+        };
+        for job_id in &paused_ids {
+            if let Some(ctrl) = self.get_control(job_id) {
+                ctrl.set_paused(true);
+            }
+        }
+        if let Some(snapshot) = snap {
+            emit(BackendEvent::QueueUpdated(snapshot));
+        }
+        paused_ids.len()
+    }
+
     /// Handles UI queue commands for completed/queued items.
     pub fn handle_command(
         &self,

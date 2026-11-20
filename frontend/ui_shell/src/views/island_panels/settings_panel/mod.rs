@@ -28,6 +28,7 @@ pub struct IslandSettingsPanel {
     pub(super) default_install_dir_input: Entity<PathInput>,
     pub(super) default_prefix_dir_input: Entity<PathInput>,
     pub(super) use_shared_prefix_toggle: Entity<ToggleSwitch>,
+    pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
     pub(super) downloads_error: Option<SharedString>,
     pub(super) confirm_delete_prefix: Option<PrefixEntryInfo>,
     pub(super) confirm_delete_game_in_prefix: Option<(String, String)>,
@@ -73,11 +74,20 @@ impl IslandSettingsPanel {
 
         let use_shared_prefix_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.use_shared_prefix));
+        let allow_downloads_while_playing_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.allow_downloads_while_playing));
 
         cx.observe(&use_shared_prefix_toggle, |this, toggle, cx| {
             let checked = toggle.read(cx).checked;
             if checked != this.last_synced_settings.use_shared_prefix {
                 this.set_use_shared_prefix(checked, cx);
+            }
+        })
+        .detach();
+        cx.observe(&allow_downloads_while_playing_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.last_synced_settings.allow_downloads_while_playing {
+                this.set_allow_downloads_while_playing(checked, cx);
             }
         })
         .detach();
@@ -100,6 +110,7 @@ impl IslandSettingsPanel {
             default_install_dir_input,
             default_prefix_dir_input,
             use_shared_prefix_toggle,
+            allow_downloads_while_playing_toggle,
             downloads_error: None,
             confirm_delete_prefix: None,
             confirm_delete_game_in_prefix: None,
@@ -202,6 +213,13 @@ impl IslandSettingsPanel {
         if let Some(shared_prefix) = diff.use_shared_prefix {
             self.use_shared_prefix_toggle.update(cx, |t, cx| {
                 t.checked = shared_prefix;
+                cx.notify();
+            });
+            changed = true;
+        }
+        if let Some(allow_downloads) = diff.allow_downloads_while_playing {
+            self.allow_downloads_while_playing_toggle.update(cx, |t, cx| {
+                t.checked = allow_downloads;
                 cx.notify();
             });
             changed = true;
@@ -418,6 +436,44 @@ impl IslandSettingsPanel {
     /// Returns the shared prefix toggle entity (for reactive testing).
     pub fn use_shared_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.use_shared_prefix_toggle
+    }
+
+    /// Updates and persists `allow_downloads_while_playing` to the backend.
+    pub fn set_allow_downloads_while_playing(&mut self, allow: bool, cx: &mut Context<Self>) {
+        if self.last_synced_settings.allow_downloads_while_playing == allow {
+            return;
+        }
+        self.last_synced_settings.allow_downloads_while_playing = allow;
+        self.allow_downloads_while_playing_toggle.update(cx, |t, cx| {
+            t.checked = allow;
+            cx.notify();
+        });
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            let patch = GlobalSettingsPatch {
+                allow_downloads_while_playing: Some(allow),
+                ..Default::default()
+            };
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update download-while-playing setting",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Returns the download-while-playing toggle entity (for reactive testing).
+    pub fn allow_downloads_while_playing_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.allow_downloads_while_playing_toggle
     }
 
     /// Accessor for the concurrent downloads input entity.

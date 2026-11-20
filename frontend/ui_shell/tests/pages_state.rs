@@ -157,6 +157,7 @@ fn settings_page_change_detection_syncs_arrival_and_preserves_unchanged_fields()
             default_prefix_dir: Some("/prefixes/hyperx".into()),
             default_runner: Some("Proton-GE-9-20".into()),
             use_shared_prefix: Some(true),
+            allow_downloads_while_playing: None,
         }
     );
 

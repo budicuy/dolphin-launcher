@@ -166,7 +166,7 @@ impl LinuxBackend {
                 armed: true,
             };
 
-            let (inst, exit_after_launch) = {
+            let (inst, exit_after_launch, allow_downloads_while_playing) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -179,7 +179,11 @@ impl LinuxBackend {
                     .ok_or_else(|| {
                         BackendError::NotFound(format!("Install '{install_id}' not found"))
                     })?;
-                (inst, guard.global.exit_after_launch)
+                (
+                    inst,
+                    guard.global.exit_after_launch,
+                    guard.global.allow_downloads_while_playing,
+                )
             };
 
             // Resolve runner directory
@@ -318,6 +322,15 @@ impl LinuxBackend {
                 env_pairs,
                 exit_after_launch,
             };
+
+            if !allow_downloads_while_playing
+                && inner
+                    .queue
+                    .pause_all_active_and_queued(&|ev| inner.emit(ev))
+                    > 0
+            {
+                inner.download_slots.notify.notify_waiters();
+            }
 
             let connectivity = *inner
                 .connectivity

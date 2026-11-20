@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
@@ -14,7 +13,7 @@ use hyperx_ui_kit::ThemeExt;
 
 use crate::assets::CachedImageHandle;
 use crate::views::video_decoder::{
-    FfmpegSidecarDecoder, VIDEO_FRAME_FPS, VideoFrameSource, find_ffmpeg_binary,
+    FfmpegSidecarDecoder, VideoFrameSource, find_ffmpeg_binary,
 };
 
 /// Maximum number of decoded first-frame video posters retained in memory.
@@ -26,8 +25,10 @@ pub struct BackgroundStage {
     previous_frame: Option<CachedImageHandle>,
     video_frame: Option<CachedImageHandle>,
     video_poster_cache: HashMap<String, CachedImageHandle>,
+    retired_frames: Vec<CachedImageHandle>,
     transition_id: u64,
     video_generation: u64,
+    paused: bool,
 }
 
 impl BackgroundStage {
@@ -40,8 +41,20 @@ impl BackgroundStage {
             previous_frame: None,
             video_frame: None,
             video_poster_cache: HashMap::new(),
+            retired_frames: Vec::new(),
             transition_id: 1,
             video_generation: 0,
+            paused: false,
+        }
+    }
+
+    fn retire_frame_if_uncached(&mut self, frame: CachedImageHandle) {
+        let is_cached_poster = self
+            .video_poster_cache
+            .values()
+            .any(|cached| Arc::ptr_eq(cached, &frame));
+        if !is_cached_poster {
+            self.retired_frames.push(frame);
         }
     }
 
@@ -55,6 +68,9 @@ impl BackgroundStage {
             return;
         }
 
+        if let Some(prev) = self.previous_frame.take() {
+            self.retire_frame_if_uncached(prev);
+        }
         if let Some(active_frame) = self.video_frame.take() {
             self.previous_frame = Some(active_frame);
         }
@@ -69,13 +85,47 @@ impl BackgroundStage {
                 self.video_frame = Some(poster);
                 self.transition_id = self.transition_id.wrapping_add(1);
             }
-            self.start_video_loop(vp, self.video_generation, cx);
+            if !self.paused {
+                self.start_video_loop(vp, self.video_generation, cx);
+            }
         } else {
             self.video_frame = None;
-            self.previous_frame = None;
+            if let Some(prev) = self.previous_frame.take() {
+                self.retire_frame_if_uncached(prev);
+            }
         }
 
         cx.notify();
+    }
+
+    /// Pauses or resumes background video decoding (used by Game Focus mode).
+    ///
+    /// When paused, terminates any active `ffmpeg` sidecar decoder immediately and releases
+    /// extra retained frame textures while holding at most one static frame.
+    pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.paused == paused {
+            return;
+        }
+
+        self.paused = paused;
+        self.video_generation = self.video_generation.wrapping_add(1);
+
+        if paused {
+            if let Some(prev) = self.previous_frame.take() {
+                self.retire_frame_if_uncached(prev);
+            }
+        } else if let Some(vp) = self.video_path.clone()
+            && Path::new(&vp).is_file()
+        {
+            self.start_video_loop(vp, self.video_generation, cx);
+        }
+
+        cx.notify();
+    }
+
+    /// Returns whether background video playback is currently paused.
+    pub fn is_paused(&self) -> bool {
+        self.paused
     }
 
     /// Returns the currently configured video path, if any.
@@ -111,8 +161,6 @@ impl BackgroundStage {
             return;
         };
 
-        let frame_interval = Duration::from_millis((1000 / VIDEO_FRAME_FPS.max(1)) as u64);
-
         cx.spawn(async move |entity, cx| {
             let vp_for_spawn = video_path.clone();
             let decoder_res = cx
@@ -127,7 +175,9 @@ impl BackgroundStage {
             let mut cached_poster = false;
             loop {
                 let keep_going = entity
-                    .read_with(cx, |this, _| this.video_generation == generation)
+                    .read_with(cx, |this, _| {
+                        this.video_generation == generation && !this.paused
+                    })
                     .unwrap_or(false);
                 if !keep_going {
                     break;
@@ -147,15 +197,17 @@ impl BackgroundStage {
                         let vp_key = video_path.clone();
                         let updated = entity
                             .update(cx, |this, cx| {
-                                if this.video_generation == generation {
+                                if this.video_generation == generation && !this.paused {
                                     let is_first_frame = this.video_frame.is_none();
                                     if !cached_poster {
                                         if this.video_poster_cache.len() >= MAX_VIDEO_POSTER_CACHE
                                             && !this.video_poster_cache.contains_key(&vp_key)
                                             && let Some(oldest_key) =
                                                 this.video_poster_cache.keys().next().cloned()
+                                            && let Some(old_poster) =
+                                                this.video_poster_cache.remove(&oldest_key)
                                         {
-                                            this.video_poster_cache.remove(&oldest_key);
+                                            this.retire_frame_if_uncached(old_poster);
                                         }
                                         this.video_poster_cache.insert(vp_key, Arc::clone(&frame));
                                         cached_poster = true;
@@ -163,7 +215,9 @@ impl BackgroundStage {
                                     if is_first_frame {
                                         this.transition_id = this.transition_id.wrapping_add(1);
                                     }
-                                    this.video_frame = Some(frame);
+                                    if let Some(old_frame) = this.video_frame.replace(frame) {
+                                        this.retire_frame_if_uncached(old_frame);
+                                    }
                                     cx.notify();
                                     true
                                 } else {
@@ -178,15 +232,15 @@ impl BackgroundStage {
                     Ok(None) | Err(_) => {
                         let _ = entity.update(cx, |this, cx| {
                             if this.video_generation == generation {
-                                this.video_frame = None;
+                                if let Some(old_frame) = this.video_frame.take() {
+                                    this.retire_frame_if_uncached(old_frame);
+                                }
                                 cx.notify();
                             }
                         });
                         break;
                     }
                 }
-
-                cx.background_executor().timer(frame_interval).await;
             }
         })
         .detach();
@@ -194,7 +248,10 @@ impl BackgroundStage {
 }
 
 impl Render for BackgroundStage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        for retired in self.retired_frames.drain(..) {
+            let _ = window.drop_image(retired);
+        }
         let t = *cx.tokens();
 
         let mut root = div()
