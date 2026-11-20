@@ -1226,3 +1226,81 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
             .detach();
         });
 }
+
+#[test]
+fn root_shell_re_renders_immediately_when_session_completes_setup() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let root_notified_on_setup = Arc::new(AtomicBool::new(false));
+    let root_notified_out = Arc::clone(&root_notified_on_setup);
+    let completed_focused = Arc::new(AtomicBool::new(false));
+    let completed_focused_out = Arc::clone(&completed_focused);
+
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let backend: Arc<dyn LauncherBackend> = Arc::new(common::StubBackend::new());
+            let navigation = cx.new(|_| NavigationEntity::default());
+            let library = cx.new(|_| LibraryEntity::default());
+            let queue = cx.new(|_| QueueUiEntity::default());
+            let runners = cx.new(|_| RunnersEntity::default());
+            let mut sess = SessionEntity::default();
+            sess.global_settings.setup_completed = false;
+            let session = cx.new(|_| sess);
+
+            let nav_w = navigation.clone();
+            let lib_w = library.clone();
+            let q_w = queue.clone();
+            let run_w = runners.clone();
+            let sess_w = session.clone();
+
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let root_window = cx
+                        .open_window(WindowOptions::default(), move |_window, cx| {
+                            cx.new(|cx| {
+                                RootShell::new(backend, nav_w, lib_w, q_w, run_w, sess_w, cx)
+                            })
+                        })
+                        .expect("headless RootShell window opens");
+                    let root_entity = root_window.entity(cx).expect("root entity exists");
+                    let any_root: AnyWindowHandle = root_window.into();
+
+                    draw_window(any_root, cx);
+
+                    let flag = Arc::clone(&root_notified_out);
+                    cx.observe(&root_entity, move |_, _| {
+                        flag.store(true, Ordering::SeqCst);
+                    })
+                    .detach();
+
+                    session.update(cx, |s, cx| {
+                        s.global_settings.setup_completed = true;
+                        cx.notify();
+                    });
+
+                    draw_window(any_root, cx);
+                    let focused = cx
+                        .update_window(any_root, |_, win, app| {
+                            root_entity.read(app).focus_handle(app).is_focused(win)
+                        })
+                        .unwrap();
+                    completed_focused_out.store(focused, Ordering::SeqCst);
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+
+    assert!(
+        root_notified_on_setup.load(Ordering::SeqCst),
+        "RootShell must emit cx.notify() when SessionEntity updates (e.g. setup_completed or running_state)"
+    );
+    assert!(
+        completed_focused.load(Ordering::SeqCst),
+        "Completing setup via SessionEntity must transition RootShell to focused HomeStage"
+    );
+}
