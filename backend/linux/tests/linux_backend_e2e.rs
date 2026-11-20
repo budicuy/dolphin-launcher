@@ -1712,3 +1712,116 @@ fn test_e2e_bootstrap_initial_snapshot_blocking_hydrates_install_and_catalog() {
     assert_eq!(details.id, id);
 }
 
+#[tokio::test]
+async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heuristics() {
+    use hyperx_backend_linux::game_import::{normalize_game_root, resolve_existing_install};
+    use hyperx_backend_linux::game_manifest::GameManifestRegistry;
+    use std::path::Path;
+
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| HashMap::new()).await;
+    let config = create_test_config(&tmp, &server.base_url);
+
+    // 1. Fake WuWa tree with .hyperx-manifest.json + nested Client-Win64-Shipping.exe
+    let wuwa_root = tmp.path().join("WuWa");
+    let win64_dir = wuwa_root.join("Client/Binaries/Win64");
+    let paks_dir = wuwa_root.join("Client/Content/Paks");
+    fs::create_dir_all(&win64_dir).unwrap();
+    fs::create_dir_all(&paks_dir).unwrap();
+    fs::write(wuwa_root.join("Wuthering Waves.exe"), b"MZ-launcher").unwrap();
+    let shipping_exe = win64_dir.join("Client-Win64-Shipping.exe");
+    fs::write(&shipping_exe, b"MZ-shipping").unwrap();
+    fs::write(win64_dir.join("ClearThirdParty.exe"), b"MZ-helper").unwrap();
+    fs::write(paks_dir.join("pak0.pak"), vec![1u8; 4096]).unwrap();
+    fs::write(
+        wuwa_root.join(".hyperx-manifest.json"),
+        r#"{"game_id":"wuwa","version":"3.8.0","selected_components":["hd"],"managed_files":[]}"#,
+    )
+    .unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("backend");
+    let _ = backend.bootstrap().await.expect("bootstrap");
+
+    // 2. Folder-first add_install even if user accidentally picked .../Client/Binaries/Win64
+    let install_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: win64_dir.to_string_lossy().to_string(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            skip_hash: false,
+            runner_version: None,
+            preset_id: None,
+            ..Default::default()
+        })
+        .await
+        .expect("folder-first import with subfolder normalization succeeds");
+
+    let details = backend.select_install(&install_id).await.expect("select");
+    assert_eq!(details.install_path, wuwa_root.to_string_lossy());
+    assert_eq!(details.version, "3.8.0");
+    let snap = backend.bootstrap().await.expect("bootstrap after import");
+    let inst_settings = snap
+        .install_settings
+        .get(&install_id)
+        .expect("install settings present");
+    assert_eq!(inst_settings.executable_path, shipping_exe.to_string_lossy());
+
+    // 3. Direct pure resolver cases
+    let registry = GameManifestRegistry::load_from_dir(&config.dirs.manifests_dir());
+    let wuwa_spec = registry.get("wuwa").expect("wuwa spec seeded");
+
+    // (a) Selecting .../Client normalizes up to wuwa_root
+    assert_eq!(normalize_game_root(&wuwa_root.join("Client"), Some(wuwa_spec)), wuwa_root);
+    let from_client = resolve_existing_install(&wuwa_root.join("Client"), None, Some(wuwa_spec))
+        .expect("resolve from Client subfolder");
+    assert_eq!(from_client.root_dir, wuwa_root);
+    assert_eq!(from_client.executable_path, shipping_exe);
+
+    // (b) Root containing only Wuthering Waves.exe falls back to it when shipping binary absent
+    let wuwa_launcher_only = tmp.path().join("WuWaLauncherOnly");
+    fs::create_dir_all(&wuwa_launcher_only).unwrap();
+    let wuwa_launcher_exe = wuwa_launcher_only.join("Wuthering Waves.exe");
+    fs::write(&wuwa_launcher_exe, b"MZ-launcher").unwrap();
+    let fallback_res = resolve_existing_install(&wuwa_launcher_only, None, Some(wuwa_spec))
+        .expect("fallback to root Wuthering Waves.exe");
+    assert_eq!(fallback_res.executable_path, wuwa_launcher_exe);
+
+    // (c) Non-catalog directory with helper executables auto-picks sole primary exe
+    let non_cat_single = tmp.path().join("CustomSingle");
+    fs::create_dir_all(&non_cat_single).unwrap();
+    fs::write(non_cat_single.join("ClearThirdParty.exe"), b"MZ").unwrap();
+    fs::write(non_cat_single.join("CrashSight64.exe"), b"MZ").unwrap();
+    let primary_custom = non_cat_single.join("CustomGame.exe");
+    fs::write(&primary_custom, b"MZ-main").unwrap();
+    let single_res = resolve_existing_install(&non_cat_single, None, None)
+        .expect("auto-selects non-helper exe");
+    assert_eq!(single_res.executable_path, primary_custom);
+
+    // (d) Ambiguous multiple primary executables without override rejects cleanly
+    let non_cat_ambig = tmp.path().join("CustomAmbiguous");
+    fs::create_dir_all(&non_cat_ambig).unwrap();
+    fs::write(non_cat_ambig.join("GameA.exe"), b"MZ").unwrap();
+    fs::write(non_cat_ambig.join("GameB.exe"), b"MZ").unwrap();
+    let err = resolve_existing_install(&non_cat_ambig, None, None)
+        .expect_err("ambiguous non-catalog folder requires manual executable override");
+    let err_msg = err.to_string().to_ascii_lowercase();
+    assert!(
+        err_msg.contains("executable") && (err_msg.contains("manual") || err_msg.contains("multiple")),
+        "expected clear validation prompt for manual executable override, got: {err}"
+    );
+    let override_res =
+        resolve_existing_install(&non_cat_ambig, Some(Path::new("GameB.exe")), None)
+            .expect("explicit executable override resolves ambiguity");
+    assert_eq!(override_res.executable_path, non_cat_ambig.join("GameB.exe"));
+
+    // (e) Missing directory or escaping explicit executable is rejected
+    assert!(resolve_existing_install(&tmp.path().join("NoSuchDir"), None, None).is_err());
+    let outside_exe = tmp.path().join("outside.exe");
+    fs::write(&outside_exe, b"MZ").unwrap();
+    assert!(
+        resolve_existing_install(&non_cat_single, Some(Path::new("../outside.exe")), None).is_err()
+    );
+}
+

@@ -3,6 +3,7 @@
 pub mod fast_startup;
 pub mod fs_ops;
 pub mod game_downloader;
+pub mod game_import;
 pub mod game_manifest;
 pub mod kuro_cdn;
 pub mod launcher;
