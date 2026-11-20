@@ -167,3 +167,144 @@ fn game_focus_controller_transitions() {
     assert_eq!(ctrl.sync_running_state(RunningState::Idle), Some(false));
     assert!(!ctrl.is_active());
 }
+
+#[test]
+fn background_stage_decodes_single_static_poster_when_paused_and_uncached() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use hyperx_ui_shell::views::video_decoder::VideoFrameSource;
+
+    struct CountingTestSource {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl VideoFrameSource for CountingTestSource {
+        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let px = image::RgbaImage::from_pixel(2, 2, image::Rgba([32, 128, 255, 255]));
+            Ok(Some(Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(px),
+            ]))))
+        }
+    }
+
+    let temp_dir = create_temp_dir("paused_poster");
+    let video_a = temp_dir.join("game_a.webm");
+    let video_b = temp_dir.join("game_b.webm");
+    std::fs::write(&video_a, b"dummy video a").unwrap();
+    std::fs::write(&video_b, b"dummy video b").unwrap();
+    let video_a_str = video_a.to_string_lossy().to_string();
+    let video_b_str = video_b.to_string_lossy().to_string();
+
+    let calls_a = Arc::new(AtomicUsize::new(0));
+    let calls_b = Arc::new(AtomicUsize::new(0));
+    let calls_a_factory = Arc::clone(&calls_a);
+    let calls_b_factory = Arc::clone(&calls_b);
+    let video_b_match = video_b_str.clone();
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(|cx| {
+            let mut st = BackgroundStage::new(cx);
+            st.set_frame_source_factory(Arc::new(move |path| {
+                let calls = if path.to_string_lossy() == video_b_match {
+                    Arc::clone(&calls_b_factory)
+                } else {
+                    Arc::clone(&calls_a_factory)
+                };
+                Ok(Box::new(CountingTestSource { calls }))
+            }));
+            st
+        });
+
+        let stage_async = stage.clone();
+        let va = video_a_str.clone();
+        let vb = video_b_str.clone();
+        let calls_a_check = Arc::clone(&calls_a);
+        let calls_b_check = Arc::clone(&calls_b);
+
+        cx.spawn(async move |cx| {
+            // Case 1: Set paused BEFORE background video arrives (Show Launcher mid-game)
+            let t0 = cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    let t0 = s.transition_id();
+                    s.set_paused(true, cx);
+                    s.set_background_video(Some(va.clone()), cx);
+                    t0
+                })
+            });
+
+            for _ in 0..25 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_video_frame());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(15)).await;
+            }
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+
+            cx.update(|cx| {
+                stage_async.read_with(cx, |s, _| {
+                    assert!(s.is_paused(), "GameFocus paused flag must stay true");
+                    assert!(
+                        s.has_video_frame(),
+                        "paused BackgroundStage must decode 1 static poster frame when uncached"
+                    );
+                    assert!(
+                        s.transition_id() > t0,
+                        "transition_id must advance once the poster frame renders"
+                    );
+                });
+            });
+            assert_eq!(
+                calls_a_check.load(Ordering::SeqCst),
+                1,
+                "poster-only fetch for game A must stop after 1 frame and drop decoder immediately"
+            );
+
+            // Case 2: Race condition — set_background_video right before set_paused(true) in same turn
+            let t1 = cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    s.set_paused(false, cx);
+                    let t1 = s.transition_id();
+                    s.set_background_video(Some(vb.clone()), cx);
+                    s.set_paused(true, cx);
+                    t1
+                })
+            });
+
+            for _ in 0..25 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_video_frame());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(15)).await;
+            }
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+
+            cx.update(|cx| {
+                stage_async.read_with(cx, |s, _| {
+                    assert!(s.is_paused());
+                    assert!(
+                        s.has_video_frame(),
+                        "racing set_paused(true) right after set_background_video must still show static poster"
+                    );
+                    assert!(s.transition_id() > t1);
+                });
+                cx.quit();
+            });
+            assert_eq!(
+                calls_b_check.load(Ordering::SeqCst),
+                1,
+                "game B racing poster fetch must decode exactly 1 frame and stop"
+            );
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
