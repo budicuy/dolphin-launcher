@@ -549,8 +549,8 @@ pub fn spawn_and_track_game(
 
     cmd.env("WINEARCH", "win64");
     cmd.env("WINEPREFIX", &plan.wineprefix);
-    cmd.env("UMU_ID", "umu-default");
-    cmd.env("UMU_USE_STEAM", "0");
+    cmd.env_remove("UMU_ID");
+    cmd.env_remove("UMU_USE_STEAM");
     cmd.env("STEAM_COMPAT_APP_ID", "0");
     cmd.env("SteamAppId", "0");
     cmd.env("SteamGameId", "0");

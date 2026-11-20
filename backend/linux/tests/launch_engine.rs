@@ -186,6 +186,7 @@ cat <<EOF > "{out}"
 PWD=$PWD
 WINEPREFIX=$WINEPREFIX
 WINEARCH=$WINEARCH
+UMU_ID=$UMU_ID
 STEAM_COMPAT_TOOL_PATHS=$STEAM_COMPAT_TOOL_PATHS
 SteamAppId=$SteamAppId
 SteamGameId=$SteamGameId
@@ -263,6 +264,11 @@ exit 0
             RunningState::Running,
             RunningState::Idle,
         ]
+    );
+    let captured = fs::read_to_string(&out_file).expect("read captured env");
+    assert!(
+        captured.contains("UMU_ID=\n"),
+        "UMU_ID must not be set in pure Steam Linux Runtime mode: {captured}"
     );
 
     // Verify captured environment and arguments
