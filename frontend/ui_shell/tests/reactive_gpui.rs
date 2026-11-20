@@ -769,6 +769,8 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                             bytes_downloaded: 720,
                             total_bytes: 1000,
                             speed_bps: 256,
+                            net_bps: 256,
+                            disk_bps: 256,
                         });
                         cx.notify();
                     });
@@ -885,6 +887,8 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                             bytes_downloaded: 720,
                             total_bytes: 1000,
                             speed_bps: 256,
+                            net_bps: 256,
+                            disk_bps: 256,
                         });
                         cx.notify();
                     });

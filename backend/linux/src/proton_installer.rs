@@ -257,6 +257,8 @@ impl RunnerInstallManager {
                             bytes_downloaded: downloaded_bytes,
                             total_bytes: total,
                             speed_bps: 0,
+                            net_bps: 0,
+                            disk_bps: 0,
                         }));
                     }
                     if !ctrl.wait_if_paused().await {
@@ -358,6 +360,8 @@ impl RunnerInstallManager {
                             bytes_downloaded: downloaded_bytes,
                             total_bytes: total.max(downloaded_bytes),
                             speed_bps,
+                            net_bps: speed_bps,
+                            disk_bps: speed_bps,
                         }));
                     }
                 }
@@ -381,6 +385,8 @@ impl RunnerInstallManager {
                 bytes_downloaded: downloaded_bytes,
                 total_bytes: total,
                 speed_bps: 0,
+                net_bps: 0,
+                disk_bps: 0,
             }));
         }
 

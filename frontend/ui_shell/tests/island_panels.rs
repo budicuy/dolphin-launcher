@@ -127,6 +127,8 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
                             bytes_downloaded: 600,
                             total_bytes: 1000,
                             speed_bps: 3_072_000,
+                            net_bps: 3_072_000,
+                            disk_bps: 3_072_000,
                         });
                         q
                     });

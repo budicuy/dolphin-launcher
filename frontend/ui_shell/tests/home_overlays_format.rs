@@ -168,6 +168,8 @@ fn resolve_active_action_state_reflects_live_queue_progress_and_missing_details(
         bytes_downloaded: 4_500_000_000,
         total_bytes: 10_000_000_000,
         speed_bps: 85_000_000,
+        net_bps: 85_000_000,
+        disk_bps: 85_000_000,
     });
 
     let details = InstallDetails {

@@ -59,8 +59,8 @@ impl QueueState {
     /// `true` if enough time has passed (~80ms throttle) to trigger a UI render.
     pub fn record_progress(&mut self, sample: JobProgressSample) -> bool {
         self.push_telemetry(TelemetrySample {
-            net_bps: sample.speed_bps,
-            disk_bps: sample.speed_bps / 2,
+            net_bps: sample.net_bps,
+            disk_bps: sample.disk_bps,
         });
 
         self.progress_by_job_id.insert(sample.job_id.clone(), sample);
