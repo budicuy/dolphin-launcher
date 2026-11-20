@@ -268,11 +268,18 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
 
 #[test]
 fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
-    use hyperx_app::after_launch::{AfterLaunchController, AfterLaunchEffect};
+    use hyperx_app::after_launch::{
+        AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, ENV_UI_CHILD,
+        EXIT_HIDE_TO_TRAY,
+    };
     use hyperx_domain::AfterLaunchAction;
 
-    // 1. Default SystemTray: hides on game start, ignores subsequent Launching/Running states,
-    //    and restores window automatically when returning to Idle.
+    assert_eq!(EXIT_HIDE_TO_TRAY, 42);
+    assert_eq!(ENV_UI_CHILD, "HYPERX_UI_CHILD");
+    assert_eq!(ENV_SKIP_TRAY_SESSION_TOKEN, "HYPERX_SKIP_TRAY_SESSION_TOKEN");
+
+    // 1. Default SystemTray: Preparing and Launching stay open so errors can render, then
+    //    Running triggers HideToTray, and returning to Idle triggers RestoreFromTray.
     let mut ctrl = AfterLaunchController::new(true);
     assert!(ctrl.is_window_open());
     assert_eq!(
@@ -281,18 +288,33 @@ fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
     );
     assert_eq!(
         ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+    assert_eq!(
+        ctrl.sync_session(RunningState::Launching, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+    assert_eq!(
+        ctrl.sync_session_with_token(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            Some("hx-session-1")
+        ),
         AfterLaunchEffect::HideToTray
     );
     assert!(!ctrl.is_window_open());
     assert!(ctrl.is_hidden_for_game());
     assert!(ctrl.is_tray_active());
 
+    // Subsequent Running updates while hidden must not re-trigger HideToTray.
     assert_eq!(
-        ctrl.sync_session(RunningState::Launching, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(
-        ctrl.sync_session(RunningState::Running, AfterLaunchAction::SystemTray),
+        ctrl.sync_session_with_token(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            Some("hx-session-1")
+        ),
         AfterLaunchEffect::None
     );
 
@@ -304,39 +326,72 @@ fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
     assert!(!ctrl.is_hidden_for_game());
     assert!(!ctrl.is_tray_active());
 
-    // 2. If user reopens via System Tray "Show Launcher" mid-game, window stays open without re-hiding.
+    // 2. Launch failure returning Idle before Running never triggers tray hide or restore.
     assert_eq!(
         ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::HideToTray
-    );
-    assert!(ctrl.on_tray_show_requested());
-    assert!(ctrl.is_window_open());
-    assert!(!ctrl.is_hidden_for_game());
-    assert_eq!(
-        ctrl.sync_session(RunningState::Running, AfterLaunchAction::SystemTray),
         AfterLaunchEffect::None
     );
-    assert!(ctrl.is_window_open());
-    // When game finishes while user already reopened window, do not emit RestoreFromTray.
     assert_eq!(
         ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
         AfterLaunchEffect::None
     );
-    assert!(!ctrl.is_tray_active());
-
-    // 3. KeepOpen and ExitLauncher never trigger tray hide.
-    assert_eq!(
-        ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::KeepOpen),
-        AfterLaunchEffect::None
-    );
     assert!(ctrl.is_window_open());
+    assert!(!ctrl.is_tray_active());
+
+    // 3. Reopening UI child via Tray "Show Launcher" mid-game passes the active session token so
+    //    the UI child stays open for that game, clears the guard on Idle, and hides again on the next game.
+    let mut reopened =
+        AfterLaunchController::new_with_skip_token(true, Some("hx-session-2".to_string()));
     assert_eq!(
-        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::ExitLauncher),
+        reopened.skip_tray_session_token(),
+        Some("hx-session-2")
+    );
+    assert_eq!(
+        reopened.sync_session_with_token(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            Some("hx-session-2")
+        ),
+        AfterLaunchEffect::None
+    );
+    assert!(reopened.is_window_open());
+    assert!(!reopened.is_hidden_for_game());
+    assert_eq!(
+        reopened.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert_eq!(reopened.skip_tray_session_token(), None);
+
+    // Next new game session hides normally.
+    assert_eq!(
+        reopened.sync_session_with_token(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            Some("hx-session-3")
+        ),
+        AfterLaunchEffect::HideToTray
+    );
+    assert!(!reopened.is_window_open());
+
+    // 4. KeepOpen and ExitLauncher never trigger tray hide.
+    reopened.set_skip_tray_for_active_session(None);
+    assert!(reopened.on_tray_show_requested());
+    assert_eq!(
+        reopened.sync_session(RunningState::Running, AfterLaunchAction::KeepOpen),
+        AfterLaunchEffect::None
+    );
+    assert!(reopened.is_window_open());
+    assert_eq!(
+        reopened.sync_session(RunningState::Idle, AfterLaunchAction::ExitLauncher),
+        AfterLaunchEffect::None
+    );
+    assert_eq!(
+        reopened.sync_session(RunningState::Running, AfterLaunchAction::ExitLauncher),
         AfterLaunchEffect::None
     );
 
-    // 4. Manual window close (X) always exits the application.
-    assert!(ctrl.on_manual_window_close());
-    assert!(!ctrl.is_window_open());
-    assert!(!ctrl.is_tray_active());
+    // 5. Manual window close (X) always exits the application.
+    assert!(reopened.on_manual_window_close());
+    assert!(!reopened.is_window_open());
+    assert!(!reopened.is_tray_active());
 }

@@ -2904,7 +2904,6 @@ dependencies = [
 name = "hyperx-launcher"
 version = "0.1.0"
 dependencies = [
- "async-channel",
  "gpui-ce",
  "gpui_ce_platform",
  "hyperx-backend-api",
@@ -2913,6 +2912,7 @@ dependencies = [
  "hyperx-ui-kit",
  "hyperx-ui-shell",
  "ksni",
+ "libc",
  "tempfile",
 ]
 

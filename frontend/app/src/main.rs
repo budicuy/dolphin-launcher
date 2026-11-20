@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Entity, QuitMode};
-use hyperx_app::after_launch::{init_after_launch_coordinator, LauncherWindowDeps};
+use hyperx_app::after_launch::{
+    init_after_launch_coordinator, is_ui_child_process, run_tray_supervisor, LauncherWindowDeps,
+};
 use hyperx_app::{collect_embedded_fonts, spawn_bootstrap_sync};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
@@ -15,6 +17,10 @@ use hyperx_ui_shell::state::{
 };
 
 fn main() {
+    if !is_ui_child_process() {
+        std::process::exit(run_tray_supervisor());
+    }
+
     gpui_platform::application()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::Explicit)
