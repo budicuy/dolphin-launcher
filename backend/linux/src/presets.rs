@@ -60,7 +60,7 @@ pub struct PresetsFileSchema {
 }
 
 fn default_presets_version() -> u32 {
-    5
+    6
 }
 
 /// Built-in curated environment presets seeded into `presets.json` on first run.
@@ -70,7 +70,7 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "universal-default".to_string(),
             name: "Universal Default (Linux / Proton)".to_string(),
             game_id: None,
-            description: "Fallback universal aman (UMU_RUNTIME_UPDATE=0 dan STORE=none sudah otomatis diatur backend)."
+            description: "Safe universal fallback for standalone Linux/Proton launches without extra per-game overrides."
                 .to_string(),
             env_vars: String::new(),
             launch_args: String::new(),
@@ -81,7 +81,7 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             name: "Wuthering Waves (Linux / Proton)".to_string(),
             game_id: Some("wuwa".to_string()),
             description:
-                "Argumen -krqlv=hd -SkipSplash dan WINEDLLOVERRIDES untuk menjalankan Wuthering Waves via Proton non-Steam tanpa crash lsteamclient."
+                "Applies -krqlv=hd -SkipSplash and disables lsteamclient/KRSDKExternal.exe to run Wuthering Waves via standalone Proton without the official Kuro launcher."
                     .to_string(),
             env_vars: "WINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d\"".to_string(),
             launch_args: "-krqlv=hd -SkipSplash".to_string(),
@@ -91,7 +91,7 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "genshin".to_string(),
             name: "Genshin Impact (Linux / Proton)".to_string(),
             game_id: Some("genshin".to_string()),
-            description: "Preset minimal Genshin Impact dengan PROTONFIXES_DISABLE=1 dan lsteamclient=d.".to_string(),
+            description: "Minimal Genshin Impact preset with PROTONFIXES_DISABLE=1 and WINEDLLOVERRIDES=\"lsteamclient=d\".".to_string(),
             env_vars: "PROTONFIXES_DISABLE=1\nWINEDLLOVERRIDES=\"lsteamclient=d\"".to_string(),
             launch_args: String::new(),
             builtin: true,
@@ -100,7 +100,7 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "hsr".to_string(),
             name: "Honkai: Star Rail (Linux / DW-Proton)".to_string(),
             game_id: Some("hsr".to_string()),
-            description: "Preset minimal Honkai: Star Rail (STUB_WINTRUST=1, PROTONFIXES_DISABLE=1, WINEDLLOVERRIDES).".to_string(),
+            description: "Minimal Honkai: Star Rail preset with STUB_WINTRUST=1, PROTONFIXES_DISABLE=1, and WINEDLLOVERRIDES (lsteamclient=d, KRSDKExternal.exe=d, jsproxy=n,b).".to_string(),
             env_vars: "STUB_WINTRUST=1\nPROTONFIXES_DISABLE=1\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string(),
             launch_args: String::new(),
             builtin: true,
@@ -109,7 +109,7 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
             id: "zzz".to_string(),
             name: "Zenless Zone Zero (Linux / Proton)".to_string(),
             game_id: Some("zzz".to_string()),
-            description: "Preset Zenless Zone Zero sesuai manifest TwintailLauncher (PROTONFIXES_DISABLE=1, SteamOS=1, STEAM_COMPAT_CONFIG=noxalia,gamedrive, WINEDLLOVERRIDES).".to_string(),
+            description: "Zenless Zone Zero preset based on the TwintailLauncher manifest (PROTONFIXES_DISABLE=1, SteamOS=1, STEAM_COMPAT_CONFIG=noxalia,gamedrive, and WINEDLLOVERRIDES).".to_string(),
             env_vars: "PROTONFIXES_DISABLE=1\nSteamOS=1\nSTEAM_COMPAT_CONFIG=noxalia,gamedrive\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d\"".to_string(),
             launch_args: String::new(),
             builtin: true,
