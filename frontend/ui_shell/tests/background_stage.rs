@@ -308,3 +308,36 @@ fn background_stage_decodes_single_static_poster_when_paused_and_uncached() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[test]
+fn ui_shell_views_have_no_infinite_repeat_animations() {
+    fn walk_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read views dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                walk_rs(&path, out);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    let views_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/views");
+    let mut files = Vec::new();
+    walk_rs(&views_dir, &mut files);
+    files.sort();
+    assert!(!files.is_empty());
+
+    for file in files {
+        let src = std::fs::read_to_string(&file).expect("read view file");
+        for (idx, line) in src.lines().enumerate() {
+            assert!(
+                !line.contains(".repeat("),
+                "Infinite .repeat() animation detected in {}:{} (causes continuous 60fps GPU/CPU redraws): {}",
+                file.display(),
+                idx + 1,
+                line.trim()
+            );
+        }
+    }
+}
