@@ -2,6 +2,7 @@ use gpui::AssetSource;
 use hyperx_domain::{
     BackendEvent, ConnectivityStatus, GameEntry, InstallCard, InstallDetails, InstallSettings,
     JobProgressSample, QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion, RunningState,
+    TelemetrySample,
 };
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
@@ -138,6 +139,8 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         bytes_downloaded: 550,
         total_bytes: 1000,
         speed_bps: 120_000,
+        net_bps: 120_000,
+        disk_bps: 120_000,
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::JobProgress(sample.clone()),
@@ -353,6 +356,8 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
         bytes_downloaded: 90,
         total_bytes: 100,
         speed_bps: 10,
+        net_bps: 10,
+        disk_bps: 10,
     });
     queue.record_progress(JobProgressSample {
         job_id: "job-active".into(),
@@ -360,6 +365,8 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
         bytes_downloaded: 50,
         total_bytes: 100,
         speed_bps: 10,
+        net_bps: 10,
+        disk_bps: 10,
     });
 
     queue.update_snapshot(QueueSnapshot {
@@ -388,5 +395,53 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
     assert!(
         session.active_toasts.len() <= hyperx_ui_shell::state::session::MAX_ACTIVE_TOASTS,
         "active_toasts must be bounded by MAX_ACTIVE_TOASTS"
+    );
+}
+
+#[test]
+fn record_progress_records_separate_net_and_disk_telemetry_without_halving() {
+    let mut queue = QueueState::default();
+    queue.record_progress(JobProgressSample {
+        job_id: "job-verify".into(),
+        progress: 0.25,
+        bytes_downloaded: 250,
+        total_bytes: 1000,
+        speed_bps: 800_000_000,
+        net_bps: 0,
+        disk_bps: 800_000_000,
+    });
+    assert_eq!(
+        queue.telemetry_samples().back(),
+        Some(&TelemetrySample {
+            net_bps: 0,
+            disk_bps: 800_000_000,
+        })
+    );
+    let (_, _, _, live_speed) = queue.live_stats_for(&QueueJob {
+        id: "job-verify".into(),
+        install_id: "wuwa".into(),
+        title: "Verify".into(),
+        progress: 0.0,
+        bytes_downloaded: 0,
+        total_bytes: 1000,
+        speed_bps: 0,
+    });
+    assert_eq!(live_speed, 800_000_000);
+
+    queue.record_progress(JobProgressSample {
+        job_id: "job-verify".into(),
+        progress: 0.5,
+        bytes_downloaded: 500,
+        total_bytes: 1000,
+        speed_bps: 14_000_000,
+        net_bps: 14_000_000,
+        disk_bps: 28_000_000,
+    });
+    assert_eq!(
+        queue.telemetry_samples().back(),
+        Some(&TelemetrySample {
+            net_bps: 14_000_000,
+            disk_bps: 28_000_000,
+        })
     );
 }

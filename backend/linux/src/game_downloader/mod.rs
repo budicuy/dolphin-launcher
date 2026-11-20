@@ -128,6 +128,8 @@ pub(super) fn emit_progress(
         bytes_downloaded: downloaded,
         total_bytes: total.max(downloaded),
         speed_bps,
+        net_bps: speed_bps,
+        disk_bps: speed_bps,
     }));
 }
 

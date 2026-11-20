@@ -56,6 +56,8 @@ pub struct JobProgressSample {
     pub bytes_downloaded: u64,
     pub total_bytes: u64,
     pub speed_bps: u64,
+    pub net_bps: u64,
+    pub disk_bps: u64,
 }
 
 /// Bandwidth and disk I/O throughput sample for chart rendering.

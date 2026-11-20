@@ -358,6 +358,8 @@ impl RuntimeManager {
                             bytes_downloaded: downloaded,
                             total_bytes,
                             speed_bps: speed,
+                            net_bps: speed,
+                            disk_bps: speed,
                         };
                         if let Some(ref queue) = self.queue {
                             queue.update_progress(sample, notify);
