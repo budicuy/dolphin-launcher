@@ -1,7 +1,7 @@
 //! Streaming game downloader with `.hxpart` atomic staging, MD5 verification,
 //! `.hyperx-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -108,29 +108,213 @@ pub(super) fn cleanup_on_cancel(state_dir: &Path, install_dir: &Path, state: &Pe
     let _ = std::fs::remove_file(state_file_path(state_dir, &state.install_id));
 }
 
-pub(super) fn emit_progress(
-    job_id: &JobId,
-    downloaded: u64,
-    total: u64,
-    started_at: Instant,
-    on_event: &dyn Fn(BackendEvent),
-) {
-    let progress = if total == 0 {
-        0.0
-    } else {
-        (downloaded as f32 / total as f32).clamp(0.0, 1.0)
-    };
-    let elapsed = started_at.elapsed().as_secs_f64().max(0.001);
-    let speed_bps = (downloaded as f64 / elapsed) as u64;
-    on_event(BackendEvent::JobProgress(JobProgressSample {
-        job_id: job_id.clone(),
-        progress,
-        bytes_downloaded: downloaded,
-        total_bytes: total.max(downloaded),
-        speed_bps,
-        net_bps: speed_bps,
-        disk_bps: speed_bps,
-    }));
+#[derive(Debug, Clone, Copy)]
+struct MeterCheckpoint {
+    at: Instant,
+    active_done: u64,
+    net: u64,
+    disk: u64,
+}
+
+struct ProgressMeter {
+    last_emit: Instant,
+    checkpoints: VecDeque<MeterCheckpoint>,
+}
+
+/// Coordinates throttled per-chunk / per-hash-batch progress emissions and sliding-window (~2s)
+/// throughput rates separated across job progress (`speed_bps`), network (`net_bps`), and disk (`disk_bps`).
+pub(super) struct ProgressTracker {
+    job_id: JobId,
+    total_bytes: u64,
+    total_done: AtomicU64,
+    cum_done_active: AtomicU64,
+    cum_net: AtomicU64,
+    cum_disk: AtomicU64,
+    on_event: Arc<dyn Fn(BackendEvent) + Send + Sync>,
+    meter: Mutex<ProgressMeter>,
+}
+
+impl ProgressTracker {
+    const WINDOW: Duration = Duration::from_secs(2);
+    const THROTTLE: Duration = Duration::from_millis(250);
+
+    pub(super) fn new(
+        job_id: JobId,
+        total_bytes: u64,
+        on_event: Arc<dyn Fn(BackendEvent) + Send + Sync>,
+    ) -> Self {
+        let now = Instant::now();
+        let mut checkpoints = VecDeque::with_capacity(16);
+        checkpoints.push_back(MeterCheckpoint {
+            at: now,
+            active_done: 0,
+            net: 0,
+            disk: 0,
+        });
+        Self {
+            job_id,
+            total_bytes,
+            total_done: AtomicU64::new(0),
+            cum_done_active: AtomicU64::new(0),
+            cum_net: AtomicU64::new(0),
+            cum_disk: AtomicU64::new(0),
+            on_event,
+            meter: Mutex::new(ProgressMeter {
+                last_emit: now - Self::THROTTLE,
+                checkpoints,
+            }),
+        }
+    }
+
+    /// Records bytes already present on disk from a partial `.hxpart` resume offset.
+    /// Advances `total_done` for overall percentage without inflating throughput speeds.
+    pub(super) fn add_resumed_offset(&self, bytes: u64) {
+        if bytes > 0 {
+            self.total_done.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Records streamed HTTP bytes + written disk bytes + completed progress bytes (Kuro chunks).
+    pub(super) fn add_net_and_disk(&self, net_bytes: u64, disk_bytes: u64, done_bytes: u64) {
+        if net_bytes > 0 {
+            self.cum_net.fetch_add(net_bytes, Ordering::Relaxed);
+        }
+        if disk_bytes > 0 {
+            self.cum_disk.fetch_add(disk_bytes, Ordering::Relaxed);
+        }
+        if done_bytes > 0 {
+            self.cum_done_active.fetch_add(done_bytes, Ordering::Relaxed);
+            self.total_done.fetch_add(done_bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Records raw compressed HTTP bytes received without advancing disk/uncompressed progress yet.
+    pub(super) fn add_net_bytes(&self, net_bytes: u64) {
+        if net_bytes > 0 {
+            self.cum_net.fetch_add(net_bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Records uncompressed chunk bytes written to disk and completed toward job progress (Sophon).
+    pub(super) fn add_disk_write_and_done(&self, bytes: u64) {
+        if bytes > 0 {
+            self.cum_disk.fetch_add(bytes, Ordering::Relaxed);
+            self.cum_done_active.fetch_add(bytes, Ordering::Relaxed);
+            self.total_done.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Records disk read bytes from MD5 verification, optionally advancing job progress.
+    pub(super) fn add_verify_disk(&self, read_bytes: u64, advance_progress: bool) {
+        if read_bytes > 0 {
+            self.cum_disk.fetch_add(read_bytes, Ordering::Relaxed);
+            if advance_progress {
+                self.cum_done_active.fetch_add(read_bytes, Ordering::Relaxed);
+                self.total_done.fetch_add(read_bytes, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Rolls back tentative verification progress when a same-size local file fails MD5 check.
+    pub(super) fn rollback_verify_progress(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        let _ = self
+            .total_done
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(bytes))
+            });
+        let _ = self
+            .cum_done_active
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                Some(cur.saturating_sub(bytes))
+            });
+    }
+
+    fn compute_rates_and_snapshot(
+        &self,
+        now: Instant,
+        force: bool,
+    ) -> Option<(u64, u64, u64, u64)> {
+        let mut meter = self.meter.lock().unwrap_or_else(|p| p.into_inner());
+        if !force && now.duration_since(meter.last_emit) < Self::THROTTLE {
+            return None;
+        }
+        meter.last_emit = now;
+
+        let active_done = self.cum_done_active.load(Ordering::Relaxed);
+        let net = self.cum_net.load(Ordering::Relaxed);
+        let disk = self.cum_disk.load(Ordering::Relaxed);
+        let downloaded = self.total_done.load(Ordering::Relaxed);
+
+        meter.checkpoints.push_back(MeterCheckpoint {
+            at: now,
+            active_done,
+            net,
+            disk,
+        });
+        while meter.checkpoints.len() > 2 {
+            if let Some(second) = meter.checkpoints.get(1)
+                && now.duration_since(second.at) >= Self::WINDOW
+            {
+                meter.checkpoints.pop_front();
+            } else {
+                break;
+            }
+        }
+
+        let anchor = meter.checkpoints.front().copied().unwrap_or(MeterCheckpoint {
+            at: now,
+            active_done: 0,
+            net: 0,
+            disk: 0,
+        });
+        let dt = now.duration_since(anchor.at).as_secs_f64().max(0.05);
+        let speed_bps = (active_done.saturating_sub(anchor.active_done) as f64 / dt) as u64;
+        let net_bps = (net.saturating_sub(anchor.net) as f64 / dt) as u64;
+        let disk_bps = (disk.saturating_sub(anchor.disk) as f64 / dt) as u64;
+        Some((downloaded, speed_bps, net_bps, disk_bps))
+    }
+
+    pub(super) fn maybe_emit(&self, force: bool) {
+        let now = Instant::now();
+        let Some((downloaded, speed_bps, net_bps, disk_bps)) =
+            self.compute_rates_and_snapshot(now, force)
+        else {
+            return;
+        };
+        let progress = if self.total_bytes == 0 {
+            0.0
+        } else {
+            (downloaded as f32 / self.total_bytes as f32).clamp(0.0, 1.0)
+        };
+        (self.on_event)(BackendEvent::JobProgress(JobProgressSample {
+            job_id: self.job_id.clone(),
+            progress,
+            bytes_downloaded: downloaded,
+            total_bytes: self.total_bytes.max(downloaded),
+            speed_bps,
+            net_bps,
+            disk_bps,
+        }));
+    }
+
+    pub(super) fn emit_completed(&self) {
+        let now = Instant::now();
+        let (_, speed_bps, net_bps, disk_bps) = self
+            .compute_rates_and_snapshot(now, true)
+            .unwrap_or((self.total_bytes, 0, 0, 0));
+        (self.on_event)(BackendEvent::JobProgress(JobProgressSample {
+            job_id: self.job_id.clone(),
+            progress: 1.0,
+            bytes_downloaded: self.total_bytes,
+            total_bytes: self.total_bytes,
+            speed_bps,
+            net_bps,
+            disk_bps,
+        }));
+    }
 }
 
 /// Executes a streaming game download, delta update, or verify/repair job.
@@ -227,12 +411,14 @@ pub async fn run_game_download_job_with_shared(
     save_state(state_dir, &initial_state)?;
     let state = Arc::new(Mutex::new(initial_state));
     let rate_limiter = Some(rate_limiter);
-    let bytes_done = Arc::new(AtomicU64::new(0));
     let total_bytes = plan.total_bytes();
-    let started_at = Instant::now();
     let _job_guard = worker_pool.register_job(job_id);
-    let on_event = Arc::new(on_event);
-    let last_emit = Arc::new(Mutex::new(Instant::now() - Duration::from_secs(1)));
+    let on_event: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(on_event);
+    let tracker = Arc::new(ProgressTracker::new(
+        job_id.to_string(),
+        total_bytes,
+        Arc::clone(&on_event),
+    ));
 
     let mut managed_files: Vec<String> = Vec::new();
     let target_version = plan.version().to_string();
@@ -250,10 +436,7 @@ pub async fn run_game_download_job_with_shared(
                 let ctrl_c = Arc::clone(&ctrl);
                 let rl_c = rate_limiter.clone();
                 let st_c = Arc::clone(&state);
-                let bd_c = Arc::clone(&bytes_done);
-                let ev_c = Arc::clone(&on_event);
-                let le_c = Arc::clone(&last_emit);
-                let jid_c = job_id.to_string();
+                let tr_c = Arc::clone(&tracker);
 
                 handles.push(tokio::spawn(async move {
                     let _permit = permit;
@@ -264,27 +447,10 @@ pub async fn run_game_download_job_with_shared(
                         &ctrl_c,
                         rl_c.as_deref(),
                         &st_c,
-                        &bd_c,
+                        &tr_c,
                     )
                     .await;
-                    let should_emit = {
-                        let mut lg = le_c.lock().unwrap_or_else(|p| p.into_inner());
-                        if lg.elapsed() >= Duration::from_millis(150) {
-                            *lg = Instant::now();
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if should_emit {
-                        emit_progress(
-                            &jid_c,
-                            bd_c.load(Ordering::Relaxed),
-                            total_bytes,
-                            started_at,
-                            ev_c.as_ref(),
-                        );
-                    }
+                    tr_c.maybe_emit(false);
                     res
                 }));
             }
@@ -312,10 +478,7 @@ pub async fn run_game_download_job_with_shared(
                 let ctrl_c = Arc::clone(&ctrl);
                 let rl_c = rate_limiter.clone();
                 let st_c = Arc::clone(&state);
-                let bd_c = Arc::clone(&bytes_done);
-                let ev_c = Arc::clone(&on_event);
-                let le_c = Arc::clone(&last_emit);
-                let jid_c = job_id.to_string();
+                let tr_c = Arc::clone(&tracker);
 
                 handles.push(tokio::spawn(async move {
                     let _permit = permit;
@@ -327,27 +490,10 @@ pub async fn run_game_download_job_with_shared(
                         &ctrl_c,
                         rl_c.as_deref(),
                         &st_c,
-                        &bd_c,
+                        &tr_c,
                     )
                     .await;
-                    let should_emit = {
-                        let mut lg = le_c.lock().unwrap_or_else(|p| p.into_inner());
-                        if lg.elapsed() >= Duration::from_millis(150) {
-                            *lg = Instant::now();
-                            true
-                        } else {
-                            false
-                        }
-                    };
-                    if should_emit {
-                        emit_progress(
-                            &jid_c,
-                            bd_c.load(Ordering::Relaxed),
-                            total_bytes,
-                            started_at,
-                            ev_c.as_ref(),
-                        );
-                    }
+                    tr_c.maybe_emit(false);
                     res
                 }));
             }
@@ -402,13 +548,7 @@ pub async fn run_game_download_job_with_shared(
         .map_err(|e| BackendError::Io(e.to_string()))?;
     let _ = std::fs::remove_file(state_path);
 
-    emit_progress(
-        &job_id.to_string(),
-        total_bytes,
-        total_bytes,
-        started_at,
-        on_event.as_ref(),
-    );
+    tracker.emit_completed();
 
     Ok(DownloadJobOutcome::Completed {
         version: target_version,

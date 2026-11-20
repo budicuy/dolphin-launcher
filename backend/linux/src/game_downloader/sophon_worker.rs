@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -10,15 +9,16 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use crate::queue::JobControl;
 use crate::sophon::{validate_safe_relative_path, SophonAssetPlan};
 
-use super::disk_and_hash::file_matches_size_and_md5;
+use super::disk_and_hash::file_matches_size_and_md5_with_progress;
 use super::pool_and_limiter::SharedRateLimiter;
-use super::PersistedDownloadState;
+use super::{PersistedDownloadState, ProgressTracker};
 
 pub(super) async fn download_bytes_cancellable(
     http: &reqwest::Client,
     url: &str,
     ctrl: &JobControl,
     rate_limiter: Option<&SharedRateLimiter>,
+    tracker: Option<&ProgressTracker>,
 ) -> Result<Option<Vec<u8>>, BackendError> {
     let mut last_err = None;
     for attempt in 1..=3u64 {
@@ -71,8 +71,13 @@ pub(super) async fn download_bytes_cancellable(
             let Some(chunk) = chunk_opt else {
                 break;
             };
+            let chunk_len = chunk.len() as u64;
             if let Some(rl) = rate_limiter {
-                rl.throttle(chunk.len() as u64).await;
+                rl.throttle(chunk_len).await;
+            }
+            if let Some(t) = tracker {
+                t.add_net_bytes(chunk_len);
+                t.maybe_emit(false);
             }
             buf.extend_from_slice(&chunk);
         }
@@ -95,7 +100,7 @@ pub(super) async fn process_sophon_asset(
     ctrl: &JobControl,
     rate_limiter: Option<&SharedRateLimiter>,
     state: &Arc<Mutex<PersistedDownloadState>>,
-    bytes_done: &Arc<AtomicU64>,
+    tracker: &Arc<ProgressTracker>,
 ) -> Result<Option<String>, BackendError> {
     let rel = validate_safe_relative_path(&asset.relative_path)?;
     let target_path = install_dir.join(&rel);
@@ -106,8 +111,16 @@ pub(super) async fn process_sophon_asset(
         return Ok(None);
     }
 
-    if file_matches_size_and_md5(&target_path, asset.asset_size, &asset.asset_md5).await {
-        bytes_done.fetch_add(asset.asset_size, Ordering::Relaxed);
+    if file_matches_size_and_md5_with_progress(
+        &target_path,
+        asset.asset_size,
+        &asset.asset_md5,
+        Some(Arc::clone(tracker)),
+        true,
+    )
+    .await
+    {
+        tracker.maybe_emit(false);
         return Ok(Some(rel.to_string_lossy().into_owned()));
     }
 
@@ -151,12 +164,15 @@ pub(super) async fn process_sophon_asset(
         };
         if already {
             all_fresh_sequential = false;
-            bytes_done.fetch_add(ch.uncompressed_size, Ordering::Relaxed);
+            tracker.add_resumed_offset(ch.uncompressed_size);
+            tracker.maybe_emit(false);
             continue;
         }
 
         let chunk_url = format!("{}/{}", asset.chunk_url_prefix, ch.chunk_name);
-        let Some(raw) = download_bytes_cancellable(http, &chunk_url, ctrl, rate_limiter).await?
+        let Some(raw) =
+            download_bytes_cancellable(http, &chunk_url, ctrl, rate_limiter, Some(tracker.as_ref()))
+                .await?
         else {
             return Ok(None);
         };
@@ -196,7 +212,9 @@ pub(super) async fn process_sophon_asset(
             .await
             .map_err(|e| BackendError::Io(e.to_string()))?;
 
-        bytes_done.fetch_add(decompressed.len() as u64, Ordering::Relaxed);
+        let written_len = decompressed.len() as u64;
+        tracker.add_disk_write_and_done(written_len);
+        tracker.maybe_emit(false);
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
         st.completed_keys.insert(key);
     }
@@ -210,7 +228,14 @@ pub(super) async fn process_sophon_asset(
         && hex::encode(whole_file_hasher.finalize()) == asset.asset_md5.to_ascii_lowercase();
 
     if !verified_in_memory
-        && !file_matches_size_and_md5(&part_path, asset.asset_size, &asset.asset_md5).await
+        && !file_matches_size_and_md5_with_progress(
+            &part_path,
+            asset.asset_size,
+            &asset.asset_md5,
+            Some(Arc::clone(tracker)),
+            false,
+        )
+        .await
     {
         let _ = tokio::fs::remove_file(&part_path).await;
         return Err(BackendError::Validation(format!(

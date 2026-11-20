@@ -555,3 +555,375 @@ async fn test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rej
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn test_kuro_emits_throttled_midfile_progress_and_excludes_resumed_offset_from_speed() {
+    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use std::sync::Mutex;
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("wuwa");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&install_dir).unwrap();
+
+    let total_len = 1024 * 1024usize;
+    let resume_len = 512 * 1024usize;
+    let payload: Vec<u8> = (0..total_len).map(|i| (i % 251) as u8).collect();
+    std::fs::write(install_dir.join("big.pak.hxpart"), &payload[..resume_len]).unwrap();
+
+    let remaining = Arc::new(payload[resume_len..].to_vec());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let rem_srv = Arc::clone(&remaining);
+    let srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let rem = Arc::clone(&rem_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(
+                    req.contains("range: bytes=524288-") || req.contains("Range: bytes=524288-"),
+                    "expected Range resume header, got:\n{req}"
+                );
+                let hdr = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 524288-{}/{}\r\nConnection: close\r\n\r\n",
+                    rem.len(),
+                    total_len - 1,
+                    total_len
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let chunk_sz = rem.len() / 4;
+                for i in 0..4 {
+                    if i > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(280)).await;
+                    }
+                    let start = i * chunk_sz;
+                    let end = if i == 3 { rem.len() } else { (i + 1) * chunk_sz };
+                    if sock.write_all(&rem[start..end]).await.is_err() {
+                        break;
+                    }
+                    let _ = sock.flush().await;
+                }
+            });
+        }
+    });
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        resources_base_path: "res".into(),
+        total_size_bytes: total_len as u64,
+        files: vec![KuroFilePlan {
+            dest: "big.pak".into(),
+            md5: md5_hex(&payload),
+            size: total_len as u64,
+        }],
+    });
+
+    let samples: Arc<Mutex<Vec<JobProgressSample>>> = Arc::new(Mutex::new(Vec::new()));
+    let samples_cb = Arc::clone(&samples);
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::VerifyRepair,
+        "inst-midfile",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-midfile",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(s) = ev {
+                samples_cb.lock().unwrap().push(s);
+            }
+        },
+    )
+    .await
+    .expect("resumed slow download completes");
+    srv.abort();
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    let collected = samples.lock().unwrap();
+    let mid_samples: Vec<_> = collected
+        .iter()
+        .filter(|s| s.bytes_downloaded > resume_len as u64 && s.bytes_downloaded < total_len as u64)
+        .collect();
+    assert!(
+        mid_samples.len() >= 2,
+        "expected >= 2 throttled mid-file JobProgress samples, got {} (all samples: {:?})",
+        mid_samples.len(),
+        *collected
+    );
+    for s in &mid_samples {
+        assert!(s.net_bps > 0, "mid-file net_bps must be positive: {s:?}");
+        assert!(s.disk_bps > 0, "mid-file disk_bps must be positive: {s:?}");
+        assert!(
+            s.net_bps < 2_000_000 && s.speed_bps < 2_000_000,
+            "resumed offset bytes must not inflate net_bps/speed_bps: {s:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back_mismatch() {
+    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use std::sync::Mutex;
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("wuwa");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&install_dir).unwrap();
+
+    // (a) Valid existing file verified locally -> net_bps == 0, disk_bps > 0
+    let valid_payload: Vec<u8> = (0..262_144usize).map(|i| (i % 199) as u8).collect();
+    std::fs::write(install_dir.join("good.pak"), &valid_payload).unwrap();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let payload_srv = Arc::new(valid_payload.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let p = Arc::clone(&payload_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    p.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&p).await;
+            });
+        }
+    });
+
+    let verify_plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![base.clone()],
+        resources_base_path: "res".into(),
+        total_size_bytes: valid_payload.len() as u64,
+        files: vec![KuroFilePlan {
+            dest: "good.pak".into(),
+            md5: md5_hex(&valid_payload),
+            size: valid_payload.len() as u64,
+        }],
+    });
+
+    let verify_samples: Arc<Mutex<Vec<JobProgressSample>>> = Arc::new(Mutex::new(Vec::new()));
+    let vs_cb = Arc::clone(&verify_samples);
+    let _ = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        verify_plan,
+        GameDownloadMode::VerifyRepair,
+        "inst-verify-only",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-verify-only",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(s) = ev {
+                vs_cb.lock().unwrap().push(s);
+            }
+        },
+    )
+    .await
+    .expect("verify-only succeeds");
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    {
+        let vs = verify_samples.lock().unwrap();
+        assert!(!vs.is_empty());
+        assert!(
+            vs.iter().all(|s| s.net_bps == 0),
+            "pure local verify must report net_bps == 0: {:?}",
+            *vs
+        );
+        assert!(
+            vs.iter().any(|s| s.disk_bps > 0 && s.speed_bps > 0),
+            "pure local verify must report disk_bps > 0 and speed_bps > 0: {:?}",
+            *vs
+        );
+    }
+
+    // (b) Same-size MD5 mismatch rollback before re-download
+    let corrupt_payload = vec![0xAAu8; valid_payload.len()];
+    std::fs::write(install_dir.join("corrupt.pak"), &corrupt_payload).unwrap();
+    let mismatch_plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        resources_base_path: "res".into(),
+        total_size_bytes: valid_payload.len() as u64,
+        files: vec![KuroFilePlan {
+            dest: "corrupt.pak".into(),
+            md5: md5_hex(&valid_payload),
+            size: valid_payload.len() as u64,
+        }],
+    });
+    let mismatch_samples: Arc<Mutex<Vec<JobProgressSample>>> = Arc::new(Mutex::new(Vec::new()));
+    let ms_cb = Arc::clone(&mismatch_samples);
+    let _ = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        mismatch_plan,
+        GameDownloadMode::VerifyRepair,
+        "inst-mismatch",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-mismatch",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(s) = ev {
+                ms_cb.lock().unwrap().push(s);
+            }
+        },
+    )
+    .await
+    .expect("re-downloads corrupt same-size file cleanly");
+    srv.abort();
+
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    assert_eq!(std::fs::read(install_dir.join("corrupt.pak")).unwrap(), valid_payload);
+    let ms = mismatch_samples.lock().unwrap();
+    assert!(
+        ms.iter().all(|s| s.bytes_downloaded <= s.total_bytes),
+        "bytes_downloaded must never exceed total_bytes after mismatch rollback: {:?}",
+        *ms
+    );
+    assert_eq!(ms.last().unwrap().bytes_downloaded, valid_payload.len() as u64);
+}
+
+#[tokio::test]
+async fn test_sophon_telemetry_separates_compressed_net_from_uncompressed_progress_and_no_postdownload_double_count() {
+    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use std::sync::Mutex;
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("zzz");
+    let state_dir = tmp.path().join("downloads");
+
+    let chunk_raw = vec![0x5Au8; 64 * 1024]; // 64 KiB highly compressible
+    let comp = zstd::stream::encode_all(&chunk_raw[..], 3).unwrap();
+    assert!(comp.len() * 10 < chunk_raw.len(), "payload must be highly compressed");
+
+    let mut full = Vec::new();
+    let mut chunks = Vec::new();
+    let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
+    for i in 0..4u64 {
+        let name = format!("c{i}");
+        routes.insert(format!("/chunks/{name}"), comp.clone());
+        chunks.push(SophonChunkPlan {
+            chunk_name: name,
+            chunk_decompressed_md5: md5_hex(&chunk_raw),
+            chunk_compressed_md5: md5_hex(&comp),
+            offset: i * (chunk_raw.len() as u64),
+            compressed_size: comp.len() as u64,
+            uncompressed_size: chunk_raw.len() as u64,
+        });
+        full.extend_from_slice(&chunk_raw);
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let routes = Arc::new(routes);
+    let srv = tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+                if let Some(body) = routes.get(path) {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let plan = DownloadPlan::Sophon(SophonResolvedRelease {
+        version: "3.3.0".into(),
+        download_size_bytes: (comp.len() * 4) as u64,
+        required_disk_bytes: full.len() as u64,
+        optional_packages: vec![],
+        assets: vec![SophonAssetPlan {
+            relative_path: "Sub/compressed.bin".into(),
+            asset_size: full.len() as u64,
+            asset_md5: md5_hex(&full),
+            is_dir: false,
+            chunk_url_prefix: format!("{base}/chunks"),
+            compressed: true,
+            chunks,
+        }],
+    });
+
+    let samples: Arc<Mutex<Vec<JobProgressSample>>> = Arc::new(Mutex::new(Vec::new()));
+    let s_cb = Arc::clone(&samples);
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-sophon-tel",
+        "zzz",
+        &[],
+        &install_dir,
+        "job-sophon-tel",
+        1,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(s) = ev {
+                s_cb.lock().unwrap().push(s);
+            }
+        },
+    )
+    .await
+    .expect("sophon compressed download completes");
+    srv.abort();
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    let collected = samples.lock().unwrap();
+    assert!(
+        collected.len() >= 2,
+        "expected >= 2 throttled progress samples across chunked download: {:?}",
+        *collected
+    );
+    assert!(
+        collected.iter().all(|s| s.bytes_downloaded <= s.total_bytes),
+        "bytes_downloaded must never exceed total_bytes (no post-download double count): {:?}",
+        *collected
+    );
+    assert!(
+        collected.iter().any(|s| s.net_bps > 0 && s.disk_bps > s.net_bps),
+        "compressed net_bps must stay below uncompressed disk_bps: {:?}",
+        *collected
+    );
+    assert_eq!(collected.last().unwrap().bytes_downloaded, full.len() as u64);
+}
