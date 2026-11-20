@@ -439,3 +439,73 @@ fn manual_hide_to_tray_bypasses_skip_token_only_while_running_in_tray_mode() {
     assert!(ctrl.is_hidden_for_game());
     assert!(ctrl.is_tray_active());
 }
+
+#[test]
+fn active_downloads_block_tray_handoff_to_preserve_downloads_and_checkpoints() {
+    use hyperx_app::after_launch::{AfterLaunchController, AfterLaunchEffect};
+    use hyperx_domain::AfterLaunchAction;
+
+    let mut q = QueueState::default();
+    assert!(!q.has_running_or_queued_downloads());
+
+    let dummy_job = QueueJob {
+        id: "job-hsr".into(),
+        install_id: "hsr".into(),
+        title: "Honkai: Star Rail".into(),
+        progress: 0.4,
+        bytes_downloaded: 400,
+        total_bytes: 1000,
+        speed_bps: 100,
+    };
+    q.snapshot.paused_jobs.push(dummy_job.clone());
+    assert!(
+        !q.has_running_or_queued_downloads(),
+        "paused_jobs must NOT block tray handoff"
+    );
+
+    q.snapshot.queued.push(dummy_job.clone());
+    assert!(
+        q.has_running_or_queued_downloads(),
+        "queued jobs must block tray handoff"
+    );
+    q.snapshot.queued.clear();
+    q.snapshot.running = Some(dummy_job);
+    assert!(
+        q.has_running_or_queued_downloads(),
+        "running job must block tray handoff"
+    );
+
+    // Auto-hide is deferred when active downloads are present (e.g. allow_downloads_while_playing = true).
+    let mut ctrl = AfterLaunchController::new(true);
+    assert_eq!(
+        ctrl.sync_session_with_options(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            Some("hx-dl-1"),
+            true
+        ),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+
+    // Manual Hide to Tray is also declined while downloads remain active, then allowed once false.
+    assert_eq!(
+        ctrl.request_manual_hide_to_tray_with_downloads(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            true
+        ),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+
+    assert_eq!(
+        ctrl.request_manual_hide_to_tray_with_downloads(
+            RunningState::Running,
+            AfterLaunchAction::SystemTray,
+            false
+        ),
+        AfterLaunchEffect::HideToTray
+    );
+    assert!(!ctrl.is_window_open());
+}

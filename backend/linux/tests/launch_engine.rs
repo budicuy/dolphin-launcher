@@ -897,3 +897,112 @@ fn test_primary_session_pid_and_o1_alive_check() {
         "is_session_alive must return false after termination"
     );
 }
+
+#[tokio::test]
+async fn test_log_file_stdio_prevents_sigpipe_across_keep_open_and_preserves_error_tail() {
+    use hyperx_backend_linux::spawn_and_track_game_to_log;
+    use std::sync::{Arc, Mutex};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let log_file = base.join("game-session.log");
+    let fd_marker = base.join("log_fd_targets.txt");
+    let fake_umu = base.join("fake-steamrt-entry");
+    let script_ok = r#"#!/bin/sh
+(
+  readlink /proc/$$/fd/1 2>/dev/null || echo unknown
+  readlink /proc/$$/fd/2 2>/dev/null || echo unknown
+) > "$HX_FD_MARKER"
+echo "stdout diagnostic line"
+echo "stderr diagnostic line" >&2
+"#;
+    fs::write(&fake_umu, script_ok).unwrap();
+    make_executable(&fake_umu);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
+    fs::create_dir_all(&proton_path).unwrap();
+
+    let plan_ok = LaunchPlan {
+        steamrt_entry_point: fake_umu.clone(),
+        executable: game_exe.clone(),
+        working_dir: game_dir.clone(),
+        wineprefix: wineprefix.clone(),
+        proton_path: proton_path.clone(),
+        args: vec![],
+        env_pairs: vec![(
+            "HX_FD_MARKER".to_string(),
+            fd_marker.to_string_lossy().to_string(),
+        )],
+        exit_after_launch: false,
+    };
+
+    let session_file = base.join("active-session.json");
+    let session = spawn_and_track_game_to_log(
+        "test-log-ok".to_string(),
+        session_file.clone(),
+        log_file.clone(),
+        plan_ok,
+        ConnectivityStatus::Online,
+        |_| {},
+    )
+    .expect("spawn_and_track_game_to_log ok");
+    session.handle.await.unwrap();
+
+    let targets = fs::read_to_string(&fd_marker).expect("fd_marker written");
+    let expected = log_file.to_string_lossy().to_string();
+    assert_eq!(
+        targets.lines().collect::<Vec<_>>(),
+        vec![expected.as_str(), expected.as_str()],
+        "stdout and stderr must bind directly to game-session.log rather than pipes"
+    );
+    let logged = fs::read_to_string(&log_file).expect("log_file readable");
+    assert!(logged.contains("stdout diagnostic line"));
+    assert!(logged.contains("stderr diagnostic line"));
+
+    // Case B: Non-zero exit captures error tail from game-session.log into detail_log toast
+    let script_fail = "#!/bin/sh\necho \"CRITICAL: shader cache init failed\" >&2\nexit 1\n";
+    fs::write(&fake_umu, script_fail).unwrap();
+    let plan_fail = LaunchPlan {
+        steamrt_entry_point: fake_umu,
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix,
+        proton_path,
+        args: vec![],
+        env_pairs: vec![],
+        exit_after_launch: false,
+    };
+    let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+    let events_cb = Arc::clone(&events);
+    let session_fail = spawn_and_track_game_to_log(
+        "test-log-fail".to_string(),
+        session_file,
+        log_file,
+        plan_fail,
+        ConnectivityStatus::Online,
+        move |ev| events_cb.lock().unwrap().push(ev),
+    )
+    .expect("spawn_and_track_game_to_log fail");
+    session_fail.handle.await.unwrap();
+
+    let recorded = events.lock().unwrap();
+    let detail = recorded
+        .iter()
+        .find_map(|e| match e {
+            BackendEvent::Toast {
+                is_error: true,
+                detail_log: Some(d),
+                ..
+            } => Some(d.clone()),
+            _ => None,
+        })
+        .expect("crash exit must emit error toast with log tail from game-session.log");
+    assert!(detail.contains("CRITICAL: shader cache init failed"));
+}

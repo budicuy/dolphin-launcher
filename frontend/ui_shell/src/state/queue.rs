@@ -48,6 +48,13 @@ impl QueueState {
         &self.telemetry
     }
 
+    /// Returns `true` when any download or runner installation job is actively running or queued.
+    pub fn has_running_or_queued_downloads(&self) -> bool {
+        self.snapshot.running.is_some()
+            || !self.snapshot.active_jobs.is_empty()
+            || !self.snapshot.queued.is_empty()
+    }
+
     /// Records a progress sample for a specific job, updates telemetry, and returns
     /// `true` if enough time has passed (~80ms throttle) to trigger a UI render.
     pub fn record_progress(&mut self, sample: JobProgressSample) -> bool {
