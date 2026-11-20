@@ -216,14 +216,27 @@ impl RootShell {
         })
         .detach();
 
-        // 1b. Observe session running_state transitions to toggle Game Focus on BackgroundStage
+        // 1b. Observe session transitions (`running_state`, `setup_completed`) to toggle Game Focus
+        // on BackgroundStage and re-render RootShell layers when shell-level session state changes.
         let bg_stage_for_focus = background_stage.clone();
+        let (mut last_setup_completed, mut last_running_state) = {
+            let sess = session.read(cx);
+            (sess.global_settings.setup_completed, sess.running_state)
+        };
         cx.observe(&session, move |_this, sess_entity, cx| {
-            let running_state = sess_entity.read(cx).running_state;
+            let (setup_completed, running_state) = {
+                let sess = sess_entity.read(cx);
+                (sess.global_settings.setup_completed, sess.running_state)
+            };
             if let Some(focus_active) = game_focus.sync_running_state(running_state) {
                 bg_stage_for_focus.update(cx, |stage, cx| {
                     stage.set_paused(focus_active, cx);
                 });
+            }
+            if setup_completed != last_setup_completed || running_state != last_running_state {
+                last_setup_completed = setup_completed;
+                last_running_state = running_state;
+                cx.notify();
             }
         })
         .detach();
