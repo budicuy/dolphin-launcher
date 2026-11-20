@@ -4,7 +4,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
-use hyperx_domain::{BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings};
+use hyperx_domain::{
+    AfterLaunchAction, BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings,
+};
 
 use crate::fs_ops::atomic_write_bytes;
 use crate::paths::LinuxDirs;
@@ -25,6 +27,35 @@ fn default_download_workers() -> u32 {
     6
 }
 
+/// Persisted after-launch behavior serialized in `config.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistedAfterLaunchAction {
+    SystemTray,
+    KeepOpen,
+    ExitLauncher,
+}
+
+impl From<AfterLaunchAction> for PersistedAfterLaunchAction {
+    fn from(value: AfterLaunchAction) -> Self {
+        match value {
+            AfterLaunchAction::SystemTray => Self::SystemTray,
+            AfterLaunchAction::KeepOpen => Self::KeepOpen,
+            AfterLaunchAction::ExitLauncher => Self::ExitLauncher,
+        }
+    }
+}
+
+impl From<PersistedAfterLaunchAction> for AfterLaunchAction {
+    fn from(value: PersistedAfterLaunchAction) -> Self {
+        match value {
+            PersistedAfterLaunchAction::SystemTray => Self::SystemTray,
+            PersistedAfterLaunchAction::KeepOpen => Self::KeepOpen,
+            PersistedAfterLaunchAction::ExitLauncher => Self::ExitLauncher,
+        }
+    }
+}
+
 /// Global launcher settings as serialized in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedGlobalSettings {
@@ -38,6 +69,8 @@ pub struct PersistedGlobalSettings {
     pub use_shared_prefix: bool,
     #[serde(default)]
     pub allow_downloads_while_playing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_launch: Option<PersistedAfterLaunchAction>,
     #[serde(default)]
     pub exit_after_launch: bool,
     #[serde(default = "default_locale", alias = "language")]
@@ -60,6 +93,7 @@ impl Default for PersistedGlobalSettings {
             default_runner: String::new(),
             use_shared_prefix: false,
             allow_downloads_while_playing: false,
+            after_launch: Some(PersistedAfterLaunchAction::SystemTray),
             exit_after_launch: false,
             locale: default_locale(),
             max_concurrent_downloads: default_max_concurrent_downloads(),
@@ -78,7 +112,8 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             default_runner: s.default_runner.clone(),
             use_shared_prefix: s.use_shared_prefix,
             allow_downloads_while_playing: s.allow_downloads_while_playing,
-            exit_after_launch: s.exit_after_launch,
+            after_launch: Some(s.after_launch.into()),
+            exit_after_launch: s.exit_after_launch(),
             locale: s.locale.clone(),
             max_concurrent_downloads: s.max_concurrent_downloads,
             download_workers: s.download_workers,
@@ -89,10 +124,19 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
 }
 
 impl PersistedGlobalSettings {
+    /// Resolves effective [`AfterLaunchAction`], migrating legacy `exit_after_launch` schemas.
+    pub fn resolved_after_launch(&self) -> AfterLaunchAction {
+        match self.after_launch {
+            Some(action) => action.into(),
+            None if self.exit_after_launch => AfterLaunchAction::ExitLauncher,
+            None => AfterLaunchAction::SystemTray,
+        }
+    }
+
     pub fn to_domain(&self, runners_dir: impl Into<String>) -> GlobalSettings {
         GlobalSettings {
             locale: self.locale.clone(),
-            exit_after_launch: self.exit_after_launch,
+            after_launch: self.resolved_after_launch(),
             max_concurrent_downloads: self.max_concurrent_downloads,
             download_workers: self.download_workers.clamp(1, 8),
             max_download_speed_kbps: self.max_download_speed_kbps,

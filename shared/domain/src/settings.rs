@@ -39,11 +39,35 @@ pub struct InstallSettingPatch {
     pub xxmi_path: Option<String>,
 }
 
+/// Behavior of the launcher window after launching a game.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AfterLaunchAction {
+    /// Hide the GPUI window to the system tray (releasing GPU VRAM) and reopen when the game exits.
+    #[default]
+    SystemTray,
+    /// Keep the launcher window open (Game Focus still pauses background video and clock ticks).
+    KeepOpen,
+    /// Exit the launcher process after detaching the game session.
+    ExitLauncher,
+}
+
+impl AfterLaunchAction {
+    /// Returns `true` when the launcher process should exit immediately after launching a game.
+    pub fn exits_launcher(self) -> bool {
+        self == Self::ExitLauncher
+    }
+
+    /// Returns `true` when the launcher should hide to the system tray while a game is running.
+    pub fn uses_system_tray(self) -> bool {
+        self == Self::SystemTray
+    }
+}
+
 /// Application-wide global settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalSettings {
     pub locale: String,
-    pub exit_after_launch: bool,
+    pub after_launch: AfterLaunchAction,
     pub max_concurrent_downloads: u32,
     pub download_workers: u32,
     pub max_download_speed_kbps: u64,
@@ -57,11 +81,18 @@ pub struct GlobalSettings {
     pub runtime_ready: bool,
 }
 
+impl GlobalSettings {
+    /// Returns `true` when the configured after-launch action exits the launcher process.
+    pub fn exit_after_launch(&self) -> bool {
+        self.after_launch.exits_launcher()
+    }
+}
+
 impl Default for GlobalSettings {
     fn default() -> Self {
         Self {
             locale: "en_US".into(),
-            exit_after_launch: false,
+            after_launch: AfterLaunchAction::SystemTray,
             max_concurrent_downloads: 3,
             download_workers: 6,
             max_download_speed_kbps: 0,
@@ -81,7 +112,7 @@ impl Default for GlobalSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct GlobalSettingsPatch {
     pub locale: Option<String>,
-    pub exit_after_launch: Option<bool>,
+    pub after_launch: Option<AfterLaunchAction>,
     pub max_concurrent_downloads: Option<u32>,
     pub download_workers: Option<u32>,
     pub max_download_speed_kbps: Option<u64>,

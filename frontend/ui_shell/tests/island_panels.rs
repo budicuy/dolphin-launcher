@@ -347,8 +347,17 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
                         "Valid settings must clear inline validation error"
                     );
 
-                    panel.update(cx, |p, cx| p.set_exit_after_launch(true, cx));
-                    assert!(panel.read(cx).exit_after_launch());
+                    assert_eq!(
+                        panel.read(cx).after_launch(),
+                        hyperx_domain::AfterLaunchAction::SystemTray
+                    );
+                    panel.update(cx, |p, cx| {
+                        p.set_after_launch(hyperx_domain::AfterLaunchAction::ExitLauncher, cx);
+                    });
+                    assert_eq!(
+                        panel.read(cx).after_launch(),
+                        hyperx_domain::AfterLaunchAction::ExitLauncher
+                    );
 
                     panel.update(cx, |p, cx| p.set_use_shared_prefix(true, cx));
                     assert!(panel.read(cx).use_shared_prefix_toggle().read(cx).checked);

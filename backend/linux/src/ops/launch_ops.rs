@@ -181,7 +181,7 @@ impl LinuxBackend {
                     })?;
                 (
                     inst,
-                    guard.global.exit_after_launch,
+                    guard.global.resolved_after_launch().exits_launcher(),
                     guard.global.allow_downloads_while_playing,
                 )
             };

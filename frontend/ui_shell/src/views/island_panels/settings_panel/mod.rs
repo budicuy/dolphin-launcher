@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
-    GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
+    AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
 };
 use hyperx_ui_kit::{DesignTokens, PathInput, TextInput, ToggleSwitch};
 use crate::state::session::SessionEntity;
@@ -14,6 +14,8 @@ use crate::state::settings_helpers::{
     validate_speed_limit_kbps,
 };
 
+/// Unified After Launch settings state and selector UI.
+pub mod after_launch;
 /// Minimalist 3-section launcher settings panel inside Dynamic Island.
 pub mod sections;
 
@@ -21,7 +23,7 @@ pub struct IslandSettingsPanel {
     pub(super) backend: Arc<dyn LauncherBackend>,
     pub(super) session: Entity<SessionEntity>,
 
-    pub(super) exit_after_launch: bool,
+    pub(super) after_launch: AfterLaunchAction,
     pub(super) concurrent_downloads_input: Entity<TextInput>,
     pub(super) download_workers_input: Entity<TextInput>,
     pub(super) speed_limit_input: Entity<TextInput>,
@@ -103,7 +105,7 @@ impl IslandSettingsPanel {
         Self {
             backend,
             session,
-            exit_after_launch: initial_settings.exit_after_launch,
+            after_launch: initial_settings.after_launch,
             concurrent_downloads_input,
             download_workers_input,
             speed_limit_input,
@@ -179,12 +181,7 @@ impl IslandSettingsPanel {
 
     fn sync_from_session(&mut self, next: &GlobalSettings, cx: &mut Context<Self>) {
         let diff = compute_settings_sync_diff(&self.last_synced_settings, next);
-        let mut changed = false;
-
-        if let Some(exit_after_launch) = diff.exit_after_launch {
-            self.exit_after_launch = exit_after_launch;
-            changed = true;
-        }
+        let mut changed = self.sync_after_launch_from_diff(&diff);
         if let Some(max_concurrent) = diff.max_concurrent_downloads {
             self.concurrent_downloads_input
                 .update(cx, |ti, cx| ti.set_text(max_concurrent.to_string(), cx));
@@ -229,36 +226,6 @@ impl IslandSettingsPanel {
             self.last_synced_settings = next.clone();
             cx.notify();
         }
-    }
-
-    /// Updates and persists `exit_after_launch` from the segmented lifecycle pill.
-    pub fn set_exit_after_launch(&mut self, exit_after_launch: bool, cx: &mut Context<Self>) {
-        if self.exit_after_launch == exit_after_launch {
-            return;
-        }
-        self.exit_after_launch = exit_after_launch;
-        self.last_synced_settings.exit_after_launch = exit_after_launch;
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        cx.spawn(async move |_this, cx| {
-            let patch = GlobalSettingsPatch {
-                exit_after_launch: Some(exit_after_launch),
-                ..Default::default()
-            };
-            if let Err(err) = backend.update_global_settings(patch).await {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        "Failed to update launch lifecycle",
-                        true,
-                        Some(err.to_string()),
-                        "ui::settings",
-                    );
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        cx.notify();
     }
 
     /// Validates and persists concurrent download, worker count, & bandwidth throttle settings.
@@ -374,11 +341,6 @@ impl IslandSettingsPanel {
             });
         })
         .detach();
-    }
-
-    /// Returns whether `exit_after_launch` is currently active.
-    pub fn exit_after_launch(&self) -> bool {
-        self.exit_after_launch
     }
 
     /// Returns whether popup toast notifications are enabled (default: `true`).

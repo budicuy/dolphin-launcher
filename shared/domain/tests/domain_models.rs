@@ -1,6 +1,6 @@
 use hyperx_domain::{
-    builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AuthkeyMode,
-    BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
+    builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AfterLaunchAction,
+    AuthkeyMode, BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
     DialogRequest, GlobalSettings, InstallCard, QueueCommand, RunningState,
     TelemetrySample, BUILTIN_CATALOG_SEEDS,
 };
@@ -38,7 +38,9 @@ fn test_preflight_rulings_telemetry_stub_and_dialog() {
 fn test_default_values_and_error_display() {
     let global = GlobalSettings::default();
     assert_eq!(global.locale, "en_US");
-    assert!(!global.exit_after_launch);
+    assert_eq!(global.after_launch, AfterLaunchAction::SystemTray);
+    assert!(!global.exit_after_launch());
+    assert!(global.after_launch.uses_system_tray());
     assert_eq!(global.max_concurrent_downloads, 3);
 
     let err = BackendError::Validation("Bad input".into());

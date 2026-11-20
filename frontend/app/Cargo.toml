@@ -20,6 +20,8 @@ hyperx-ui-kit = { workspace = true }
 hyperx-ui-shell = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
+async-channel = { workspace = true }
+ksni = { workspace = true }
 
 [dev-dependencies]
 hyperx-domain = { workspace = true, features = ["test-helpers"] }

@@ -265,3 +265,78 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
     assert!(updated_text.contains("Bootstrap error check"));
     assert!(updated_text.contains("detail line"));
 }
+
+#[test]
+fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
+    use hyperx_app::after_launch::{AfterLaunchController, AfterLaunchEffect};
+    use hyperx_domain::AfterLaunchAction;
+
+    // 1. Default SystemTray: hides on game start, ignores subsequent Launching/Running states,
+    //    and restores window automatically when returning to Idle.
+    let mut ctrl = AfterLaunchController::new(true);
+    assert!(ctrl.is_window_open());
+    assert_eq!(
+        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert_eq!(
+        ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::HideToTray
+    );
+    assert!(!ctrl.is_window_open());
+    assert!(ctrl.is_hidden_for_game());
+    assert!(ctrl.is_tray_active());
+
+    assert_eq!(
+        ctrl.sync_session(RunningState::Launching, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert_eq!(
+        ctrl.sync_session(RunningState::Running, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+
+    assert_eq!(
+        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::RestoreFromTray
+    );
+    assert!(ctrl.is_window_open());
+    assert!(!ctrl.is_hidden_for_game());
+    assert!(!ctrl.is_tray_active());
+
+    // 2. If user reopens via System Tray "Show Launcher" mid-game, window stays open without re-hiding.
+    assert_eq!(
+        ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::HideToTray
+    );
+    assert!(ctrl.on_tray_show_requested());
+    assert!(ctrl.is_window_open());
+    assert!(!ctrl.is_hidden_for_game());
+    assert_eq!(
+        ctrl.sync_session(RunningState::Running, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+    // When game finishes while user already reopened window, do not emit RestoreFromTray.
+    assert_eq!(
+        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
+        AfterLaunchEffect::None
+    );
+    assert!(!ctrl.is_tray_active());
+
+    // 3. KeepOpen and ExitLauncher never trigger tray hide.
+    assert_eq!(
+        ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::KeepOpen),
+        AfterLaunchEffect::None
+    );
+    assert!(ctrl.is_window_open());
+    assert_eq!(
+        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::ExitLauncher),
+        AfterLaunchEffect::None
+    );
+
+    // 4. Manual window close (X) always exits the application.
+    assert!(ctrl.on_manual_window_close());
+    assert!(!ctrl.is_window_open());
+    assert!(!ctrl.is_tray_active());
+}

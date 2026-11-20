@@ -1,6 +1,6 @@
 //! Pure validation and reactive diff helpers for global launcher settings.
 
-use hyperx_domain::{GlobalSettings, RunnerGroup};
+use hyperx_domain::{AfterLaunchAction, GlobalSettings, RunnerGroup};
 
 use crate::popups::sync_runner_selection_index;
 
@@ -35,7 +35,7 @@ pub fn validate_speed_limit_kbps(val: &str) -> Result<u64, &'static str> {
 /// Computes which settings child inputs changed relative to the last synced baseline.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SettingsSyncDiff {
-    pub exit_after_launch: Option<bool>,
+    pub after_launch: Option<AfterLaunchAction>,
     pub max_concurrent_downloads: Option<u32>,
     pub download_workers: Option<u32>,
     pub max_download_speed_kbps: Option<u64>,
@@ -52,8 +52,7 @@ pub fn compute_settings_sync_diff(
     next: &GlobalSettings,
 ) -> SettingsSyncDiff {
     SettingsSyncDiff {
-        exit_after_launch: (prev.exit_after_launch != next.exit_after_launch)
-            .then_some(next.exit_after_launch),
+        after_launch: (prev.after_launch != next.after_launch).then_some(next.after_launch),
         max_concurrent_downloads: (prev.max_concurrent_downloads != next.max_concurrent_downloads)
             .then_some(next.max_concurrent_downloads),
         download_workers: (prev.download_workers != next.download_workers)

@@ -179,7 +179,26 @@ impl RootShell {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
 
-        // 1. Observe library active installation changes to update background stage and re-render
+        // 1. Initialize BackgroundStage from current library/session state (important when window
+        // reopens from System Tray) and observe subsequent updates.
+        let mut game_focus = GameFocusController::new();
+        let initial_focus_active = game_focus
+            .sync_running_state(session.read(cx).running_state)
+            .unwrap_or(false);
+        let initial_video_path = {
+            let lib = library.read(cx);
+            lib.active_install()
+                .and_then(|c| c.background_video_path.clone())
+                .or_else(|| {
+                    lib.active_catalog_entry()
+                        .and_then(|e| e.background_video_path.clone())
+                })
+        };
+        background_stage.update(cx, |stage, cx| {
+            stage.set_paused(initial_focus_active, cx);
+            stage.set_background_video(initial_video_path, cx);
+        });
+
         let bg_stage_for_lib = background_stage.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
             let lib = lib_entity.read(cx);
@@ -199,7 +218,6 @@ impl RootShell {
 
         // 1b. Observe session running_state transitions to toggle Game Focus on BackgroundStage
         let bg_stage_for_focus = background_stage.clone();
-        let mut game_focus = GameFocusController::new();
         cx.observe(&session, move |_this, sess_entity, cx| {
             let running_state = sess_entity.read(cx).running_state;
             if let Some(focus_active) = game_focus.sync_running_state(running_state) {
