@@ -2894,10 +2894,53 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-cdn-kuro"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hyperx-domain",
+ "hyperx-game-manifest",
+ "hyperx-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "hyperx-cdn-sophon"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "hyperx-game-manifest",
+ "hyperx-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
 name = "hyperx-domain"
 version = "0.1.0"
 dependencies = [
  "hyperx-domain",
+]
+
+[[package]]
+name = "hyperx-game-manifest"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "hyperx-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
