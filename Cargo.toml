@@ -13,6 +13,9 @@ members = [
     "crates/game-downloader",
     "crates/game-import",
     "crates/media-cache",
+    "crates/wine-prefix",
+    "crates/presets",
+    "crates/game-launcher",
     "backend/linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
@@ -37,6 +40,9 @@ hyperx-proton-manager = { path = "crates/proton-manager" }
 hyperx-game-downloader = { path = "crates/game-downloader" }
 hyperx-game-import = { path = "crates/game-import" }
 hyperx-media-cache = { path = "crates/media-cache" }
+hyperx-wine-prefix = { path = "crates/wine-prefix" }
+hyperx-presets = { path = "crates/presets" }
+hyperx-game-launcher = { path = "crates/game-launcher" }
 hyperx-backend-linux = { path = "backend/linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }

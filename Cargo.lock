@@ -2962,6 +2962,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-game-launcher"
+version = "0.1.0"
+dependencies = [
+ "async-channel",
+ "hyperx-domain",
+ "hyperx-storage",
+ "hyperx-wine-prefix",
+ "serde",
+ "serde_json",
+ "shell-words",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "hyperx-game-manifest"
 version = "0.1.0"
 dependencies = [
@@ -3004,6 +3019,17 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hyperx-presets"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "hyperx-storage",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -3087,6 +3113,16 @@ dependencies = [
  "rust-embed",
  "sha2 0.10.9",
  "zstd",
+]
+
+[[package]]
+name = "hyperx-wine-prefix"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "hyperx-storage",
+ "rand 0.8.8",
+ "tempfile",
 ]
 
 [[package]]
