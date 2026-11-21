@@ -1,0 +1,13 @@
+[package]
+name = "hyperx-queue-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_queue_engine"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+tokio = { workspace = true }
