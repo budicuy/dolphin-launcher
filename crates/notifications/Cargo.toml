@@ -1,0 +1,16 @@
+[package]
+name = "hyperx-notifications"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_notifications"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+chrono = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
