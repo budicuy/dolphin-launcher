@@ -1,0 +1,38 @@
+[package]
+name = "hyperx-backend-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_backend_linux"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-backend-api = { workspace = true }
+hyperx-storage = { workspace = true }
+hyperx-game-manifest = { workspace = true }
+hyperx-cdn-kuro = { workspace = true }
+hyperx-cdn-sophon = { workspace = true }
+hyperx-queue-engine = { workspace = true }
+hyperx-steam-runtime = { workspace = true }
+hyperx-proton-manager = { workspace = true }
+hyperx-game-downloader = { workspace = true }
+hyperx-game-import = { workspace = true }
+hyperx-media-cache = { workspace = true }
+hyperx-wine-prefix = { workspace = true }
+hyperx-presets = { workspace = true }
+hyperx-game-launcher = { workspace = true }
+async-channel = { workspace = true }
+tokio = { workspace = true }
+reqwest = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+md-5 = { workspace = true }
+hex = { workspace = true }

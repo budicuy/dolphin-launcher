@@ -345,7 +345,7 @@ impl LinuxBackend {
             let exited_install_id = inst.id.clone();
             let session_file = inner.config.dirs.active_session_file();
             let game_log_file = inner.config.dirs.cache_dir.join("game-session.log");
-            let handle = crate::launcher::spawn_and_track_game_to_log(
+            let handle = hyperx_game_launcher::spawn_and_track_game_to_log(
                 inst.id.clone(),
                 session_file,
                 game_log_file,

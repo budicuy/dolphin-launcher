@@ -1,10 +1,9 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use hyperx_backend_api::BackendFuture;
 use hyperx_domain::{
-    BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, PrefixEntryInfo, RunningState,
-    SteamRuntimeId,
+    BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, RunningState, SteamRuntimeId,
 };
 
 use crate::state::LinuxBackendInner;
@@ -717,90 +716,4 @@ pub(crate) async fn install_runner_inner(
     inner.emit(BackendEvent::RunnersSynced(groups));
 
     Ok(())
-}
-
-/// Scans configured prefix directory (and any active install prefix paths) to build UI metadata.
-pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> Vec<PrefixEntryInfo> {
-    let custom_root = schema.global.default_prefix_dir.trim();
-    let root = if custom_root.is_empty() {
-        dirs.prefixes_dir()
-    } else {
-        PathBuf::from(custom_root)
-    };
-
-    let mut entries = Vec::new();
-    if let Ok(read_dir) = std::fs::read_dir(&root) {
-        for item in read_dir.flatten() {
-            let path = item.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
-                continue;
-            };
-            let path_str = path.to_string_lossy().to_string();
-            let configured_installs: Vec<_> = schema
-                .installs
-                .iter()
-                .filter(|inst| Path::new(&inst.settings.prefix_path) == path)
-                .collect();
-            let is_shared = name.eq_ignore_ascii_case("shared") || configured_installs.len() > 1;
-            let used_by_install_ids: Vec<String> = configured_installs
-                .into_iter()
-                .filter(|inst| !is_shared || has_game_appdata_in_prefix(&path, &inst.game_id))
-                .map(|inst| inst.id.clone())
-                .collect();
-            let size_bytes = calculate_dir_size_bytes(&path);
-            entries.push(PrefixEntryInfo {
-                name,
-                path: path_str,
-                size_bytes,
-                is_shared,
-                used_by_install_ids,
-            });
-        }
-    }
-    entries.sort_by(|a, b| b.is_shared.cmp(&a.is_shared).then_with(|| a.name.cmp(&b.name)));
-    entries
-}
-
-/// Returns `true` if `prefix_dir` currently contains at least one AppData/Temp directory for `game_id`.
-pub fn has_game_appdata_in_prefix(prefix_dir: &Path, game_id: &str) -> bool {
-    let user_roots = [
-        prefix_dir.join("pfx/drive_c/users/steamuser"),
-        prefix_dir.join("drive_c/users/steamuser"),
-    ];
-    user_roots.iter().any(|root| {
-        root.is_dir()
-            && game_appdata_subpaths(game_id)
-                .iter()
-                .any(|rel| root.join(rel).exists())
-    })
-}
-
-/// Relative Wine `users/steamuser` subpaths where per-game AppData/logs live inside a prefix.
-pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
-    match game_id {
-        "genshin" => &[
-            "AppData/LocalLow/miHoYo/Genshin Impact",
-            "AppData/Local/Temp/miHoYo/Genshin Impact",
-        ],
-        "hsr" => &[
-            "AppData/LocalLow/Cognosphere/Star Rail",
-            "AppData/Local/Temp/Cognosphere/Star Rail",
-        ],
-        "zzz" => &[
-            "AppData/LocalLow/miHoYo/ZenlessZoneZero",
-            "AppData/Local/Temp/miHoYo/ZenlessZoneZero",
-        ],
-        "wuwa" => &[
-            "AppData/Local/Wuthering Waves",
-            "AppData/Local/Kuro Games",
-        ],
-        "endfield" => &[
-            "AppData/LocalLow/Gryphline/Endfield",
-            "AppData/Local/Temp/Gryphline/Endfield",
-        ],
-        _ => &[],
-    }
 }

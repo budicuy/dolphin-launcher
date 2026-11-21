@@ -1,38 +1,27 @@
 //! `hyperx-backend-linux`: Native Linux backend for HyperX Gaming Launcher.
 
-pub mod fast_startup;
-pub mod fs_ops;
-pub mod game_downloader;
-pub mod game_import;
-pub mod game_manifest;
-pub mod kuro_cdn;
-pub mod launcher;
-pub mod media_cache;
-pub mod paths;
-pub mod prefix;
-pub mod presets;
-pub mod proton_catalog;
-pub mod proton_installer;
-pub mod queue;
-pub mod runtime;
-pub mod sophon;
 pub mod ops;
 pub mod state;
-pub mod store;
 
-pub use fs_ops::*;
-pub use game_manifest::*;
-pub use launcher::*;
-pub use paths::*;
-pub use prefix::*;
-pub use presets::*;
-pub use proton_catalog::*;
-pub use proton_installer::*;
-pub use queue::*;
-pub use runtime::*;
+pub use hyperx_cdn_kuro as kuro_cdn;
+pub use hyperx_cdn_sophon as sophon;
+pub use hyperx_game_downloader as game_downloader;
+pub use hyperx_game_import as game_import;
+pub use hyperx_game_manifest as game_manifest;
+pub use hyperx_media_cache as media_cache;
+pub use hyperx_queue_engine as queue;
+pub use hyperx_storage::fast_startup;
+
+pub use hyperx_game_launcher::*;
+pub use hyperx_game_manifest::*;
+pub use hyperx_presets::*;
+pub use hyperx_proton_manager::*;
+pub use hyperx_queue_engine::*;
+pub use hyperx_steam_runtime::*;
+pub use hyperx_storage::*;
+pub use hyperx_wine_prefix::*;
 pub use ops::*;
 pub use state::LinuxBackendInner;
-pub use store::*;
 
 use state::DownloadSlotCoordinator;
 
