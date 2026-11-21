@@ -165,7 +165,7 @@ fn download_game_modal_shared_prefix_and_exe_path_sync() {
         .with_assets(hyperx_ui_shell::assets::HyperxAssetSource)
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx| {
-            cx.set_global(hyperx_ui_kit::DesignTokens::default());
+            cx.set_global(hyperx_components::DesignTokens::default());
             let completed_inner = std::rc::Rc::clone(&completed_ref);
 
             cx.spawn(async move |cx| {
@@ -266,7 +266,7 @@ fn game_settings_modal_disables_delete_prefix_on_shared_prefix() {
         .with_assets(hyperx_ui_shell::assets::HyperxAssetSource)
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx| {
-            cx.set_global(hyperx_ui_kit::DesignTokens::default());
+            cx.set_global(hyperx_components::DesignTokens::default());
             let completed_inner = std::rc::Rc::clone(&completed_ref);
 
             cx.spawn(async move |cx| {

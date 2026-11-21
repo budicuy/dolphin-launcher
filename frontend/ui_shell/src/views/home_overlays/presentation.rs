@@ -2,7 +2,7 @@ use hyperx_domain::{
     AfterLaunchAction, ButtonDetermineInput, ButtonType, ConnectivityStatus, GameAction,
     InstallCard, InstallDetails, InstallSettings, JobId, RunningState, determine_button_type,
 };
-use hyperx_ui_kit::button::ButtonTone;
+use hyperx_components::button::ButtonTone;
 use crate::state::queue::QueueState;
 
 pub(super) fn clamped_percent(fraction: f32) -> u32 {

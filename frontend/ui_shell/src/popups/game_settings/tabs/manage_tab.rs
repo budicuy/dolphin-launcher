@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, InteractiveElement, MouseButton, ParentElement, Styled, Window, div};
 use hyperx_domain::AuthkeyMode;
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::tokens::DesignTokens;
 
 use crate::formatting::format_bytes;
 use crate::popups::{focusable_button, GameSettingsModal};

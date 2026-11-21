@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, svg,
 };
-use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens, GrabScrollContainer, ThemeExt};
+use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, GrabScrollContainer, ThemeExt};
 
 use crate::state::logger::format_copyable_log;
 use crate::state::session::ToastNotification;

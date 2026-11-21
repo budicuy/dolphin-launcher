@@ -1,7 +1,7 @@
 use gpui::{
     AnyElement, Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, svg,
 };
-use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens};
+use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens};
 
 use crate::state::profile::{PRESET_AVATAR_PATHS, ProfileAvatar, UserProfile};
 

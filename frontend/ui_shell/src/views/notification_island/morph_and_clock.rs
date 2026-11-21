@@ -6,7 +6,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, App, ClipboardItem, Hsla, IntoElement, ObjectFit,
     ParentElement, PathPromptOptions, Pixels, Styled, StyledImage, div, img, svg,
 };
-use hyperx_ui_kit::DesignTokens;
+use hyperx_components::DesignTokens;
 
 use crate::state::profile::{ProfileAvatar, UserProfile};
 use crate::views::inner_corner_radius;

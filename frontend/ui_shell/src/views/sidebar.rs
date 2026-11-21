@@ -11,9 +11,9 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::InstallId;
-use hyperx_ui_kit::tokens::DesignTokens;
-use hyperx_ui_kit::tooltip::{TooltipPlacement, TooltipWrapper};
-use hyperx_ui_kit::ThemeExt;
+use hyperx_components::tokens::DesignTokens;
+use hyperx_components::tooltip::{TooltipPlacement, TooltipWrapper};
+use hyperx_components::ThemeExt;
 
 use crate::state::library::LibraryEntity;
 use crate::state::navigation::NavigationEntity;

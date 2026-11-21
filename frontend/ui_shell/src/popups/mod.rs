@@ -15,9 +15,9 @@ use gpui::{
     ParentElement, Styled, Window,
 };
 use hyperx_domain::{CreateInstallRequest, EnvPreset, GameSettingTab, RunnerGroup};
-use hyperx_ui_kit::button::Button;
-use hyperx_ui_kit::toggle_switch::ToggleSwitch;
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_components::button::Button;
+use hyperx_components::toggle_switch::ToggleSwitch;
+use hyperx_components::tokens::ThemeExt;
 
 /// Complete canonical list of all 7 Linux GameSettings tabs.
 pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [

@@ -5,7 +5,7 @@ use gpui::{AppContext, QuitMode, WindowOptions};
 use hyperx_app::{collect_embedded_fonts, create_configured_session_state};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
-use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_components::tokens::DesignTokens;
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::library::LibraryEntity;
 use hyperx_ui_shell::state::navigation::NavigationEntity;

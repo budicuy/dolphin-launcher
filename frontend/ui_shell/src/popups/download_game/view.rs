@@ -2,9 +2,9 @@ use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
     Styled, Window, div, prelude::FluentBuilder, relative,
 };
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::modal::{ModalBackdrop, PopupFrame};
+use hyperx_components::tokens::ThemeExt;
 
 use crate::formatting::format_bytes;
 use crate::popups::{focusable_button, focusable_toggle};

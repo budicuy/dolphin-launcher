@@ -2,7 +2,7 @@ use hyperx_domain::{
     ButtonType, ConnectivityStatus, GameAction, InstallCard, InstallDetails, JobProgressSample,
     QueueJob, QueueSnapshot, RunningState,
 };
-use hyperx_ui_kit::button::ButtonTone;
+use hyperx_components::button::ButtonTone;
 use hyperx_ui_shell::state::QueueState;
 use hyperx_ui_shell::views::home_overlays::{
     connectivity_banner_info, format_install_version_badge, format_speed_bps, map_button_tone,
@@ -283,7 +283,7 @@ fn home_overlays_has_no_legacy_welcome_screen_and_renders_clean_empty_fallback()
     use std::sync::Arc;
     use gpui::{AppContext, QuitMode, WindowOptions};
     use hyperx_backend_api::LauncherBackend;
-    use hyperx_ui_kit::tokens::DesignTokens;
+    use hyperx_components::tokens::DesignTokens;
     use hyperx_ui_shell::assets::HyperxAssetSource;
     use hyperx_ui_shell::state::{LibraryEntity, NavigationEntity, SessionEntity, SessionState};
     use hyperx_ui_shell::views::home_overlays::HomeOverlaysView;

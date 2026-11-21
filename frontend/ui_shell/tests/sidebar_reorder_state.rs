@@ -1,6 +1,6 @@
 use gpui::{Pixels, px};
 use hyperx_domain::{GameEntry, InstallCard, InstallDetails, InstallId};
-use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_components::tokens::DesignTokens;
 use hyperx_ui_shell::state::library::LibraryState;
 use hyperx_ui_shell::views::{
     clamp_context_menu_y, compute_reordered_ids, inner_corner_radius, pick_game_icon_path,

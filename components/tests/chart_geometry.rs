@@ -1,6 +1,6 @@
 use gpui::{Bounds, ElementId, point, px, size};
 use hyperx_domain::TelemetrySample;
-use hyperx_ui_kit::charts::{
+use hyperx_components::charts::{
     clamp_ring_fraction, dispatch_chart_hover, hover_sample_index, ChartGeometry,
     CircularProgressRing, SpeedChartCanvas, MAX_CHART_SAMPLES,
 };
