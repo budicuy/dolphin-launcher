@@ -3028,6 +3028,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-notifications"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hyperx-domain",
+ "tempfile",
+]
+
+[[package]]
 name = "hyperx-presets"
 version = "0.1.0"
 dependencies = [
@@ -3119,6 +3128,14 @@ dependencies = [
  "rust-embed",
  "sha2 0.10.9",
  "zstd",
+]
+
+[[package]]
+name = "hyperx-user-profile"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "tempfile",
 ]
 
 [[package]]
