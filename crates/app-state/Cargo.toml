@@ -1,0 +1,17 @@
+[package]
+name = "hyperx-app-state"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_app_state"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-notifications = { workspace = true }
+hyperx-user-profile = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

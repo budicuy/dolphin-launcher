@@ -19,6 +19,9 @@ members = [
     "crates/backend-linux",
     "crates/notifications",
     "crates/user-profile",
+    "crates/app-state",
+    "crates/game-focus",
+    "crates/video-decoder",
     "frontend/ui_kit",
     "frontend/ui_shell",
     "frontend/app",
@@ -48,6 +51,9 @@ hyperx-game-launcher = { path = "crates/game-launcher" }
 hyperx-backend-linux = { path = "crates/backend-linux" }
 hyperx-notifications = { path = "crates/notifications" }
 hyperx-user-profile = { path = "crates/user-profile" }
+hyperx-app-state = { path = "crates/app-state" }
+hyperx-game-focus = { path = "crates/game-focus" }
+hyperx-video-decoder = { path = "crates/video-decoder" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
