@@ -1,0 +1,16 @@
+[package]
+name = "hyperx-setup-wizard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_setup_wizard"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-user-profile = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

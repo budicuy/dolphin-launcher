@@ -3029,6 +3029,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-launcher-settings"
+version = "0.1.0"
+dependencies = [
+ "hyperx-app-state",
+ "hyperx-domain",
+]
+
+[[package]]
 name = "hyperx-media-cache"
 version = "0.1.0"
 dependencies = [
@@ -3089,6 +3097,15 @@ version = "0.1.0"
 dependencies = [
  "hyperx-domain",
  "tokio",
+]
+
+[[package]]
+name = "hyperx-setup-wizard"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "hyperx-user-profile",
+ "tempfile",
 ]
 
 [[package]]
