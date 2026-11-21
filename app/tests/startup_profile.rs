@@ -73,14 +73,36 @@ fn profile_frontend_startup_baseline() {
         });
         let t_first_refresh = t_draw_0.elapsed();
 
-        eprintln!("=== BASELINE FRONTEND STARTUP PROFILE ===");
-        eprintln!("register_embedded_fonts ({} fonts): {:.2} ms", font_count, t_fonts.as_secs_f64() * 1000.0);
-        eprintln!("init_design_system:                 {:.2} ms", t_ds.as_secs_f64() * 1000.0);
-        eprintln!("LinuxBackend::new():                {:.2} ms", t_be.as_secs_f64() * 1000.0);
-        eprintln!("GPUI entities init:                 {:.2} ms", t_entities.as_secs_f64() * 1000.0);
-        eprintln!("open_window + RootShell::new:       {:.2} ms", t_open_window.as_secs_f64() * 1000.0);
-        eprintln!("first window refresh:               {:.2} ms", t_first_refresh.as_secs_f64() * 1000.0);
-        eprintln!("TOTAL to first window:              {:.2} ms", t_total.elapsed().as_secs_f64() * 1000.0);
+        eprintln!("=== BASELINE FRONTUP STARTUP PROFILE ===");
+        eprintln!(
+            "register_embedded_fonts ({} fonts): {:.2} ms",
+            font_count,
+            t_fonts.as_secs_f64() * 1000.0
+        );
+        eprintln!(
+            "init_design_system:                 {:.2} ms",
+            t_ds.as_secs_f64() * 1000.0
+        );
+        eprintln!(
+            "LinuxBackend::new():                {:.2} ms",
+            t_be.as_secs_f64() * 1000.0
+        );
+        eprintln!(
+            "GPUI entities init:                 {:.2} ms",
+            t_entities.as_secs_f64() * 1000.0
+        );
+        eprintln!(
+            "open_window + RootShell::new:       {:.2} ms",
+            t_open_window.as_secs_f64() * 1000.0
+        );
+        eprintln!(
+            "first window refresh:               {:.2} ms",
+            t_first_refresh.as_secs_f64() * 1000.0
+        );
+        eprintln!(
+            "TOTAL to first window:              {:.2} ms",
+            t_total.elapsed().as_secs_f64() * 1000.0
+        );
 
         cx.spawn(async move |cx| {
             cx.update(|cx| cx.quit());

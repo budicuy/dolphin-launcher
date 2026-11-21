@@ -3064,13 +3064,15 @@ version = "0.1.0"
 dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
+ "hyperx-app-state",
  "hyperx-backend-api",
  "hyperx-backend-linux",
  "hyperx-components",
  "hyperx-domain",
+ "hyperx-notifications",
+ "hyperx-system-tray",
  "hyperx-ui",
- "ksni",
- "libc",
+ "hyperx-user-profile",
  "tempfile",
 ]
 

@@ -1,6 +1,6 @@
 .PHONY: dev fresh test clippy build build-production
 
-WATCH_DIRS := -w frontend -w backend -w shared -w assets -w Cargo.toml
+WATCH_DIRS := -w crates -w components -w ui -w app -w assets -w Cargo.toml
 WATCH_EXTS := -e rs,toml,svg,webp,ttf,png,jpg
 WATCHEXEC ?= $(shell command -v watchexec 2>/dev/null || ([ -x "$(HOME)/.cargo/bin/watchexec" ] && echo "$(HOME)/.cargo/bin/watchexec"))
 

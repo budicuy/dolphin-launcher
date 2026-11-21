@@ -1,0 +1,243 @@
+//! GPUI window lifecycle coordinator delegating After Launch state machine and System Tray
+//! supervisor handoff to `hyperx_system_tray`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui::{
+    App, AppContext, Bounds, Entity, Focusable, TitlebarOptions, WindowBounds, WindowHandle,
+    WindowOptions, size,
+};
+use hyperx_backend_api::LauncherBackend;
+use hyperx_backend_linux::{LinuxDirs, PersistedSessionInfo};
+use hyperx_components::tokens::ThemeExt;
+use hyperx_domain::{AfterLaunchAction, RunningState};
+use hyperx_system_tray::{
+    AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
+};
+use hyperx_ui::entities::{
+    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
+};
+use hyperx_ui::root_shell::RootShell;
+
+/// Dependencies needed to open the launcher GPUI window cleanly.
+#[derive(Clone)]
+pub struct LauncherWindowDeps {
+    pub backend: Arc<dyn LauncherBackend>,
+    pub navigation: Entity<NavigationEntity>,
+    pub library: Entity<LibraryEntity>,
+    pub queue: Entity<QueueUiEntity>,
+    pub runners: Entity<RunnersEntity>,
+    pub session: Entity<SessionEntity>,
+}
+
+struct SharedLifecycleState {
+    controller: AfterLaunchController,
+    window: Option<WindowHandle<RootShell>>,
+}
+
+/// Opens the primary GPUI launcher window and binds its manual close (`X`) quit handler.
+fn open_launcher_window(
+    deps: &LauncherWindowDeps,
+    shared: &Rc<RefCell<SharedLifecycleState>>,
+    cx: &mut App,
+) -> gpui::Result<WindowHandle<RootShell>> {
+    let tokens = *cx.tokens();
+    let min_width = tokens.scale.pixels(tokens.scale.window_min_width_px);
+    let min_height = tokens.scale.pixels(tokens.scale.window_min_height_px);
+    let window_size = size(min_width, min_height);
+
+    let window_options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            window_size,
+            cx,
+        ))),
+        window_min_size: Some(window_size),
+        titlebar: Some(TitlebarOptions {
+            title: Some("HyperX Gaming Launcher".into()),
+            ..Default::default()
+        }),
+        app_id: Some("hyperx-launcher".to_string()),
+        ..Default::default()
+    };
+
+    let backend = Arc::clone(&deps.backend);
+    let navigation = deps.navigation.clone();
+    let library = deps.library.clone();
+    let queue = deps.queue.clone();
+    let runners = deps.runners.clone();
+    let session = deps.session.clone();
+
+    let handle = cx.open_window(window_options, move |window, cx| {
+        let root_view = cx.new(|cx| {
+            RootShell::new(
+                backend,
+                navigation,
+                library,
+                queue,
+                runners,
+                session,
+                cx,
+            )
+        });
+        let focus_handle = root_view.read(cx).focus_handle(cx);
+        window.focus(&focus_handle, cx);
+        root_view
+    })?;
+
+    let shared_for_close = Rc::clone(shared);
+    let _ = handle.update(cx, |_, window, cx| {
+        window.on_window_should_close(cx, move |_, cx| {
+            let mut st = shared_for_close.borrow_mut();
+            st.window = None;
+            if st.controller.on_manual_window_close() {
+                cx.quit();
+            }
+            true
+        });
+    });
+
+    Ok(handle)
+}
+
+/// Initializes window opening and the After Launch UI child handoff observer.
+pub fn init_after_launch_coordinator(
+    deps: LauncherWindowDeps,
+    cx: &mut App,
+) -> gpui::Result<WindowHandle<RootShell>> {
+    let skip_token = std::env::var(ENV_SKIP_TRAY_SESSION_TOKEN)
+        .ok()
+        .filter(|s| !s.is_empty());
+    let session_file = LinuxDirs::resolve_from_env().active_session_file();
+
+    let (initial_running_state, initial_action) = {
+        let sess = deps.session.read(cx);
+        (sess.running_state, sess.global_settings.after_launch)
+    };
+    let initial_has_downloads = deps.queue.read(cx).has_running_or_queued_downloads();
+    let initial_active_token = (initial_running_state == RunningState::Running)
+        .then(|| PersistedSessionInfo::load_from_file(&session_file))
+        .flatten()
+        .map(|info| info.session_token);
+
+    let mut initial_controller = AfterLaunchController::new_with_skip_token(true, skip_token);
+    let initial_effect = initial_controller.sync_session_with_options(
+        initial_running_state,
+        initial_action,
+        initial_active_token.as_deref(),
+        initial_has_downloads,
+    );
+    if initial_effect == AfterLaunchEffect::HideToTray {
+        if let Some(logger) = deps.session.read(cx).file_logger() {
+            logger.flush();
+        }
+        std::process::exit(EXIT_HIDE_TO_TRAY);
+    }
+    if initial_has_downloads
+        && initial_action == AfterLaunchAction::SystemTray
+        && initial_running_state == RunningState::Running
+        && initial_active_token.as_deref() != initial_controller.skip_tray_session_token()
+    {
+        deps.session.update(cx, |sess, cx| {
+            sess.push_toast(
+                "Active downloads running in background; keeping launcher open instead of hiding to tray.",
+                false,
+            );
+            cx.notify();
+        });
+    }
+
+    let shared = Rc::new(RefCell::new(SharedLifecycleState {
+        controller: initial_controller,
+        window: None,
+    }));
+
+    let initial_window = open_launcher_window(&deps, &shared, cx)?;
+    shared.borrow_mut().window = Some(initial_window);
+
+    let shared_obs = Rc::clone(&shared);
+    let queue_obs = deps.queue.clone();
+    let session_for_toast = deps.session.clone();
+    let mut last_manual_hide_nonce = deps.session.read(cx).manual_tray_hide_nonce;
+    let mut last_observed_running = deps.session.read(cx).running_state;
+    cx.observe(&deps.session, move |sess_entity, cx| {
+        let (running_state, action, manual_hide_nonce) = {
+            let sess = sess_entity.read(cx);
+            (
+                sess.running_state,
+                sess.global_settings.after_launch,
+                sess.manual_tray_hide_nonce,
+            )
+        };
+        let has_active_downloads = queue_obs.read(cx).has_running_or_queued_downloads();
+        let active_token = (running_state == RunningState::Running)
+            .then(|| PersistedSessionInfo::load_from_file(&session_file))
+            .flatten()
+            .map(|info| info.session_token);
+
+        let manual_clicked = manual_hide_nonce != last_manual_hide_nonce;
+        last_manual_hide_nonce = manual_hide_nonce;
+        let entered_running =
+            last_observed_running != RunningState::Running && running_state == RunningState::Running;
+        last_observed_running = running_state;
+
+        let effect = {
+            let mut st = shared_obs.borrow_mut();
+            let mut eff = st.controller.sync_session_with_options(
+                running_state,
+                action,
+                active_token.as_deref(),
+                has_active_downloads,
+            );
+            if manual_clicked && eff == AfterLaunchEffect::None {
+                eff = st.controller.request_manual_hide_to_tray_with_downloads(
+                    running_state,
+                    action,
+                    has_active_downloads,
+                );
+            }
+            eff
+        };
+
+        if effect == AfterLaunchEffect::HideToTray {
+            if let Some(logger) = sess_entity.read(cx).file_logger() {
+                logger.flush();
+            }
+            if let Some(win) = shared_obs.borrow_mut().window.take() {
+                let _ = win.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            }
+            // Exit with handoff code 42 without tearing down the detached game session so the
+            // lightweight supervisor takes over the tray at 0 MiB VRAM and 0.0% CPU.
+            std::process::exit(EXIT_HIDE_TO_TRAY);
+        }
+
+        if has_active_downloads
+            && action == AfterLaunchAction::SystemTray
+            && running_state == RunningState::Running
+            && (manual_clicked
+                || (entered_running
+                    && active_token.as_deref()
+                        != shared_obs.borrow().controller.skip_tray_session_token()))
+        {
+            let msg = if manual_clicked {
+                "Finish or pause active downloads before hiding to System Tray."
+            } else {
+                "Active downloads running in background; keeping launcher open instead of hiding to tray."
+            };
+            let sess_toast = session_for_toast.clone();
+            cx.defer(move |cx| {
+                sess_toast.update(cx, |sess, cx| {
+                    sess.push_toast(msg, false);
+                    cx.notify();
+                });
+            });
+        }
+    })
+    .detach();
+
+    Ok(initial_window)
+}
