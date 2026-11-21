@@ -1,4 +1,4 @@
-use hyperx_ui_kit::text_buffer::TextBuffer;
+use hyperx_components::text_buffer::TextBuffer;
 
 #[test]
 fn utf8_multibyte_cursor_and_single_line_paste_never_split_codepoints() {

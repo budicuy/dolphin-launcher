@@ -1,7 +1,7 @@
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
-use hyperx_ui_kit::tokens::DesignTokens;
-use hyperx_ui_kit::{ToggleSwitch, TooltipPlacement, TooltipWrapper};
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::modal::{ModalBackdrop, PopupFrame};
+use hyperx_components::tokens::DesignTokens;
+use hyperx_components::{ToggleSwitch, TooltipPlacement, TooltipWrapper};
 
 #[test]
 fn button_builder_tones_and_sizes_construct_cleanly() {

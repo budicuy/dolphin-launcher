@@ -18,7 +18,7 @@ use gpui::{
     ease_out_quint, prelude::FluentBuilder, svg,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_ui_kit::{
+use hyperx_components::{
     Button, ButtonSize, ButtonTone, CircularProgressRing, DesignTokens, GrabDragState,
     GrabScrollContainer, TextInput, ThemeExt, TooltipPlacement, TooltipWrapper,
 };

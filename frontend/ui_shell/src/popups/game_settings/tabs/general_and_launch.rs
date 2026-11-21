@@ -1,6 +1,6 @@
 use gpui::{Context, ParentElement, Styled, Window, div};
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::tokens::DesignTokens;
 
 use crate::popups::{focusable_toggle, GameSettingsModal};
 

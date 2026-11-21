@@ -20,10 +20,10 @@ use hyperx_domain::{
     ActivePopup, BackendEvent, DialogRequest, GameSettingTab, JobProgressSample,
     QueueJob, QueueSnapshot,
 };
-use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
-use hyperx_ui_kit::select_dropdown::SelectDropdown;
-use hyperx_ui_kit::tokens::{DesignTokens, RootPalette, ThemeExt};
-use hyperx_ui_kit::tooltip::TooltipWrapper;
+use hyperx_components::modal::{ModalBackdrop, PopupFrame};
+use hyperx_components::select_dropdown::SelectDropdown;
+use hyperx_components::tokens::{DesignTokens, RootPalette, ThemeExt};
+use hyperx_components::tooltip::TooltipWrapper;
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::runners::{runner_family_directory, runner_version_directory};
 use hyperx_ui_shell::views::IslandMenuTab;

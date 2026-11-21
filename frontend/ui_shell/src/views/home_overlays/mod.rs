@@ -14,9 +14,9 @@ use hyperx_domain::{
     ActivePopup, AfterLaunchAction, BackendError, ButtonType, GameAction, GameEntry,
     GameSettingTab, InstallCard, InstallDetails, InstallSettings, QueueCommand, RunningState,
 };
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::tokens::DesignTokens;
-use hyperx_ui_kit::ThemeExt;
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::tokens::DesignTokens;
+use hyperx_components::ThemeExt;
 
 pub use crate::formatting::{
     format_bytes, format_bytes_compact, format_gb, format_speed, format_speed_bps,

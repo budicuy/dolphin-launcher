@@ -28,7 +28,7 @@ use gpui::{
     img, svg,
 };
 use hyperx_domain::InstallId;
-use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_components::tokens::DesignTokens;
 
 /// Selects the first non-empty trimmed icon path from priority candidates.
 pub fn pick_game_icon_path<'a>(

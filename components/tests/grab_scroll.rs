@@ -6,7 +6,7 @@ use gpui::{
     MouseUpEvent, ParentElement, PlatformInput, QuitMode, Render, ScrollHandle, Styled, Window,
     WindowBounds, WindowOptions, bounds, div, point, px, size,
 };
-use hyperx_ui_kit::{
+use hyperx_components::{
     DesignTokens, GrabDragState, GrabScrollContainer, clamp_scroll_y, exceeds_drag_threshold,
 };
 

@@ -109,7 +109,7 @@ fn settings_input_validation_and_patch_helpers() {
 
 #[test]
 fn design_tokens_page_scales_and_preset_accents_are_consistent() {
-    use hyperx_ui_kit::tokens::DesignTokens;
+    use hyperx_components::tokens::DesignTokens;
 
     let t = DesignTokens::default();
     assert!(t.scale.island_menu_width_px > 0.0);

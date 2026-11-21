@@ -20,7 +20,7 @@ use hyperx_backend_linux::{
     is_session_alive, terminate_session_processes,
 };
 use hyperx_domain::{AfterLaunchAction, RunningState};
-use hyperx_ui_kit::tokens::ThemeExt;
+use hyperx_components::tokens::ThemeExt;
 use hyperx_ui_shell::state::{
     LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
 };

@@ -9,7 +9,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{GlobalSettingsPatch, RunnerGroup};
-use hyperx_ui_kit::{
+use hyperx_components::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SelectDropdown, TextInput, ThemeExt,
     ToggleSwitch, TooltipWrapper,
 };

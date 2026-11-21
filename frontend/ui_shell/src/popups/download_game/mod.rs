@@ -8,10 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Window};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{format_prefix_folder_name, DiskSpaceEstimate, GamePreflightInfo};
-use hyperx_ui_kit::select_dropdown::SelectDropdown;
-use hyperx_ui_kit::text_input::PathInput;
-use hyperx_ui_kit::toggle_switch::ToggleSwitch;
-use hyperx_ui_kit::tokens::DesignTokens;
+use hyperx_components::select_dropdown::SelectDropdown;
+use hyperx_components::text_input::PathInput;
+use hyperx_components::toggle_switch::ToggleSwitch;
+use hyperx_components::tokens::DesignTokens;
 
 use super::{
     build_preset_dropdown_options, cycle_modal_focus, extract_runner_options, EnvPresetOption,

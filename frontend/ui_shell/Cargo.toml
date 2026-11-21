@@ -7,7 +7,7 @@ license.workspace = true
 [dependencies]
 hyperx-domain = { workspace = true }
 hyperx-backend-api = { workspace = true }
-hyperx-ui-kit = { workspace = true }
+hyperx-components = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 rust-embed = { workspace = true }

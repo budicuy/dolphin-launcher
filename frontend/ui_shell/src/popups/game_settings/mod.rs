@@ -12,12 +12,12 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
     EnvPreset, GameSettingTab, InstallSettings, OptionalPackageInfo,
 };
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::modal::{ModalBackdrop, PopupFrame};
-use hyperx_ui_kit::select_dropdown::SelectDropdown;
-use hyperx_ui_kit::text_input::{PathInput, TextInput};
-use hyperx_ui_kit::toggle_switch::ToggleSwitch;
-use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::modal::{ModalBackdrop, PopupFrame};
+use hyperx_components::select_dropdown::SelectDropdown;
+use hyperx_components::text_input::{PathInput, TextInput};
+use hyperx_components::toggle_switch::ToggleSwitch;
+use hyperx_components::tokens::{DesignTokens, ThemeExt};
 
 use super::{
     build_preset_dropdown_options, cycle_modal_focus, extract_runner_options, focusable_button,

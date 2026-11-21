@@ -1,11 +1,11 @@
 [package]
-name = "hyperx-ui-kit"
+name = "hyperx-components"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_ui_kit"
+name = "hyperx_components"
 path = "src/lib.rs"
 
 [dependencies]

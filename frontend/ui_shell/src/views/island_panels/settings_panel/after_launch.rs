@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use gpui::{Context, IntoElement, ParentElement, Styled, div};
 use hyperx_domain::{AfterLaunchAction, GlobalSettingsPatch};
-use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens};
+use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens};
 
 use crate::state::settings_helpers::SettingsSyncDiff;
 

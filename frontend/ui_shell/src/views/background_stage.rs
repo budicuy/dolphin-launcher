@@ -8,8 +8,8 @@ use gpui::{
     Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
     ParentElement, Render, Styled, Window, div, img, linear_color_stop, linear_gradient,
 };
-use hyperx_ui_kit::tokens::DesignTokens;
-use hyperx_ui_kit::ThemeExt;
+use hyperx_components::tokens::DesignTokens;
+use hyperx_components::ThemeExt;
 
 use crate::assets::CachedImageHandle;
 use crate::views::video_decoder::{

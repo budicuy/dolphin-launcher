@@ -8,7 +8,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{JobId, QueueCommand, QueueJob, TelemetrySample};
-use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens, SpeedChartCanvas, ThemeExt};
+use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, SpeedChartCanvas, ThemeExt};
 
 use crate::formatting::{format_bytes, format_eta, format_speed, format_speed_bps};
 use crate::state::library::LibraryEntity;

@@ -8,7 +8,7 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, RunningState};
-use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
+use hyperx_components::tokens::{DesignTokens, ThemeExt};
 
 use crate::game_focus::GameFocusController;
 use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};

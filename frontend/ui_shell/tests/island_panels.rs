@@ -13,7 +13,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
     BackendEvent, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample,
 };
-use hyperx_ui_kit::{DesignTokens, RootPalette};
+use hyperx_components::{DesignTokens, RootPalette};
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::{
     LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity,

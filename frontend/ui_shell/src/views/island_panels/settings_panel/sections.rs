@@ -2,7 +2,7 @@ use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div,
 };
-use hyperx_ui_kit::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
+use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
 
 use crate::formatting::format_bytes_compact;
 

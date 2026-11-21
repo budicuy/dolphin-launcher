@@ -17,7 +17,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
     QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion,
 };
-use hyperx_ui_kit::DesignTokens;
+use hyperx_components::DesignTokens;
 use hyperx_ui_shell::assets::HyperxAssetSource;
 use hyperx_ui_shell::state::logger::SessionFileLogger;
 use hyperx_ui_shell::state::profile::{ProfileAvatar, UserProfileStore};

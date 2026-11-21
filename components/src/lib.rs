@@ -1,4 +1,5 @@
 pub mod button;
+pub mod card;
 pub mod charts;
 pub mod grab_scroll;
 pub mod modal;
@@ -10,6 +11,9 @@ pub mod tokens;
 pub mod tooltip;
 
 pub use button::{Button, ButtonSize, ButtonTone};
+pub use card::{
+    SurfaceBorder, SurfaceCard, SurfaceCardStyle, SurfacePadding, SurfaceRadius, SurfaceTone,
+};
 pub use charts::{
     ChartGeometry, CircularProgressRing, SpeedChartCanvas, clamp_ring_fraction,
     dispatch_chart_hover, hover_sample_index, MAX_CHART_SAMPLES,

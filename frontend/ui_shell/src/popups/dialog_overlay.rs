@@ -4,8 +4,8 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Render, Styled, Window, div,
 };
-use hyperx_ui_kit::button::{Button, ButtonSize, ButtonTone};
-use hyperx_ui_kit::tokens::{DesignTokens, ThemeExt};
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
+use hyperx_components::tokens::{DesignTokens, ThemeExt};
 
 use super::{cycle_modal_focus, focusable_button};
 use crate::state::navigation::NavigationEntity;

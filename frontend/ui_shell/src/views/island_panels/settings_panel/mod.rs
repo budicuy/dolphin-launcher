@@ -7,7 +7,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{
     AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, SteamRuntimeId,
 };
-use hyperx_ui_kit::{DesignTokens, PathInput, TextInput, ToggleSwitch};
+use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
 use crate::state::session::SessionEntity;
 use crate::state::settings_helpers::{
     compute_settings_sync_diff, validate_concurrent_downloads, validate_download_workers,

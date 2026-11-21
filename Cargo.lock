@@ -2940,6 +2940,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-components"
+version = "0.1.0"
+dependencies = [
+ "gpui-ce",
+ "gpui_ce_platform",
+ "hyperx-domain",
+]
+
+[[package]]
 name = "hyperx-domain"
 version = "0.1.0"
 dependencies = [
@@ -3057,8 +3066,8 @@ dependencies = [
  "gpui_ce_platform",
  "hyperx-backend-api",
  "hyperx-backend-linux",
+ "hyperx-components",
  "hyperx-domain",
- "hyperx-ui-kit",
  "hyperx-ui-shell",
  "ksni",
  "libc",
@@ -3188,15 +3197,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyperx-ui-kit"
-version = "0.1.0"
-dependencies = [
- "gpui-ce",
- "gpui_ce_platform",
- "hyperx-domain",
-]
-
-[[package]]
 name = "hyperx-ui-shell"
 version = "0.1.0"
 dependencies = [
@@ -3205,8 +3205,8 @@ dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
  "hyperx-backend-api",
+ "hyperx-components",
  "hyperx-domain",
- "hyperx-ui-kit",
  "image",
  "rust-embed",
  "sha2 0.10.9",

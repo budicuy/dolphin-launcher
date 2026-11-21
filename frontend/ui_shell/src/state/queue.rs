@@ -5,7 +5,7 @@ use std::ops::{Deref, DerefMut};
 use std::time::{Duration, Instant};
 
 use hyperx_domain::{JobId, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample};
-use hyperx_ui_kit::tokens::RootPalette;
+use hyperx_components::tokens::RootPalette;
 
 /// Maximum number of bandwidth telemetry points retained for speed charts.
 pub const MAX_TELEMETRY_SAMPLES: usize = 120;
