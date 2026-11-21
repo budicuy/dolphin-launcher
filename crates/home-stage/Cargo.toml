@@ -1,0 +1,13 @@
+[package]
+name = "hyperx-home-stage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_home_stage"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-app-state = { workspace = true }
+hyperx-domain = { workspace = true }

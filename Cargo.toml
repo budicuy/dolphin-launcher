@@ -24,6 +24,8 @@ members = [
     "crates/video-decoder",
     "crates/setup-wizard",
     "crates/launcher-settings",
+    "crates/dynamic-island",
+    "crates/home-stage",
     "frontend/ui_kit",
     "frontend/ui_shell",
     "frontend/app",
@@ -58,6 +60,8 @@ hyperx-game-focus = { path = "crates/game-focus" }
 hyperx-video-decoder = { path = "crates/video-decoder" }
 hyperx-setup-wizard = { path = "crates/setup-wizard" }
 hyperx-launcher-settings = { path = "crates/launcher-settings" }
+hyperx-dynamic-island = { path = "crates/dynamic-island" }
+hyperx-home-stage = { path = "crates/home-stage" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
