@@ -3068,7 +3068,7 @@ dependencies = [
  "hyperx-backend-linux",
  "hyperx-components",
  "hyperx-domain",
- "hyperx-ui-shell",
+ "hyperx-ui",
  "ksni",
  "libc",
  "tempfile",
@@ -3197,20 +3197,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "hyperx-ui-shell"
+name = "hyperx-ui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
  "chrono",
  "gpui-ce",
  "gpui_ce_platform",
+ "hyperx-app-state",
  "hyperx-backend-api",
  "hyperx-components",
  "hyperx-domain",
+ "hyperx-download-wizard",
+ "hyperx-dynamic-island",
+ "hyperx-game-focus",
+ "hyperx-game-settings-ctrl",
+ "hyperx-home-stage",
+ "hyperx-launcher-settings",
+ "hyperx-notifications",
+ "hyperx-presets",
+ "hyperx-setup-wizard",
+ "hyperx-user-profile",
+ "hyperx-video-decoder",
  "image",
  "rust-embed",
- "sha2 0.10.9",
- "zstd",
+ "tempfile",
 ]
 
 [[package]]

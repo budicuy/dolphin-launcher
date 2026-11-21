@@ -17,7 +17,7 @@ hyperx-domain = { workspace = true }
 hyperx-backend-api = { workspace = true }
 hyperx-backend-linux = { workspace = true }
 hyperx-components = { workspace = true }
-hyperx-ui-shell = { workspace = true }
+hyperx-ui = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 ksni = { workspace = true }

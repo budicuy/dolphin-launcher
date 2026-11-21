@@ -6,7 +6,10 @@ use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallCard, InstallDetails,
     JobProgressSample, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
-use hyperx_ui_shell::state::{LibraryState, QueueState, RunnersState, SessionState};
+use hyperx_ui::entities::{
+    LibraryEntity, LibraryState, PRESET_AVATAR_PATHS, ProfileAvatar, QueueState, QueueUiEntity,
+    RunnersEntity, RunnersState, SessionEntity, SessionState, UserProfile, UserProfileStore,
+};
 
 fn walk_rs_files(dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
@@ -55,14 +58,14 @@ fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
     ));
     assert!(!is_allowed_token_file(
         &root,
-        &root.join("frontend/ui_shell/src/tokens.rs")
+        &root.join("ui/src/tokens.rs")
     ));
     assert!(!is_allowed_token_file(
         &root,
         &root.join("frontend/app/src/tokens.rs")
     ));
 
-    for crate_dir in ["components/src", "frontend/ui_shell/src", "frontend/app/src"] {
+    for crate_dir in ["components/src", "ui/src", "frontend/app/src"] {
         let dir = root.join(crate_dir);
         assert!(dir.exists(), "expected crate source dir {}", dir.display());
         for entry in walk_rs_files(&dir) {
@@ -225,12 +228,10 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
     let profile_dir = base.join("profile");
     let _cleanup = TempCleanup(vec![base]);
 
-    let store = hyperx_ui_shell::state::UserProfileStore::new(profile_dir.clone());
-    let custom_profile = hyperx_ui_shell::state::UserProfile {
+    let store = UserProfileStore::new(profile_dir.clone());
+    let custom_profile = UserProfile {
         display_name: "Budi".to_string(),
-        avatar: hyperx_ui_shell::state::ProfileAvatar::EmbeddedPreset(
-            hyperx_ui_shell::state::PRESET_AVATAR_PATHS[0].to_string(),
-        ),
+        avatar: ProfileAvatar::EmbeddedPreset(PRESET_AVATAR_PATHS[0].to_string()),
     };
     store.save(&custom_profile).expect("save custom user profile");
 
@@ -242,7 +243,7 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
 
     assert_eq!(session.user_profile.display_name, "Budi");
     assert_eq!(session.user_profile.avatar, custom_profile.avatar);
-    assert_eq!(session.log_dir_path, log_dir);
+    assert_eq!(session.log_dir_path(), log_dir);
 
     let logger = session.file_logger().expect("session file logger attached");
     logger.flush();
@@ -518,7 +519,7 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
 
     use gpui::{AppContext, QuitMode};
     use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
-    use hyperx_ui_shell::state::{LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity};
+    let _ = ();
     use tempfile::TempDir;
 
     let tmp = TempDir::new().expect("create temp dir");

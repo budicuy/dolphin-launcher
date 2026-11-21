@@ -10,10 +10,10 @@ use hyperx_app::{collect_embedded_fonts, hydrate_initial_bootstrap_blocking};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
 use hyperx_components::tokens::init_design_system;
-use hyperx_ui_shell::assets::HyperxAssetSource;
-use hyperx_ui_shell::state::{
-    spawn_event_dispatcher, LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity,
-    SessionEntity,
+use hyperx_ui::assets::HyperxAssetSource;
+use hyperx_ui::entities::{
+    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity, resolve_log_dir,
+    resolve_profile_dir, spawn_event_dispatcher,
 };
 
 fn main() {
@@ -46,8 +46,8 @@ fn launch_application(cx: &mut App) {
     let queue = cx.new(|_| QueueUiEntity::new());
     let runners = cx.new(|_| RunnersEntity::new());
     let configured_session = hyperx_app::create_configured_session_state(
-        hyperx_ui_shell::state::resolve_log_dir(),
-        hyperx_ui_shell::state::resolve_profile_dir(),
+        resolve_log_dir(),
+        resolve_profile_dir(),
         backend_label,
     );
     let session = cx.new(|_| SessionEntity(configured_session));

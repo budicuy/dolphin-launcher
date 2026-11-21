@@ -30,7 +30,7 @@ members = [
     "crates/game-settings-ctrl",
     "crates/system-tray",
     "components",
-    "frontend/ui_shell",
+    "ui",
     "frontend/app",
 ]
 
@@ -69,7 +69,7 @@ hyperx-download-wizard = { path = "crates/download-wizard" }
 hyperx-game-settings-ctrl = { path = "crates/game-settings-ctrl" }
 hyperx-system-tray = { path = "crates/system-tray" }
 hyperx-components = { path = "components" }
-hyperx-ui-shell = { path = "frontend/ui_shell" }
+hyperx-ui = { path = "ui" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
 gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["wayland", "x11"] }
 async-channel = "2.5.0"

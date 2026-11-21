@@ -21,10 +21,10 @@ use hyperx_backend_linux::{
 };
 use hyperx_domain::{AfterLaunchAction, RunningState};
 use hyperx_components::tokens::ThemeExt;
-use hyperx_ui_shell::state::{
+use hyperx_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
 };
-use hyperx_ui_shell::views::RootShell;
+use hyperx_ui::root_shell::RootShell;
 use ksni::blocking::TrayMethods;
 
 /// Exit status emitted by the UI child process to hand off an active game session to the
