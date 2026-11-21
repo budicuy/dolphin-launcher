@@ -1,13 +1,14 @@
 use std::sync::Arc;
 
 use gpui::{App, Context};
-use hyperx_domain::{
-    AuthkeyMode, EnvPreset, ExternalTarget, InstallSettingPatch, UninstallOptions,
+use hyperx_domain::{AuthkeyMode, ExternalTarget};
+use hyperx_game_settings_ctrl::{
+    apply_install_setting_patch, build_custom_preset, build_install_setting_patch,
+    build_uninstall_options, normalize_preset_env_vars, resolve_presets_config_path,
 };
 
 use super::super::{
-    build_preset_dropdown_options, can_confirm_uninstall, extract_runner_options,
-    sync_runner_selection_index,
+    build_preset_dropdown_options, extract_runner_options, sync_runner_selection_index,
 };
 use super::{match_preset_id_for_settings, GameSettingsModal};
 
@@ -33,9 +34,9 @@ impl GameSettingsModal {
             .read(cx)
             .installs
             .iter()
-            .find(|i| i.id == self.install_id)
+            .find(|i| i.id == self.ctrl.install_id)
             .map(|i| i.game_id.clone())
-            .unwrap_or_else(|| self.install_id.clone())
+            .unwrap_or_else(|| self.ctrl.install_id.clone())
     }
 
     pub(crate) fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
@@ -81,13 +82,7 @@ impl GameSettingsModal {
         let Some(preset) = preset else {
             return;
         };
-        let normalized_env = preset
-            .env_vars
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
+        let normalized_env = normalize_preset_env_vars(&preset.env_vars);
         self.env_vars_input.update(cx, |ti, cx| {
             ti.set_text(normalized_env, cx);
         });
@@ -103,28 +98,10 @@ impl GameSettingsModal {
 
     pub(crate) fn save_current_as_preset(&mut self, cx: &mut Context<Self>) {
         let game_id = self.active_game_id(cx);
-        let raw_name = self.preset_name_input.read(cx).text().trim().to_string();
-        let name = if raw_name.is_empty() {
-            format!("{game_id} Custom")
-        } else {
-            raw_name
-        };
-        let slug: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
-            .collect();
-        let id = format!("custom-{}", slug.trim_matches('-'));
+        let raw_name = self.preset_name_input.read(cx).text().to_string();
         let env_vars = self.env_vars_input.read(cx).text().to_string();
         let launch_args = self.launch_args_input.read(cx).text().to_string();
-        let preset = EnvPreset {
-            id,
-            name,
-            game_id: Some(game_id),
-            description: "Preset kustom pengguna".to_string(),
-            env_vars,
-            launch_args,
-            builtin: false,
-        };
+        let preset = build_custom_preset(&game_id, &raw_name, &env_vars, &launch_args);
 
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
@@ -163,16 +140,7 @@ impl GameSettingsModal {
     }
 
     pub(crate) fn open_presets_file(&self, cx: &mut Context<Self>) {
-        let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(|h| std::path::PathBuf::from(h).join(".config"))
-            })
-            .map(|c| c.join("hyperx-launcher").join("presets.json"))
-            .unwrap_or_else(|| std::path::PathBuf::from("presets.json"));
+        let config_dir = resolve_presets_config_path();
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         cx.spawn(async move |_this, cx| {
@@ -209,12 +177,12 @@ impl GameSettingsModal {
     }
 
     pub fn verify_files(&mut self, cx: &mut Context<Self>) {
-        if self.install_id.is_empty() {
+        if self.ctrl.install_id.is_empty() {
             return;
         }
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
-        let id = self.install_id.clone();
+        let id = self.ctrl.install_id.clone();
         let task = cx
             .background_executor()
             .spawn(async move { backend.verify_install(&id).await });
@@ -232,21 +200,19 @@ impl GameSettingsModal {
     }
 
     pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
-        if !self.selected_optional_packages.remove(pkg_id) {
-            self.selected_optional_packages.insert(pkg_id.to_string());
-        }
+        self.ctrl.toggle_optional_package(pkg_id);
         cx.notify();
     }
 
     pub fn apply_optional_packages(&mut self, cx: &mut Context<Self>) {
-        if self.install_id.is_empty() {
+        if self.ctrl.install_id.is_empty() {
             return;
         }
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
-        let id = self.install_id.clone();
-        let packages: Vec<String> = self.selected_optional_packages.iter().cloned().collect();
-        let applied_set = self.selected_optional_packages.clone();
+        let id = self.ctrl.install_id.clone();
+        let packages: Vec<String> = self.ctrl.selected_optional_packages.iter().cloned().collect();
+        let applied_set = self.ctrl.selected_optional_packages.clone();
         let task = cx
             .background_executor()
             .spawn(async move { backend.update_optional_packages(&id, packages).await });
@@ -254,7 +220,7 @@ impl GameSettingsModal {
             let res = task.await;
             if res.is_ok() {
                 let _ = weak.update(cx, |this, cx| {
-                    this.installed_optional_packages = applied_set;
+                    this.ctrl.mark_optional_packages_applied(applied_set);
                     cx.notify();
                 });
             }
@@ -270,52 +236,45 @@ impl GameSettingsModal {
     }
 
     pub fn save_settings(&mut self, cx: &mut Context<Self>) {
-        if self.install_id.is_empty() {
+        if self.ctrl.install_id.is_empty() {
             return;
         }
 
         let fps_unlock_checked = self.fps_unlock_toggle.read(cx).checked;
-        let raw_fps = self.target_fps_input.read(cx).text().trim().to_string();
-        let target_fps = if raw_fps.is_empty() {
-            None
-        } else {
-            match raw_fps.parse::<u32>() {
-                Ok(v) if v > 0 || !fps_unlock_checked => Some(v),
-                _ => {
-                    self.session.update(cx, |sess, cx| {
-                        sess.push_toast("Target FPS harus berupa angka lebih dari 0.", true);
-                        cx.notify();
-                    });
-                    return;
-                }
-            }
-        };
-
-        let patch = InstallSettingPatch {
-            executable_path: Some(self.executable_path_input.read(cx).path(cx).to_string()),
-            launch_args: Some(self.launch_args_input.read(cx).text().to_string()),
-            env_vars: Some(self.env_vars_input.read(cx).text().to_string()),
-            runner_version: self
-                .runner_dropdown
+        let raw_fps = self.target_fps_input.read(cx).text().to_string();
+        let patch = match build_install_setting_patch(
+            self.executable_path_input.read(cx).path(cx),
+            self.launch_args_input.read(cx).text(),
+            self.env_vars_input.read(cx).text(),
+            self.runner_dropdown
                 .read(cx)
                 .selected_item()
                 .cloned(),
-            prefix_path: Some(self.prefix_path_input.read(cx).path(cx).to_string()),
-            enable_mangohud: Some(self.mangohud_toggle.read(cx).checked),
-            enable_gamemode: Some(self.gamemode_toggle.read(cx).checked),
-            enable_gamescope: Some(self.gamescope_toggle.read(cx).checked),
-            gamescope_args: Some(self.gamescope_args_input.read(cx).text().to_string()),
-            fps_unlock: Some(self.fps_unlock_toggle.read(cx).checked),
-            target_fps,
-            xxmi_enabled: Some(self.xxmi_toggle.read(cx).checked),
-            xxmi_path: Some(self.xxmi_path_input.read(cx).path(cx).to_string()),
+            self.prefix_path_input.read(cx).path(cx),
+            self.mangohud_toggle.read(cx).checked,
+            self.gamemode_toggle.read(cx).checked,
+            self.gamescope_toggle.read(cx).checked,
+            self.gamescope_args_input.read(cx).text(),
+            fps_unlock_checked,
+            &raw_fps,
+            self.xxmi_toggle.read(cx).checked,
+            self.xxmi_path_input.read(cx).path(cx),
+        ) {
+            Ok(patch) => patch,
+            Err(msg) => {
+                self.session.update(cx, |sess, cx| {
+                    sess.push_toast(msg, true);
+                    cx.notify();
+                });
+                return;
+            }
         };
 
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let library = self.library.clone();
-        let id_for_task = self.install_id.clone();
-        let id_for_update = self.install_id.clone();
+        let id_for_task = self.ctrl.install_id.clone();
+        let id_for_update = self.ctrl.install_id.clone();
         let patch_copy = patch.clone();
 
         let task = cx.background_executor().spawn(async move {
@@ -327,19 +286,7 @@ impl GameSettingsModal {
                 Ok(()) => {
                     library.update(cx, |lib, cx| {
                         if let Some(s) = lib.settings.get_mut(&id_for_update) {
-                            if let Some(ref ep) = patch.executable_path { s.executable_path = ep.clone(); }
-                            if let Some(ref la) = patch.launch_args { s.launch_args = la.clone(); }
-                            if let Some(ref ev) = patch.env_vars { s.env_vars = ev.clone(); }
-                            if let Some(ref rv) = patch.runner_version { s.runner_version = rv.clone(); }
-                            if let Some(ref pp) = patch.prefix_path { s.prefix_path = pp.clone(); }
-                            if let Some(mh) = patch.enable_mangohud { s.enable_mangohud = mh; }
-                            if let Some(gm) = patch.enable_gamemode { s.enable_gamemode = gm; }
-                            if let Some(gs) = patch.enable_gamescope { s.enable_gamescope = gs; }
-                            if let Some(ref gsa) = patch.gamescope_args { s.gamescope_args = gsa.clone(); }
-                            if let Some(fu) = patch.fps_unlock { s.fps_unlock = fu; }
-                            if let Some(tf) = patch.target_fps { s.target_fps = tf; }
-                            if let Some(xe) = patch.xxmi_enabled { s.xxmi_enabled = xe; }
-                            if let Some(ref xp) = patch.xxmi_path { s.xxmi_path = xp.clone(); }
+                            apply_install_setting_patch(s, &patch);
                         }
                         cx.notify();
                     });
@@ -364,7 +311,7 @@ impl GameSettingsModal {
     pub fn copy_authkey(&mut self, mode: AuthkeyMode, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
-        let install_id = self.install_id.clone();
+        let install_id = self.ctrl.install_id.clone();
 
         let task = cx.background_executor().spawn(async move {
             backend.copy_authkey(&install_id, mode).await
@@ -412,28 +359,26 @@ impl GameSettingsModal {
     /// Performs the destructive uninstallation strictly gated by `can_confirm_uninstall`.
     pub fn confirm_uninstall(&mut self, cx: &mut Context<Self>) {
         let ack = self.ack_toggle.read(cx).checked;
-        if !can_confirm_uninstall(ack) || self.is_uninstalling {
+        if self.ctrl.is_uninstalling {
             return;
         }
-
-        self.is_uninstalling = true;
-        cx.notify();
-
         let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
-        let opts = UninstallOptions {
-            delete_game_files: self.delete_game_files_toggle.read(cx).checked,
-            delete_prefix: if use_shared_prefix {
-                false
-            } else {
-                self.delete_prefix_toggle.read(cx).checked
-            },
-            acknowledged: true,
+        let Some(opts) = build_uninstall_options(
+            self.delete_game_files_toggle.read(cx).checked,
+            self.delete_prefix_toggle.read(cx).checked,
+            use_shared_prefix,
+            ack,
+        ) else {
+            return;
         };
+
+        self.ctrl.is_uninstalling = true;
+        cx.notify();
 
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let navigation = self.navigation.clone();
-        let install_id = self.install_id.clone();
+        let install_id = self.ctrl.install_id.clone();
 
         let task = cx.background_executor().spawn(async move {
             backend.remove_install(&install_id, opts).await
@@ -443,7 +388,7 @@ impl GameSettingsModal {
             match task.await {
                 Ok(()) => {
                     let _ = this.update(cx, |modal, cx| {
-                        modal.is_uninstalling = false;
+                        modal.ctrl.is_uninstalling = false;
                         cx.notify();
                     });
 
@@ -459,7 +404,7 @@ impl GameSettingsModal {
                 }
                 Err(err) => {
                     let _ = this.update(cx, |modal, cx| {
-                        modal.is_uninstalling = false;
+                        modal.ctrl.is_uninstalling = false;
                         cx.notify();
                     });
 
@@ -475,7 +420,7 @@ impl GameSettingsModal {
 
     /// Discards unsaved edits and closes the modal returning to `ActivePopup::None`.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.is_uninstalling = false;
+        self.ctrl.is_uninstalling = false;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();

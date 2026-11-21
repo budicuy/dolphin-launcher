@@ -13,7 +13,7 @@ impl GameSettingsModal {
     ) -> gpui::Div {
                 let ack_checked = self.ack_toggle.read(cx).checked;
                 let can_uninstall = can_confirm_uninstall(ack_checked);
-                let is_busy = self.is_uninstalling;
+                let is_busy = self.ctrl.is_uninstalling;
                 let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
 
                 div()
