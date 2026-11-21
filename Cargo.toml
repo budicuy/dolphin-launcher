@@ -16,7 +16,7 @@ members = [
     "crates/wine-prefix",
     "crates/presets",
     "crates/game-launcher",
-    "backend/linux",
+    "crates/backend-linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
     "frontend/app",
@@ -43,7 +43,7 @@ hyperx-media-cache = { path = "crates/media-cache" }
 hyperx-wine-prefix = { path = "crates/wine-prefix" }
 hyperx-presets = { path = "crates/presets" }
 hyperx-game-launcher = { path = "crates/game-launcher" }
-hyperx-backend-linux = { path = "backend/linux" }
+hyperx-backend-linux = { path = "crates/backend-linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
 gpui = { package = "gpui-ce", version = "0.3.0" }

@@ -249,27 +249,6 @@ impl LinuxBackend {
     }
 }
 
-pub(crate) fn detect_local_game_version(
-    spec: Option<&hyperx_domain::GameManifestSpec>,
-    install_dir: &Path,
-) -> Option<String> {
-    if let Some(mf) = game_downloader::load_managed_manifest(install_dir)
-        && !mf.version.trim().is_empty()
-    {
-        return Some(mf.version);
-    }
-    match spec.map(|s| s.provider) {
-        Some(hyperx_domain::ManifestProviderKind::HoyoverseSophon) => {
-            sophon::read_hoyo_config_ini_version(install_dir)
-        }
-        Some(hyperx_domain::ManifestProviderKind::KuroCdn) => {
-            kuro_cdn::detect_kuro_local_version(install_dir)
-        }
-        None => sophon::read_hoyo_config_ini_version(install_dir)
-            .or_else(|| kuro_cdn::detect_kuro_local_version(install_dir)),
-    }
-}
-
 pub(crate) async fn resolve_preflight_for_spec(
     http: &reqwest::Client,
     spec: &hyperx_domain::GameManifestSpec,
