@@ -5,20 +5,7 @@ use gpui::{
 
 use crate::tokens::ThemeExt;
 
-/// Semantic action tones for `Button` styling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ButtonTone {
-    #[default]
-    Primary,
-    Secondary,
-    Blue,
-    Green,
-    Amber,
-    Yellow,
-    Muted,
-    Danger,
-    Ghost,
-}
+pub use hyperx_domain::ButtonTone;
 
 /// Sizing scale for buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

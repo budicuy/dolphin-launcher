@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
 members = [
-    "shared/domain",
-    "backend/api",
+    "crates/domain",
+    "crates/backend-api",
     "backend/linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
@@ -15,8 +15,8 @@ edition = "2024"
 license = "MIT"
 
 [workspace.dependencies]
-hyperx-domain = { path = "shared/domain" }
-hyperx-backend-api = { path = "backend/api" }
+hyperx-domain = { path = "crates/domain" }
+hyperx-backend-api = { path = "crates/backend-api" }
 hyperx-backend-linux = { path = "backend/linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
