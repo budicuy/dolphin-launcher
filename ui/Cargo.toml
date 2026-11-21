@@ -1,0 +1,35 @@
+[package]
+name = "hyperx-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_ui"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-backend-api = { workspace = true }
+hyperx-components = { workspace = true }
+hyperx-notifications = { workspace = true }
+hyperx-user-profile = { workspace = true }
+hyperx-app-state = { workspace = true }
+hyperx-game-focus = { workspace = true }
+hyperx-video-decoder = { workspace = true }
+hyperx-setup-wizard = { workspace = true }
+hyperx-launcher-settings = { workspace = true }
+hyperx-dynamic-island = { workspace = true }
+hyperx-home-stage = { workspace = true }
+hyperx-download-wizard = { workspace = true }
+hyperx-game-settings-ctrl = { workspace = true }
+hyperx-presets = { workspace = true }
+gpui = { workspace = true }
+async-channel = { workspace = true }
+chrono = { workspace = true }
+rust-embed = { workspace = true }
+image = { workspace = true }
+
+[dev-dependencies]
+gpui_platform = { workspace = true }
+tempfile = { workspace = true }

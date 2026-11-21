@@ -6,13 +6,12 @@ use hyperx_app::{collect_embedded_fonts, create_configured_session_state};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
 use hyperx_components::tokens::DesignTokens;
-use hyperx_ui_shell::assets::HyperxAssetSource;
-use hyperx_ui_shell::state::library::LibraryEntity;
-use hyperx_ui_shell::state::navigation::NavigationEntity;
-use hyperx_ui_shell::state::queue::QueueUiEntity;
-use hyperx_ui_shell::state::runners::RunnersEntity;
-use hyperx_ui_shell::state::session::SessionEntity;
-use hyperx_ui_shell::views::root_shell::RootShell;
+use hyperx_ui::assets::HyperxAssetSource;
+use hyperx_ui::entities::{
+    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity, resolve_log_dir,
+    resolve_profile_dir,
+};
+use hyperx_ui::root_shell::RootShell;
 
 #[test]
 fn profile_frontend_startup_baseline() {
@@ -42,8 +41,8 @@ fn profile_frontend_startup_baseline() {
         let queue = cx.new(|_| QueueUiEntity::new());
         let runners = cx.new(|_| RunnersEntity::new());
         let session_state = create_configured_session_state(
-            hyperx_ui_shell::state::resolve_log_dir(),
-            hyperx_ui_shell::state::resolve_profile_dir(),
+            resolve_log_dir(),
+            resolve_profile_dir(),
             "LinuxBackend",
         );
         let session = cx.new(|_| SessionEntity(session_state));

@@ -8,10 +8,10 @@ use std::collections::HashMap;
 use gpui::{AppContext, AssetSource, Entity};
 use hyperx_backend_linux::LinuxBackend;
 use hyperx_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
-use hyperx_ui_shell::assets::HyperxAssetSource;
-use hyperx_ui_shell::state::{
+use hyperx_ui::assets::HyperxAssetSource;
+use hyperx_ui::entities::{
     LibraryEntity, LibraryState, QueueState, QueueUiEntity, RunnersEntity, RunnersState,
-    SessionEntity, SessionState,
+    SessionEntity, SessionFileLogger, SessionState, UserProfileStore,
 };
 
 /// Initializes runtime session state with a disk file logger and persisted user profile store.
@@ -20,8 +20,8 @@ pub fn create_configured_session_state(
     profile_dir: std::path::PathBuf,
     backend_label: &str,
 ) -> SessionState {
-    let logger = hyperx_ui_shell::state::SessionFileLogger::init(log_dir, backend_label);
-    let profile = hyperx_ui_shell::state::UserProfileStore::new(profile_dir).load();
+    let logger = SessionFileLogger::init(log_dir, backend_label);
+    let profile = UserProfileStore::new(profile_dir).load();
     SessionState::default()
         .with_file_logger(logger)
         .with_user_profile(profile)
