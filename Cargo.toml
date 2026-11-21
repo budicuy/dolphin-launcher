@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/domain",
     "crates/backend-api",
+    "crates/storage",
     "backend/linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
@@ -17,6 +18,7 @@ license = "MIT"
 [workspace.dependencies]
 hyperx-domain = { path = "crates/domain" }
 hyperx-backend-api = { path = "crates/backend-api" }
+hyperx-storage = { path = "crates/storage" }
 hyperx-backend-linux = { path = "backend/linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
