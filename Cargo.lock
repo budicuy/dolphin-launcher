@@ -2861,6 +2861,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-app-state"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "hyperx-notifications",
+ "hyperx-user-profile",
+ "tempfile",
+]
+
+[[package]]
 name = "hyperx-backend-api"
 version = "0.1.0"
 dependencies = [
@@ -2954,6 +2964,13 @@ dependencies = [
  "tempfile",
  "tokio",
  "zstd",
+]
+
+[[package]]
+name = "hyperx-game-focus"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
 ]
 
 [[package]]
@@ -3136,6 +3153,15 @@ version = "0.1.0"
 dependencies = [
  "image",
  "tempfile",
+]
+
+[[package]]
+name = "hyperx-video-decoder"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.10.9",
+ "tempfile",
+ "zstd",
 ]
 
 [[package]]

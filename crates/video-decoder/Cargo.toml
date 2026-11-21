@@ -1,0 +1,16 @@
+[package]
+name = "hyperx-video-decoder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_video_decoder"
+path = "src/lib.rs"
+
+[dependencies]
+sha2 = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
