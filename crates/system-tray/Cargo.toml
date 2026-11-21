@@ -1,0 +1,19 @@
+[package]
+name = "hyperx-system-tray"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_system_tray"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-game-launcher = { workspace = true }
+hyperx-storage = { workspace = true }
+ksni = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+hyperx-app-state = { workspace = true }

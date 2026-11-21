@@ -26,6 +26,9 @@ members = [
     "crates/launcher-settings",
     "crates/dynamic-island",
     "crates/home-stage",
+    "crates/download-wizard",
+    "crates/game-settings-ctrl",
+    "crates/system-tray",
     "frontend/ui_kit",
     "frontend/ui_shell",
     "frontend/app",
@@ -62,6 +65,9 @@ hyperx-setup-wizard = { path = "crates/setup-wizard" }
 hyperx-launcher-settings = { path = "crates/launcher-settings" }
 hyperx-dynamic-island = { path = "crates/dynamic-island" }
 hyperx-home-stage = { path = "crates/home-stage" }
+hyperx-download-wizard = { path = "crates/download-wizard" }
+hyperx-game-settings-ctrl = { path = "crates/game-settings-ctrl" }
+hyperx-system-tray = { path = "crates/system-tray" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
 gpui = { package = "gpui-ce", version = "0.3.0" }

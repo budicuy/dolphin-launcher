@@ -2947,6 +2947,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-download-wizard"
+version = "0.1.0"
+dependencies = [
+ "hyperx-app-state",
+ "hyperx-domain",
+ "hyperx-presets",
+]
+
+[[package]]
 name = "hyperx-dynamic-island"
 version = "0.1.0"
 dependencies = [
@@ -3021,6 +3030,15 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hyperx-game-settings-ctrl"
+version = "0.1.0"
+dependencies = [
+ "hyperx-app-state",
+ "hyperx-domain",
+ "hyperx-presets",
 ]
 
 [[package]]
@@ -3155,6 +3173,18 @@ dependencies = [
  "tar",
  "tempfile",
  "walkdir",
+]
+
+[[package]]
+name = "hyperx-system-tray"
+version = "0.1.0"
+dependencies = [
+ "hyperx-app-state",
+ "hyperx-domain",
+ "hyperx-game-launcher",
+ "hyperx-storage",
+ "ksni",
+ "libc",
 ]
 
 [[package]]
