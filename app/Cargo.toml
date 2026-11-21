@@ -16,12 +16,14 @@ path = "src/main.rs"
 hyperx-domain = { workspace = true }
 hyperx-backend-api = { workspace = true }
 hyperx-backend-linux = { workspace = true }
+hyperx-system-tray = { workspace = true }
+hyperx-notifications = { workspace = true }
+hyperx-user-profile = { workspace = true }
+hyperx-app-state = { workspace = true }
 hyperx-components = { workspace = true }
 hyperx-ui = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
-ksni = { workspace = true }
-libc = { workspace = true }
 
 [dev-dependencies]
 hyperx-domain = { workspace = true, features = ["test-helpers"] }

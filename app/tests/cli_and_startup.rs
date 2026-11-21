@@ -51,7 +51,7 @@ fn is_allowed_token_file(root: &Path, candidate: &Path) -> bool {
 
 #[test]
 fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     assert!(is_allowed_token_file(
         &root,
         &root.join("components/src/tokens.rs")
@@ -62,10 +62,10 @@ fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
     ));
     assert!(!is_allowed_token_file(
         &root,
-        &root.join("frontend/app/src/tokens.rs")
+        &root.join("app/src/tokens.rs")
     ));
 
-    for crate_dir in ["components/src", "ui/src", "frontend/app/src"] {
+    for crate_dir in ["components/src", "ui/src", "app/src"] {
         let dir = root.join(crate_dir);
         assert!(dir.exists(), "expected crate source dir {}", dir.display());
         for entry in walk_rs_files(&dir) {
@@ -270,256 +270,11 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
 }
 
 #[test]
-fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
-    use hyperx_app::after_launch::{
-        AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, ENV_UI_CHILD,
-        EXIT_HIDE_TO_TRAY,
-    };
-    use hyperx_domain::AfterLaunchAction;
-
-    assert_eq!(EXIT_HIDE_TO_TRAY, 42);
-    assert_eq!(ENV_UI_CHILD, "HYPERX_UI_CHILD");
-    assert_eq!(ENV_SKIP_TRAY_SESSION_TOKEN, "HYPERX_SKIP_TRAY_SESSION_TOKEN");
-
-    // 1. Default SystemTray: Preparing and Launching stay open so errors can render, then
-    //    Running triggers HideToTray, and returning to Idle triggers RestoreFromTray.
-    let mut ctrl = AfterLaunchController::new(true);
-    assert!(ctrl.is_window_open());
-    assert_eq!(
-        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(
-        ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-    assert_eq!(
-        ctrl.sync_session(RunningState::Launching, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-    assert_eq!(
-        ctrl.sync_session_with_token(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            Some("hx-session-1")
-        ),
-        AfterLaunchEffect::HideToTray
-    );
-    assert!(!ctrl.is_window_open());
-    assert!(ctrl.is_hidden_for_game());
-    assert!(ctrl.is_tray_active());
-
-    // Subsequent Running updates while hidden must not re-trigger HideToTray.
-    assert_eq!(
-        ctrl.sync_session_with_token(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            Some("hx-session-1")
-        ),
-        AfterLaunchEffect::None
-    );
-
-    assert_eq!(
-        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::RestoreFromTray
-    );
-    assert!(ctrl.is_window_open());
-    assert!(!ctrl.is_hidden_for_game());
-    assert!(!ctrl.is_tray_active());
-
-    // 2. Launch failure returning Idle before Running never triggers tray hide or restore.
-    assert_eq!(
-        ctrl.sync_session(RunningState::Preparing, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(
-        ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-    assert!(!ctrl.is_tray_active());
-
-    // 3. Reopening UI child via Tray "Show Launcher" mid-game passes the active session token so
-    //    the UI child stays open for that game, clears the guard on Idle, and hides again on the next game.
-    let mut reopened =
-        AfterLaunchController::new_with_skip_token(true, Some("hx-session-2".to_string()));
-    assert_eq!(
-        reopened.skip_tray_session_token(),
-        Some("hx-session-2")
-    );
-    assert_eq!(
-        reopened.sync_session_with_token(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            Some("hx-session-2")
-        ),
-        AfterLaunchEffect::None
-    );
-    assert!(reopened.is_window_open());
-    assert!(!reopened.is_hidden_for_game());
-    assert_eq!(
-        reopened.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(reopened.skip_tray_session_token(), None);
-
-    // Next new game session hides normally.
-    assert_eq!(
-        reopened.sync_session_with_token(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            Some("hx-session-3")
-        ),
-        AfterLaunchEffect::HideToTray
-    );
-    assert!(!reopened.is_window_open());
-
-    // 4. KeepOpen and ExitLauncher never trigger tray hide.
-    reopened.set_skip_tray_for_active_session(None);
-    assert!(reopened.on_tray_show_requested());
-    assert_eq!(
-        reopened.sync_session(RunningState::Running, AfterLaunchAction::KeepOpen),
-        AfterLaunchEffect::None
-    );
-    assert!(reopened.is_window_open());
-    assert_eq!(
-        reopened.sync_session(RunningState::Idle, AfterLaunchAction::ExitLauncher),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(
-        reopened.sync_session(RunningState::Running, AfterLaunchAction::ExitLauncher),
-        AfterLaunchEffect::None
-    );
-
-    // 5. Manual window close (X) always exits the application.
-    assert!(reopened.on_manual_window_close());
-    assert!(!reopened.is_window_open());
-    assert!(!reopened.is_tray_active());
-}
-
-#[test]
-fn manual_hide_to_tray_bypasses_skip_token_only_while_running_in_tray_mode() {
-    use hyperx_app::after_launch::{AfterLaunchController, AfterLaunchEffect};
-    use hyperx_domain::AfterLaunchAction;
-
-    // Reopened mid-game with active skip token: automatic sync stays open,
-    // while explicit "Hide to Tray" button request triggers HideToTray again.
-    let mut ctrl =
-        AfterLaunchController::new_with_skip_token(true, Some("hx-session-2".to_string()));
-    assert_eq!(
-        ctrl.sync_session_with_token(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            Some("hx-session-2")
-        ),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-
-    // Disallowed when Idle or when After Launch mode is KeepOpen / ExitLauncher.
-    assert_eq!(
-        ctrl.request_manual_hide_to_tray(RunningState::Idle, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(
-        ctrl.request_manual_hide_to_tray(RunningState::Running, AfterLaunchAction::KeepOpen),
-        AfterLaunchEffect::None
-    );
-    assert_eq!(
-        ctrl.request_manual_hide_to_tray(RunningState::Running, AfterLaunchAction::ExitLauncher),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-
-    // Allowed when Running + SystemTray even though skip_tray_session_token matches.
-    assert_eq!(
-        ctrl.request_manual_hide_to_tray(RunningState::Running, AfterLaunchAction::SystemTray),
-        AfterLaunchEffect::HideToTray
-    );
-    assert!(!ctrl.is_window_open());
-    assert!(ctrl.is_hidden_for_game());
-    assert!(ctrl.is_tray_active());
-}
-
-#[test]
-fn active_downloads_block_tray_handoff_to_preserve_downloads_and_checkpoints() {
-    use hyperx_app::after_launch::{AfterLaunchController, AfterLaunchEffect};
-    use hyperx_domain::AfterLaunchAction;
-
-    let mut q = QueueState::default();
-    assert!(!q.has_running_or_queued_downloads());
-
-    let dummy_job = QueueJob {
-        id: "job-hsr".into(),
-        install_id: "hsr".into(),
-        title: "Honkai: Star Rail".into(),
-        progress: 0.4,
-        bytes_downloaded: 400,
-        total_bytes: 1000,
-        speed_bps: 100,
-    };
-    q.snapshot.paused_jobs.push(dummy_job.clone());
-    assert!(
-        !q.has_running_or_queued_downloads(),
-        "paused_jobs must NOT block tray handoff"
-    );
-
-    q.snapshot.queued.push(dummy_job.clone());
-    assert!(
-        q.has_running_or_queued_downloads(),
-        "queued jobs must block tray handoff"
-    );
-    q.snapshot.queued.clear();
-    q.snapshot.running = Some(dummy_job);
-    assert!(
-        q.has_running_or_queued_downloads(),
-        "running job must block tray handoff"
-    );
-
-    // Auto-hide is deferred when active downloads are present (e.g. allow_downloads_while_playing = true).
-    let mut ctrl = AfterLaunchController::new(true);
-    assert_eq!(
-        ctrl.sync_session_with_options(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            Some("hx-dl-1"),
-            true
-        ),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-
-    // Manual Hide to Tray is also declined while downloads remain active, then allowed once false.
-    assert_eq!(
-        ctrl.request_manual_hide_to_tray_with_downloads(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            true
-        ),
-        AfterLaunchEffect::None
-    );
-    assert!(ctrl.is_window_open());
-
-    assert_eq!(
-        ctrl.request_manual_hide_to_tray_with_downloads(
-            RunningState::Running,
-            AfterLaunchAction::SystemTray,
-            false
-        ),
-        AfterLaunchEffect::HideToTray
-    );
-    assert!(!ctrl.is_window_open());
-}
-
-#[test]
 fn pre_hydration_populates_stores_and_active_details_before_window_render() {
     use std::sync::{Arc, Mutex};
 
     use gpui::{AppContext, QuitMode};
     use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
-    let _ = ();
     use tempfile::TempDir;
 
     let tmp = TempDir::new().expect("create temp dir");
@@ -579,7 +334,7 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
 
     let app_src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for file in walk_rs_files(&app_src_dir) {
-        let content = std::fs::read_to_string(&file).expect("read frontend/app/src file");
+        let content = std::fs::read_to_string(&file).expect("read app/src file");
         assert!(
             !content.contains("spawn_bootstrap_sync"),
             "Legacy async spawn_bootstrap_sync must be removed from {}",

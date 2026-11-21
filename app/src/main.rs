@@ -3,13 +3,12 @@
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Entity, QuitMode};
-use hyperx_app::after_launch::{
-    init_after_launch_coordinator, is_ui_child_process, run_tray_supervisor, LauncherWindowDeps,
-};
+use hyperx_app::window_lifecycle::{LauncherWindowDeps, init_after_launch_coordinator};
 use hyperx_app::{collect_embedded_fonts, hydrate_initial_bootstrap_blocking};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
 use hyperx_components::tokens::init_design_system;
+use hyperx_system_tray::{is_ui_child_process, run_tray_supervisor};
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity, resolve_log_dir,
