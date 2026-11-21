@@ -2947,6 +2947,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-dynamic-island"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hyperx-app-state",
+ "hyperx-domain",
+ "hyperx-notifications",
+ "hyperx-user-profile",
+]
+
+[[package]]
 name = "hyperx-game-downloader"
 version = "0.1.0"
 dependencies = [
@@ -3010,6 +3021,14 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hyperx-home-stage"
+version = "0.1.0"
+dependencies = [
+ "hyperx-app-state",
+ "hyperx-domain",
 ]
 
 [[package]]
