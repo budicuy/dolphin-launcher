@@ -1,6 +1,7 @@
 use gpui::{Context, ParentElement, Styled, Window, div};
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::tokens::DesignTokens;
+use hyperx_game_settings_ctrl::is_selected_preset_custom;
 
 use crate::popups::{focusable_toggle, GameSettingsModal};
 
@@ -70,20 +71,15 @@ impl GameSettingsModal {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-                let selected_is_custom = self
-                    .preset_dropdown
-                    .read(cx)
-                    .selected_item()
-                    .and_then(|o| o.id.as_ref())
-                    .and_then(|id| {
-                        self.session
-                            .read(cx)
-                            .env_presets
-                            .iter()
-                            .find(|p| &p.id == id)
-                            .map(|p| !p.builtin)
-                    })
-                    .unwrap_or(false);
+        let selected_preset_id = self
+            .preset_dropdown
+            .read(cx)
+            .selected_item()
+            .and_then(|o| o.id.clone());
+        let selected_is_custom = is_selected_preset_custom(
+            &self.session.read(cx).env_presets,
+            selected_preset_id.as_deref(),
+        );
 
                 div()
                     .flex()

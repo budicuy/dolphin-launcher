@@ -14,7 +14,7 @@ impl GameSettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let install_id = self.install_id.clone();
+        let install_id = self.ctrl.install_id.clone();
         let lib_read = self.library.read(cx);
                 let prefix_dir = self.prefix_path_input.read(cx).path(cx).to_string();
                 let install_dir = lib_read
@@ -32,8 +32,8 @@ impl GameSettingsModal {
                 let entity_copy_raw = cx.entity().clone();
                 let entity_copy_clip = cx.entity().clone();
 
-                let optional_packs_card = if self.is_loading_packs
-                    || !self.available_optional_packages.is_empty()
+                let optional_packs_card = if self.ctrl.is_loading_packs
+                    || !self.ctrl.available_optional_packages.is_empty()
                 {
                     let mut packs_card = div()
                         .p(t.scale.space_md())
@@ -80,7 +80,7 @@ impl GameSettingsModal {
                                 ),
                         );
 
-                    if self.is_loading_packs {
+                    if self.ctrl.is_loading_packs {
                         packs_card = packs_card.child(
                             div()
                                 .text_size(t.typography.xs())
@@ -88,10 +88,10 @@ impl GameSettingsModal {
                                 .child("Loading optional packs..."),
                         );
                     } else {
-                        for pkg in &self.available_optional_packages {
+                        for pkg in &self.ctrl.available_optional_packages {
                             let pkg_id = pkg.id.clone();
-                            let is_selected = self.selected_optional_packages.contains(&pkg.id);
-                            let is_installed = self.installed_optional_packages.contains(&pkg.id);
+                            let is_selected = self.ctrl.selected_optional_packages.contains(&pkg.id);
+                            let is_installed = self.ctrl.installed_optional_packages.contains(&pkg.id);
                             packs_card = packs_card.child(
                                 div()
                                     .px(t.scale.space_sm())

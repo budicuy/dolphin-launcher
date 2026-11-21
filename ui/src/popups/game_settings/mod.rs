@@ -1,23 +1,23 @@
 //! Linux GameSettings modal popup with 7 full tabs, authkey export, and gated uninstall.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window,
-    div,
+    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{
-    EnvPreset, GameSettingTab, InstallSettings, OptionalPackageInfo,
-};
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::modal::{ModalBackdrop, PopupFrame};
 use hyperx_components::select_dropdown::SelectDropdown;
 use hyperx_components::text_input::{PathInput, TextInput};
 use hyperx_components::toggle_switch::ToggleSwitch;
 use hyperx_components::tokens::{DesignTokens, ThemeExt};
+use hyperx_domain::GameSettingTab;
+pub use hyperx_game_settings_ctrl::match_preset_id_for_settings;
+use hyperx_game_settings_ctrl::{
+    GameSettingsController, default_install_settings, game_setting_tab_label,
+};
 
 use super::{
     build_preset_dropdown_options, cycle_modal_focus, extract_runner_options, focusable_button,
@@ -35,8 +35,7 @@ pub struct GameSettingsModal {
     pub(crate) session: Entity<SessionEntity>,
     pub(crate) library: Entity<LibraryEntity>,
     pub(crate) runners: Entity<RunnersEntity>,
-    pub(crate) install_id: String,
-    pub(crate) active_tab: GameSettingTab,
+    pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tab_focus_handles: [FocusHandle; 7],
     pub(crate) xxmi_toggle_focus: FocusHandle,
@@ -79,12 +78,6 @@ pub struct GameSettingsModal {
     pub(crate) delete_game_files_toggle: Entity<ToggleSwitch>,
     pub(crate) delete_prefix_toggle: Entity<ToggleSwitch>,
     pub(crate) ack_toggle: Entity<ToggleSwitch>,
-    pub(crate) is_uninstalling: bool,
-    pub(crate) available_optional_packages: Vec<OptionalPackageInfo>,
-    pub(crate) selected_optional_packages: HashSet<String>,
-    pub(crate) installed_optional_packages: HashSet<String>,
-    pub(crate) is_loading_packs: bool,
-    pub(crate) packs_generation: u64,
 }
 
 impl GameSettingsModal {
@@ -232,8 +225,7 @@ impl GameSettingsModal {
             session,
             library,
             runners,
-            install_id: String::new(),
-            active_tab: GameSettingTab::General,
+            ctrl: GameSettingsController::default(),
             focus_handle,
             tab_focus_handles,
             xxmi_toggle_focus,
@@ -274,19 +266,13 @@ impl GameSettingsModal {
             delete_game_files_toggle,
             delete_prefix_toggle,
             ack_toggle,
-            is_uninstalling: false,
-            available_optional_packages: Vec::new(),
-            selected_optional_packages: HashSet::new(),
-            installed_optional_packages: HashSet::new(),
-            is_loading_packs: false,
-            packs_generation: 0,
         }
     }
 
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab_idx = GAME_SETTING_TABS
             .iter()
-            .position(|&t| t == self.active_tab)
+            .position(|&t| t == self.ctrl.active_tab)
             .unwrap_or(0);
         self.tab_focus_handles[tab_idx].focus(window, cx);
         self.focused_control_idx = Some(tab_idx);
@@ -320,7 +306,7 @@ impl GameSettingsModal {
 
     /// Returns the active settings tab.
     pub fn active_tab(&self) -> GameSettingTab {
-        self.active_tab
+        self.ctrl.active_tab
     }
 
     /// Synchronizes the form state with the active installation settings.
@@ -331,24 +317,21 @@ impl GameSettingsModal {
         initial_tab: GameSettingTab,
         cx: &mut Context<Self>,
     ) {
-        self.install_id = install_id.to_string();
-        self.active_tab = initial_tab;
-        self.is_uninstalling = false;
         self.focused_control_idx = None;
 
         let lib_read = self.library.read(cx);
         let details_opt = lib_read.details.get(install_id).cloned();
-        let installed_packs: HashSet<String> = details_opt
+        let installed_packs = details_opt
             .as_ref()
-            .map(|d| d.selected_optional_packages.iter().cloned().collect())
+            .map(|d| d.selected_optional_packages.clone())
             .unwrap_or_default();
-        self.installed_optional_packages = installed_packs.clone();
-        self.selected_optional_packages = installed_packs;
-        self.available_optional_packages.clear();
-        self.packs_generation = self.packs_generation.wrapping_add(1);
-        let gen_id = self.packs_generation;
+        let gen_id = self.ctrl.begin_sync_for_install(
+            install_id,
+            initial_tab,
+            installed_packs,
+            details_opt.is_some(),
+        );
         if let Some(details) = details_opt {
-            self.is_loading_packs = true;
             let backend = Arc::clone(&self.backend);
             let target_install_id = install_id.to_string();
             let game_id = details.game_id;
@@ -357,42 +340,21 @@ impl GameSettingsModal {
                 .background_executor()
                 .spawn(async move { backend.resolve_game_preflight(&game_id, &install_path).await });
             cx.spawn(async move |weak, cx| {
-                let res = task.await;
+                let res = task.await.map(|p| p.optional_packages).map_err(|e| e.to_string());
                 let _ = weak.update(cx, |this, cx| {
-                    if this.packs_generation == gen_id && this.install_id == target_install_id {
-                        this.is_loading_packs = false;
-                        if let Ok(preflight) = res {
-                            this.available_optional_packages = preflight.optional_packages;
-                        }
+                    if this.ctrl.apply_preflight_packs(gen_id, &target_install_id, res) {
                         cx.notify();
                     }
                 });
             })
             .detach();
-        } else {
-            self.is_loading_packs = false;
         }
 
         let current_settings = lib_read
             .settings
             .get(install_id)
             .cloned()
-            .unwrap_or_else(|| InstallSettings {
-                install_id: install_id.to_string(),
-                executable_path: String::new(),
-                launch_args: String::new(),
-                env_vars: String::new(),
-                runner_version: "Proton-GE-9-20".into(),
-                prefix_path: format!("/home/prefixes/{}", install_id),
-                enable_mangohud: false,
-                enable_gamemode: false,
-                enable_gamescope: false,
-                gamescope_args: String::new(),
-                fps_unlock: false,
-                target_fps: 144,
-                xxmi_enabled: false,
-                xxmi_path: String::new(),
-            });
+            .unwrap_or_else(|| default_install_settings(install_id));
 
         // 1. Text inputs
         self.executable_path_input.update(cx, |pi, cx| {
@@ -471,7 +433,7 @@ impl GameSettingsModal {
     /// Cycles focus through tabs, active tab inputs/toggles/actions, and footer buttons.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut handles: Vec<FocusHandle> = self.tab_focus_handles.to_vec();
-        let tab_controls: Vec<FocusHandle> = match self.active_tab {
+        let tab_controls: Vec<FocusHandle> = match self.ctrl.active_tab {
             GameSettingTab::General => vec![
                 self.prefix_path_input.read(cx).focus_handle(cx),
             ],
@@ -537,8 +499,8 @@ impl Render for GameSettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
 
-        let active_tab = self.active_tab;
-        let install_id = self.install_id.clone();
+        let active_tab = self.ctrl.active_tab;
+        let install_id = self.ctrl.install_id.clone();
         let lib_read = self.library.read(cx);
         let card = lib_read.installs.iter().find(|c| c.id == install_id);
         let display_name = card
@@ -568,15 +530,7 @@ impl Render for GameSettingsModal {
             let is_selected = active_tab == tab;
             let tab_focus = &self.tab_focus_handles[tab_idx];
             let is_tab_focused = tab_focus.is_focused(window);
-            let tab_label = match tab {
-                GameSettingTab::General => "General",
-                GameSettingTab::Launch => "Launch",
-                GameSettingTab::Xxmi => "XXMI Mods",
-                GameSettingTab::Fps => "FPS Unlock",
-                GameSettingTab::Compat => "Compatibility",
-                GameSettingTab::Manage => "Manage",
-                GameSettingTab::Uninstall => "Uninstall",
-            };
+            let tab_label = game_setting_tab_label(tab);
 
             let tab_btn = div()
                 .id(gpui::ElementId::Name(format!("tab_{:?}", tab).into()))
@@ -616,7 +570,7 @@ impl Render for GameSettingsModal {
                     t.colors.text_muted
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.active_tab = tab;
+                    this.ctrl.select_tab(tab);
                     cx.notify();
                 }))
                 .child(tab_label);
@@ -633,23 +587,25 @@ impl Render for GameSettingsModal {
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
-                        this.active_tab = tab;
+                        this.ctrl.select_tab(tab);
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "right" {
-                        let next_idx = (tab_idx + 1) % GAME_SETTING_TABS.len();
-                        this.active_tab = GAME_SETTING_TABS[next_idx];
+                        let next_tab = this.ctrl.step_tab(false);
+                        let next_idx = GAME_SETTING_TABS
+                            .iter()
+                            .position(|&t| t == next_tab)
+                            .unwrap_or(0);
                         this.tab_focus_handles[next_idx].focus(window, cx);
                         this.focused_control_idx = Some(next_idx);
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "left" {
-                        let prev_idx = if tab_idx == 0 {
-                            GAME_SETTING_TABS.len() - 1
-                        } else {
-                            tab_idx - 1
-                        };
-                        this.active_tab = GAME_SETTING_TABS[prev_idx];
+                        let prev_tab = this.ctrl.step_tab(true);
+                        let prev_idx = GAME_SETTING_TABS
+                            .iter()
+                            .position(|&t| t == prev_tab)
+                            .unwrap_or(0);
                         this.tab_focus_handles[prev_idx].focus(window, cx);
                         this.focused_control_idx = Some(prev_idx);
                         cx.notify();
@@ -755,71 +711,5 @@ impl Render for GameSettingsModal {
                     });
                 }),
             )
-    }
-}
-
-/// Matches the active `env_vars` + `launch_args` back to a preset id, prioritizing presets
-/// scoped to `game_id` before falling back to other presets with identical values.
-pub fn match_preset_id_for_settings(
-    presets: &[EnvPreset],
-    game_id: &str,
-    env_vars: &str,
-    launch_args: &str,
-) -> Option<String> {
-    let norm = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let cur_env = norm(env_vars);
-    let cur_args = norm(launch_args);
-
-    presets
-        .iter()
-        .find(|p| {
-            p.game_id.as_deref() == Some(game_id)
-                && norm(&p.env_vars) == cur_env
-                && norm(&p.launch_args) == cur_args
-        })
-        .or_else(|| {
-            presets
-                .iter()
-                .find(|p| norm(&p.env_vars) == cur_env && norm(&p.launch_args) == cur_args)
-        })
-        .map(|p| p.id.clone())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::match_preset_id_for_settings;
-    use hyperx_domain::EnvPreset;
-
-    #[test]
-    fn match_preset_prefers_game_scoped_preset_when_env_and_args_tie() {
-        let presets = vec![
-            EnvPreset {
-                id: "genshin".into(),
-                name: "Genshin Impact".into(),
-                game_id: Some("genshin".into()),
-                description: String::new(),
-                env_vars: "PROTONFIXES_DISABLE=1".into(),
-                launch_args: String::new(),
-                builtin: true,
-            },
-            EnvPreset {
-                id: "zzz".into(),
-                name: "Zenless Zone Zero".into(),
-                game_id: Some("zzz".into()),
-                description: String::new(),
-                env_vars: "PROTONFIXES_DISABLE=1".into(),
-                launch_args: String::new(),
-                builtin: true,
-            },
-        ];
-
-        assert_eq!(
-            match_preset_id_for_settings(&presets, "zzz", "PROTONFIXES_DISABLE=1", ""),
-            Some("zzz".into())
-        );
-        assert_eq!(
-            match_preset_id_for_settings(&presets, "genshin", "PROTONFIXES_DISABLE=1", ""),
-            Some("genshin".into())
-        );
     }
 }

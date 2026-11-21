@@ -9,11 +9,13 @@ use hyperx_components::select_dropdown::SelectDropdown;
 use hyperx_components::text_input::PathInput;
 use hyperx_components::toggle_switch::ToggleSwitch;
 use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::{DiskSpaceEstimate, GamePreflightInfo, format_prefix_folder_name};
+use hyperx_domain::{DiskSpaceEstimate, GamePreflightInfo};
 pub use hyperx_download_wizard::import_rules;
 use hyperx_download_wizard::{
-    generate_10_digit_suffix,
+    compute_disk_estimate_from_preflight, default_disk_estimate, default_install_path,
+    effective_download_bytes, effective_required_bytes,
     import_rules::{ImportFormState, build_modal_submit_request, should_reveal_exe_override_on_error},
+    resolve_default_prefix_path,
 };
 
 use super::{
@@ -131,12 +133,7 @@ impl DownloadGameModal {
         })
         .detach();
 
-        // Default Linux disk space estimate stub (e.g. 45 GB required, 120 GB free)
-        let disk_estimate = DiskSpaceEstimate {
-            used_bytes: 0,
-            required_bytes: 45 * 1024 * 1024 * 1024,
-            free_bytes: 120 * 1024 * 1024 * 1024,
-        };
+        let disk_estimate = default_disk_estimate();
 
         let existing_install_toggle_focus = cx.focus_handle();
         let skip_hash_toggle_focus = cx.focus_handle();
@@ -275,28 +272,11 @@ impl DownloadGameModal {
         self.sync_runner_options(cx);
         self.sync_preset_options(cx);
 
-        let install_path = if default_install_dir.is_empty() {
-            format!("/home/games/{}", game_id)
-        } else {
-            format!("{}/{}", default_install_dir.trim_end_matches('/'), game_id)
-        };
+        let install_path = default_install_path(&game_id, default_install_dir);
         self.auto_default_install_dir = install_path.clone();
 
-        let prefix_path = if use_shared_prefix {
-            if default_prefix_dir.is_empty() {
-                "/home/prefixes/SHARED".to_string()
-            } else {
-                format!("{}/SHARED", default_prefix_dir.trim_end_matches('/'))
-            }
-        } else {
-            let digits = generate_10_digit_suffix();
-            let folder_name = format_prefix_folder_name(&game_id, digits);
-            if default_prefix_dir.is_empty() {
-                format!("/home/prefixes/{}", folder_name)
-            } else {
-                format!("{}/{}", default_prefix_dir.trim_end_matches('/'), folder_name)
-            }
-        };
+        let prefix_path =
+            resolve_default_prefix_path(&game_id, default_prefix_dir, use_shared_prefix);
 
         self.install_dir_input.update(cx, |pi, cx| {
             pi.set_path(install_path, cx);
@@ -355,14 +335,7 @@ impl DownloadGameModal {
                 modal.is_loading_preflight = false;
                 match res {
                     Ok(info) => {
-                        let used = info
-                            .total_disk_bytes
-                            .saturating_sub(info.available_disk_bytes);
-                        modal.disk_estimate = DiskSpaceEstimate {
-                            used_bytes: used,
-                            required_bytes: info.required_disk_bytes,
-                            free_bytes: info.available_disk_bytes,
-                        };
+                        modal.disk_estimate = compute_disk_estimate_from_preflight(&info);
                         modal.preflight = Some(info);
                         modal.preflight_error = None;
                     }
@@ -379,30 +352,16 @@ impl DownloadGameModal {
 
     /// Computes total required disk space including selected optional audio packs.
     pub fn effective_required_bytes(&self) -> u64 {
-        let Some(pf) = &self.preflight else {
-            return self.disk_estimate.required_bytes;
-        };
-        let extra: u64 = pf
-            .optional_packages
-            .iter()
-            .filter(|p| self.selected_optional_packages.contains(&p.id))
-            .map(|p| p.required_disk_bytes)
-            .sum();
-        pf.required_disk_bytes.saturating_add(extra)
+        effective_required_bytes(
+            self.preflight.as_ref(),
+            &self.disk_estimate,
+            &self.selected_optional_packages,
+        )
     }
 
     /// Computes total network download size including selected optional audio packs.
     pub fn effective_download_bytes(&self) -> u64 {
-        let Some(pf) = &self.preflight else {
-            return 0;
-        };
-        let extra: u64 = pf
-            .optional_packages
-            .iter()
-            .filter(|p| self.selected_optional_packages.contains(&p.id))
-            .map(|p| p.download_size_bytes)
-            .sum();
-        pf.download_size_bytes.saturating_add(extra)
+        effective_download_bytes(self.preflight.as_ref(), &self.selected_optional_packages)
     }
 
     /// Toggles selection of an optional audio package.

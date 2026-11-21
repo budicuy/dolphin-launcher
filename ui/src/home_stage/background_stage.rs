@@ -1,6 +1,5 @@
 //! Full-bleed pure-video background viewport stage with seamless frame-hold crossfade animations and hero scrim overlays.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,12 +9,13 @@ use gpui::{
 };
 use hyperx_components::ThemeExt;
 use hyperx_components::tokens::DesignTokens;
+pub use hyperx_home_stage::background::MAX_VIDEO_POSTER_CACHE;
+use hyperx_home_stage::background::{
+    BackgroundVideoState, PauseChangeAction, PosterLruCache, VideoChangeAction,
+};
 
 use crate::assets::CachedImageHandle;
 use crate::home_stage::video_surface::{VideoFrameSource, spawn_ffmpeg_render_source};
-
-/// Maximum number of decoded first-frame video posters retained in memory.
-pub const MAX_VIDEO_POSTER_CACHE: usize = 8;
 
 /// Factory producing a frame source for a background video path (defaulting to the embedded `ffmpeg` sidecar).
 pub type FrameSourceFactory =
@@ -27,14 +27,11 @@ fn default_frame_source_factory() -> FrameSourceFactory {
 
 /// Full-bleed pure-video background view implementing Layer 0 of the launcher Z-stack.
 pub struct BackgroundStage {
-    video_path: Option<String>,
+    state: BackgroundVideoState,
     previous_frame: Option<CachedImageHandle>,
     video_frame: Option<CachedImageHandle>,
-    video_poster_cache: HashMap<String, CachedImageHandle>,
+    video_poster_cache: PosterLruCache<CachedImageHandle>,
     retired_frames: Vec<CachedImageHandle>,
-    transition_id: u64,
-    video_generation: u64,
-    paused: bool,
     frame_source_factory: FrameSourceFactory,
 }
 
@@ -44,14 +41,11 @@ impl BackgroundStage {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         Self {
-            video_path: None,
+            state: BackgroundVideoState::new(),
             previous_frame: None,
             video_frame: None,
-            video_poster_cache: HashMap::new(),
+            video_poster_cache: PosterLruCache::new(MAX_VIDEO_POSTER_CACHE),
             retired_frames: Vec::new(),
-            transition_id: 1,
-            video_generation: 0,
-            paused: false,
             frame_source_factory: default_frame_source_factory(),
         }
     }
@@ -73,7 +67,14 @@ impl BackgroundStage {
 
     /// Switches the active looping background video with seamless frame-hold crossfade.
     pub fn set_background_video(&mut self, video_path: Option<String>, cx: &mut Context<Self>) {
-        if self.video_path == video_path {
+        let (path_is_file, has_cached_poster) = match video_path.as_deref() {
+            Some(vp) => (
+                Path::new(vp).is_file(),
+                self.video_poster_cache.contains_key(vp),
+            ),
+            None => (false, false),
+        };
+        if self.state.video_path() == video_path.as_deref() {
             return;
         }
 
@@ -84,25 +85,33 @@ impl BackgroundStage {
             self.previous_frame = Some(active_frame);
         }
 
-        self.video_path = video_path.clone();
-        self.video_generation = self.video_generation.wrapping_add(1);
-
-        if let Some(vp) = video_path
-            && Path::new(&vp).is_file()
+        match self
+            .state
+            .begin_video_change(video_path, path_is_file, has_cached_poster)
         {
-            if let Some(poster) = self.video_poster_cache.get(&vp).cloned() {
-                self.video_frame = Some(poster);
-                self.transition_id = self.transition_id.wrapping_add(1);
-                if !self.paused {
-                    self.start_video_loop(vp, self.video_generation, false, cx);
+            VideoChangeAction::NoChange => {}
+            VideoChangeAction::ApplyCachedPoster {
+                video_path,
+                generation,
+                start_loop,
+            } => {
+                self.video_frame = self.video_poster_cache.get(&video_path).cloned();
+                if start_loop {
+                    self.start_video_loop(video_path, generation, false, cx);
                 }
-            } else {
-                self.start_video_loop(vp, self.video_generation, self.paused, cx);
             }
-        } else {
-            self.video_frame = None;
-            if let Some(prev) = self.previous_frame.take() {
-                self.retire_frame_if_uncached(prev);
+            VideoChangeAction::DecodeVideo {
+                video_path,
+                generation,
+                poster_only,
+            } => {
+                self.start_video_loop(video_path, generation, poster_only, cx);
+            }
+            VideoChangeAction::Cleared => {
+                self.video_frame = None;
+                if let Some(prev) = self.previous_frame.take() {
+                    self.retire_frame_if_uncached(prev);
+                }
             }
         }
 
@@ -111,32 +120,47 @@ impl BackgroundStage {
 
     /// Pauses or resumes background video decoding (used by Game Focus mode).
     pub fn set_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
-        if self.paused == paused {
-            return;
-        }
-
-        self.paused = paused;
-        self.video_generation = self.video_generation.wrapping_add(1);
-
-        if paused {
-            if let Some(prev) = self.previous_frame.take() {
-                self.retire_frame_if_uncached(prev);
+        let (path_is_file, has_cached_poster) = match self.state.video_path() {
+            Some(vp) => (
+                Path::new(vp).is_file(),
+                self.video_poster_cache.contains_key(vp),
+            ),
+            None => (false, false),
+        };
+        let action = self.state.set_paused(
+            paused,
+            path_is_file,
+            self.video_frame.is_some(),
+            has_cached_poster,
+        );
+        match action {
+            PauseChangeAction::NoChange => return,
+            PauseChangeAction::PausedWithCachedPoster { video_path } => {
+                if let Some(prev) = self.previous_frame.take() {
+                    self.retire_frame_if_uncached(prev);
+                }
+                self.video_frame = self.video_poster_cache.get(&video_path).cloned();
             }
-            if self.video_frame.is_none()
-                && let Some(vp) = self.video_path.clone()
-                && Path::new(&vp).is_file()
-            {
-                if let Some(poster) = self.video_poster_cache.get(&vp).cloned() {
-                    self.video_frame = Some(poster);
-                    self.transition_id = self.transition_id.wrapping_add(1);
-                } else {
-                    self.start_video_loop(vp, self.video_generation, true, cx);
+            PauseChangeAction::PausedDecodePoster {
+                video_path,
+                generation,
+            } => {
+                if let Some(prev) = self.previous_frame.take() {
+                    self.retire_frame_if_uncached(prev);
+                }
+                self.start_video_loop(video_path, generation, true, cx);
+            }
+            PauseChangeAction::PausedHoldFrame | PauseChangeAction::PausedIdle => {
+                if let Some(prev) = self.previous_frame.take() {
+                    self.retire_frame_if_uncached(prev);
                 }
             }
-        } else if let Some(vp) = self.video_path.clone()
-            && Path::new(&vp).is_file()
-        {
-            self.start_video_loop(vp, self.video_generation, false, cx);
+            PauseChangeAction::ResumeLoop {
+                video_path,
+                generation,
+            } => {
+                self.start_video_loop(video_path, generation, false, cx);
+            }
         }
 
         cx.notify();
@@ -144,17 +168,17 @@ impl BackgroundStage {
 
     /// Returns whether background video playback is currently paused.
     pub fn is_paused(&self) -> bool {
-        self.paused
+        self.state.is_paused()
     }
 
     /// Returns the currently configured video path, if any.
     pub fn video_path(&self) -> Option<&str> {
-        self.video_path.as_deref()
+        self.state.video_path()
     }
 
     /// Monotonic generation counter tracking video-to-video crossfade transitions.
     pub fn transition_id(&self) -> u64 {
-        self.transition_id
+        self.state.transition_id()
     }
 
     /// Returns whether a previous video frame is retained underneath during a crossfade.
@@ -185,7 +209,7 @@ impl BackgroundStage {
 
             let Ok(mut decoder) = decoder_res else {
                 let _ = entity.update(cx, |this, cx| {
-                    if this.video_generation == generation {
+                    if this.state.video_generation() == generation {
                         this.video_frame = None;
                         cx.notify();
                     }
@@ -197,7 +221,8 @@ impl BackgroundStage {
             loop {
                 let keep_going = entity
                     .read_with(cx, |this, _| {
-                        this.video_generation == generation && (poster_only || !this.paused)
+                        this.state.video_generation() == generation
+                            && (poster_only || !this.state.is_paused())
                     })
                     .unwrap_or(false);
                 if !keep_going {
@@ -218,25 +243,21 @@ impl BackgroundStage {
                         let vp_key = video_path.clone();
                         let updated = entity
                             .update(cx, |this, cx| {
-                                if this.video_generation == generation
-                                    && (poster_only || !this.paused)
+                                if this.state.video_generation() == generation
+                                    && (poster_only || !this.state.is_paused())
                                 {
                                     let is_first_frame = this.video_frame.is_none();
                                     if !cached_poster {
-                                        if this.video_poster_cache.len() >= MAX_VIDEO_POSTER_CACHE
-                                            && !this.video_poster_cache.contains_key(&vp_key)
-                                            && let Some(oldest_key) =
-                                                this.video_poster_cache.keys().next().cloned()
-                                            && let Some(old_poster) =
-                                                this.video_poster_cache.remove(&oldest_key)
+                                        if let Some((_old_key, old_poster)) = this
+                                            .video_poster_cache
+                                            .insert(vp_key, Arc::clone(&frame))
                                         {
                                             this.retire_frame_if_uncached(old_poster);
                                         }
-                                        this.video_poster_cache.insert(vp_key, Arc::clone(&frame));
                                         cached_poster = true;
                                     }
                                     if is_first_frame {
-                                        this.transition_id = this.transition_id.wrapping_add(1);
+                                        this.state.advance_transition();
                                     }
                                     if let Some(old_frame) = this.video_frame.replace(frame) {
                                         this.retire_frame_if_uncached(old_frame);
@@ -254,7 +275,7 @@ impl BackgroundStage {
                     }
                     Ok(None) | Err(_) => {
                         let _ = entity.update(cx, |this, cx| {
-                            if this.video_generation == generation {
+                            if this.state.video_generation() == generation {
                                 if let Some(old_frame) = this.video_frame.take() {
                                     this.retire_frame_if_uncached(old_frame);
                                 }
@@ -301,7 +322,7 @@ impl Render for BackgroundStage {
         }
 
         if let Some(video_handle) = self.video_frame.clone() {
-            let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.transition_id);
+            let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.state.transition_id());
             let duration = t.motion.normal();
             let video_layer = div()
                 .id("background_video_layer")
