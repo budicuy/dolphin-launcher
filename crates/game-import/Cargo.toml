@@ -1,0 +1,18 @@
+[package]
+name = "hyperx-game-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_game_import"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-storage = { workspace = true }
+hyperx-cdn-kuro = { workspace = true }
+hyperx-cdn-sophon = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

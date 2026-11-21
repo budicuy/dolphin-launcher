@@ -2931,6 +2931,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-game-downloader"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "hyperx-cdn-kuro",
+ "hyperx-cdn-sophon",
+ "hyperx-domain",
+ "hyperx-queue-engine",
+ "hyperx-storage",
+ "libc",
+ "md-5",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
+name = "hyperx-game-import"
+version = "0.1.0"
+dependencies = [
+ "hyperx-cdn-kuro",
+ "hyperx-cdn-sophon",
+ "hyperx-domain",
+ "hyperx-storage",
+ "tempfile",
+]
+
+[[package]]
 name = "hyperx-game-manifest"
 version = "0.1.0"
 dependencies = [
@@ -2957,6 +2988,22 @@ dependencies = [
  "ksni",
  "libc",
  "tempfile",
+]
+
+[[package]]
+name = "hyperx-media-cache"
+version = "0.1.0"
+dependencies = [
+ "hyperx-cdn-kuro",
+ "hyperx-cdn-sophon",
+ "hyperx-domain",
+ "hyperx-game-manifest",
+ "hyperx-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

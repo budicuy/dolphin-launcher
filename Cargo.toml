@@ -10,6 +10,9 @@ members = [
     "crates/queue-engine",
     "crates/steam-runtime",
     "crates/proton-manager",
+    "crates/game-downloader",
+    "crates/game-import",
+    "crates/media-cache",
     "backend/linux",
     "frontend/ui_kit",
     "frontend/ui_shell",
@@ -31,6 +34,9 @@ hyperx-cdn-sophon = { path = "crates/cdn-sophon" }
 hyperx-queue-engine = { path = "crates/queue-engine" }
 hyperx-steam-runtime = { path = "crates/steam-runtime" }
 hyperx-proton-manager = { path = "crates/proton-manager" }
+hyperx-game-downloader = { path = "crates/game-downloader" }
+hyperx-game-import = { path = "crates/game-import" }
+hyperx-media-cache = { path = "crates/media-cache" }
 hyperx-backend-linux = { path = "backend/linux" }
 hyperx-ui-kit = { path = "frontend/ui_kit" }
 hyperx-ui-shell = { path = "frontend/ui_shell" }
