@@ -364,10 +364,10 @@ impl GameSettingsModal {
         }
         let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
         let Some(opts) = build_uninstall_options(
+            ack,
             self.delete_game_files_toggle.read(cx).checked,
             self.delete_prefix_toggle.read(cx).checked,
             use_shared_prefix,
-            ack,
         ) else {
             return;
         };
