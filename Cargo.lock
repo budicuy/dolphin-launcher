@@ -2960,6 +2960,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-proton-manager"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hex",
+ "hyperx-domain",
+ "hyperx-queue-engine",
+ "hyperx-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+ "xz2",
+]
+
+[[package]]
+name = "hyperx-queue-engine"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "tokio",
+]
+
+[[package]]
+name = "hyperx-steam-runtime"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hyperx-domain",
+ "hyperx-queue-engine",
+ "hyperx-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tokio",
+ "xz2",
+]
+
+[[package]]
 name = "hyperx-storage"
 version = "0.1.0"
 dependencies = [
