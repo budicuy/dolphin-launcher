@@ -2917,6 +2917,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-storage"
+version = "0.1.0"
+dependencies = [
+ "hyperx-domain",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "walkdir",
+]
+
+[[package]]
 name = "hyperx-ui-kit"
 version = "0.1.0"
 dependencies = [

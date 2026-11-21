@@ -1,0 +1,524 @@
+//! Atomic persistence for XDG config store (`config.json`), backup rotation, and corrupt recovery.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use serde::{Deserialize, Serialize};
+
+use hyperx_domain::{
+    AfterLaunchAction, BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings,
+};
+
+use crate::fs_ops::atomic_write_bytes;
+use crate::paths::LinuxDirs;
+
+fn default_schema_version() -> u32 {
+    1
+}
+
+fn default_locale() -> String {
+    "en_US".into()
+}
+
+fn default_max_concurrent_downloads() -> u32 {
+    3
+}
+
+fn default_download_workers() -> u32 {
+    6
+}
+
+/// Persisted after-launch behavior serialized in `config.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistedAfterLaunchAction {
+    SystemTray,
+    KeepOpen,
+    ExitLauncher,
+}
+
+impl From<AfterLaunchAction> for PersistedAfterLaunchAction {
+    fn from(value: AfterLaunchAction) -> Self {
+        match value {
+            AfterLaunchAction::SystemTray => Self::SystemTray,
+            AfterLaunchAction::KeepOpen => Self::KeepOpen,
+            AfterLaunchAction::ExitLauncher => Self::ExitLauncher,
+        }
+    }
+}
+
+impl From<PersistedAfterLaunchAction> for AfterLaunchAction {
+    fn from(value: PersistedAfterLaunchAction) -> Self {
+        match value {
+            PersistedAfterLaunchAction::SystemTray => Self::SystemTray,
+            PersistedAfterLaunchAction::KeepOpen => Self::KeepOpen,
+            PersistedAfterLaunchAction::ExitLauncher => Self::ExitLauncher,
+        }
+    }
+}
+
+/// Global launcher settings as serialized in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedGlobalSettings {
+    #[serde(default)]
+    pub default_install_dir: String,
+    #[serde(default)]
+    pub default_prefix_dir: String,
+    #[serde(default)]
+    pub default_runner: String,
+    #[serde(default)]
+    pub use_shared_prefix: bool,
+    #[serde(default)]
+    pub allow_downloads_while_playing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_launch: Option<PersistedAfterLaunchAction>,
+    #[serde(default)]
+    pub exit_after_launch: bool,
+    #[serde(default = "default_locale", alias = "language")]
+    pub locale: String,
+    #[serde(default = "default_max_concurrent_downloads")]
+    pub max_concurrent_downloads: u32,
+    #[serde(default = "default_download_workers")]
+    pub download_workers: u32,
+    #[serde(default)]
+    pub max_download_speed_kbps: u64,
+    #[serde(default)]
+    pub setup_completed: bool,
+}
+
+impl Default for PersistedGlobalSettings {
+    fn default() -> Self {
+        Self {
+            default_install_dir: String::new(),
+            default_prefix_dir: String::new(),
+            default_runner: String::new(),
+            use_shared_prefix: false,
+            allow_downloads_while_playing: false,
+            after_launch: Some(PersistedAfterLaunchAction::SystemTray),
+            exit_after_launch: false,
+            locale: default_locale(),
+            max_concurrent_downloads: default_max_concurrent_downloads(),
+            download_workers: default_download_workers(),
+            max_download_speed_kbps: 0,
+            setup_completed: false,
+        }
+    }
+}
+
+impl From<&GlobalSettings> for PersistedGlobalSettings {
+    fn from(s: &GlobalSettings) -> Self {
+        Self {
+            default_install_dir: s.default_install_dir.clone(),
+            default_prefix_dir: s.default_prefix_dir.clone(),
+            default_runner: s.default_runner.clone(),
+            use_shared_prefix: s.use_shared_prefix,
+            allow_downloads_while_playing: s.allow_downloads_while_playing,
+            after_launch: Some(s.after_launch.into()),
+            exit_after_launch: s.exit_after_launch(),
+            locale: s.locale.clone(),
+            max_concurrent_downloads: s.max_concurrent_downloads,
+            download_workers: s.download_workers,
+            max_download_speed_kbps: s.max_download_speed_kbps,
+            setup_completed: s.setup_completed,
+        }
+    }
+}
+
+impl PersistedGlobalSettings {
+    /// Resolves effective [`AfterLaunchAction`], migrating legacy `exit_after_launch` schemas.
+    pub fn resolved_after_launch(&self) -> AfterLaunchAction {
+        match self.after_launch {
+            Some(action) => action.into(),
+            None if self.exit_after_launch => AfterLaunchAction::ExitLauncher,
+            None => AfterLaunchAction::SystemTray,
+        }
+    }
+
+    pub fn to_domain(&self, runners_dir: impl Into<String>) -> GlobalSettings {
+        GlobalSettings {
+            locale: self.locale.clone(),
+            after_launch: self.resolved_after_launch(),
+            max_concurrent_downloads: self.max_concurrent_downloads,
+            download_workers: self.download_workers.clamp(1, 8),
+            max_download_speed_kbps: self.max_download_speed_kbps,
+            default_install_dir: self.default_install_dir.clone(),
+            default_prefix_dir: self.default_prefix_dir.clone(),
+            default_runner: self.default_runner.clone(),
+            use_shared_prefix: self.use_shared_prefix,
+            allow_downloads_while_playing: self.allow_downloads_while_playing,
+            runners_dir: runners_dir.into(),
+            setup_completed: self.setup_completed,
+            runtime_ready: false,
+        }
+    }
+}
+
+/// Per-installation settings configuration stored in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PersistedInstallSettings {
+    #[serde(default)]
+    pub launch_args: String,
+    #[serde(default)]
+    pub env_vars: String,
+    #[serde(default)]
+    pub fps_unlock: bool,
+    #[serde(default)]
+    pub gamemode: bool,
+    #[serde(default)]
+    pub mangohud: bool,
+    #[serde(default)]
+    pub gamescope: bool,
+    #[serde(default)]
+    pub xxmi_enabled: bool,
+    #[serde(default)]
+    pub runner_version: String,
+    #[serde(default)]
+    pub prefix_path: String,
+    #[serde(default)]
+    pub resolution: String,
+    #[serde(default)]
+    pub gamescope_args: String,
+    #[serde(default)]
+    pub target_fps: u32,
+    #[serde(default)]
+    pub xxmi_path: String,
+}
+
+impl PersistedInstallSettings {
+    pub fn to_domain(&self, install_id: &str, executable_path: &str) -> InstallSettings {
+        InstallSettings {
+            install_id: install_id.to_string(),
+            executable_path: executable_path.to_string(),
+            launch_args: self.launch_args.clone(),
+            env_vars: self.env_vars.clone(),
+            runner_version: self.runner_version.clone(),
+            prefix_path: self.prefix_path.clone(),
+            enable_mangohud: self.mangohud,
+            enable_gamemode: self.gamemode,
+            enable_gamescope: self.gamescope,
+            gamescope_args: self.gamescope_args.clone(),
+            fps_unlock: self.fps_unlock,
+            target_fps: self.target_fps,
+            xxmi_enabled: self.xxmi_enabled,
+            xxmi_path: self.xxmi_path.clone(),
+        }
+    }
+
+    pub fn from_domain(s: &InstallSettings) -> Self {
+        Self {
+            launch_args: s.launch_args.clone(),
+            env_vars: s.env_vars.clone(),
+            fps_unlock: s.fps_unlock,
+            gamemode: s.enable_gamemode,
+            mangohud: s.enable_mangohud,
+            gamescope: s.enable_gamescope,
+            xxmi_enabled: s.xxmi_enabled,
+            runner_version: s.runner_version.clone(),
+            prefix_path: s.prefix_path.clone(),
+            resolution: String::new(),
+            gamescope_args: s.gamescope_args.clone(),
+            target_fps: s.target_fps,
+            xxmi_path: s.xxmi_path.clone(),
+        }
+    }
+}
+
+/// Installation entry model stored in `config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedInstall {
+    pub id: String,
+    pub game_id: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub icon_path: Option<String>,
+    #[serde(default)]
+    pub installed_version: String,
+    #[serde(default)]
+    pub sort_order: usize,
+    pub install_path: String,
+    #[serde(default)]
+    pub executable_path: String,
+    #[serde(default)]
+    pub installed_size_bytes: u64,
+    #[serde(default)]
+    pub selected_optional_packages: Vec<String>,
+    #[serde(default)]
+    pub settings: PersistedInstallSettings,
+}
+
+impl PersistedInstall {
+    pub fn to_card(&self, latest_version: &str) -> InstallCard {
+        InstallCard {
+            id: self.id.clone(),
+            game_id: self.game_id.clone(),
+            display_name: self.display_name.clone(),
+            icon_path: self.icon_path.clone(),
+            background_video_path: None,
+            installed_version: self.installed_version.clone(),
+            latest_version: latest_version.to_string(),
+            sort_order: self.sort_order,
+        }
+    }
+
+    pub fn to_details(&self, latest_version: Option<String>) -> InstallDetails {
+        let trimmed = self.installed_version.trim();
+        let version_synced = !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case("imported")
+            && !trimmed.eq_ignore_ascii_case("unknown");
+        InstallDetails {
+            id: self.id.clone(),
+            game_id: self.game_id.clone(),
+            display_name: self.display_name.clone(),
+            version: self.installed_version.clone(),
+            latest_version,
+            icon_url: self.icon_path.clone(),
+            background_video_path: None,
+            version_synced,
+            install_path: self.install_path.clone(),
+            installed_size_bytes: self.installed_size_bytes,
+            selected_optional_packages: self.selected_optional_packages.clone(),
+        }
+    }
+}
+
+/// Root persistence schema representing `$XDG_CONFIG_HOME/hyperx-launcher/config.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigFileSchema {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub global: PersistedGlobalSettings,
+    #[serde(default)]
+    pub selected_install_id: Option<String>,
+    #[serde(default)]
+    pub installs: Vec<PersistedInstall>,
+    #[serde(default)]
+    pub latest_versions: std::collections::HashMap<String, String>,
+}
+
+impl Default for ConfigFileSchema {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            global: PersistedGlobalSettings::default(),
+            selected_install_id: None,
+            installs: Vec::new(),
+            latest_versions: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl ConfigFileSchema {
+    /// Constructs a clean default schema with resolved directory paths from `LinuxDirs`.
+    pub fn for_dirs(dirs: &LinuxDirs) -> Self {
+        Self {
+            schema_version: 1,
+            global: PersistedGlobalSettings {
+                default_install_dir: dirs.games_dir().to_string_lossy().to_string(),
+                default_prefix_dir: dirs.prefixes_dir().to_string_lossy().to_string(),
+                ..Default::default()
+            },
+            selected_install_id: None,
+            installs: Vec::new(),
+            latest_versions: std::collections::HashMap::new(),
+        }
+    }
+}
+
+fn try_load_backup(backup_path: &Path) -> Option<ConfigFileSchema> {
+    let content = fs::read_to_string(backup_path).ok()?;
+    serde_json::from_str::<ConfigFileSchema>(&content).ok()
+}
+
+/// Result returned from loading configuration, indicating whether recovery occurred.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadResult {
+    pub schema: ConfigFileSchema,
+    pub recovered_from_backup: bool,
+}
+
+impl std::ops::Deref for LoadResult {
+    type Target = ConfigFileSchema;
+    fn deref(&self) -> &Self::Target {
+        &self.schema
+    }
+}
+
+impl std::ops::DerefMut for LoadResult {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.schema
+    }
+}
+
+/// Store manager handling atomic updates, backup preservation, and corrupt recovery.
+#[derive(Debug, Clone)]
+pub struct LinuxConfigStore {
+    config_dir: PathBuf,
+}
+
+impl LinuxConfigStore {
+    pub fn new(config_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            config_dir: config_dir.into(),
+        }
+    }
+
+    pub fn from_dirs(dirs: &LinuxDirs) -> Self {
+        Self::new(&dirs.config_dir)
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.config_dir.join("config.json")
+    }
+
+    pub fn backup_path(&self) -> PathBuf {
+        self.config_dir.join("config.json.bak")
+    }
+
+    pub fn corrupt_path(&self) -> PathBuf {
+        self.config_dir.join("config.json.corrupt")
+    }
+
+    /// Loads the configuration from disk, or initializes default schema if missing.
+    ///
+    /// If `config.json` is corrupted and a valid `config.json.bak` exists:
+    /// 1. Recovers schema from `.bak`
+    /// 2. Moves corrupt file to `config.json.corrupt`
+    /// 3. Re-saves recovered schema to `config.json`
+    /// 4. Returns `LoadResult { recovered_from_backup: true, .. }`
+    pub fn load_or_init(&self) -> Result<LoadResult, BackendError> {
+        let config_file = self.config_path();
+        let backup_file = self.backup_path();
+
+        if !config_file.exists() {
+            // Check if backup exists (e.g. crash after rename or previous corrupt run)
+            if let Some(schema) = try_load_backup(&backup_file) {
+                let _ = fs::copy(&backup_file, &config_file);
+                return Ok(LoadResult {
+                    schema,
+                    recovered_from_backup: true,
+                });
+            }
+
+            let default_schema = ConfigFileSchema::default();
+            self.save_atomic(&default_schema)?;
+            return Ok(LoadResult {
+                schema: default_schema,
+                recovered_from_backup: false,
+            });
+        }
+
+        let content = fs::read_to_string(&config_file)
+            .map_err(|e| BackendError::Io(format!("Failed to read config.json: {e}")))?;
+
+        match serde_json::from_str::<ConfigFileSchema>(&content) {
+            Ok(schema) => Ok(LoadResult {
+                schema,
+                recovered_from_backup: false,
+            }),
+            Err(parse_err) => {
+                // Config file is corrupt! Attempt recovery from backup
+                if let Some(recovered_schema) = try_load_backup(&backup_file) {
+                    // Move corrupt file to config.json.corrupt
+                    let _ = fs::rename(&config_file, self.corrupt_path());
+                    // Re-write recovered config to config.json
+                    let _ = fs::copy(&backup_file, &config_file);
+
+                    return Ok(LoadResult {
+                        schema: recovered_schema,
+                        recovered_from_backup: true,
+                    });
+                }
+
+                // If backup is also corrupt or missing, quarantine corrupt file and return error
+                let _ = fs::rename(&config_file, self.corrupt_path());
+                Err(BackendError::Io(format!(
+                    "config.json is corrupt ({parse_err}) and no valid backup exists; quarantined to config.json.corrupt"
+                )))
+            }
+        }
+    }
+
+    /// Atomically persists `config.json`.
+    /// If `config.json` already exists, creates or updates `config.json.bak` beforehand.
+    pub fn save_atomic(&self, schema: &ConfigFileSchema) -> Result<(), BackendError> {
+        let config_file = self.config_path();
+        let backup_file = self.backup_path();
+
+        if config_file.exists() {
+            let _ = fs::copy(&config_file, &backup_file);
+        }
+
+        let serialized = serde_json::to_vec_pretty(schema)
+            .map_err(|e| BackendError::Io(format!("Failed to serialize config.json: {e}")))?;
+
+        atomic_write_bytes(&config_file, &serialized)
+            .map_err(|e| BackendError::Io(format!("Failed to atomically write config.json: {e}")))?;
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn config_store_roundtrip_and_backup_creation() {
+        let tmp = tempdir().expect("tempdir");
+        let store = LinuxConfigStore::new(tmp.path());
+
+        let loaded = store.load_or_init().expect("load_or_init default");
+        assert_eq!(loaded.schema.schema_version, 1);
+        assert!(!loaded.recovered_from_backup);
+        assert!(store.config_path().exists());
+        assert!(!store.backup_path().exists());
+
+        let mut config = loaded.schema;
+        config.global.default_runner = "GE-Proton10-20".into();
+        config.installs.push(PersistedInstall {
+            id: "game-1".into(),
+            game_id: "hsr".into(),
+            display_name: "Honkai: Star Rail".into(),
+            icon_path: None,
+            installed_version: "Imported".into(),
+            sort_order: 0,
+            install_path: "/tmp/games/hsr".into(),
+            executable_path: "/tmp/games/hsr/StarRail.exe".into(),
+            installed_size_bytes: 1024,
+            selected_optional_packages: Vec::new(),
+            settings: PersistedInstallSettings::default(),
+        });
+
+        store.save_atomic(&config).expect("save_atomic second save");
+        assert!(store.backup_path().exists());
+
+        let reloaded = store.load_or_init().expect("reloaded config");
+        assert_eq!(reloaded.schema.global.default_runner, "GE-Proton10-20");
+        assert_eq!(reloaded.schema.installs.len(), 1);
+        assert_eq!(reloaded.schema.installs[0].id, "game-1");
+        assert!(!reloaded.recovered_from_backup);
+    }
+
+    #[test]
+    fn corrupt_config_recovery_from_backup() {
+        let tmp = tempdir().expect("tempdir");
+        let store = LinuxConfigStore::new(tmp.path());
+
+        let mut valid_config = ConfigFileSchema::default();
+        valid_config.global.default_runner = "Proton-GE-Latest".into();
+        store.save_atomic(&valid_config).expect("initial save");
+
+        valid_config.global.locale = "id_ID".into();
+        store.save_atomic(&valid_config).expect("second save");
+        assert!(store.backup_path().exists());
+
+        fs::write(store.config_path(), b"{\"schema_version\": 1, INVALID_JSON}")
+            .expect("write corrupt");
+
+        let recovered = store.load_or_init().expect("recovered from backup");
+        assert!(recovered.recovered_from_backup);
+        assert_eq!(recovered.schema.global.default_runner, "Proton-GE-Latest");
+        assert!(store.corrupt_path().exists());
+    }
+}
