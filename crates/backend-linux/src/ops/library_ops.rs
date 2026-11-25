@@ -107,7 +107,15 @@ impl LinuxBackend {
                 }
             }
 
-            let native_proton = hyperx_game_launcher::probe_hyperx_proton(&inner.config.dirs);
+            let native_proton = hyperx_game_launcher::probe_hyperx_proton_for_settings(
+                &inner.config.dirs,
+                &global_settings.default_prefix_dir,
+                crate::ops::proton_ops::current_exe_dir().as_deref(),
+            );
+            *inner
+                .proton_status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = native_proton.clone();
             let connectivity = *inner
                 .connectivity
                 .lock()
@@ -138,6 +146,12 @@ impl LinuxBackend {
             };
 
             // 2. Spawn deferred post-render background synchronization tasks (cache-aware)
+            let inner_proton_bg = Arc::clone(&inner);
+            inner.handle.spawn(async move {
+                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+                crate::ops::proton_ops::run_startup_proton_sync(inner_proton_bg).await;
+            });
+
             let inner_bg = Arc::clone(&inner);
             inner.handle.spawn(async move {
                 tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;

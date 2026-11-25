@@ -166,7 +166,7 @@ impl LinuxBackend {
                 armed: true,
             };
 
-            let (inst, after_launch, allow_downloads_while_playing) = {
+            let (inst, after_launch, allow_downloads_while_playing, default_prefix_dir) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -183,12 +183,17 @@ impl LinuxBackend {
                     inst,
                     guard.global.resolved_after_launch(),
                     guard.global.allow_downloads_while_playing,
+                    guard.global.default_prefix_dir.clone(),
                 )
             };
             let exit_after_launch = after_launch.exits_launcher();
 
             // Resolve native HyperX-Proton installation
-            let (proton_path, _) = hyperx_game_launcher::resolve_hyperx_proton_root(&inner.config.dirs)?;
+            let (proton_path, _) = hyperx_game_launcher::resolve_hyperx_proton_root_for_settings(
+                &inner.config.dirs,
+                &default_prefix_dir,
+                crate::ops::proton_ops::current_exe_dir().as_deref(),
+            )?;
 
             // Build default environment variables (mangohud, gamemode, fps_unlock/target_fps, xxmi)
             // and override with user env_vars

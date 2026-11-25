@@ -154,6 +154,8 @@ impl LinuxBackend {
             rate_limiter: Arc::new(game_downloader::SharedRateLimiter::new(initial_speed_kbps)),
             http,
             handle: handle.clone(),
+            proton_op_in_progress: std::sync::atomic::AtomicBool::new(false),
+            proton_status: std::sync::Mutex::new(hyperx_domain::NativeProtonStatus::default()),
         });
 
         if let Some(info) = recovered_session {
@@ -367,19 +369,19 @@ impl LauncherBackend for LinuxBackend {
     fn check_proton_update(
         &self,
     ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
-        Box::pin(async { Ok(hyperx_domain::NativeProtonStatus::default()) })
+        self.check_proton_update_impl()
     }
 
     fn install_or_update_proton(
         &self,
     ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
-        Box::pin(async { Ok(hyperx_domain::NativeProtonStatus::default()) })
+        self.install_or_update_proton_impl()
     }
 
     fn repair_proton(
         &self,
     ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
-        Box::pin(async { Ok(hyperx_domain::NativeProtonStatus::default()) })
+        self.repair_proton_impl()
     }
 
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {

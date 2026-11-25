@@ -1,0 +1,596 @@
+use std::fs;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use hyperx_backend_api::LauncherBackend;
+use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig};
+use hyperx_domain::{
+    BackendEvent, GlobalSettingsPatch, ProtonHealth, ProtonOperationState,
+};
+use hyperx_game_launcher::REQUIRED_PROTON_RUNTIME_FILES;
+use hyperx_storage::{LinuxDirs, StartupSyncCache};
+use sha2::{Digest, Sha256};
+use tempfile::{tempdir, TempDir};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<String>)>,
+}
+
+impl EnvGuard {
+    fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
+        let mut saved = Vec::new();
+        for (k, v) in vars {
+            saved.push((*k, std::env::var(k).ok()));
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.drain(..).rev() {
+            unsafe {
+                match prev {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+}
+
+fn build_mock_proton_tar_zst(version: &str) -> (Vec<u8>, String) {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join(version);
+    fs::create_dir_all(&root).unwrap();
+
+    let proton_bin = root.join("proton");
+    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    let mut perms = fs::metadata(&proton_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&proton_bin, perms).unwrap();
+
+    fs::write(
+        root.join("hyperx-native.json"),
+        format!(
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+        ),
+    )
+    .unwrap();
+
+    for rel in REQUIRED_PROTON_RUNTIME_FILES {
+        let p = root.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, format!("mock-{version}-{rel}")).unwrap();
+    }
+
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        builder.append_dir_all(version, &root).unwrap();
+        builder.finish().unwrap();
+    }
+
+    let mut compressed = Vec::new();
+    {
+        let mut encoder = zstd::stream::write::Encoder::new(&mut compressed, 3).unwrap();
+        encoder.write_all(&tar_bytes).unwrap();
+        encoder.finish().unwrap();
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(&compressed);
+    let sha = hex::encode(hasher.finalize());
+
+    (compressed, sha)
+}
+
+fn create_test_config(tmp: &TempDir) -> LinuxBackendConfig {
+    let root = tmp.path();
+    let dirs = LinuxDirs {
+        config_dir: root.join("config"),
+        data_dir: root.join("data"),
+        cache_dir: root.join("cache"),
+    };
+    LinuxBackendConfig { dirs }
+}
+
+fn create_local_proton_fixture(root: &Path, version: &str) {
+    fs::create_dir_all(root).unwrap();
+    let proton_bin = root.join("proton");
+    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    let mut perms = fs::metadata(&proton_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&proton_bin, perms).unwrap();
+    fs::write(
+        root.join("hyperx-native.json"),
+        format!(
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+        ),
+    )
+    .unwrap();
+    for rel in REQUIRED_PROTON_RUNTIME_FILES {
+        let p = root.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, b"mock-runtime").unwrap();
+    }
+}
+
+struct MockProtonServer {
+    base_url: String,
+    manifest_hits: Arc<AtomicUsize>,
+    range_requests: Arc<Mutex<Vec<String>>>,
+}
+
+async fn start_mock_proton_server(
+    version: &str,
+    archive_bytes: Vec<u8>,
+    sha256_override: Option<String>,
+) -> MockProtonServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let mut hasher = Sha256::new();
+    hasher.update(&archive_bytes);
+    let real_sha = hex::encode(hasher.finalize());
+    let sha = sha256_override.unwrap_or(real_sha);
+
+    let asset_name = format!("{version}.tar.zst");
+    let manifest_json = serde_json::json!({
+        "schema_version": 1,
+        "version": version,
+        "tag": format!("v{}", version.strip_prefix("hyperx-proton-").unwrap_or(version)),
+        "asset_name": asset_name,
+        "download_url": format!("{base_url}/{asset_name}"),
+        "sha256": sha,
+        "size_bytes": archive_bytes.len(),
+        "min_glibc": "2.38",
+        "published_at": "2026-11-26T05:00:00Z",
+        "release_notes": "Mock release notes"
+    })
+    .to_string();
+
+    let manifest_hits = Arc::new(AtomicUsize::new(0));
+    let range_requests = Arc::new(Mutex::new(Vec::new()));
+    let manifest_hits_bg = Arc::clone(&manifest_hits);
+    let range_requests_bg = Arc::clone(&range_requests);
+    let archive_bytes = Arc::new(archive_bytes);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let manifest_json = manifest_json.clone();
+            let archive_bytes = Arc::clone(&archive_bytes);
+            let manifest_hits = Arc::clone(&manifest_hits_bg);
+            let range_requests = Arc::clone(&range_requests_bg);
+            let asset_path = format!("/{asset_name}");
+
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 4096];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+                let range_hdr = req
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+                    .map(|l| l.trim().to_string());
+
+                if path == "/latest.json" {
+                    manifest_hits.fetch_add(1, Ordering::SeqCst);
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        manifest_json.len(),
+                        manifest_json
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else if path == asset_path {
+                    if let Some(rh) = range_hdr {
+                        range_requests.lock().unwrap().push(rh.clone());
+                        let start = rh
+                            .split('=')
+                            .nth(1)
+                            .and_then(|s| s.split('-').next())
+                            .and_then(|s| s.trim().parse::<usize>().ok())
+                            .unwrap_or(0)
+                            .min(archive_bytes.len());
+                        let slice = &archive_bytes[start..];
+                        let hdr = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Type: application/octet-stream\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            start,
+                            archive_bytes.len().saturating_sub(1),
+                            archive_bytes.len(),
+                            slice.len()
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.write_all(slice).await;
+                    } else {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            archive_bytes.len()
+                        );
+                        let _ = socket.write_all(hdr.as_bytes()).await;
+                        let _ = socket.write_all(&archive_bytes).await;
+                    }
+                } else {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    MockProtonServer {
+        base_url,
+        manifest_hits,
+        range_requests,
+    }
+}
+
+#[tokio::test]
+async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (archive, sha) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261201");
+    let server = start_mock_proton_server("hyperx-proton-11.0-20261201", archive, Some(sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    let custom_prefix_dir = tmp.path().join("GamesRoot/prefixes");
+    let shared_pfx = custom_prefix_dir.join("SHARED/pfx");
+    fs::create_dir_all(&shared_pfx).unwrap();
+    fs::write(shared_pfx.join("save.dat"), b"important-save").unwrap();
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("HYPERX_PORTABLE", None),
+    ]);
+
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+    backend
+        .update_global_settings(GlobalSettingsPatch {
+            default_prefix_dir: Some(custom_prefix_dir.to_string_lossy().into_owned()),
+            setup_completed: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let status = backend.install_or_update_proton().await.unwrap();
+    assert!(status.installed);
+    assert_eq!(status.health, ProtonHealth::Healthy);
+    assert_eq!(
+        status.version.as_deref(),
+        Some("hyperx-proton-11.0-20261201")
+    );
+    assert!(!status.externally_managed);
+    assert_eq!(status.operation, ProtonOperationState::Idle);
+
+    let expected_current = tmp.path().join("GamesRoot/runners/HyperX-Proton/current");
+    assert!(expected_current.join("proton").is_file());
+    assert!(expected_current.join("hyperx-native.json").is_file());
+    // SHARED/pfx must remain untouched
+    assert_eq!(fs::read(shared_pfx.join("save.dat")).unwrap(), b"important-save");
+}
+
+#[tokio::test]
+async fn http_range_resume_completes_from_partial_file() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let version = "hyperx-proton-11.0-20261202";
+    let (archive, sha) = build_mock_proton_tar_zst(version);
+    let half = archive.len() / 2;
+    let server = start_mock_proton_server(version, archive.clone(), Some(sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    let tmp_dir = config.dirs.cache_dir.join("tmp");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    fs::write(tmp_dir.join(format!("{version}.tar.zst.part")), &archive[..half]).unwrap();
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+    ]);
+
+    let backend = LinuxBackend::with_config(config).unwrap();
+    let status = backend.install_or_update_proton().await.unwrap();
+    assert_eq!(status.health, ProtonHealth::Healthy);
+
+    let ranges = server.range_requests.lock().unwrap();
+    assert!(
+        ranges.iter().any(|r| r.contains(&format!("bytes={half}-"))),
+        "expected Range header starting at {half}, got: {:?}",
+        *ranges
+    );
+}
+
+#[tokio::test]
+async fn sha256_mismatch_preserves_existing_healthy_install_and_reports_failure() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (archive, _) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261203");
+    let bad_sha = "0".repeat(64);
+    let server =
+        start_mock_proton_server("hyperx-proton-11.0-20261203", archive, Some(bad_sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    let current = config.dirs.runners_dir().join("HyperX-Proton/current");
+    create_local_proton_fixture(&current, "hyperx-proton-11.0-20261125");
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+    ]);
+
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+    let err = backend
+        .install_or_update_proton()
+        .await
+        .expect_err("SHA256 mismatch must fail");
+    assert!(
+        err.to_string().contains("SHA256"),
+        "expected SHA256 error message, got: {err}"
+    );
+
+    // Existing install at current must remain intact!
+    assert!(current.join("proton").is_file());
+    assert!(current
+        .join("files/lib/vkd3d-proton/x86_64-windows/d3d12core.dll")
+        .is_file());
+    let part = config
+        .dirs
+        .cache_dir
+        .join("tmp/hyperx-proton-11.0-20261203.tar.zst.part");
+    assert!(!part.exists(), "corrupt .part must be removed");
+}
+
+#[tokio::test]
+async fn repair_clears_part_and_restores_missing_runtime_file_without_touching_prefixes() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let version = "hyperx-proton-11.0-20261204";
+    let (archive, sha) = build_mock_proton_tar_zst(version);
+    let server = start_mock_proton_server(version, archive, Some(sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    let current = config.dirs.runners_dir().join("HyperX-Proton/current");
+    create_local_proton_fixture(&current, version);
+    // Corrupt installation by deleting d3d12core.dll
+    let dll = current.join("files/lib/vkd3d-proton/x86_64-windows/d3d12core.dll");
+    fs::remove_file(&dll).unwrap();
+
+    // Also leave a stale .part file that repair must discard
+    let tmp_dir = config.dirs.cache_dir.join("tmp");
+    fs::create_dir_all(&tmp_dir).unwrap();
+    fs::write(tmp_dir.join(format!("{version}.tar.zst.part")), b"garbage").unwrap();
+
+    // Create SHARED/pfx
+    let shared_pfx = config.dirs.prefixes_dir().join("SHARED/pfx");
+    fs::create_dir_all(&shared_pfx).unwrap();
+    fs::write(shared_pfx.join("user.reg"), b"save-ok").unwrap();
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+    ]);
+
+    let backend = LinuxBackend::with_config(config).unwrap();
+    let status = backend.repair_proton().await.unwrap();
+    assert_eq!(status.health, ProtonHealth::Healthy);
+    assert!(dll.is_file());
+    assert_eq!(fs::read(shared_pfx.join("user.reg")).unwrap(), b"save-ok");
+    assert!(
+        server.range_requests.lock().unwrap().is_empty(),
+        "repair must start fresh without Range resume"
+    );
+}
+
+#[tokio::test]
+async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let (archive, sha) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261201");
+    let server =
+        start_mock_proton_server("hyperx-proton-11.0-20261201", archive, Some(sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    let current = config.dirs.runners_dir().join("HyperX-Proton/current");
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", None),
+    ]);
+
+    // Case A: Newer local build (20261210 > 20261201) -> update_available = false
+    create_local_proton_fixture(&current, "hyperx-proton-11.0-20261210");
+    let backend_newer = LinuxBackend::with_config(config.clone()).unwrap();
+    backend_newer
+        .update_global_settings(GlobalSettingsPatch {
+            setup_completed: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let checked_newer = backend_newer.check_proton_update().await.unwrap();
+    assert!(!checked_newer.update_available);
+
+    // Case B: Older local build (20261125 < 20261201) -> update_available = true, toast once
+    create_local_proton_fixture(&current, "hyperx-proton-11.0-20261125");
+    // Reset proton sync cache so startup sync runs
+    let mut cache = StartupSyncCache::load(&config.dirs.cache_dir);
+    cache.mark_proton_synced(0, None, None);
+    cache.save().unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+    let rx = backend.subscribe_events();
+    let _ = backend.bootstrap().await.unwrap();
+
+    // Wait briefly for deferred startup sync
+    let mut saw_update_toast = 0;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
+            if let Ok(BackendEvent::Toast { message, .. }) = ev {
+                if message.contains("Update HyperX-Proton tersedia") {
+                    saw_update_toast += 1;
+                }
+            }
+        } else if saw_update_toast > 0 {
+            break;
+        }
+    }
+    assert_eq!(saw_update_toast, 1);
+
+    let reloaded_cache = StartupSyncCache::load(&config.dirs.cache_dir);
+    assert!(!reloaded_cache.should_notify_proton_update("hyperx-proton-11.0-20261201"));
+}
+
+#[tokio::test]
+async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let version = "hyperx-proton-11.0-20261205";
+    let (archive, sha) = build_mock_proton_tar_zst(version);
+    let server = start_mock_proton_server(version, archive, Some(sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    config.dirs.ensure_base_directories().unwrap();
+    // Write config with setup_completed = false
+    let mut schema = hyperx_storage::ConfigFileSchema::default();
+    schema.global.setup_completed = false;
+    schema.global.default_install_dir = config.dirs.games_dir().to_string_lossy().into_owned();
+    schema.global.default_prefix_dir = config.dirs.prefixes_dir().to_string_lossy().into_owned();
+    hyperx_storage::LinuxConfigStore::from_dirs(&config.dirs)
+        .save_atomic(&schema)
+        .unwrap();
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", None),
+    ]);
+
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+    let rx = backend.subscribe_events();
+    let snap = backend.bootstrap().await.unwrap();
+    assert_eq!(snap.native_proton.health, ProtonHealth::NotInstalled);
+
+    // Wait past POST_RENDER_SYNC_DELAY (120ms) and ensure NO manifest hit / auto-download occurred!
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    assert_eq!(
+        server.manifest_hits.load(Ordering::SeqCst),
+        0,
+        "bootstrap must NOT auto-download when setup_completed == false"
+    );
+
+    // Now user completes SetupScreen with custom default_prefix_dir
+    let user_prefix = tmp.path().join("UserGames/prefixes");
+    backend
+        .update_global_settings(GlobalSettingsPatch {
+            default_prefix_dir: Some(user_prefix.to_string_lossy().into_owned()),
+            setup_completed: Some(true),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Auto-download should trigger and install next to user_prefix!
+    let mut installed_ok = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Ok(BackendEvent::NativeProtonUpdated(st))) =
+            tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+        {
+            if st.health == ProtonHealth::Healthy {
+                installed_ok = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        installed_ok,
+        "completing SetupScreen must trigger auto-download to user prefix sibling"
+    );
+    assert!(tmp
+        .path()
+        .join("UserGames/runners/HyperX-Proton/current/proton")
+        .is_file());
+
+    // HYPERX_PROTON_PATH read-only guard
+    let _env_override = EnvGuard::set(&[("HYPERX_PROTON_PATH", Some("/tmp/manual-proton"))]);
+    let ro_err = backend
+        .install_or_update_proton()
+        .await
+        .expect_err("HYPERX_PROTON_PATH must block install/update");
+    assert!(ro_err.to_string().contains("HYPERX_PROTON_PATH"));
+    drop(_env_override);
+
+    // RunningState::Running guard: launch a short mock game and verify repair/update is rejected
+    let game_dir = tmp.path().join("MockGame");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"MZ").unwrap();
+    // Replace mock proton script with a 1s sleep so RunningState stays Running during the check
+    let current_proton = tmp
+        .path()
+        .join("UserGames/runners/HyperX-Proton/current/proton");
+    fs::write(&current_proton, "#!/bin/sh\nsleep 1\n").unwrap();
+    let install_id = backend
+        .add_install(hyperx_domain::CreateInstallRequest {
+            game_id: "genshin".into(),
+            install_dir: game_dir.to_string_lossy().into_owned(),
+            executable_path: "game.exe".into(),
+            prefix_dir: "".into(),
+            existing_install: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    backend
+        .trigger_game_action(&install_id, hyperx_domain::GameAction::Launch)
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let running_err = backend
+        .repair_proton()
+        .await
+        .expect_err("repair_proton must be rejected while game is running");
+    assert!(running_err.to_string().contains("berjalan"));
+}

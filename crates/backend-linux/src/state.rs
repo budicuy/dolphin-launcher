@@ -50,6 +50,8 @@ pub struct LinuxBackendInner {
     pub(crate) rate_limiter: Arc<game_downloader::SharedRateLimiter>,
     pub(crate) http: reqwest::Client,
     pub(crate) handle: tokio::runtime::Handle,
+    pub(crate) proton_op_in_progress: std::sync::atomic::AtomicBool,
+    pub(crate) proton_status: std::sync::Mutex<hyperx_domain::NativeProtonStatus>,
 }
 
 impl LinuxBackendInner {
