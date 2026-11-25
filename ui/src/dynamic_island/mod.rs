@@ -309,6 +309,16 @@ impl NotificationIsland {
         self.downloads_panel.as_ref()
     }
 
+    /// Returns whether the Settings tab should display an update/attention badge.
+    pub fn settings_tab_needs_attention(proton: &hyperx_domain::NativeProtonStatus) -> bool {
+        proton.update_available
+            || proton.health == hyperx_domain::ProtonHealth::Corrupted
+            || matches!(
+                proton.operation,
+                hyperx_domain::ProtonOperationState::Failed(_)
+            )
+    }
+
     /// Returns the embedded Settings panel entity when hub dependencies are wired.
     pub fn settings_panel(&self) -> Option<&Entity<IslandSettingsPanel>> {
         self.settings_panel.as_ref()
@@ -999,6 +1009,14 @@ impl NotificationIsland {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let proton_status = &self.session.read(cx).native_proton;
+        let settings_needs_attention = Self::settings_tab_needs_attention(proton_status);
+        let settings_has_error = proton_status.health == hyperx_domain::ProtonHealth::Corrupted
+            || matches!(
+                proton_status.operation,
+                hyperx_domain::ProtonOperationState::Failed(_)
+            );
+
         let tabs: [(IslandMenuTab, &'static str, Option<usize>); 2] = [
             (IslandMenuTab::Downloads, "Unduhan", game_badge.map(|(c, _)| c)),
             (IslandMenuTab::Settings, "Settingan", None),
@@ -1062,6 +1080,18 @@ impl NotificationIsland {
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(t.colors.text_on_bright)
                         .child(count.to_string()),
+                );
+            } else if tab == IslandMenuTab::Settings && settings_needs_attention {
+                tab_btn = tab_btn.child(
+                    div()
+                        .id("island_menu_settings_attention_dot")
+                        .size(t.scale.space_xs())
+                        .rounded(t.radius.full)
+                        .bg(if settings_has_error {
+                            t.colors.danger
+                        } else {
+                            t.colors.accent_primary
+                        }),
                 );
             }
 

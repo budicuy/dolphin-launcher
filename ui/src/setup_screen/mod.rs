@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, svg,
+    StyledImage, Window, div, img, prelude::FluentBuilder, svg,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{
@@ -435,6 +435,19 @@ impl Render for SetupScreen {
                                                 .text_size(t.typography.xs())
                                                 .text_color(proton_badge_color)
                                                 .child(proton_badge_text),
+                                        )
+                                        .when(
+                                            native_proton.health
+                                                == hyperx_domain::ProtonHealth::NotInstalled,
+                                            |col| {
+                                                col.child(
+                                                    div()
+                                                        .id("setup_native_proton_auto_download_hint")
+                                                        .text_size(t.typography.xs())
+                                                        .text_color(t.colors.text_muted)
+                                                        .child("HyperX-Proton akan diunduh otomatis di sebelah folder prefix pilihan Anda segera setelah setup selesai."),
+                                                )
+                                            },
                                         ),
                                 ),
                         ),

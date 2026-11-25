@@ -1,9 +1,10 @@
 use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div,
+    StatefulInteractiveElement, Styled, Window, div, relative,
 };
 use hyperx_app_state::format_bytes_compact;
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
+use hyperx_domain::{ProtonHealth, ProtonOperationState, RunningState};
 use hyperx_launcher_settings::{delete_game_in_prefix_warning_message, delete_prefix_warning_message};
 
 use super::IslandSettingsPanel;
@@ -406,18 +407,38 @@ impl Render for IslandSettingsPanel {
                 )
         });
 
-        // 4. HyperX-Proton (Native) Status (Read-only)
-        let native_proton = self.session.read(cx).native_proton.clone();
-        let proton_badge_text = if native_proton.installed {
-            let ver = native_proton.version.as_deref().unwrap_or("Native");
-            format!("Terpasang ({ver})")
-        } else {
-            "HyperX-Proton belum terpasang".to_string()
+        // 4. HyperX-Proton Status & Auto-Updater
+        let (native_proton, running_state) = {
+            let sess = self.session.read(cx);
+            (sess.native_proton.clone(), sess.running_state)
         };
-        let proton_badge_color = if native_proton.installed {
-            t.colors.success
-        } else {
-            t.colors.warning
+        let op_active = matches!(
+            native_proton.operation,
+            ProtonOperationState::Checking
+                | ProtonOperationState::Downloading { .. }
+                | ProtonOperationState::Verifying
+                | ProtonOperationState::Extracting
+        );
+        let actions_disabled = Self::proton_actions_disabled(&native_proton, running_state);
+        let is_env_managed = native_proton.externally_managed
+            && native_proton.path.as_deref() != Some("/usr/share/hyperx-proton");
+        let is_system_managed = native_proton.externally_managed
+            && native_proton.path.as_deref() == Some("/usr/share/hyperx-proton");
+
+        let (proton_badge_text, proton_badge_color) = match &native_proton.operation {
+            ProtonOperationState::Checking => ("Memeriksa", t.colors.accent_primary),
+            ProtonOperationState::Downloading { .. } => ("Mengunduh", t.colors.accent_primary),
+            ProtonOperationState::Verifying => ("Memverifikasi", t.colors.accent_primary),
+            ProtonOperationState::Extracting => ("Mengekstrak", t.colors.accent_primary),
+            ProtonOperationState::Failed(_) => ("Gagal", t.colors.danger),
+            ProtonOperationState::Idle => match native_proton.health {
+                ProtonHealth::Corrupted => ("Perlu Repair", t.colors.danger),
+                ProtonHealth::NotInstalled => ("Belum Terpasang", t.colors.warning),
+                ProtonHealth::Healthy if native_proton.update_available => {
+                    ("Update Tersedia", t.colors.accent_primary)
+                }
+                ProtonHealth::Healthy => ("Aktif", t.colors.success),
+            },
         };
 
         let mut runtime_card = div()
@@ -442,7 +463,7 @@ impl Render for IslandSettingsPanel {
                             .text_size(t.typography.xs())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
-                            .child("HyperX-Proton (Native)"),
+                            .child("HyperX-Proton"),
                     )
                     .child(
                         div()
@@ -457,14 +478,267 @@ impl Render for IslandSettingsPanel {
                             .child(proton_badge_text),
                     ),
             );
+
+        // Installed / latest version & path details
+        let version_line = match (
+            native_proton.version.as_deref(),
+            native_proton.latest_version.as_deref(),
+        ) {
+            (Some(installed), Some(latest)) if native_proton.update_available => {
+                format!("Terpasang: {installed} · Terbaru: {latest}")
+            }
+            (Some(installed), Some(latest)) => {
+                format!("Versi: {installed} (Terbaru: {latest})")
+            }
+            (Some(installed), None) => format!("Versi: {installed}"),
+            (None, Some(latest)) => format!("Versi terbaru tersedia: {latest}"),
+            (None, None) => "Belum ada versi terpasang".to_string(),
+        };
+        runtime_card = runtime_card.child(
+            div()
+                .text_size(t.typography.xs())
+                .text_color(t.colors.text_secondary)
+                .child(version_line),
+        );
+
         if let Some(ref path) = native_proton.path {
             runtime_card = runtime_card.child(
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child(path.clone()),
+                    .child(format!("Lokasi: {path}")),
             );
         }
+
+        if is_env_managed {
+            runtime_card = runtime_card.child(
+                div()
+                    .id("island_settings_proton_env_note")
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.warning)
+                    .child("Dikelola manual via HYPERX_PROTON_PATH (read-only)."),
+            );
+        } else if is_system_managed {
+            runtime_card = runtime_card.child(
+                div()
+                    .id("island_settings_proton_system_note")
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child("Menggunakan paket sistem (/usr/share/hyperx-proton). Klik Install/Update untuk versi lokal."),
+            );
+        }
+
+        // Progress bar during active download / verification / extraction
+        match &native_proton.operation {
+            ProtonOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                speed_bps,
+            } => {
+                let ratio = if *total_bytes > 0 {
+                    (*bytes_downloaded as f32 / *total_bytes as f32).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let pct = (ratio * 100.0).round() as u32;
+                let mb_done = *bytes_downloaded as f64 / (1024.0 * 1024.0);
+                let mb_total = *total_bytes as f64 / (1024.0 * 1024.0);
+                let mb_speed = *speed_bps as f64 / (1024.0 * 1024.0);
+                let progress_label = if *total_bytes > 0 {
+                    format!("{pct}% · {mb_done:.1} MB / {mb_total:.1} MB · {mb_speed:.1} MB/s")
+                } else {
+                    format!("{mb_done:.1} MB · {mb_speed:.1} MB/s")
+                };
+                runtime_card = runtime_card.child(
+                    div()
+                        .id("island_settings_proton_progress")
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child(progress_label),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.scale.space_xs())
+                                .rounded(t.radius.full)
+                                .bg(t.colors.bg_input)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(ratio))
+                                        .rounded(t.radius.full)
+                                        .bg(t.colors.accent_primary),
+                                ),
+                        ),
+                );
+            }
+            ProtonOperationState::Verifying => {
+                runtime_card = runtime_card.child(
+                    div()
+                        .id("island_settings_proton_progress")
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child("Memverifikasi checksum SHA256..."),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.scale.space_xs())
+                                .rounded(t.radius.full)
+                                .bg(t.colors.bg_input)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w_full()
+                                        .rounded(t.radius.full)
+                                        .bg(t.colors.accent_primary),
+                                ),
+                        ),
+                );
+            }
+            ProtonOperationState::Extracting => {
+                runtime_card = runtime_card.child(
+                    div()
+                        .id("island_settings_proton_progress")
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child("Mengekstrak HyperX-Proton secara atomik..."),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.scale.space_xs())
+                                .rounded(t.radius.full)
+                                .bg(t.colors.bg_input)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w_full()
+                                        .rounded(t.radius.full)
+                                        .bg(t.colors.accent_primary),
+                                ),
+                        ),
+                );
+            }
+            _ => {}
+        }
+
+        // Error / Corrupted detail banner
+        let error_detail = match &native_proton.operation {
+            ProtonOperationState::Failed(msg) => Some(msg.clone()),
+            _ if native_proton.health == ProtonHealth::Corrupted => native_proton
+                .issue_detail
+                .clone()
+                .or_else(|| Some("File runtime HyperX-Proton tidak lengkap atau rusak.".to_string())),
+            _ => None,
+        };
+        if let Some(detail) = error_detail {
+            runtime_card = runtime_card.child(
+                div()
+                    .id("island_settings_proton_error_banner")
+                    .p(t.scale.space_xs())
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.danger)
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.danger)
+                    .child(detail),
+            );
+        }
+
+        // Action buttons
+        let show_repair = native_proton.installed
+            || native_proton.health == ProtonHealth::Corrupted
+            || matches!(native_proton.operation, ProtonOperationState::Failed(_));
+        let install_or_update_label = if !native_proton.installed {
+            "Install"
+        } else {
+            "Update"
+        };
+        let highlight_primary =
+            !native_proton.installed || native_proton.update_available;
+        let repair_tone = if native_proton.health == ProtonHealth::Corrupted
+            || matches!(native_proton.operation, ProtonOperationState::Failed(_))
+        {
+            ButtonTone::Danger
+        } else {
+            ButtonTone::Secondary
+        };
+
+        let mut action_row = div()
+            .w_full()
+            .pt(t.scale.space_xxs())
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t.scale.space_xs())
+            .child(
+                Button::new("Cek Update")
+                    .id("island_settings_proton_check_btn")
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .disabled(op_active)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.check_proton_update(cx);
+                    })),
+            )
+            .child(
+                Button::new(install_or_update_label)
+                    .id("island_settings_proton_update_btn")
+                    .tone(if highlight_primary {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Secondary
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(actions_disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.install_or_update_proton(cx);
+                    })),
+            );
+
+        if show_repair {
+            action_row = action_row.child(
+                Button::new("Repair")
+                    .id("island_settings_proton_repair_btn")
+                    .tone(repair_tone)
+                    .size(ButtonSize::Sm)
+                    .disabled(actions_disabled)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.repair_proton(cx);
+                    })),
+            );
+        }
+
+        if running_state != RunningState::Idle {
+            action_row = action_row.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child("Tutup game untuk Install/Update/Repair."),
+            );
+        }
+
+        runtime_card = runtime_card.child(action_row);
 
         // 5. Prefix Management
         let prefixes = self.session.read(cx).prefixes.clone();

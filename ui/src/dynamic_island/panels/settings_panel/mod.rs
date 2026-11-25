@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
-use hyperx_domain::GlobalSettings;
+use hyperx_domain::{GlobalSettings, NativeProtonStatus, ProtonOperationState, RunningState};
 use hyperx_launcher_settings::LauncherSettingsState;
 
 use crate::entities::SessionEntity;
@@ -266,6 +266,102 @@ impl IslandSettingsPanel {
     /// Returns whether popup toast notifications are enabled (default: `true`).
     pub fn popup_notifications_enabled(&self, cx: &App) -> bool {
         self.session.read(cx).notifications.popup_notifications_enabled
+    }
+
+    /// Triggers a manual check for `HyperX-Proton` updates.
+    pub fn check_proton_update(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| match backend.check_proton_update().await {
+            Ok(status) => {
+                session.update(cx, |sess, cx| {
+                    sess.native_proton = status;
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Gagal memeriksa update HyperX-Proton",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Triggers installation or update of `HyperX-Proton`.
+    pub fn install_or_update_proton(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| match backend.install_or_update_proton().await {
+            Ok(status) => {
+                session.update(cx, |sess, cx| {
+                    sess.native_proton = status;
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Gagal memasang/memperbarui HyperX-Proton",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Triggers a clean re-download and repair of `HyperX-Proton`.
+    pub fn repair_proton(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| match backend.repair_proton().await {
+            Ok(status) => {
+                session.update(cx, |sess, cx| {
+                    sess.native_proton = status;
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Gagal memperbaiki HyperX-Proton",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Returns whether `HyperX-Proton` install/update/repair actions must be disabled.
+    pub fn proton_actions_disabled(
+        proton: &NativeProtonStatus,
+        running_state: RunningState,
+    ) -> bool {
+        let op_active = matches!(
+            proton.operation,
+            ProtonOperationState::Checking
+                | ProtonOperationState::Downloading { .. }
+                | ProtonOperationState::Verifying
+                | ProtonOperationState::Extracting
+        );
+        let game_running = running_state != RunningState::Idle;
+        let env_managed = proton.externally_managed
+            && proton.path.as_deref() != Some("/usr/share/hyperx-proton");
+        op_active || game_running || env_managed
     }
 
     /// Enables or disables popup toast notifications in `SessionEntity`.

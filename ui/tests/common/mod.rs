@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_channel::Sender;
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
@@ -15,6 +16,10 @@ use hyperx_domain::{
 pub struct StubBackend {
     subscribers: Mutex<Vec<Sender<BackendEvent>>>,
     install_settings: Mutex<HashMap<InstallId, InstallSettings>>,
+    pub proton_checks: AtomicUsize,
+    pub proton_updates: AtomicUsize,
+    pub proton_repairs: AtomicUsize,
+    pub proton_error: Mutex<Option<String>>,
 }
 
 impl StubBackend {
@@ -37,6 +42,10 @@ impl StubBackend {
         Self {
             subscribers: Mutex::new(Vec::new()),
             install_settings: Mutex::new(install_settings),
+            proton_checks: AtomicUsize::new(0),
+            proton_updates: AtomicUsize::new(0),
+            proton_repairs: AtomicUsize::new(0),
+            proton_error: Mutex::new(None),
         }
     }
 
@@ -295,15 +304,61 @@ impl LauncherBackend for StubBackend {
     }
 
     fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
-        ready(Ok(NativeProtonStatus::default()))
+        self.proton_checks.fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self
+            .proton_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return ready(Err(BackendError::Io(err)));
+        }
+        ready(Ok(NativeProtonStatus {
+            installed: true,
+            version: Some("hyperx-proton-11.0-test".into()),
+            latest_version: Some("hyperx-proton-11.0-next".into()),
+            update_available: true,
+            health: hyperx_domain::ProtonHealth::Healthy,
+            ..Default::default()
+        }))
     }
 
     fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
-        ready(Ok(NativeProtonStatus::default()))
+        self.proton_updates.fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self
+            .proton_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return ready(Err(BackendError::Io(err)));
+        }
+        ready(Ok(NativeProtonStatus {
+            installed: true,
+            version: Some("hyperx-proton-11.0-next".into()),
+            latest_version: Some("hyperx-proton-11.0-next".into()),
+            update_available: false,
+            health: hyperx_domain::ProtonHealth::Healthy,
+            ..Default::default()
+        }))
     }
 
     fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
-        ready(Ok(NativeProtonStatus::default()))
+        self.proton_repairs.fetch_add(1, Ordering::SeqCst);
+        if let Some(err) = self
+            .proton_error
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            return ready(Err(BackendError::Io(err)));
+        }
+        ready(Ok(NativeProtonStatus {
+            installed: true,
+            version: Some("hyperx-proton-11.0-test".into()),
+            health: hyperx_domain::ProtonHealth::Healthy,
+            ..Default::default()
+        }))
     }
 
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
