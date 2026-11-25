@@ -20,10 +20,10 @@ use hyperx_game_settings_ctrl::{
 };
 
 use super::{
-    build_preset_dropdown_options, cycle_modal_focus, extract_runner_options, focusable_button,
-    sync_runner_selection_index, EnvPresetOption, GAME_SETTING_TABS,
+    build_preset_dropdown_options, cycle_modal_focus, focusable_button, EnvPresetOption,
+    GAME_SETTING_TABS,
 };
-use crate::entities::{LibraryEntity, NavigationEntity, RunnersEntity, SessionEntity};
+use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 
 /// 7-tab Linux Game Settings modal view.
 pub mod actions;
@@ -34,7 +34,6 @@ pub struct GameSettingsModal {
     pub(crate) navigation: Entity<NavigationEntity>,
     pub(crate) session: Entity<SessionEntity>,
     pub(crate) library: Entity<LibraryEntity>,
-    pub(crate) runners: Entity<RunnersEntity>,
     pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tab_focus_handles: [FocusHandle; 7],
@@ -64,7 +63,6 @@ pub struct GameSettingsModal {
     pub(crate) target_fps_input: Entity<TextInput>,
     pub(crate) prefix_path_input: Entity<PathInput>,
     pub(crate) xxmi_path_input: Entity<PathInput>,
-    pub(crate) runner_dropdown: Entity<SelectDropdown<String>>,
     pub(crate) preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
     pub(crate) preset_name_input: Entity<TextInput>,
 
@@ -87,17 +85,11 @@ impl GameSettingsModal {
         navigation: Entity<NavigationEntity>,
         session: Entity<SessionEntity>,
         library: Entity<LibraryEntity>,
-        runners: Entity<RunnersEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
-        cx.observe(&runners, |this, _, cx| {
-            this.sync_runner_options(cx);
-            cx.notify();
-        })
-        .detach();
 
         let focus_handle = cx.focus_handle();
         let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
@@ -146,20 +138,6 @@ impl GameSettingsModal {
 
         let prefix_path_input = cx.new(|cx| PathInput::new(true, cx));
         let xxmi_path_input = cx.new(|cx| PathInput::new(true, cx));
-
-        let runner_options = extract_runner_options(&runners.read(cx).runner_groups);
-
-        let runner_dropdown = cx.new(|cx| {
-            let mut dd = SelectDropdown::new(
-                runner_options,
-                |v: &String| v.clone().into(),
-                cx,
-            );
-            if !dd.items.is_empty() {
-                dd.selected_index = Some(0);
-            }
-            dd
-        });
 
         let preset_options =
             build_preset_dropdown_options(&session.read(cx).env_presets, "", false);
@@ -224,7 +202,6 @@ impl GameSettingsModal {
             navigation,
             session,
             library,
-            runners,
             ctrl: GameSettingsController::default(),
             focus_handle,
             tab_focus_handles,
@@ -253,7 +230,6 @@ impl GameSettingsModal {
             target_fps_input,
             prefix_path_input,
             xxmi_path_input,
-            runner_dropdown,
             preset_dropdown,
             preset_name_input,
 
@@ -418,15 +394,6 @@ impl GameSettingsModal {
             cx.notify();
         });
 
-        // 4. Runner dropdown synchronization
-        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
-        let runner_idx = sync_runner_selection_index(&runner_options, &current_settings.runner_version);
-        self.runner_dropdown.update(cx, |dd, cx| {
-            dd.items = runner_options;
-            dd.selected_index = runner_idx;
-            cx.notify();
-        });
-
         cx.notify();
     }
 
@@ -453,7 +420,6 @@ impl GameSettingsModal {
                 self.target_fps_input.read(cx).focus_handle(cx),
             ],
             GameSettingTab::Compat => vec![
-                self.runner_dropdown.read(cx).focus_handle(cx),
                 self.mangohud_toggle_focus.clone(),
                 self.gamemode_toggle_focus.clone(),
                 self.gamescope_toggle_focus.clone(),

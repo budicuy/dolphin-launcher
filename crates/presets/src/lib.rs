@@ -108,7 +108,7 @@ pub fn builtin_env_presets() -> Vec<EnvPreset> {
         },
         EnvPreset {
             id: "hsr".to_string(),
-            name: "Honkai: Star Rail (Linux / DW-Proton)".to_string(),
+            name: "Honkai: Star Rail (Linux / Proton)".to_string(),
             game_id: Some("hsr".to_string()),
             description: "Minimal Honkai: Star Rail preset with STUB_WINTRUST=1, PROTONFIXES_DISABLE=1, and WINEDLLOVERRIDES (lsteamclient=d, KRSDKExternal.exe=d, jsproxy=n,b).".to_string(),
             env_vars: "STUB_WINTRUST=1\nPROTONFIXES_DISABLE=1\nWINEDLLOVERRIDES=\"lsteamclient=d;KRSDKExternal.exe=d;jsproxy=n,b\"".to_string(),

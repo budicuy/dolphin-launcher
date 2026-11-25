@@ -158,7 +158,7 @@ impl HomeOverlaysView {
         &self,
         card: &InstallCard,
         details: Option<&InstallDetails>,
-        settings: Option<&InstallSettings>,
+        _settings: Option<&InstallSettings>,
         catalog_entry: Option<&GameEntry>,
         action_state: &ActiveActionState,
         cx: &Context<Self>,
@@ -227,37 +227,6 @@ impl HomeOverlaysView {
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(t.colors.action_update)
                     .child(format!("Update v{latest_ver} ready")),
-            );
-        }
-
-        if is_installed
-            && let Some(runner) = settings
-                .map(|s| s.runner_version.trim())
-                .filter(|r| !r.is_empty())
-        {
-            header_meta = header_meta.child(
-                div()
-                    .px(t.scale.space_sm())
-                    .py(t.scale.space_xxs())
-                    .bg(t.colors.bg_hud_pill)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .rounded(t.radius.full)
-                    .flex()
-                    .items_center()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        svg()
-                            .path("icons/cpu.svg")
-                            .size(t.scale.icon_sm())
-                            .text_color(t.colors.accent_primary),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child(runner.to_string()),
-                    ),
             );
         }
 

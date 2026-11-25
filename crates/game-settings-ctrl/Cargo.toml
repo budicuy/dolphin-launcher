@@ -9,6 +9,5 @@ name = "hyperx_game_settings_ctrl"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-app-state = { workspace = true }
 hyperx-domain = { workspace = true }
 hyperx-presets = { workspace = true }

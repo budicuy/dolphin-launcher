@@ -5,10 +5,9 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub use hyperx_app_state::{extract_runner_options, sync_runner_selection_index};
 use hyperx_domain::{
     format_prefix_folder_name, CreateInstallRequest, DiskSpaceEstimate, EnvPreset,
-    GamePreflightInfo, RunnerGroup,
+    GamePreflightInfo,
 };
 pub use hyperx_presets::{build_preset_dropdown_options, EnvPresetOption};
 
@@ -83,7 +82,6 @@ pub mod import_rules {
         existing_install: bool,
         skip_hash: bool,
         verify_on_import: bool,
-        runner_version: Option<&str>,
         preset_id: Option<String>,
         selected_optional_packages: &[String],
         rules: &ImportFormState,
@@ -100,7 +98,6 @@ pub mod import_rules {
             prefix_dir,
             existing_install,
             skip_hash,
-            runner_version,
         );
         req.preset_id = preset_id;
         req.verify_on_import = existing_install && verify_on_import;
@@ -124,7 +121,6 @@ pub fn build_download_request(
     prefix_dir: &str,
     existing_install: bool,
     skip_hash: bool,
-    runner_version: Option<&str>,
 ) -> CreateInstallRequest {
     CreateInstallRequest {
         game_id: game_id.trim().to_string(),
@@ -133,10 +129,6 @@ pub fn build_download_request(
         prefix_dir: prefix_dir.trim().to_string(),
         existing_install,
         skip_hash,
-        runner_version: runner_version
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned),
         preset_id: None,
         ..CreateInstallRequest::default()
     }
@@ -258,19 +250,6 @@ pub fn effective_download_bytes(
         .map(|p| p.download_size_bytes)
         .sum();
     pf.download_size_bytes.saturating_add(extra)
-}
-
-/// Computes installed compatibility runner dropdown items and preserved/default selection index.
-pub fn sync_wizard_runner_options(
-    runners: &[RunnerGroup],
-    current_selected: Option<&str>,
-) -> (Vec<String>, Option<usize>) {
-    let options = extract_runner_options(runners);
-    let selected_idx = match current_selected {
-        Some(target) => sync_runner_selection_index(&options, target),
-        None => (!options.is_empty()).then_some(0),
-    };
-    (options, selected_idx)
 }
 
 /// Computes ordered preset dropdown options and preserved/default selection index.
@@ -418,7 +397,6 @@ impl DownloadWizardState {
         existing_install: bool,
         skip_hash: bool,
         verify_on_import: bool,
-        runner_version: Option<&str>,
         preset_id: Option<String>,
     ) -> Result<CreateInstallRequest, String> {
         if existing_install && !self.import_state.is_import_ready(install_dir) {
@@ -440,7 +418,6 @@ impl DownloadWizardState {
             existing_install,
             skip_hash,
             verify_on_import,
-            runner_version,
             preset_id,
             &selected_optional,
             &self.import_state,
@@ -475,11 +452,11 @@ mod tests {
         build_modal_submit_request, should_reveal_exe_override_on_error, ImportFormState,
     };
     use super::*;
-    use hyperx_domain::{OptionalPackageInfo, RunnerVersion};
+    use hyperx_domain::OptionalPackageInfo;
     use hyperx_presets::builtin_env_presets;
 
     #[test]
-    fn build_download_request_trims_and_normalizes_runner() {
+    fn build_download_request_trims_fields() {
         let dl = build_download_request(
             "game_a",
             "/games/game_a",
@@ -487,7 +464,6 @@ mod tests {
             "/prefixes/game_a",
             true,
             false,
-            Some("Wine-GE-Proton8-26"),
         );
         assert_eq!(dl.game_id, "game_a");
         assert_eq!(dl.install_dir, "/games/game_a");
@@ -495,19 +471,16 @@ mod tests {
         assert_eq!(dl.prefix_dir, "/prefixes/game_a");
         assert!(dl.existing_install);
         assert!(!dl.skip_hash);
-        assert_eq!(dl.runner_version.as_deref(), Some("Wine-GE-Proton8-26"));
 
-        let dl_blank_runner = build_download_request(
+        let dl_blank = build_download_request(
             "game_b",
             "/games/game_b",
             "",
             "/prefixes/game_b",
             false,
             false,
-            Some("   "),
         );
-        assert_eq!(dl_blank_runner.runner_version, None);
-        assert_eq!(dl_blank_runner.executable_path, "");
+        assert_eq!(dl_blank.executable_path, "");
     }
 
     #[test]
@@ -525,7 +498,6 @@ mod tests {
             true,
             false,
             false,
-            Some("cachyos-11"),
             None,
             &[],
             &rules,
@@ -554,7 +526,6 @@ mod tests {
             true,
             false,
             true,
-            Some("cachyos-11"),
             Some("universal-default".into()),
             &["hd".to_string()],
             &rules,
@@ -575,7 +546,6 @@ mod tests {
             false,
             true,
             true,
-            Some("cachyos-11"),
             Some("wuwa".into()),
             &["audio-jp".to_string()],
             &rules,
@@ -671,7 +641,6 @@ mod tests {
                 false,
                 false,
                 None,
-                None,
             )
             .unwrap_err();
         assert_eq!(err, "Please select an existing game directory.");
@@ -684,28 +653,6 @@ mod tests {
         assert!(!wiz.is_submitting);
         assert!(!wiz.import_state.show_executable_override());
         assert_eq!(wiz.import_state.error_message(), None);
-
-        let groups = vec![RunnerGroup {
-            name: "Proton".into(),
-            description: "Proton".into(),
-            versions: vec![
-                RunnerVersion {
-                    version: "Proton-GE-9-20".into(),
-                    installed: true,
-                    downloading: false,
-                    progress: 1.0,
-                },
-                RunnerVersion {
-                    version: "Proton-GE-9-21".into(),
-                    installed: false,
-                    downloading: false,
-                    progress: 0.0,
-                },
-            ],
-        }];
-        let (runner_opts, runner_idx) = sync_wizard_runner_options(&groups, None);
-        assert_eq!(runner_opts, vec!["Proton-GE-9-20".to_string()]);
-        assert_eq!(runner_idx, Some(0));
 
         let presets = builtin_env_presets();
         let (preset_opts, preset_idx) = sync_wizard_preset_options(&presets, "wuwa", Some("wuwa"));

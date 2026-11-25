@@ -11,7 +11,7 @@ use hyperx_components::tokens::init_design_system;
 use hyperx_system_tray::{is_ui_child_process, run_tray_supervisor};
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity, resolve_log_dir,
+    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
     resolve_profile_dir, spawn_event_dispatcher,
 };
 
@@ -43,7 +43,6 @@ fn launch_application(cx: &mut App) {
     let navigation = cx.new(|_| NavigationEntity::new());
     let library = cx.new(|_| LibraryEntity::new());
     let queue = cx.new(|_| QueueUiEntity::new());
-    let runners = cx.new(|_| RunnersEntity::new());
     let configured_session = hyperx_app::create_configured_session_state(
         resolve_log_dir(),
         resolve_profile_dir(),
@@ -51,7 +50,7 @@ fn launch_application(cx: &mut App) {
     );
     let session = cx.new(|_| SessionEntity(configured_session));
 
-    hydrate_initial_bootstrap_blocking(&linux, &library, &queue, &runners, &session, cx);
+    hydrate_initial_bootstrap_blocking(&linux, &library, &queue, &session, cx);
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(linux);
 
@@ -59,7 +58,6 @@ fn launch_application(cx: &mut App) {
         event_rx,
         library.clone(),
         queue.clone(),
-        runners.clone(),
         session.clone(),
         cx,
     )
@@ -70,7 +68,6 @@ fn launch_application(cx: &mut App) {
         navigation: navigation.clone(),
         library: library.clone(),
         queue: queue.clone(),
-        runners: runners.clone(),
         session: session.clone(),
     };
 

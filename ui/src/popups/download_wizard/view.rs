@@ -99,35 +99,7 @@ impl Render for DownloadGameModal {
 
         body = body.child(prefix_path_row);
 
-        // 4. Linux Runner Selector
-        let has_installed_runner = !self.runner_dropdown.read(cx).items.is_empty();
-        let runner_warning = if !has_installed_runner {
-            Some(
-                div()
-                    .text_size(t.typography.xs())
-                    .text_color(t.colors.warning)
-                    .child("Belum ada Proton terpasang. Install Proton dari tab Proton terlebih dahulu."),
-            )
-        } else {
-            None
-        };
-        let runner_row = div()
-            .flex()
-            .flex_col()
-            .gap(t.scale.space_xxs())
-            .child(
-                div()
-                    .text_size(t.typography.xs())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.colors.text_secondary)
-                    .child("Compatibility Runner (Linux)"),
-            )
-            .child(self.runner_dropdown.clone())
-            .children(runner_warning);
-
-        body = body.child(runner_row);
-
-        // 4.5 Environment Preset Selector & Verify Toggle (when existing_install is true)
+        // 4. Environment Preset Selector & Verify Toggle (when existing_install is true)
         if existing_install {
             body = body.child(
                 div()

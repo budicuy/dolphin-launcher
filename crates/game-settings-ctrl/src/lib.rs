@@ -4,10 +4,9 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-pub use hyperx_app_state::{extract_runner_options, sync_runner_selection_index};
 use hyperx_domain::{
     EnvPreset, GameSettingTab, InstallSettingPatch, InstallSettings, OptionalPackageInfo,
-    RunnerGroup, UninstallOptions,
+    UninstallOptions,
 };
 pub use hyperx_presets::{
     build_preset_dropdown_options, match_preset_id_for_settings, EnvPresetOption,
@@ -79,7 +78,6 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         executable_path: String::new(),
         launch_args: String::new(),
         env_vars: String::new(),
-        runner_version: "Proton-GE-9-20".into(),
         prefix_path: format!("/home/prefixes/{install_id}"),
         enable_mangohud: false,
         enable_gamemode: false,
@@ -179,23 +177,12 @@ pub fn sync_game_preset_options(
     (options, selected_idx)
 }
 
-/// Builds installed compatibility runner options and resolves the target runner index.
-pub fn sync_game_runner_options(
-    runners: &[RunnerGroup],
-    target_runner: &str,
-) -> (Vec<String>, Option<usize>) {
-    let options = extract_runner_options(runners);
-    let idx = sync_runner_selection_index(&options, target_runner);
-    (options, idx)
-}
-
 /// Validates form inputs and produces an [`InstallSettingPatch`] ready to persist.
 #[allow(clippy::too_many_arguments)]
 pub fn build_install_setting_patch(
     executable_path: &str,
     launch_args: &str,
     env_vars: &str,
-    runner_version: Option<String>,
     prefix_path: &str,
     enable_mangohud: bool,
     enable_gamemode: bool,
@@ -211,7 +198,6 @@ pub fn build_install_setting_patch(
         executable_path: Some(executable_path.to_string()),
         launch_args: Some(launch_args.to_string()),
         env_vars: Some(env_vars.to_string()),
-        runner_version,
         prefix_path: Some(prefix_path.to_string()),
         enable_mangohud: Some(enable_mangohud),
         enable_gamemode: Some(enable_gamemode),
@@ -234,9 +220,6 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(ref ev) = patch.env_vars {
         settings.env_vars = ev.clone();
-    }
-    if let Some(ref rv) = patch.runner_version {
-        settings.runner_version = rv.clone();
     }
     if let Some(ref pp) = patch.prefix_path {
         settings.prefix_path = pp.clone();
@@ -400,7 +383,6 @@ impl GameSettingsController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperx_domain::RunnerVersion;
 
     #[test]
     fn uninstall_ack_validation() {
@@ -448,33 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn extract_runner_options_and_selection_clamp_test() {
-        let empty_runners: Vec<RunnerGroup> = vec![];
-        assert!(extract_runner_options(&empty_runners).is_empty());
-
-        let populated = vec![RunnerGroup {
-            name: "Proton".into(),
-            description: "Valve Proton".into(),
-            versions: vec![
-                RunnerVersion {
-                    version: "GE-Proton-9-20".into(),
-                    installed: true,
-                    downloading: false,
-                    progress: 1.0,
-                },
-                RunnerVersion {
-                    version: "UMU-Proton-10.0-4".into(),
-                    installed: false,
-                    downloading: false,
-                    progress: 0.0,
-                },
-            ],
-        }];
-        let extracted = extract_runner_options(&populated);
-        assert_eq!(extracted, vec!["GE-Proton-9-20".to_string()]);
-    }
-
-    #[test]
     fn game_setting_tabs_completeness() {
         assert_eq!(GAME_SETTING_TABS.len(), 7);
         assert_eq!(GAME_SETTING_TABS[0], GameSettingTab::General);
@@ -500,34 +455,6 @@ mod tests {
 
         assert_eq!(next_tab_index(0, true), 6);
         assert_eq!(next_tab_index(6, false), 0);
-    }
-
-    #[test]
-    fn runner_selection_index_sync_test() {
-        let options = vec![
-            "Proton-GE-9-20".to_string(),
-            "Proton-Experimental".to_string(),
-            "Wine-GE-8-26".to_string(),
-            "System Wine".to_string(),
-        ];
-
-        assert_eq!(sync_runner_selection_index(&options, "Wine-GE-8-26"), Some(2));
-        assert_eq!(
-            sync_runner_selection_index(&options, "Proton-GE-9-20"),
-            Some(0)
-        );
-        assert_eq!(sync_runner_selection_index(&options, "System Wine"), Some(3));
-        assert_eq!(
-            sync_runner_selection_index(&options, "  Proton-Experimental  "),
-            Some(1)
-        );
-        assert_eq!(
-            sync_runner_selection_index(&options, "Proton-Custom-99"),
-            Some(0)
-        );
-        assert_eq!(sync_runner_selection_index(&options, ""), Some(0));
-        assert_eq!(sync_runner_selection_index(&options, "   "), Some(0));
-        assert_eq!(sync_runner_selection_index(&[], "Wine-GE-8-26"), None);
     }
 
     #[test]
@@ -585,7 +512,6 @@ mod tests {
             "/games/wuwa/game.exe",
             "-SkipSplash",
             "FOO=1",
-            Some("Proton-GE-9-20".into()),
             "/prefixes/SHARED",
             true,
             true,

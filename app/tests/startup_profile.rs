@@ -8,7 +8,7 @@ use hyperx_backend_linux::LinuxBackend;
 use hyperx_components::tokens::DesignTokens;
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity, resolve_log_dir,
+    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
     resolve_profile_dir,
 };
 use hyperx_ui::root_shell::RootShell;
@@ -39,7 +39,6 @@ fn profile_frontend_startup_baseline() {
         let navigation = cx.new(|_| NavigationEntity::new());
         let library = cx.new(|_| LibraryEntity::new());
         let queue = cx.new(|_| QueueUiEntity::new());
-        let runners = cx.new(|_| RunnersEntity::new());
         let session_state = create_configured_session_state(
             resolve_log_dir(),
             resolve_profile_dir(),
@@ -57,7 +56,6 @@ fn profile_frontend_startup_baseline() {
                         navigation,
                         library,
                         queue,
-                        runners,
                         session,
                         cx,
                     )

@@ -124,7 +124,6 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         config_dir: tmp.path().join("config"),
         data_dir: tmp.path().join("data"),
         cache_dir: tmp.path().join("cache"),
-        umu_data_dir: tmp.path().join("umu"),
     };
     dirs.ensure_base_directories().expect("dirs");
 

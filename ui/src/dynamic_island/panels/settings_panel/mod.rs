@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
-use hyperx_domain::{GlobalSettings, SteamRuntimeId};
+use hyperx_domain::GlobalSettings;
 use hyperx_launcher_settings::LauncherSettingsState;
 
 use crate::entities::SessionEntity;
@@ -105,25 +105,6 @@ impl IslandSettingsPanel {
             use_shared_prefix_toggle,
             allow_downloads_while_playing_toggle,
         }
-    }
-
-    fn spawn_runtime_action(&self, id: SteamRuntimeId, action: &'static str, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        cx.spawn(async move |_, cx| {
-            let res = match action {
-                "install" => backend.install_steam_runtime(id).await,
-                "repair" => backend.repair_steam_runtime(id).await,
-                _ => backend.uninstall_steam_runtime(id).await,
-            };
-            if let Err(err) = res {
-                session.update(cx, |s, cx| {
-                    s.push_notification(err.to_string(), true, None, "settings");
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 
     fn delete_prefix_confirmed(&mut self, prefix_name: String, cx: &mut Context<Self>) {

@@ -347,20 +347,6 @@ impl GameSettingsModal {
                     .gap(t.scale.space_md())
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_secondary)
-                                    .child("Compatibility Runner (Linux)"),
-                            )
-                            .child(self.runner_dropdown.clone()),
-                    )
-                    .child(
-                        div()
                             .p(t.scale.space_md())
                             .bg(t.colors.bg_surface)
                             .border_1()

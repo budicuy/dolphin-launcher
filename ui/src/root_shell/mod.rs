@@ -13,8 +13,8 @@ use hyperx_game_focus::GameFocusController;
 
 use crate::dynamic_island::{IslandHubDeps, NotificationIsland};
 use crate::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
-    UserProfileStore, resolve_profile_dir,
+    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
+    resolve_profile_dir,
 };
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
 use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
@@ -33,7 +33,6 @@ pub struct RootShell {
     navigation: Entity<NavigationEntity>,
     _library: Entity<LibraryEntity>,
     _queue: Entity<QueueUiEntity>,
-    _runners: Entity<RunnersEntity>,
     _session: Entity<SessionEntity>,
     focus_handle: FocusHandle,
     last_active_overlay: ActiveOverlay,
@@ -56,7 +55,6 @@ impl RootShell {
         navigation: Entity<NavigationEntity>,
         library: Entity<LibraryEntity>,
         queue: Entity<QueueUiEntity>,
-        runners: Entity<RunnersEntity>,
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -65,7 +63,6 @@ impl RootShell {
             navigation,
             library,
             queue,
-            runners,
             session,
             UserProfileStore::new(resolve_profile_dir()),
             cx,
@@ -79,7 +76,6 @@ impl RootShell {
         navigation: Entity<NavigationEntity>,
         library: Entity<LibraryEntity>,
         queue: Entity<QueueUiEntity>,
-        runners: Entity<RunnersEntity>,
         session: Entity<SessionEntity>,
         profile_store: UserProfileStore,
         cx: &mut Context<Self>,
@@ -95,12 +91,10 @@ impl RootShell {
             backend: Arc::clone(&backend),
             library: library.clone(),
             queue: queue.clone(),
-            runners: runners.clone(),
         };
         let setup_screen = cx.new(|cx| {
             SetupScreen::new(
                 Arc::clone(&backend),
-                runners.clone(),
                 session.clone(),
                 profile_store.clone(),
                 cx,
@@ -153,7 +147,6 @@ impl RootShell {
                 Arc::clone(&backend),
                 navigation.clone(),
                 session.clone(),
-                runners.clone(),
                 cx,
             )
         });
@@ -164,7 +157,6 @@ impl RootShell {
                 navigation.clone(),
                 session.clone(),
                 library.clone(),
-                runners.clone(),
                 cx,
             )
         });
@@ -276,18 +268,11 @@ impl RootShell {
         })
         .detach();
 
-        // 4. Observe runners for reactive runner installation progress
-        cx.observe(&runners, |_this, _, cx| {
-            cx.notify();
-        })
-        .detach();
-
         Self {
             _backend: backend,
             navigation,
             _library: library,
             _queue: queue,
-            _runners: runners,
             _session: session,
             focus_handle,
             last_active_overlay: ActiveOverlay::None,

@@ -9,6 +9,5 @@ name = "hyperx_download_wizard"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-app-state = { workspace = true }
 hyperx-domain = { workspace = true }
 hyperx-presets = { workspace = true }
