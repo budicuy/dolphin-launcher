@@ -11,12 +11,23 @@ use serde::{Deserialize, Serialize};
 use tokio::io::AsyncBufReadExt;
 
 use hyperx_domain::{
-    BackendError, BackendEvent, ConnectivityStatus, NativeProtonStatus, RunningState,
+    BackendError, BackendEvent, ConnectivityStatus, NativeProtonStatus, ProtonHealth, RunningState,
 };
 use hyperx_storage::{atomic_write_bytes, LinuxDirs};
 use hyperx_wine_prefix::resolve_effective_wineprefix;
 
 const SYSTEM_HYPERX_PROTON_ROOT: &str = "/usr/share/hyperx-proton";
+
+/// Critical runtime files required for a `HyperX-Proton` installation to be considered healthy.
+pub const REQUIRED_PROTON_RUNTIME_FILES: &[&str] = &[
+    "files/bin/wine",
+    "files/bin/wineserver",
+    "files/lib/dxvk/x86_64-windows/d3d11.dll",
+    "files/lib/dxvk/x86_64-windows/dxgi.dll",
+    "files/lib/vkd3d-proton/x86_64-windows/d3d12.dll",
+    "files/lib/vkd3d-proton/x86_64-windows/d3d12core.dll",
+    "files/lib/wine/icu/x86_64-windows/icuuc68.dll",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 struct HyperxNativeManifest {
@@ -149,6 +160,280 @@ pub fn probe_hyperx_proton(dirs: &LinuxDirs) -> NativeProtonStatus {
     resolve_hyperx_proton_root(dirs)
         .map(|(_, status)| status)
         .unwrap_or_default()
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let probe = dir.join(format!(".hyperx-write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn is_disallowed_portable_dir(exe_dir: &Path) -> bool {
+    let disallowed_exact = ["/usr/bin", "/usr/local/bin", "/bin", "/sbin", "/usr/sbin"];
+    let normalized = exe_dir.to_string_lossy();
+    let trimmed = normalized.trim_end_matches('/');
+    if disallowed_exact.contains(&trimmed) {
+        return true;
+    }
+
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if exe_dir == home.join(".local/bin") || exe_dir == home.join(".cargo/bin") {
+            return true;
+        }
+    }
+
+    let comps: Vec<String> = exe_dir
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    for pair in comps.windows(2) {
+        if (pair[0] == ".local" || pair[0] == ".cargo") && pair[1] == "bin" {
+            return true;
+        }
+        if pair[0] == "target" && (pair[1] == "debug" || pair[1] == "release") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns `true` only when `exe_dir` is a safe writable portable launcher directory.
+///
+/// Rejects system bin directories, `~/.local/bin`, `~/.cargo/bin`, and Cargo `target/{debug,release}`
+/// unless `HYPERX_PORTABLE=1` is explicitly set. Without `HYPERX_PORTABLE=1`, also requires
+/// either a `.portable` marker file or an existing `HyperX-Proton` directory.
+pub fn is_portable_exe_dir(exe_dir: &Path, portable_env: Option<&str>) -> bool {
+    let forced = portable_env
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
+    if forced {
+        return is_dir_writable(exe_dir);
+    }
+
+    if is_disallowed_portable_dir(exe_dir) {
+        return false;
+    }
+
+    let has_marker = exe_dir.join(".portable").exists() || exe_dir.join("HyperX-Proton").is_dir();
+    has_marker && is_dir_writable(exe_dir)
+}
+
+/// Resolves the writable installation base directory (`.../HyperX-Proton`) for auto-install/update.
+pub fn resolve_proton_install_base(
+    dirs: &LinuxDirs,
+    default_prefix_dir: &str,
+    exe_dir: Option<&Path>,
+) -> PathBuf {
+    let portable_env = std::env::var("HYPERX_PORTABLE").ok();
+    if let Some(dir) = exe_dir {
+        if is_portable_exe_dir(dir, portable_env.as_deref()) {
+            return dir.join("HyperX-Proton");
+        }
+    }
+
+    let trimmed = default_prefix_dir.trim();
+    if !trimmed.is_empty() {
+        let prefix_path = Path::new(trimmed);
+        if let Some(parent) = prefix_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                return parent.join("runners").join("HyperX-Proton");
+            }
+        }
+        return prefix_path.join("runners").join("HyperX-Proton");
+    }
+
+    dirs.runners_dir().join("HyperX-Proton")
+}
+
+fn parse_version_tuple(raw: &str) -> Vec<u64> {
+    let mut s = raw.trim();
+    if let Some(rest) = s.strip_prefix("hyperx-proton-") {
+        s = rest;
+    } else if let Some(rest) = s.strip_prefix('v').or_else(|| s.strip_prefix('V')) {
+        s = rest;
+    }
+
+    s.split(['.', '-', '_'])
+        .filter_map(|part| {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() {
+                None
+            } else {
+                digits.parse::<u64>().ok()
+            }
+        })
+        .collect()
+}
+
+/// Returns `true` strictly when `latest` is a newer version than `installed`.
+/// Prevents downgrade nags when a local/dev build is newer than the latest release.
+pub fn is_version_newer(installed: &str, latest: &str) -> bool {
+    let inst_nums = parse_version_tuple(installed);
+    let latest_nums = parse_version_tuple(latest);
+    if !inst_nums.is_empty() && !latest_nums.is_empty() {
+        latest_nums > inst_nums
+    } else {
+        installed.trim() != latest.trim()
+    }
+}
+
+/// Performs deep integrity validation of a `HyperX-Proton` root, checking `proton` (+x),
+/// `hyperx-native.json` (schema v1, native, no SteamRT), and all [`REQUIRED_PROTON_RUNTIME_FILES`].
+pub fn validate_hyperx_proton_root_deep(
+    root: &Path,
+    externally_managed: bool,
+) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
+    let (resolved, mut status) = validate_hyperx_proton_root(root)?;
+    for rel in REQUIRED_PROTON_RUNTIME_FILES {
+        if !resolved.join(rel).is_file() {
+            return Err(BackendError::Validation(format!(
+                "File runtime HyperX-Proton hilang atau rusak: {rel}"
+            )));
+        }
+    }
+    status.health = ProtonHealth::Healthy;
+    status.externally_managed = externally_managed;
+    status.issue_detail = None;
+    Ok((resolved, status))
+}
+
+fn read_manifest_version_best_effort(root: &Path) -> Option<String> {
+    std::fs::read_to_string(root.join("hyperx-native.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<HyperxNativeManifest>(&raw).ok())
+        .map(|m| m.version.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::fs::read_to_string(root.join("version"))
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        })
+}
+
+fn build_probe_candidates(
+    dirs: &LinuxDirs,
+    default_prefix_dir: &str,
+    exe_dir: Option<&Path>,
+) -> Vec<(PathBuf, bool)> {
+    let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
+    let portable_env = std::env::var("HYPERX_PORTABLE").ok();
+    if let Some(dir) = exe_dir {
+        if is_portable_exe_dir(dir, portable_env.as_deref()) {
+            candidates.push((dir.join("HyperX-Proton").join("current"), false));
+        }
+    }
+
+    let trimmed = default_prefix_dir.trim();
+    if !trimmed.is_empty() {
+        let prefix_path = Path::new(trimmed);
+        let sibling_base = match prefix_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.join("runners").join("HyperX-Proton"),
+            _ => prefix_path.join("runners").join("HyperX-Proton"),
+        };
+        let sibling_current = sibling_base.join("current");
+        if !candidates.iter().any(|(p, _)| p == &sibling_current) {
+            candidates.push((sibling_current, false));
+        }
+    }
+
+    let default_current = dirs.runners_dir().join("HyperX-Proton").join("current");
+    if !candidates.iter().any(|(p, _)| p == &default_current) {
+        candidates.push((default_current, false));
+    }
+
+    candidates.push((PathBuf::from(SYSTEM_HYPERX_PROTON_ROOT), true));
+    candidates
+}
+
+/// Resolves and deep-validates `HyperX-Proton` using settings (`default_prefix_dir`, portable `exe_dir`).
+pub fn resolve_hyperx_proton_root_for_settings(
+    dirs: &LinuxDirs,
+    default_prefix_dir: &str,
+    exe_dir: Option<&Path>,
+) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
+    if let Some(override_root) = std::env::var_os("HYPERX_PROTON_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        return validate_hyperx_proton_root_deep(&override_root, true);
+    }
+
+    for (candidate, ext) in build_probe_candidates(dirs, default_prefix_dir, exe_dir) {
+        if candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
+            return validate_hyperx_proton_root_deep(&candidate, ext);
+        }
+    }
+
+    Err(BackendError::NotFound(
+        "HyperX-Proton belum terpasang".to_string(),
+    ))
+}
+
+/// Non-failing deep probe returning [`NativeProtonStatus`] (including `Corrupted` with `issue_detail`
+/// and `externally_managed` flags) for UI display and startup orchestration.
+pub fn probe_hyperx_proton_for_settings(
+    dirs: &LinuxDirs,
+    default_prefix_dir: &str,
+    exe_dir: Option<&Path>,
+) -> NativeProtonStatus {
+    if let Some(override_root) = std::env::var_os("HYPERX_PROTON_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
+        return match validate_hyperx_proton_root_deep(&override_root, true) {
+            Ok((_, status)) => status,
+            Err(err) => NativeProtonStatus {
+                installed: false,
+                version: read_manifest_version_best_effort(&override_root),
+                path: Some(override_root.to_string_lossy().into_owned()),
+                health: if override_root.exists() {
+                    ProtonHealth::Corrupted
+                } else {
+                    ProtonHealth::NotInstalled
+                },
+                issue_detail: Some(err.to_string()),
+                externally_managed: true,
+                ..Default::default()
+            },
+        };
+    }
+
+    for (candidate, ext) in build_probe_candidates(dirs, default_prefix_dir, exe_dir) {
+        if candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
+            return match validate_hyperx_proton_root_deep(&candidate, ext) {
+                Ok((_, status)) => status,
+                Err(err) => NativeProtonStatus {
+                    installed: false,
+                    version: read_manifest_version_best_effort(&candidate),
+                    path: Some(candidate.to_string_lossy().into_owned()),
+                    health: ProtonHealth::Corrupted,
+                    issue_detail: Some(err.to_string()),
+                    externally_managed: ext,
+                    ..Default::default()
+                },
+            };
+        }
+    }
+
+    NativeProtonStatus {
+        installed: false,
+        health: ProtonHealth::NotInstalled,
+        externally_managed: false,
+        ..Default::default()
+    }
 }
 
 /// Zero-sized facade exposing game launch planning and session lifecycle methods.
