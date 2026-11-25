@@ -6,15 +6,128 @@ use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState
 use hyperx_game_launcher::{
     collect_descendants, environ_matches_session, find_primary_session_pid,
     is_pid_alive_non_zombie, is_session_alive, parse_env_vars, parse_launch_args,
-    prepare_launch_plan, spawn_and_track_game, spawn_and_track_game_to_log,
-    spawn_and_track_game_with_options, terminate_session_processes, LaunchPlan,
-    PersistedSessionInfo,
+    prepare_launch_plan, probe_hyperx_proton, resolve_hyperx_proton_root_with_candidates,
+    spawn_and_track_game, spawn_and_track_game_to_log, spawn_and_track_game_with_options,
+    terminate_session_processes, LaunchPlan, PersistedSessionInfo,
 };
+use hyperx_storage::LinuxDirs;
 
 fn make_executable(path: &std::path::Path) {
     let mut perms = fs::metadata(path).expect("metadata").permissions();
     perms.set_mode(0o755);
     fs::set_permissions(path, perms).expect("set_permissions");
+}
+
+fn create_mock_hyperx_proton(root: &std::path::Path, version: &str, script: &str) {
+    fs::create_dir_all(root).unwrap();
+    let proton_bin = root.join("proton");
+    fs::write(&proton_bin, script).unwrap();
+    make_executable(&proton_bin);
+    fs::write(
+        root.join("hyperx-native.json"),
+        format!(
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn resolve_hyperx_proton_root_prefers_env_then_local_current_then_system() {
+    let tmp = TempDir::new().expect("tempdir");
+    let env_root = tmp.path().join("env-proton");
+    let local_current = tmp.path().join("runners/HyperX-Proton/current");
+    let system_root = tmp.path().join("usr-share-hyperx-proton");
+
+    create_mock_hyperx_proton(&env_root, "env-ver", "#!/bin/sh\nexit 0\n");
+    create_mock_hyperx_proton(&local_current, "local-ver", "#!/bin/sh\nexit 0\n");
+    create_mock_hyperx_proton(&system_root, "system-ver", "#!/bin/sh\nexit 0\n");
+
+    // 1. Env override wins
+    let (resolved, status) = resolve_hyperx_proton_root_with_candidates(
+        Some(&env_root),
+        &local_current,
+        &system_root,
+    )
+    .expect("env override");
+    assert_eq!(resolved, env_root);
+    assert!(status.installed);
+    assert_eq!(status.version.as_deref(), Some("env-ver"));
+
+    // 2. Local current wins over system
+    let (resolved, status) =
+        resolve_hyperx_proton_root_with_candidates(None, &local_current, &system_root)
+            .expect("local current");
+    assert_eq!(resolved, local_current);
+    assert_eq!(status.version.as_deref(), Some("local-ver"));
+
+    // 3. System fallback when local absent
+    fs::remove_dir_all(&local_current).unwrap();
+    let (resolved, status) =
+        resolve_hyperx_proton_root_with_candidates(None, &local_current, &system_root)
+            .expect("system fallback");
+    assert_eq!(resolved, system_root);
+    assert_eq!(status.version.as_deref(), Some("system-ver"));
+
+    // 4. Probe returns uninstalled when dirs has no local or system (if env unset)
+    let empty_dirs = LinuxDirs {
+        config_dir: tmp.path().join("empty_cfg"),
+        data_dir: tmp.path().join("empty_data"),
+        cache_dir: tmp.path().join("empty_cache"),
+    };
+    let _ = probe_hyperx_proton(&empty_dirs);
+}
+
+#[test]
+fn resolve_hyperx_proton_root_rejects_missing_or_invalid_manifest() {
+    let tmp = TempDir::new().expect("tempdir");
+    let missing = tmp.path().join("missing");
+    let err = resolve_hyperx_proton_root_with_candidates(
+        None,
+        &missing,
+        &tmp.path().join("also-missing"),
+    );
+    assert!(matches!(err, Err(BackendError::NotFound(_))));
+
+    // Missing hyperx-native.json
+    let no_manifest = tmp.path().join("no-manifest");
+    fs::create_dir_all(&no_manifest).unwrap();
+    fs::write(no_manifest.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&no_manifest.join("proton"));
+    let err = resolve_hyperx_proton_root_with_candidates(
+        Some(&no_manifest),
+        &missing,
+        &missing,
+    );
+    assert!(matches!(err, Err(BackendError::NotFound(_))));
+
+    // Invalid runner_mode != "native"
+    let bad_manifest = tmp.path().join("bad-manifest");
+    fs::create_dir_all(&bad_manifest).unwrap();
+    fs::write(bad_manifest.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
+    make_executable(&bad_manifest.join("proton"));
+    fs::write(
+        bad_manifest.join("hyperx-native.json"),
+        r#"{"schema_version":1,"runner_mode":"container","requires_steamrt":true,"version":"1.0"}"#,
+    )
+    .unwrap();
+    let err = resolve_hyperx_proton_root_with_candidates(
+        Some(&bad_manifest),
+        &missing,
+        &missing,
+    );
+    assert!(matches!(err, Err(BackendError::Validation(_))));
+
+    // Non-executable proton binary
+    let non_exec = tmp.path().join("non-exec");
+    create_mock_hyperx_proton(&non_exec, "1.0", "#!/bin/sh\nexit 0\n");
+    fs::set_permissions(non_exec.join("proton"), fs::Permissions::from_mode(0o644)).unwrap();
+    let err = resolve_hyperx_proton_root_with_candidates(
+        Some(&non_exec),
+        &missing,
+        &missing,
+    );
+    assert!(matches!(err, Err(BackendError::Validation(_))));
 }
 
 #[test]
@@ -86,10 +199,6 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-steamrt-entry");
-    fs::write(&fake_umu, "#!/bin/sh\nexit 0\n").unwrap();
-    make_executable(&fake_umu);
-
     let game_dir = base.join("Game");
     fs::create_dir_all(&game_dir).unwrap();
     let game_exe = game_dir.join("game.exe");
@@ -99,27 +208,11 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     let pfx_drive_c = prefix_dir.join("pfx").join("drive_c");
     fs::create_dir_all(&pfx_drive_c).unwrap();
 
-    let runner_dir = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&runner_dir).unwrap();
-    let proton_bin = runner_dir.join("proton");
-    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
-    make_executable(&proton_bin);
-
-    let bad_umu = base.join("non-existent-umu");
-    let err_umu = prepare_launch_plan(
-        &bad_umu,
-        &game_exe,
-        &prefix_dir,
-        &runner_dir,
-        "--windowed",
-        "FOO=bar",
-        false,
-    );
-    assert!(matches!(err_umu, Err(BackendError::NotFound(_))));
+    let runner_dir = base.join("runners").join("HyperX-Proton").join("current");
+    create_mock_hyperx_proton(&runner_dir, "hyperx-proton-11.0", "#!/bin/sh\nexit 0\n");
 
     let bad_exe = game_dir.join("missing.exe");
     let err_exe = prepare_launch_plan(
-        &fake_umu,
         &bad_exe,
         &prefix_dir,
         &runner_dir,
@@ -132,7 +225,6 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     let empty_runner = base.join("runners").join("Empty");
     fs::create_dir_all(&empty_runner).unwrap();
     let err_runner = prepare_launch_plan(
-        &fake_umu,
         &game_exe,
         &prefix_dir,
         &empty_runner,
@@ -142,12 +234,7 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     );
     assert!(matches!(err_runner, Err(BackendError::NotFound(_))));
 
-    #[cfg(unix)]
-    {
-        std::fs::set_permissions(&fake_umu, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
     let plan = prepare_launch_plan(
-        &fake_umu,
         &game_exe,
         &prefix_dir,
         &runner_dir,
@@ -157,7 +244,6 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     )
     .expect("prepare_launch_plan should succeed");
 
-    assert_eq!(plan.steamrt_entry_point, fake_umu);
     assert_eq!(plan.executable, game_exe);
     assert_eq!(plan.working_dir, game_dir);
     assert_eq!(plan.wineprefix, prefix_dir.join("pfx"));
@@ -174,13 +260,12 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
 }
 
 #[tokio::test]
-async fn test_spawn_and_track_game_success_exit_after_launch_false() {
+async fn execute_launch_plan_invokes_proton_directly_without_steamrt() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
     let out_file = base.join("captured_env.txt");
-    let fake_umu = base.join("fake-steamrt-entry");
-
+    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
     let script = format!(
         r#"#!/bin/sh
 set -e
@@ -189,6 +274,7 @@ PWD=$PWD
 WINEPREFIX=$WINEPREFIX
 WINEARCH=$WINEARCH
 UMU_ID=$UMU_ID
+STEAM_COMPAT_MOUNTS=$STEAM_COMPAT_MOUNTS
 STEAM_COMPAT_TOOL_PATHS=$STEAM_COMPAT_TOOL_PATHS
 SteamAppId=$SteamAppId
 SteamGameId=$SteamGameId
@@ -201,8 +287,7 @@ exit 0
 "#,
         out = out_file.display()
     );
-    fs::write(&fake_umu, script).unwrap();
-    make_executable(&fake_umu);
+    create_mock_hyperx_proton(&proton_path, "hyperx-proton-11.0", &script);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -212,11 +297,7 @@ exit 0
     let wineprefix = base.join("my_prefix");
     fs::create_dir_all(&wineprefix).unwrap();
 
-    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&proton_path).unwrap();
-
     let plan = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe.clone(),
         working_dir: game_dir.clone(),
         wineprefix: wineprefix.clone(),
@@ -269,22 +350,19 @@ exit 0
             RunningState::Idle,
         ]
     );
-    let captured = fs::read_to_string(&out_file).expect("read captured env");
-    assert!(
-        captured.contains("UMU_ID=\n"),
-        "UMU_ID must not be set in pure Steam Linux Runtime mode: {captured}"
-    );
 
     let recorded = fs::read_to_string(&out_file).expect("read captured output");
+    assert!(recorded.contains("UMU_ID=\n"));
+    assert!(recorded.contains("STEAM_COMPAT_MOUNTS=\n"));
     assert!(recorded.contains(&format!("PWD={}", game_dir.display())));
     assert!(recorded.contains(&format!("WINEPREFIX={}", wineprefix.display())));
     assert!(recorded.contains(&format!("STEAM_COMPAT_TOOL_PATHS={}", proton_path.display())));
     assert!(recorded.contains("SteamAppId=0"));
     assert!(recorded.contains("SteamGameId=0"));
     assert!(recorded.contains("WINEARCH=win64"));
-    assert!(recorded.contains("--verb=waitforexitandrun"));
+    assert!(!recorded.contains("--verb=waitforexitandrun"));
     assert!(recorded.contains(&format!(
-        "{} --windowed --resolution 1920x1080",
+        "ARGS=waitforexitandrun {} --windowed --resolution 1920x1080",
         game_exe.display()
     )));
     assert!(recorded.contains("CUSTOM_FOO=bar baz"));
@@ -296,18 +374,17 @@ async fn test_spawn_and_track_game_failure_exit_after_launch_false() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-steamrt-entry");
+    let proton_path = base.join("proton_dir");
     let script = r#"#!/bin/sh
 for arg in "$@"; do
     if [ "$arg" = "--fail" ]; then
-        echo "CRITICAL: fake umu-run failed to initialize graphics device" >&2
+        echo "CRITICAL: fake proton failed to initialize graphics device" >&2
         exit 1
     fi
 done
 exit 0
 "#;
-    fs::write(&fake_umu, script).unwrap();
-    make_executable(&fake_umu);
+    create_mock_hyperx_proton(&proton_path, "1.0", script);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -315,11 +392,10 @@ exit 0
     fs::write(&game_exe, b"dummy").unwrap();
 
     let plan = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix: base.join("prefix"),
-        proton_path: base.join("proton"),
+        proton_path,
         args: vec!["--fail".to_string()],
         env_pairs: vec![],
         exit_after_launch: false,
@@ -374,7 +450,7 @@ exit 0
             assert!(is_error);
             let detail = detail_log.as_ref().expect("detail_log should be Some");
             assert!(
-                detail.contains("CRITICAL: fake umu-run failed to initialize graphics device"),
+                detail.contains("CRITICAL: fake proton failed to initialize graphics device"),
                 "detail_log did not contain stderr: {detail}"
             );
         }
@@ -387,9 +463,8 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-steamrt-entry");
-    fs::write(&fake_umu, "#!/bin/sh\nsleep 1\nexit 0\n").unwrap();
-    make_executable(&fake_umu);
+    let proton_path = base.join("proton_dir");
+    create_mock_hyperx_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 1\nexit 0\n");
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -397,11 +472,10 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     fs::write(&game_exe, b"dummy").unwrap();
 
     let plan = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix: base.join("prefix"),
-        proton_path: base.join("proton"),
+        proton_path,
         args: vec![],
         env_pairs: vec![],
         exit_after_launch: true,
@@ -450,24 +524,14 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
 #[tokio::test]
 async fn test_terminate_running_process_session() {
     let tmp = tempfile::tempdir().unwrap();
-    let steamrt_entry = tmp.path().join("_v2-entry-point");
     let exe = tmp.path().join("game.exe");
     let prefix = tmp.path().join("pfx");
     let proton = tmp.path().join("proton");
     std::fs::create_dir_all(&prefix).unwrap();
-    std::fs::create_dir_all(&proton).unwrap();
-    std::fs::write(proton.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
     std::fs::write(&exe, "MZ").unwrap();
-    std::fs::write(&steamrt_entry, "#!/bin/sh\nsleep 30\n").unwrap();
-    #[cfg(unix)]
-    {
-        std::fs::set_permissions(&steamrt_entry, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::set_permissions(proton.join("proton"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
-    }
+    create_mock_hyperx_proton(&proton, "1.0", "#!/bin/sh\nsleep 30\n");
 
     let plan = LaunchPlan {
-        steamrt_entry_point: steamrt_entry,
         executable: exe,
         working_dir: tmp.path().to_path_buf(),
         wineprefix: prefix,
@@ -559,13 +623,8 @@ async fn test_drop_running_session_terminates_process_group() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-steamrt-entry");
-    let script = r#"#!/bin/sh
-sleep 30 &
-wait
-"#;
-    fs::write(&fake_umu, script).unwrap();
-    make_executable(&fake_umu);
+    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    create_mock_hyperx_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 30 &\nwait\n");
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -575,11 +634,7 @@ wait
     let wineprefix = base.join("my_prefix");
     fs::create_dir_all(&wineprefix).unwrap();
 
-    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&proton_path).unwrap();
-
     let plan = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
@@ -617,13 +672,8 @@ async fn test_detached_exit_after_launch_survives_terminate_if_attached() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let fake_umu = base.join("fake-steamrt-entry");
-    let script = r#"#!/bin/sh
-sleep 30 &
-wait
-"#;
-    fs::write(&fake_umu, script).unwrap();
-    make_executable(&fake_umu);
+    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    create_mock_hyperx_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 30 &\nwait\n");
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -633,11 +683,7 @@ wait
     let wineprefix = base.join("my_prefix");
     fs::create_dir_all(&wineprefix).unwrap();
 
-    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&proton_path).unwrap();
-
     let plan = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
@@ -683,7 +729,7 @@ async fn test_null_stdio_mode_binds_dev_null_and_survives_noisy_output_without_s
     let base = tmp.path();
 
     let marker_file = base.join("stdio_targets.txt");
-    let fake_umu = base.join("fake-steamrt-entry");
+    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
     let script = r#"#!/bin/sh
 i=0
 while [ "$i" -lt 200 ]; do
@@ -696,8 +742,7 @@ done
   readlink /proc/$$/fd/2 2>/dev/null || echo unknown
 ) > "$HX_MARKER_FILE"
 "#;
-    fs::write(&fake_umu, script).unwrap();
-    make_executable(&fake_umu);
+    create_mock_hyperx_proton(&proton_path, "1.0", script);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -707,11 +752,7 @@ done
     let wineprefix = base.join("my_prefix");
     fs::create_dir_all(&wineprefix).unwrap();
 
-    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&proton_path).unwrap();
-
     let plan = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
@@ -847,7 +888,7 @@ async fn test_log_file_stdio_prevents_sigpipe_across_keep_open_and_preserves_err
 
     let log_file = base.join("game-session.log");
     let fd_marker = base.join("log_fd_targets.txt");
-    let fake_umu = base.join("fake-steamrt-entry");
+    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
     let script_ok = r#"#!/bin/sh
 (
   readlink /proc/$$/fd/1 2>/dev/null || echo unknown
@@ -856,8 +897,7 @@ async fn test_log_file_stdio_prevents_sigpipe_across_keep_open_and_preserves_err
 echo "stdout diagnostic line"
 echo "stderr diagnostic line" >&2
 "#;
-    fs::write(&fake_umu, script_ok).unwrap();
-    make_executable(&fake_umu);
+    create_mock_hyperx_proton(&proton_path, "1.0", script_ok);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -865,11 +905,8 @@ echo "stderr diagnostic line" >&2
     fs::write(&game_exe, b"dummy").unwrap();
     let wineprefix = base.join("my_prefix");
     fs::create_dir_all(&wineprefix).unwrap();
-    let proton_path = base.join("runners").join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&proton_path).unwrap();
 
     let plan_ok = LaunchPlan {
-        steamrt_entry_point: fake_umu.clone(),
         executable: game_exe.clone(),
         working_dir: game_dir.clone(),
         wineprefix: wineprefix.clone(),
@@ -906,9 +943,9 @@ echo "stderr diagnostic line" >&2
     assert!(logged.contains("stderr diagnostic line"));
 
     let script_fail = "#!/bin/sh\necho \"CRITICAL: shader cache init failed\" >&2\nexit 1\n";
-    fs::write(&fake_umu, script_fail).unwrap();
+    fs::write(proton_path.join("proton"), script_fail).unwrap();
+    make_executable(&proton_path.join("proton"));
     let plan_fail = LaunchPlan {
-        steamrt_entry_point: fake_umu,
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,

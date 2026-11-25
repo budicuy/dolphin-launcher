@@ -15,9 +15,7 @@ pub use hyperx_storage::fast_startup;
 pub use hyperx_game_launcher::*;
 pub use hyperx_game_manifest::*;
 pub use hyperx_presets::*;
-pub use hyperx_proton_manager::*;
 pub use hyperx_queue_engine::*;
-pub use hyperx_steam_runtime::*;
 pub use hyperx_storage::*;
 pub use hyperx_wine_prefix::*;
 pub use ops::*;
@@ -34,13 +32,13 @@ use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     builtin_catalog_entries, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
     CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GlobalSettingsPatch,
-    InstallDetails, InstallId, InstallSettingPatch, JobId, QueueCommand, QueueJob, RunningState,
-    SteamRuntimeId, UninstallOptions,
+    InstallDetails, InstallId, InstallSettingPatch, QueueCommand, QueueJob, RunningState,
+    UninstallOptions,
 };
 
 
-/// Native Linux implementation of [`LauncherBackend`] providing full Proton lifecycle,
-/// runner downloading, UMU runtime management, and atomic persistence.
+/// Native Linux implementation of [`LauncherBackend`] providing direct `HyperX-Proton`
+/// execution and atomic persistence.
 pub struct LinuxBackend {
     pub(crate) inner: Arc<LinuxBackendInner>,
     runtime: Option<tokio::runtime::Runtime>,
@@ -117,15 +115,6 @@ impl LinuxBackend {
         let presets_store = LinuxPresetsStore::new(config.dirs.presets_file());
         let initial_presets = presets_store.load_or_seed()?;
         let queue = Arc::new(QueueCoordinator::new());
-        let runtime_manager = RuntimeManager::new(
-            config.dirs.clone(),
-            config.steamrt3_archive_url.clone(),
-            config.steamrt4_archive_url.clone(),
-            http.clone(),
-        )
-        .with_queue(Arc::clone(&queue));
-        let catalog_service = ProtonCatalogService::new(config.clone(), http.clone());
-        let installer = RunnerInstallManager::new(config.dirs.clone(), http.clone());
         let media_cache = media_cache::MediaCacheService::new(config.dirs.media_cache_dir());
 
         let session_file = config.dirs.active_session_file();
@@ -157,13 +146,9 @@ impl LinuxBackend {
             running_state: std::sync::Mutex::new(initial_running_state),
             connectivity: std::sync::Mutex::new(hyperx_domain::ConnectivityStatus::Online),
             active_launch_handle: std::sync::Mutex::new(None),
-            runtime_manager,
-            catalog_service,
-            installer,
             queue,
             media_cache,
             latest_versions: std::sync::Mutex::new(initial_latest_versions),
-            runner_download_lock: Arc::new(tokio::sync::Mutex::new(())),
             download_slots: Arc::new(DownloadSlotCoordinator::new(initial_max_concurrent)),
             worker_pool: Arc::new(game_downloader::FairWorkerPool::new(initial_workers)),
             rate_limiter: Arc::new(game_downloader::SharedRateLimiter::new(initial_speed_kbps)),
@@ -338,26 +323,6 @@ impl LauncherBackend for LinuxBackend {
 
     fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
         self.queue_command_impl(cmd)
-    }
-
-    fn install_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
-        self.install_runner_impl(version)
-    }
-
-    fn remove_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
-        self.remove_runner_impl(version)
-    }
-
-    fn install_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        self.install_steam_runtime_impl(id)
-    }
-
-    fn repair_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        self.repair_steam_runtime_impl(id)
-    }
-
-    fn uninstall_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        self.uninstall_steam_runtime_impl(id)
     }
 
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {

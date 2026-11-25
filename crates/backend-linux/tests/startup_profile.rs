@@ -3,7 +3,6 @@ use std::time::Instant;
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::{
     LinuxBackend, LinuxBackendConfig, LinuxConfigStore, LinuxDirs, LinuxPresetsStore,
-    ProtonCatalogService, RuntimeManager,
 };
 use tempfile::tempdir;
 
@@ -14,7 +13,6 @@ async fn profile_baseline_startup_steps() {
         config_dir: tmp.path().join("config"),
         data_dir: tmp.path().join("data"),
         cache_dir: tmp.path().join("cache"),
-        umu_data_dir: tmp.path().join("umu"),
     };
 
     // Copy real config/cache if present (excluding huge games/runners) to mirror real startup
@@ -56,7 +54,7 @@ async fn profile_baseline_startup_steps() {
     let t_presets = t2.elapsed();
 
     let t3 = Instant::now();
-    let http = reqwest::Client::builder()
+    let _http = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()
         .unwrap();
@@ -64,23 +62,11 @@ async fn profile_baseline_startup_steps() {
 
     let cfg = LinuxBackendConfig {
         dirs: dirs.clone(),
-        ..Default::default()
     };
 
     let t4 = Instant::now();
-    let rt_mgr = RuntimeManager::new(
-        dirs.clone(),
-        cfg.steamrt3_archive_url.clone(),
-        cfg.steamrt4_archive_url.clone(),
-        http.clone(),
-    );
-    let _runtimes = rt_mgr.list_runtimes();
+    let _native_proton = hyperx_backend_linux::probe_hyperx_proton(&dirs);
     let t_rt = t4.elapsed();
-
-    let t5 = Instant::now();
-    let cat_svc = ProtonCatalogService::new(cfg.clone(), http.clone());
-    let _runners = cat_svc.load_cached_with_disk();
-    let t_runners = t5.elapsed();
 
     let t6 = Instant::now();
     let _prefixes = hyperx_backend_linux::list_prefixes_for_schema(&dirs, &loaded.schema);
@@ -98,7 +84,6 @@ async fn profile_baseline_startup_steps() {
     let mut cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
     let now_s = hyperx_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
     cache.mark_manifests_synced(now_s);
-    cache.mark_runners_synced(now_s);
     cache.mark_latest_version_synced("wuwa", now_s);
     cache.mark_media_synced("wuwa", now_s);
     cache.save().unwrap();
@@ -106,7 +91,6 @@ async fn profile_baseline_startup_steps() {
     let t_warm_start = Instant::now();
     let warm_cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
     let skip_manifests = !warm_cache.should_sync_manifests(now_s + 10);
-    let skip_runners = !warm_cache.should_sync_runners(now_s + 10);
     let skip_size_walk = !hyperx_backend_linux::fast_startup::should_recalculate_install_size(
         snap.installs
             .first()
@@ -144,8 +128,7 @@ async fn profile_baseline_startup_steps() {
     eprintln!("store.load_or_init:        {:.2} ms ({} installs)", t_store.as_secs_f64() * 1000.0, loaded.schema.installs.len());
     eprintln!("presets.load_or_seed:      {:.2} ms", t_presets.as_secs_f64() * 1000.0);
     eprintln!("reqwest::Client::build:    {:.2} ms", t_http.as_secs_f64() * 1000.0);
-    eprintln!("RuntimeManager+list:       {:.2} ms", t_rt.as_secs_f64() * 1000.0);
-    eprintln!("ProtonCatalog+disk:        {:.2} ms", t_runners.as_secs_f64() * 1000.0);
+    eprintln!("probe_hyperx_proton:       {:.2} ms", t_rt.as_secs_f64() * 1000.0);
     eprintln!("list_prefixes (tmp):       {:.2} ms", t_prefixes.as_secs_f64() * 1000.0);
     if let Some(rp) = t_real_prefixes {
         eprintln!("list_prefixes (REAL dir):  {:.2} ms", rp.as_secs_f64() * 1000.0);
@@ -154,13 +137,12 @@ async fn profile_baseline_startup_steps() {
         eprintln!("calculate_dir_size (REAL): {:.2} ms ({:.2} GB)", sw.as_secs_f64() * 1000.0, sz as f64 / 1e9);
     }
     eprintln!("LinuxBackend::with_config: {:.2} ms", t_backend_new.as_secs_f64() * 1000.0);
-    eprintln!("bootstrap() total:         {:.2} ms ({} catalog, {} runners)", t_bootstrap.as_secs_f64() * 1000.0, snap.catalog.len(), snap.runners.len());
+    eprintln!("bootstrap() total:         {:.2} ms ({} catalog, installed={})", t_bootstrap.as_secs_f64() * 1000.0, snap.catalog.len(), snap.native_proton.installed);
     eprintln!("TOTAL blocking startup:    {:.2} ms", (t_backend_new + t_bootstrap).as_secs_f64() * 1000.0);
     eprintln!(
-        "WARM cache check:          {:.3} ms (skip_manifests={}, skip_runners={}, skip_111GB_size_walk={})",
+        "WARM cache check:          {:.3} ms (skip_manifests={}, skip_111GB_size_walk={})",
         t_warm_check.as_secs_f64() * 1000.0,
         skip_manifests,
-        skip_runners,
         skip_size_walk
     );
 }

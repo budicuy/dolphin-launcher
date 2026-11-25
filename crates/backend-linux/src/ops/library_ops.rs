@@ -31,11 +31,7 @@ impl LinuxBackend {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-                let mut global_settings = guard
-                    .global
-                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
-                global_settings.runtime_ready =
-                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
+                let global_settings = guard.global.to_domain();
 
                 let mut installs = Vec::with_capacity(guard.installs.len());
                 let mut settings_map = HashMap::with_capacity(guard.installs.len());
@@ -111,7 +107,7 @@ impl LinuxBackend {
                 }
             }
 
-            let (runners, _) = inner.catalog_service.load_cached_with_disk();
+            let native_proton = hyperx_game_launcher::probe_hyperx_proton(&inner.config.dirs);
             let connectivity = *inner
                 .connectivity
                 .lock()
@@ -127,18 +123,15 @@ impl LinuxBackend {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone();
 
-            let steam_runtimes = inner.runtime_manager.list_runtimes();
-
             let snapshot = BootstrapSnapshot {
                 installs,
                 active_install_id,
                 queue: inner.queue.snapshot(),
-                runners,
+                native_proton,
                 catalog,
                 install_settings,
                 global_settings,
                 presets,
-                steam_runtimes,
                 prefixes,
                 connectivity,
                 running_state,
@@ -294,32 +287,6 @@ impl LinuxBackend {
                     }
                 }
 
-                // (b) Refresh remote Proton releases index only when cache TTL expired
-                if sync_cache.should_sync_runners(now_s) {
-                    if let Ok((groups, _meta, conn)) =
-                        inner_bg.catalog_service.refresh_remote(false).await
-                    {
-                        inner_bg.emit(BackendEvent::RunnersSynced(groups));
-                        let mut conn_guard = inner_bg
-                            .connectivity
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        if *conn_guard != conn {
-                            *conn_guard = conn;
-                            let running = *inner_bg
-                                .running_state
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            inner_bg.emit(BackendEvent::SessionChanged {
-                                connectivity: conn,
-                                running,
-                            });
-                        }
-                    }
-                    sync_cache.mark_runners_synced(now_s);
-                    sync_cache_dirty = true;
-                }
-
                 if sync_cache_dirty {
                     let _ = sync_cache.save();
                 }
@@ -432,7 +399,7 @@ impl LinuxBackend {
                 (install_dir_path, exe_path, "0.0.0".to_string(), 0u64)
             };
 
-            let (use_shared_prefix, default_pfx_dir, default_runner) = {
+            let (use_shared_prefix, default_pfx_dir) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -440,7 +407,6 @@ impl LinuxBackend {
                 (
                     guard.global.use_shared_prefix,
                     PathBuf::from(&guard.global.default_prefix_dir),
-                    guard.global.default_runner.clone(),
                 )
             };
 
@@ -464,11 +430,6 @@ impl LinuxBackend {
                 (None, Some(spec)) => (spec.title.clone(), spec.icon_url.clone()),
                 (None, None) => (game_id.clone(), None),
             };
-
-            let runner_version = req
-                .runner_version
-                .filter(|r| !r.trim().is_empty())
-                .unwrap_or(default_runner);
 
             let (preset_env_vars, preset_launch_args) = {
                 let presets_guard = inner
@@ -505,7 +466,6 @@ impl LinuxBackend {
                     installed_size_bytes,
                     selected_optional_packages: req.selected_optional_packages.clone(),
                     settings: PersistedInstallSettings {
-                        runner_version,
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: preset_env_vars,
                         launch_args: preset_launch_args,
@@ -635,9 +595,6 @@ impl LinuxBackend {
                 }
                 if let Some(e) = patch.env_vars {
                     inst.settings.env_vars = e;
-                }
-                if let Some(r) = patch.runner_version {
-                    inst.settings.runner_version = r;
                 }
                 if let Some(p) = patch.prefix_path {
                     inst.settings.prefix_path = p;

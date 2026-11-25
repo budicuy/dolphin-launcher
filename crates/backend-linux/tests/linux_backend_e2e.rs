@@ -22,27 +22,6 @@ fn make_executable(path: &std::path::Path) {
     fs::set_permissions(path, perms).expect("set_permissions");
 }
 
-fn create_tar_gz(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
-    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    {
-        let mut builder = tar::Builder::new(&mut gz);
-        for &(name, content, mode) in entries {
-            let mut header = tar::Header::new_gnu();
-            if header.set_path(name).is_err() {
-                let raw = header.as_mut_bytes();
-                let name_bytes = name.as_bytes();
-                raw[..name_bytes.len()].copy_from_slice(name_bytes);
-            }
-            header.set_size(content.len() as u64);
-            header.set_mode(mode);
-            header.set_cksum();
-            builder.append(&header, content).expect("append entry");
-        }
-        builder.finish().expect("finish tar");
-    }
-    gz.finish().expect("finish gz")
-}
-
 struct MockServer {
     base_url: String,
     _shutdown: tokio::sync::oneshot::Sender<()>,
@@ -100,26 +79,15 @@ where
     }
 }
 
-fn create_test_config(tmp: &tempfile::TempDir, base_url: &str) -> LinuxBackendConfig {
+fn create_test_config(tmp: &tempfile::TempDir, _base_url: &str) -> LinuxBackendConfig {
     let base = tmp.path();
     let dirs = LinuxDirs {
         config_dir: base.join("config"),
         data_dir: base.join("data"),
         cache_dir: base.join("cache"),
-        umu_data_dir: base.join("umu_data"),
     };
 
-    LinuxBackendConfig {
-        dirs,
-        steamrt3_archive_url: format!("{}/steamrt3.tar.gz", base_url),
-        steamrt4_archive_url: format!("{}/steamrt4.tar.gz", base_url),
-        umu_proton_releases_url: format!("{}/umu-proton-releases", base_url),
-        proton_ge_releases_url: format!("{}/proton-ge-releases", base_url),
-        proton_cachyos_releases_url: format!("{}/proton-cachyos-releases", base_url),
-        dwproton_releases_url: format!("{}/dwproton-releases", base_url),
-        dwproton_mirror_url: format!("{}/dwproton-mirror-releases", base_url),
-        runner_cache_ttl: Duration::from_secs(60),
-    }
+    LinuxBackendConfig { dirs }
 }
 
 #[tokio::test]
@@ -131,7 +99,7 @@ async fn test_e2e_bootstrap_initial_xdg_and_catalog() {
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
     let snapshot = backend.bootstrap().await.expect("bootstrap should succeed");
 
-    // 1. Initial 5 catalog games
+    // 1. Initial 4 catalog games
     let builtin = builtin_catalog_entries();
     assert_eq!(snapshot.catalog.len(), 4);
     for (actual, expected) in snapshot.catalog.iter().zip(builtin.iter()) {
@@ -141,10 +109,6 @@ async fn test_e2e_bootstrap_initial_xdg_and_catalog() {
     }
 
     // 2. Initial global settings directories
-    assert_eq!(
-        snapshot.global_settings.runners_dir,
-        config.dirs.runners_dir().to_string_lossy()
-    );
     assert_eq!(
         snapshot.global_settings.default_prefix_dir,
         config.dirs.prefixes_dir().to_string_lossy()
@@ -177,7 +141,6 @@ async fn test_e2e_add_install_rejects_unsupported_game_download() {
         prefix_dir: "".into(),
         existing_install: false,
         skip_hash: false,
-        runner_version: None,
         preset_id: None,
         ..Default::default()
     };
@@ -218,7 +181,6 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
         prefix_dir: "".into(),
         existing_install: true,
         skip_hash: false,
-        runner_version: None,
         preset_id: None,
         ..Default::default()
     };
@@ -255,86 +217,29 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
 }
 
 #[tokio::test]
-async fn test_e2e_install_runner_and_launch_game() {
+async fn test_e2e_launch_game_with_native_hyperx_proton() {
     let tmp = tempdir().expect("tempdir");
-
-    // Build a mock Proton-GE release tarball
-    let proton_script = b"#!/bin/sh\nexit 0\n";
-    let tar_bytes = create_tar_gz(&[("GE-Proton10-20/proton", proton_script, 0o755)]);
-    use sha2::Digest;
-    let sha512_hex = hex::encode(sha2::Sha512::digest(&tar_bytes));
-    let sha_content = format!("{sha512_hex}  GE-Proton10-20.tar.gz\n").into_bytes();
-
-    let server = start_mock_server(move |base_url| {
-        let release_json = serde_json::json!([
-            {
-                "tag_name": "GE-Proton10-20",
-                "name": "GE-Proton10-20",
-                "assets": [
-                    {
-                        "name": "GE-Proton10-20.tar.gz",
-                        "browser_download_url": format!("{base_url}/downloads/GE-Proton10-20.tar.gz")
-                    },
-                    {
-                        "name": "GE-Proton10-20.sha512sum",
-                        "browser_download_url": format!("{base_url}/downloads/GE-Proton10-20.sha512sum")
-                    }
-                ]
-            }
-        ]);
-
-        let mut routes = HashMap::new();
-        routes.insert(
-            "/proton-ge-releases".into(),
-            ("application/json".into(), serde_json::to_vec(&release_json).unwrap()),
-        );
-        routes.insert(
-            "/downloads/GE-Proton10-20.tar.gz".into(),
-            ("application/gzip".into(), tar_bytes),
-        );
-        routes.insert(
-            "/downloads/GE-Proton10-20.sha512sum".into(),
-            ("text/plain".into(), sha_content),
-        );
-        routes.insert(
-            "/umu-proton-releases".into(),
-            ("application/json".into(), b"[]".to_vec()),
-        );
-        routes.insert(
-            "/proton-cachyos-releases".into(),
-            ("application/json".into(), b"[]".to_vec()),
-        );
-        routes.insert(
-            "/dwproton-releases".into(),
-            ("application/json".into(), b"[]".to_vec()),
-        );
-        routes.insert(
-            "/dwproton-mirror-releases".into(),
-            ("application/json".into(), b"[]".to_vec()),
-        );
-        routes
-    }).await;
+    let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
 
-    // Pre-create base directories
+    // Pre-create base directories and native HyperX-Proton mock
     config.dirs.ensure_base_directories().expect("ensure base dirs");
-
-    // Set up fake steamrt3 and steamrt4 _v2-entry-point binaries that record invocation arguments and env vars
-    let steamrt3 = config.dirs.steamrt_variant_dir(hyperx_domain::SteamRuntimeId::SteamRt3);
-    let steamrt4 = config.dirs.steamrt_variant_dir(hyperx_domain::SteamRuntimeId::SteamRt4);
-    fs::create_dir_all(&steamrt3).unwrap();
-    fs::create_dir_all(&steamrt4).unwrap();
-    let record_file = tmp.path().join("steamrt_run_record.txt");
+    let proton_dir = config.dirs.runners_dir().join("HyperX-Proton").join("current");
+    fs::create_dir_all(&proton_dir).unwrap();
+    let record_file = tmp.path().join("native_proton_run_record.txt");
     let script = format!(
         "#!/bin/sh\necho \"ARGS: $@\" > \"{}\"\nexport -p >> \"{}\"\nexit 0\n",
         record_file.display(),
         record_file.display()
     );
-    for rt_dir in [&steamrt3, &steamrt4] {
-        let entry = rt_dir.join("_v2-entry-point");
-        fs::write(&entry, &script).expect("write fake _v2-entry-point");
-        make_executable(&entry);
-    }
+    let proton_bin = proton_dir.join("proton");
+    fs::write(&proton_bin, &script).expect("write fake proton");
+    make_executable(&proton_bin);
+    fs::write(
+        proton_dir.join("hyperx-native.json"),
+        r#"{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"hyperx-proton-11.0-test","arch":"x86_64"}"#,
+    )
+    .unwrap();
 
     // Create fake game executable
     let game_dir = tmp.path().join("TestGame");
@@ -343,22 +248,12 @@ async fn test_e2e_install_runner_and_launch_game() {
     fs::write(&game_exe, b"MZ dummy game").unwrap();
 
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
-    let _ = backend.bootstrap().await.expect("bootstrap");
-
-    // Install runner
-    backend
-        .install_runner("GE-Proton10-20")
-        .await
-        .expect("install runner");
-
-    // Verify runner was extracted
-    let installed_proton = config
-        .dirs
-        .runners_dir()
-        .join("Proton-GE")
-        .join("GE-Proton10-20")
-        .join("proton");
-    assert!(installed_proton.exists(), "Proton binary should be installed");
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    assert!(snap.native_proton.installed);
+    assert_eq!(
+        snap.native_proton.version.as_deref(),
+        Some("hyperx-proton-11.0-test")
+    );
 
     // Add game
     let install_id = backend
@@ -369,7 +264,6 @@ async fn test_e2e_install_runner_and_launch_game() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            runner_version: Some("GE-Proton10-20".into()),
             preset_id: None,
             ..Default::default()
         })
@@ -382,9 +276,8 @@ async fn test_e2e_install_runner_and_launch_game() {
             &install_id,
             InstallSettingPatch {
                 launch_args: Some("--windowed --fps 120".into()),
-                env_vars: Some("CUSTOM_VAR=foo_bar\nUMU_RUNTIME_UPDATE=1".into()),
+                env_vars: Some("CUSTOM_VAR=foo_bar".into()),
                 enable_mangohud: Some(true),
-                runner_version: Some("GE-Proton10-20".into()),
                 ..Default::default()
             },
         )
@@ -419,18 +312,19 @@ async fn test_e2e_install_runner_and_launch_game() {
     assert!(saw_running, "RunningState should transition to Running");
     assert!(saw_idle, "RunningState should transition back to Idle");
 
-    // Verify fake _v2-entry-point was called with correct arguments and env vars
-    assert!(record_file.exists(), "steamrt entry point should have created record file");
+    // Verify native proton was called directly with correct arguments and env vars
+    assert!(record_file.exists(), "proton should have created record file");
     let record_content = fs::read_to_string(&record_file).expect("read record file");
 
     // Check args
+    assert!(record_content.contains("waitforexitandrun"));
+    assert!(!record_content.contains("--verb=waitforexitandrun"));
     assert!(record_content.contains("game.exe"));
     assert!(record_content.contains("--windowed"));
     assert!(record_content.contains("--fps"));
     assert!(record_content.contains("120"));
 
     // Check defaults and overrides in env
-    assert!(record_content.contains("--verb=waitforexitandrun"));
     assert!(record_content.contains("STEAM_COMPAT_TOOL_PATHS"));
     assert!(record_content.contains("MANGOHUD=\"1\"") || record_content.contains("MANGOHUD=1"));
     assert!(record_content.contains("CUSTOM_VAR=\"foo_bar\"") || record_content.contains("CUSTOM_VAR=foo_bar"));
@@ -471,7 +365,6 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -486,7 +379,6 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -564,7 +456,6 @@ async fn test_e2e_reorder_installs() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -579,7 +470,6 @@ async fn test_e2e_reorder_installs() {
             prefix_dir: "".into(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -622,157 +512,6 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
 }
 
 #[tokio::test]
-async fn test_e2e_remove_runner() {
-    let tmp = tempdir().expect("tempdir");
-    let server = start_mock_server(|_| HashMap::new()).await;
-    let config = create_test_config(&tmp, &server.base_url);
-
-    // Pre-seed a runner directory
-    let runner_dir = config.dirs.runners_dir().join("Proton-GE").join("GE-Proton10-20");
-    fs::create_dir_all(&runner_dir).unwrap();
-    fs::write(runner_dir.join("proton"), b"#!/bin/sh\nexit 0").unwrap();
-    assert!(runner_dir.exists());
-
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
-    let _ = backend.bootstrap().await.expect("bootstrap");
-
-    backend.remove_runner("GE-Proton10-20").await.expect("remove runner");
-    assert!(!runner_dir.exists(), "Runner directory should be deleted");
-
-    // Removing non-existent runner returns NotFound
-    let err = backend.remove_runner("NonExistent").await;
-    assert!(matches!(err, Err(BackendError::NotFound(_))));
-}
-
-#[tokio::test]
-async fn test_e2e_proton_install_queues_behind_runtime_bootstrap() {
-    use sha2::Digest;
-
-    let tmp = tempdir().expect("tempdir");
-
-    // 1. Build fake steamrt tarball containing _v2-entry-point
-    let steamrt_tar_buf = create_tar_gz(&[("_v2-entry-point", b"#!/bin/sh\nexit 0\n", 0o755)]);
-
-    // 2. Build fake Proton-GE tarball + sha512
-    let proton_tar = create_tar_gz(&[("GE-Proton10-20/proton", b"#!/bin/sh\nexit 0\n", 0o755)]);
-    let sha512_hex = hex::encode(sha2::Sha512::digest(&proton_tar));
-    let sha_content = format!("{sha512_hex}  GE-Proton10-20.tar.gz\n").into_bytes();
-
-    let server = start_mock_server(move |base_url| {
-        let proton_release_json = serde_json::json!([
-            {
-                "tag_name": "GE-Proton10-20",
-                "name": "GE-Proton10-20",
-                "assets": [
-                    {
-                        "name": "GE-Proton10-20.tar.gz",
-                        "browser_download_url": format!("{base_url}/downloads/GE-Proton10-20.tar.gz")
-                    },
-                    {
-                        "name": "GE-Proton10-20.sha512sum",
-                        "browser_download_url": format!("{base_url}/downloads/GE-Proton10-20.sha512sum")
-                    }
-                ]
-            }
-        ]);
-
-        let mut routes = HashMap::new();
-        routes.insert(
-            "/steamrt-archive.tar.gz".into(),
-            ("application/gzip".into(), steamrt_tar_buf),
-        );
-        routes.insert(
-            "/proton-ge-releases".into(),
-            ("application/json".into(), serde_json::to_vec(&proton_release_json).unwrap()),
-        );
-        routes.insert(
-            "/downloads/GE-Proton10-20.tar.gz".into(),
-            ("application/gzip".into(), proton_tar),
-        );
-        routes.insert(
-            "/downloads/GE-Proton10-20.sha512sum".into(),
-            ("text/plain".into(), sha_content),
-        );
-        routes.insert("/umu-proton-releases".into(), ("application/json".into(), b"[]".to_vec()));
-        routes.insert("/proton-cachyos-releases".into(), ("application/json".into(), b"[]".to_vec()));
-        routes.insert("/dwproton-releases".into(), ("application/json".into(), b"[]".to_vec()));
-        routes.insert("/dwproton-mirror-releases".into(), ("application/json".into(), b"[]".to_vec()));
-        routes
-    })
-    .await;
-
-    let mut config = create_test_config(&tmp, &server.base_url);
-    config.steamrt3_archive_url = format!("{}/steamrt-archive.tar.gz", server.base_url);
-    config.steamrt4_archive_url = format!("{}/steamrt-archive.tar.gz", server.base_url);
-    // Notice: do NOT pre-create steamrt3 or steamrt4!
-
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
-    let rx = backend.subscribe_events();
-
-    // Install runner without prior bootstrap; backend fetches catalog, queues Proton behind
-    // steamrt3/steamrt4, and executes them in order.
-    backend
-        .install_runner("GE-Proton10-20")
-        .await
-        .expect("install runner after runtime bootstrap");
-
-    let mut events = Vec::new();
-    while let Ok(ev) = rx.try_recv() {
-        events.push(ev);
-    }
-
-    // Verify runner:GE-Proton10-20 was queued first while runtime jobs were queued/running,
-    // and only started running AFTER runtime:steamrt3 and runtime:steamrt4 completed.
-    let mut proton_queued_idx = None;
-    let mut proton_running_idx = None;
-    let mut rt4_completed_idx = None;
-
-    for (idx, ev) in events.iter().enumerate() {
-        if let BackendEvent::QueueUpdated(snap) = ev {
-            if proton_queued_idx.is_none()
-                && snap.queued.iter().any(|j| j.id == "runner:GE-Proton10-20")
-            {
-                proton_queued_idx = Some(idx);
-            }
-            if proton_running_idx.is_none()
-                && snap.running.as_ref().is_some_and(|j| j.id == "runner:GE-Proton10-20")
-            {
-                proton_running_idx = Some(idx);
-            }
-            if rt4_completed_idx.is_none()
-                && snap.completed.iter().any(|j| j.id == "runtime:steamrt4")
-            {
-                rt4_completed_idx = Some(idx);
-            }
-        }
-    }
-
-    let q_idx = proton_queued_idx.expect("Proton runner must enter queued state");
-    let r_idx = proton_running_idx.expect("Proton runner must enter running state");
-    let rt4_idx = rt4_completed_idx.expect("steamrt4 must complete in queue");
-    assert!(q_idx < r_idx, "Proton runner must be queued before running");
-    assert!(
-        rt4_idx < r_idx,
-        "Proton runner must only start running after steamrt3 and steamrt4 complete"
-    );
-
-    let last_snap = events
-        .iter()
-        .rev()
-        .find_map(|ev| match ev {
-            BackendEvent::QueueUpdated(s) => Some(s.clone()),
-            _ => None,
-        })
-        .expect("final QueueUpdated");
-    assert!(last_snap.running.is_none());
-    assert!(last_snap.queued.is_empty());
-    let completed: Vec<&str> = last_snap.completed.iter().map(|j| j.id.as_str()).collect();
-    assert!(completed.contains(&"runtime:steamrt3"));
-    assert!(completed.contains(&"runtime:steamrt4"));
-    assert!(completed.contains(&"runner:GE-Proton10-20"));
-}
-
-#[tokio::test]
 async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
@@ -802,7 +541,6 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -825,7 +563,6 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -859,14 +596,16 @@ async fn test_e2e_env_presets_seed_auto_apply_and_custom_save_delete() {
 }
 
 #[tokio::test]
-async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
+async fn test_e2e_native_proton_prelaunch_validation_and_delete_prefix() {
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
 
-    let runner_dir = config.dirs.runners_dir().join("DW-Proton").join("dwproton-11.0-5");
-    fs::create_dir_all(&runner_dir).unwrap();
-    let proton_bin = runner_dir.join("proton");
+    // Create an invalid HyperX-Proton/current directory (missing hyperx-native.json)
+    // so prelaunch validation fails deterministically.
+    let proton_dir = config.dirs.runners_dir().join("HyperX-Proton").join("current");
+    fs::create_dir_all(&proton_dir).unwrap();
+    let proton_bin = proton_dir.join("proton");
     fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
     make_executable(&proton_bin);
 
@@ -884,19 +623,18 @@ async fn test_e2e_steam_runtime_prelaunch_validation_and_delete_prefix() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: Some("dwproton-11.0-5".into()),
             preset_id: None,
             ..Default::default()
         })
         .await
         .expect("import hsr");
 
-    // 1. Pre-launch validation must fail when Steam Runtime (_v2-entry-point) is missing
+    // 1. Pre-launch validation must fail when HyperX-Proton manifest is invalid/missing
     let err = backend
         .trigger_game_action(&install_id, GameAction::Launch)
         .await
-        .expect_err("launch must fail without Steam Runtime");
-    assert!(matches!(err, BackendError::NotFound(_)));
+        .expect_err("launch must fail without valid HyperX-Proton");
+    assert!(matches!(err, BackendError::NotFound(_) | BackendError::Validation(_)));
 
     // 2. delete_prefix rejects path traversal
     let trav_err = backend
@@ -947,7 +685,6 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -961,7 +698,6 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
@@ -998,162 +734,6 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
         shared_entry.used_by_install_ids.contains(&hsr_id),
         "HSR must remain in shared prefix list"
     );
-}
-
-#[tokio::test]
-async fn test_e2e_queue_pause_resume_and_cancel_active_runner() {
-    use hyperx_domain::QueueCommand;
-    use tokio::io::AsyncWriteExt;
-
-    let tmp = tempdir().expect("tempdir");
-
-    // Start a slow streaming server that sends headers immediately and drips bytes slowly
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind");
-    let addr = listener.local_addr().unwrap();
-    let base_url = format!("http://{addr}");
-
-    let rt3_tar = Arc::new(create_tar_gz(&[(
-        "SteamLinuxRuntime_sniper/_v2-entry-point",
-        b"#!/bin/sh\nexit 0\n",
-        0o755,
-    )]));
-    let rt4_tar = Arc::new(create_tar_gz(&[(
-        "SteamLinuxRuntime_4/_v2-entry-point",
-        b"#!/bin/sh\nexit 0\n",
-        0o755,
-    )]));
-
-    let server_handle = tokio::spawn(async move {
-        loop {
-            let Ok((mut socket, _)) = listener.accept().await else {
-                break;
-            };
-            let rt3_tar = Arc::clone(&rt3_tar);
-            let rt4_tar = Arc::clone(&rt4_tar);
-            tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let n = tokio::io::AsyncReadExt::read(&mut socket, &mut buf)
-                    .await
-                    .unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                if req.contains("/proton-ge-releases") {
-                    let body = format!(
-                        r#"[{{"tag_name":"GE-Proton10-99","name":"GE-Proton10-99","assets":[{{"name":"GE-Proton10-99.tar.gz","browser_download_url":"http://{addr}/GE-Proton10-99.tar.gz"}}] }}]"#
-                    );
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                } else if req.contains("-releases") {
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n[]";
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                } else if req.contains("/steamrt3.tar.gz") {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        rt3_tar.len()
-                    );
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                    let _ = socket.write_all(&rt3_tar).await;
-                } else if req.contains("/steamrt4.tar.gz") {
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        rt4_tar.len()
-                    );
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                    let _ = socket.write_all(&rt4_tar).await;
-                } else if req.contains("GE-Proton10-99.tar.gz") {
-                    let resp = "HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nConnection: close\r\n\r\n";
-                    let _ = socket.write_all(resp.as_bytes()).await;
-                    let chunk = vec![0u8; 1024];
-                    for _ in 0..1024 {
-                        if socket.write_all(&chunk).await.is_err() {
-                            break;
-                        }
-                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                    }
-                } else {
-                    let _ = socket
-                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
-                        .await;
-                }
-            });
-        }
-    });
-
-    let config = create_test_config(&tmp, &base_url);
-    for id in [
-        hyperx_domain::SteamRuntimeId::SteamRt3,
-        hyperx_domain::SteamRuntimeId::SteamRt4,
-    ] {
-        let dir = config.dirs.steamrt_variant_dir(id);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("_v2-entry-point"), b"#!/bin/sh\n").unwrap();
-    }
-
-    let backend = Arc::new(LinuxBackend::with_config(config.clone()).expect("init backend"));
-    let _snap = backend.bootstrap().await.expect("bootstrap");
-
-    let backend_dl = Arc::clone(&backend);
-    let dl_task = tokio::spawn(async move { backend_dl.install_runner("GE-Proton10-99").await });
-
-    let job_id = "runner:GE-Proton10-99".to_string();
-    // Wait until the job becomes running in queue
-    let mut started = false;
-    for _ in 0..80 {
-        if dl_task.is_finished() {
-            let early = dl_task.await.unwrap();
-            panic!("dl_task finished early before entering running state: {early:?}");
-        }
-        let q = backend.bootstrap().await.expect("boot").queue;
-        if q.running.as_ref().is_some_and(|r| r.id == job_id) {
-            started = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    assert!(started, "runner download should enter running queue state");
-
-    // Pause
-    backend
-        .queue_command(QueueCommand::Pause(job_id.clone()))
-        .await
-        .expect("pause running job");
-    let q_paused = backend.bootstrap().await.expect("boot").queue;
-    assert!(q_paused.running.is_none());
-    assert!(q_paused.paused_jobs.iter().any(|p| p.id == job_id));
-
-    // Resume
-    backend
-        .queue_command(QueueCommand::Resume(job_id.clone()))
-        .await
-        .expect("resume paused job");
-    let q_resumed = backend.bootstrap().await.expect("boot").queue;
-    assert!(q_resumed.running.as_ref().is_some_and(|r| r.id == job_id));
-    assert!(q_resumed.paused_jobs.is_empty());
-
-    // Cancel
-    backend
-        .queue_command(QueueCommand::Cancel(job_id.clone()))
-        .await
-        .expect("cancel active job");
-
-    let res = dl_task.await.expect("join dl_task");
-    assert!(res.is_ok(), "cancelled download should resolve cleanly: {res:?}");
-
-    let q_after = backend.bootstrap().await.expect("boot").queue;
-    assert!(q_after.running.is_none());
-    assert!(q_after.paused_jobs.is_empty());
-    assert!(q_after.queued.is_empty());
-    assert!(
-        !config.dirs.tmp_cache_dir().join("GE-Proton10-99.part").exists(),
-        ".part file must be cleaned up after cancel"
-    );
-
-    server_handle.abort();
 }
 
 #[tokio::test]
@@ -1666,7 +1246,6 @@ fn test_e2e_bootstrap_initial_snapshot_blocking_hydrates_install_and_catalog() {
         config_dir: tmp.path().join("cfg"),
         data_dir: tmp.path().join("data"),
         cache_dir: tmp.path().join("cache"),
-        umu_data_dir: tmp.path().join("umu"),
     };
     let backend = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
 
@@ -1696,7 +1275,6 @@ fn test_e2e_bootstrap_initial_snapshot_blocking_hydrates_install_and_catalog() {
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         }))
@@ -1752,7 +1330,6 @@ async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heu
             prefix_dir: String::new(),
             existing_install: true,
             skip_hash: false,
-            runner_version: None,
             preset_id: None,
             ..Default::default()
         })
