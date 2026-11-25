@@ -364,6 +364,24 @@ impl LauncherBackend for LinuxBackend {
         self.open_external_impl(target)
     }
 
+    fn check_proton_update(
+        &self,
+    ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
+        Box::pin(async { Ok(hyperx_domain::NativeProtonStatus::default()) })
+    }
+
+    fn install_or_update_proton(
+        &self,
+    ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
+        Box::pin(async { Ok(hyperx_domain::NativeProtonStatus::default()) })
+    }
+
+    fn repair_proton(
+        &self,
+    ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
+        Box::pin(async { Ok(hyperx_domain::NativeProtonStatus::default()) })
+    }
+
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
         let (tx, rx) = async_channel::unbounded();
         let mut subs = self

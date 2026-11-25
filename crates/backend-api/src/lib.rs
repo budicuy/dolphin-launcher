@@ -10,7 +10,7 @@ use std::pin::Pin;
 use hyperx_domain::{
     AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, EnvPreset,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, QueueCommand, UninstallOptions,
+    InstallSettingPatch, NativeProtonStatus, QueueCommand, UninstallOptions,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -81,6 +81,11 @@ pub trait LauncherBackend: Send + Sync {
         mode: AuthkeyMode,
     ) -> BackendFuture<Result<String, BackendError>>;
     fn open_external(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>>;
+
+    // HyperX-Proton Management
+    fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
+    fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
+    fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
 
     // Event Stream (Backend -> UI)
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent>;

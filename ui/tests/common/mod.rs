@@ -93,6 +93,7 @@ impl LauncherBackend for StubBackend {
                 installed: true,
                 version: Some("hyperx-proton-11.0-test".into()),
                 path: Some("/usr/share/hyperx-proton".into()),
+                ..Default::default()
             },
             catalog: builtin_catalog_entries(),
             install_settings: self
@@ -291,6 +292,18 @@ impl LauncherBackend for StubBackend {
 
     fn open_external(&self, _target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
+    }
+
+    fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+        ready(Ok(NativeProtonStatus::default()))
+    }
+
+    fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+        ready(Ok(NativeProtonStatus::default()))
+    }
+
+    fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+        ready(Ok(NativeProtonStatus::default()))
     }
 
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {

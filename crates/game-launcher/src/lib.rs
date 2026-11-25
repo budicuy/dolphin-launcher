@@ -99,6 +99,7 @@ fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStat
         installed: true,
         version,
         path: Some(root.to_string_lossy().into_owned()),
+        ..Default::default()
     };
     Ok((root.to_path_buf(), status))
 }

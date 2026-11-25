@@ -31,6 +31,14 @@ pub struct StartupSyncState {
     pub latest_version_sync_epoch_s: HashMap<String, u64>,
     #[serde(default)]
     pub media_sync_epoch_s: HashMap<String, u64>,
+    #[serde(default)]
+    pub last_proton_check_unix: u64,
+    #[serde(default)]
+    pub cached_proton_latest_version: Option<String>,
+    #[serde(default)]
+    pub cached_proton_release_notes: Option<String>,
+    #[serde(default)]
+    pub last_notified_proton_version: Option<String>,
 }
 
 /// Manages persistent sync-TTL state under `<cache_dir>/startup-cache-state.json`.
@@ -102,6 +110,44 @@ impl StartupSyncCache {
             .insert(game_id.to_string(), now_s);
     }
 
+    /// Returns `true` if HyperX-Proton update check is missing or older than [`METADATA_SYNC_TTL_SECS`].
+    pub fn should_sync_proton(&self, now_s: u64) -> bool {
+        if self.state.last_proton_check_unix == 0 {
+            return true;
+        }
+        now_s.saturating_sub(self.state.last_proton_check_unix) >= METADATA_SYNC_TTL_SECS
+    }
+
+    /// Records the timestamp and latest release metadata for HyperX-Proton.
+    pub fn mark_proton_synced(
+        &mut self,
+        now_s: u64,
+        latest_version: Option<String>,
+        release_notes: Option<String>,
+    ) {
+        self.state.last_proton_check_unix = now_s;
+        self.state.cached_proton_latest_version = latest_version;
+        self.state.cached_proton_release_notes = release_notes;
+    }
+
+    /// Returns the cached `(latest_version, release_notes)` for HyperX-Proton.
+    pub fn cached_proton_latest(&self) -> (Option<&str>, Option<&str>) {
+        (
+            self.state.cached_proton_latest_version.as_deref(),
+            self.state.cached_proton_release_notes.as_deref(),
+        )
+    }
+
+    /// Returns `true` if we have not yet toasted the user about `latest_version`.
+    pub fn should_notify_proton_update(&self, latest_version: &str) -> bool {
+        self.state.last_notified_proton_version.as_deref() != Some(latest_version)
+    }
+
+    /// Marks `latest_version` as notified so repeated startups do not spam toasts.
+    pub fn mark_proton_notified(&mut self, latest_version: &str) {
+        self.state.last_notified_proton_version = Some(latest_version.to_string());
+    }
+
     /// Atomically persists the updated sync timestamps to disk.
     pub fn save(&self) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(&self.state).map_err(|e| e.to_string())?;
@@ -162,5 +208,37 @@ mod tests {
     fn install_size_recalc_only_runs_when_size_is_zero() {
         assert!(should_recalculate_install_size(0));
         assert!(!should_recalculate_install_size(111_780_000_000));
+    }
+
+    #[test]
+    fn proton_sync_cache_backward_compatible_and_anti_spam() {
+        let tmp = tempdir().unwrap();
+        // Legacy JSON without proton fields must deserialize cleanly.
+        let legacy_json = r#"{"last_manifests_sync_epoch_s":1700000000,"latest_version_sync_epoch_s":{},"media_sync_epoch_s":{}}"#;
+        std::fs::write(tmp.path().join("startup-cache-state.json"), legacy_json).unwrap();
+
+        let now = 1_700_000_000u64;
+        let mut cache = StartupSyncCache::load(tmp.path());
+        assert!(cache.should_sync_proton(now));
+        assert_eq!(cache.cached_proton_latest(), (None, None));
+        assert!(cache.should_notify_proton_update("hyperx-proton-11.0-20261201"));
+
+        cache.mark_proton_synced(
+            now,
+            Some("hyperx-proton-11.0-20261201".into()),
+            Some("DXVK update".into()),
+        );
+        cache.mark_proton_notified("hyperx-proton-11.0-20261201");
+        cache.save().unwrap();
+
+        let reloaded = StartupSyncCache::load(tmp.path());
+        assert!(!reloaded.should_sync_proton(now + 3600));
+        assert!(reloaded.should_sync_proton(now + METADATA_SYNC_TTL_SECS));
+        assert_eq!(
+            reloaded.cached_proton_latest(),
+            (Some("hyperx-proton-11.0-20261201"), Some("DXVK update"))
+        );
+        assert!(!reloaded.should_notify_proton_update("hyperx-proton-11.0-20261201"));
+        assert!(reloaded.should_notify_proton_update("hyperx-proton-11.0-20261205"));
     }
 }
