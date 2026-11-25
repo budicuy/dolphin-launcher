@@ -218,11 +218,13 @@ impl LinuxBackend {
                 ));
             }
 
-            let domain_global = {
+            let (domain_global, prev_prefix_dir, prev_setup_completed) = {
                 let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let prev_prefix_dir = guard.global.default_prefix_dir.clone();
+                let prev_setup_completed = guard.global.setup_completed;
 
                 if let Some(locale) = patch.locale {
                     guard.global.locale = locale;
@@ -264,11 +266,30 @@ impl LinuxBackend {
                 }
 
                 inner.store.save_atomic(&guard)?;
-                guard.global.to_domain()
+                (guard.global.to_domain(), prev_prefix_dir, prev_setup_completed)
             };
 
-            inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global));
+            let prefix_changed = prev_prefix_dir != domain_global.default_prefix_dir;
+            let setup_just_completed = !prev_setup_completed && domain_global.setup_completed;
+
+            inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global.clone()));
             inner.emit(BackendEvent::info_toast("Global settings saved"));
+
+            if prefix_changed {
+                let re_probed = hyperx_game_launcher::probe_hyperx_proton_for_settings(
+                    &inner.config.dirs,
+                    &domain_global.default_prefix_dir,
+                    crate::ops::proton_ops::current_exe_dir().as_deref(),
+                );
+                crate::ops::proton_ops::emit_proton_status(&inner, re_probed);
+            }
+
+            if setup_just_completed {
+                let inner_bg = Arc::clone(&inner);
+                inner.handle.spawn(async move {
+                    crate::ops::proton_ops::run_startup_proton_sync(inner_bg).await;
+                });
+            }
 
             Ok(())
         })

@@ -25,12 +25,14 @@ hyperx-game-launcher = { workspace = true }
 async-channel = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+zstd = { workspace = true }
+tar = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
 flate2 = { workspace = true }
-tar = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
 md-5 = { workspace = true }
-hex = { workspace = true }

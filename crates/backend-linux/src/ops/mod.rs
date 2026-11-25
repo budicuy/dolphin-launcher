@@ -1,6 +1,7 @@
 pub mod download_ops;
 pub mod launch_ops;
 pub mod library_ops;
+pub mod proton_ops;
 pub mod runner_prefix_ops;
 
 pub use hyperx_wine_prefix::{
