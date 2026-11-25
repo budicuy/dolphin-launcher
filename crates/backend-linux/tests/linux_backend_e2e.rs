@@ -240,6 +240,13 @@ async fn test_e2e_launch_game_with_native_hyperx_proton() {
         r#"{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"hyperx-proton-11.0-test","arch":"x86_64"}"#,
     )
     .unwrap();
+    for rel in hyperx_game_launcher::REQUIRED_PROTON_RUNTIME_FILES {
+        let p = proton_dir.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, b"mock-runtime").unwrap();
+    }
 
     // Create fake game executable
     let game_dir = tmp.path().join("TestGame");
