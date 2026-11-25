@@ -258,6 +258,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         installed: true,
         version: Some("hyperx-proton-11.0".into()),
         path: Some("/usr/share/hyperx-proton".into()),
+        ..Default::default()
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::NativeProtonUpdated(proton_status.clone()),

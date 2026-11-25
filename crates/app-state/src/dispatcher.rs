@@ -361,6 +361,7 @@ mod tests {
             installed: true,
             version: Some("hyperx-proton-11.0".into()),
             path: Some("/usr/share/hyperx-proton".into()),
+            ..Default::default()
         };
         assert_eq!(
             dispatch_backend_event_sync(

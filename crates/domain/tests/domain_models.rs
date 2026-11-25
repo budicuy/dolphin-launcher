@@ -143,10 +143,24 @@ fn builtin_catalog_and_new_events_work() {
     assert_eq!(err_rt, BackendError::Runtime("process crashed".into()));
     assert_eq!(format!("{err_rt}"), "Runtime error: process crashed");
 
+    let default_proton = NativeProtonStatus::default();
+    assert!(!default_proton.installed);
+    assert_eq!(
+        default_proton.health,
+        hyperx_domain::ProtonHealth::NotInstalled
+    );
+    assert_eq!(
+        default_proton.operation,
+        hyperx_domain::ProtonOperationState::Idle
+    );
+    assert!(!default_proton.externally_managed);
+
     let native_status = NativeProtonStatus {
         installed: true,
         version: Some("hyperx-proton-11.0-20261125".into()),
         path: Some("/usr/share/hyperx-proton".into()),
+        health: hyperx_domain::ProtonHealth::Healthy,
+        ..Default::default()
     };
     let ev_proton = BackendEvent::NativeProtonUpdated(native_status.clone());
     assert_eq!(ev_proton, BackendEvent::NativeProtonUpdated(native_status));

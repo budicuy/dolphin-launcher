@@ -115,12 +115,44 @@ pub struct GlobalSettingsPatch {
     pub setup_completed: Option<bool>,
 }
 
+/// Health state of the local `HyperX-Proton` installation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProtonHealth {
+    #[default]
+    NotInstalled,
+    Healthy,
+    Corrupted,
+}
+
+/// Active background or user-triggered operation on `HyperX-Proton`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ProtonOperationState {
+    #[default]
+    Idle,
+    Checking,
+    Downloading {
+        bytes_downloaded: u64,
+        total_bytes: u64,
+        speed_bps: u64,
+    },
+    Verifying,
+    Extracting,
+    Failed(String),
+}
+
 /// Native HyperX-Proton installation status.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NativeProtonStatus {
     pub installed: bool,
     pub version: Option<String>,
     pub path: Option<String>,
+    pub health: ProtonHealth,
+    pub issue_detail: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub release_notes: Option<String>,
+    pub externally_managed: bool,
+    pub operation: ProtonOperationState,
 }
 
 /// Reusable environment variable & launch argument preset for a game or universal fallback.
