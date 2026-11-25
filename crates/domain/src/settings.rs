@@ -9,7 +9,6 @@ pub struct InstallSettings {
     pub executable_path: String,
     pub launch_args: String,
     pub env_vars: String,
-    pub runner_version: String,
     pub prefix_path: String,
     pub enable_mangohud: bool,
     pub enable_gamemode: bool,
@@ -27,7 +26,6 @@ pub struct InstallSettingPatch {
     pub executable_path: Option<String>,
     pub launch_args: Option<String>,
     pub env_vars: Option<String>,
-    pub runner_version: Option<String>,
     pub prefix_path: Option<String>,
     pub enable_mangohud: Option<bool>,
     pub enable_gamemode: Option<bool>,
@@ -73,12 +71,9 @@ pub struct GlobalSettings {
     pub max_download_speed_kbps: u64,
     pub default_install_dir: String,
     pub default_prefix_dir: String,
-    pub default_runner: String,
     pub use_shared_prefix: bool,
     pub allow_downloads_while_playing: bool,
-    pub runners_dir: String,
     pub setup_completed: bool,
-    pub runtime_ready: bool,
 }
 
 impl GlobalSettings {
@@ -98,12 +93,9 @@ impl Default for GlobalSettings {
             max_download_speed_kbps: 0,
             default_install_dir: String::new(),
             default_prefix_dir: String::new(),
-            default_runner: String::new(),
             use_shared_prefix: false,
             allow_downloads_while_playing: false,
-            runners_dir: String::new(),
             setup_completed: true,
-            runtime_ready: true,
         }
     }
 }
@@ -118,27 +110,17 @@ pub struct GlobalSettingsPatch {
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
-    pub default_runner: Option<String>,
     pub use_shared_prefix: Option<bool>,
     pub allow_downloads_while_playing: Option<bool>,
     pub setup_completed: Option<bool>,
 }
 
-/// Grouping of runner versions (e.g. Proton, Wine-GE).
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunnerGroup {
-    pub name: String,
-    pub description: String,
-    pub versions: Vec<RunnerVersion>,
-}
-
-/// Individual compatibility runner release version and status.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RunnerVersion {
-    pub version: String,
+/// Native HyperX-Proton installation status.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NativeProtonStatus {
     pub installed: bool,
-    pub downloading: bool,
-    pub progress: f32,
+    pub version: Option<String>,
+    pub path: Option<String>,
 }
 
 /// Reusable environment variable & launch argument preset for a game or universal fallback.

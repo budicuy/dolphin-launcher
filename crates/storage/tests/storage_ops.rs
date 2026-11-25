@@ -6,7 +6,8 @@ use tempfile::tempdir;
 
 use hyperx_domain::AfterLaunchAction;
 use hyperx_storage::{
-    calculate_dir_size_bytes, is_safe_user_subdir_for_removal, LinuxDirs, PersistedGlobalSettings,
+    calculate_dir_size_bytes, is_safe_user_subdir_for_removal, LinuxConfigStore, LinuxDirs,
+    PersistedGlobalSettings,
 };
 
 #[test]
@@ -42,7 +43,6 @@ fn test_ensure_base_directories() {
         config_dir: tmp.path().join("config"),
         data_dir: tmp.path().join("data"),
         cache_dir: tmp.path().join("cache"),
-        umu_data_dir: tmp.path().join("umu_data"),
     };
 
     dirs.ensure_base_directories().expect("ensure_base_directories");
@@ -50,12 +50,8 @@ fn test_ensure_base_directories() {
     assert!(dirs.config_dir.exists());
     assert!(dirs.data_dir.join("games").exists());
     assert!(dirs.data_dir.join("prefixes").exists());
-    assert!(dirs.data_dir.join("runners").join("UMU-Proton").exists());
-    assert!(dirs.data_dir.join("runners").join("Proton-GE").exists());
-    assert!(dirs.data_dir.join("runners").join("Proton-CachyOS").exists());
-    assert!(dirs.data_dir.join("runners").join("DW-Proton").exists());
+    assert!(dirs.data_dir.join("runners").join("HyperX-Proton").exists());
     assert!(dirs.cache_dir.join("tmp").exists());
-    assert!(dirs.steamrt_dir().exists());
 }
 
 #[test]
@@ -82,14 +78,14 @@ fn test_is_safe_user_subdir_for_removal() {
 fn test_after_launch_persisted_migration_and_default() {
     let default_persisted = PersistedGlobalSettings::default();
     assert_eq!(
-        default_persisted.to_domain("/tmp/runners").after_launch,
+        default_persisted.to_domain().after_launch,
         AfterLaunchAction::SystemTray
     );
 
     let legacy_exit: PersistedGlobalSettings =
         serde_json::from_str(r#"{"exit_after_launch": true}"#).expect("deserialize legacy exit config");
     assert_eq!(
-        legacy_exit.to_domain("/tmp/runners").after_launch,
+        legacy_exit.to_domain().after_launch,
         AfterLaunchAction::ExitLauncher
     );
 
@@ -97,7 +93,73 @@ fn test_after_launch_persisted_migration_and_default() {
         serde_json::from_str(r#"{"after_launch": "keep_open", "exit_after_launch": true}"#)
             .expect("deserialize explicit keep_open");
     assert_eq!(
-        explicit_keep.to_domain("/tmp/runners").after_launch,
+        explicit_keep.to_domain().after_launch,
         AfterLaunchAction::KeepOpen
     );
+}
+
+#[test]
+fn storage_loads_legacy_config_ignoring_removed_runner_fields() {
+    let tmp = tempdir().expect("tempdir");
+    let store = LinuxConfigStore::new(tmp.path());
+
+    let legacy_json = r#"{
+  "schema_version": 1,
+  "global": {
+    "default_install_dir": "/games",
+    "default_prefix_dir": "/prefixes",
+    "default_runner": "cachyos-11.0-20261015-slr",
+    "use_shared_prefix": true,
+    "allow_downloads_while_playing": false,
+    "after_launch": "system_tray",
+    "locale": "en_US",
+    "max_concurrent_downloads": 3,
+    "download_workers": 6,
+    "max_download_speed_kbps": 0,
+    "setup_completed": true
+  },
+  "selected_install_id": "wuwa-1",
+  "installs": [
+    {
+      "id": "wuwa-1",
+      "game_id": "wuwa",
+      "display_name": "Wuthering Waves",
+      "installed_version": "2.2.0",
+      "sort_order": 0,
+      "install_path": "/games/WuWa",
+      "executable_path": "/games/WuWa/Client/Binaries/Win64/Client-Win64-Shipping.exe",
+      "installed_size_bytes": 50000000000,
+      "selected_optional_packages": [],
+      "settings": {
+        "launch_args": "-dx11",
+        "env_vars": "STUB_WINTRUST=1",
+        "runner_version": "cachyos-11.0-20261015-slr",
+        "prefix_path": "/prefixes/SHARED",
+        "fps_unlock": true,
+        "target_fps": 120
+      }
+    }
+  ],
+  "latest_versions": {
+    "wuwa": "2.2.0"
+  }
+}"#;
+
+    fs::write(store.config_path(), legacy_json).expect("write legacy config.json");
+
+    let loaded = store.load_or_init().expect("legacy config must load cleanly");
+    assert_eq!(loaded.schema.installs.len(), 1);
+    let inst = &loaded.schema.installs[0];
+    assert_eq!(inst.id, "wuwa-1");
+    assert_eq!(inst.install_path, "/games/WuWa");
+    assert_eq!(inst.settings.launch_args, "-dx11");
+    assert_eq!(inst.settings.env_vars, "STUB_WINTRUST=1");
+    assert_eq!(inst.settings.prefix_path, "/prefixes/SHARED");
+
+    store.save_atomic(&loaded.schema).expect("save cleaned config");
+    let saved_raw = fs::read_to_string(store.config_path()).expect("read saved config");
+    assert!(!saved_raw.contains("default_runner"));
+    assert!(!saved_raw.contains("runner_version"));
+    assert!(saved_raw.contains("wuwa-1"));
+    assert!(saved_raw.contains("/prefixes/SHARED"));
 }

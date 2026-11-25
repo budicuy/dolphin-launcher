@@ -28,8 +28,6 @@ pub struct StartupSyncState {
     #[serde(default)]
     pub last_manifests_sync_epoch_s: Option<u64>,
     #[serde(default)]
-    pub last_runners_sync_epoch_s: Option<u64>,
-    #[serde(default)]
     pub latest_version_sync_epoch_s: HashMap<String, u64>,
     #[serde(default)]
     pub media_sync_epoch_s: HashMap<String, u64>,
@@ -66,11 +64,6 @@ impl StartupSyncCache {
         is_stale(self.state.last_manifests_sync_epoch_s, now_s, METADATA_SYNC_TTL_SECS)
     }
 
-    /// Returns `true` if Proton runner catalog sync is missing or older than [`METADATA_SYNC_TTL_SECS`].
-    pub fn should_sync_runners(&self, now_s: u64) -> bool {
-        is_stale(self.state.last_runners_sync_epoch_s, now_s, METADATA_SYNC_TTL_SECS)
-    }
-
     /// Returns `true` if `game_id` latest version check is missing or older than [`METADATA_SYNC_TTL_SECS`].
     pub fn should_sync_latest_version(&self, game_id: &str, now_s: u64) -> bool {
         is_stale(
@@ -95,10 +88,6 @@ impl StartupSyncCache {
 
     pub fn mark_manifests_synced(&mut self, now_s: u64) {
         self.state.last_manifests_sync_epoch_s = Some(now_s);
-    }
-
-    pub fn mark_runners_synced(&mut self, now_s: u64) {
-        self.state.last_runners_sync_epoch_s = Some(now_s);
     }
 
     pub fn mark_latest_version_synced(&mut self, game_id: &str, now_s: u64) {
@@ -147,12 +136,10 @@ mod tests {
 
         let mut cache = StartupSyncCache::load(tmp.path());
         assert!(cache.should_sync_manifests(now));
-        assert!(cache.should_sync_runners(now));
         assert!(cache.should_sync_latest_version("wuwa", now));
         assert!(cache.should_sync_media("wuwa", true, now));
 
         cache.mark_manifests_synced(now);
-        cache.mark_runners_synced(now);
         cache.mark_latest_version_synced("wuwa", now);
         cache.mark_media_synced("wuwa", now);
         cache.save().unwrap();
@@ -160,7 +147,6 @@ mod tests {
         let reloaded = StartupSyncCache::load(tmp.path());
         // Within TTL -> skipped
         assert!(!reloaded.should_sync_manifests(now + 60));
-        assert!(!reloaded.should_sync_runners(now + 60));
         assert!(!reloaded.should_sync_latest_version("wuwa", now + 60));
         assert!(!reloaded.should_sync_media("wuwa", true, now + 3600));
         // Missing video on disk -> always sync even within TTL
@@ -168,7 +154,6 @@ mod tests {
 
         // Past TTL -> stale
         assert!(reloaded.should_sync_manifests(now + METADATA_SYNC_TTL_SECS));
-        assert!(reloaded.should_sync_runners(now + METADATA_SYNC_TTL_SECS));
         assert!(reloaded.should_sync_latest_version("wuwa", now + METADATA_SYNC_TTL_SECS));
         assert!(reloaded.should_sync_media("wuwa", true, now + MEDIA_SYNC_TTL_SECS));
     }
