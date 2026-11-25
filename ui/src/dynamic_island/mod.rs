@@ -24,25 +24,22 @@ use hyperx_components::{
 };
 pub use hyperx_dynamic_island::{
     ClockDisplayState, DownloadPeekTarget, ExpandedPanel, IslandMenuTab, IslandMode,
-    IslandMorphController, active_game_download_stats, active_runner_download_stats,
-    combine_download_badges, compute_download_peek_info, format_badge_count, inline_date_visible,
+    IslandMorphController, active_game_download_stats, compute_download_peek_info,
+    format_badge_count, inline_date_visible,
 };
 use hyperx_game_focus::should_pause_clock_ticks;
 
-use crate::dynamic_island::panels::{
-    IslandDownloadsPanel, IslandRunnersPanel, IslandSettingsPanel,
-};
+use crate::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
 use crate::entities::{
-    LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity, UserProfile, UserProfileStore,
+    LibraryEntity, QueueUiEntity, SessionEntity, UserProfile, UserProfileStore,
 };
 
-/// Optional hub dependencies wired into [`NotificationIsland`] for Downloads, Runners, and Settings.
+/// Optional hub dependencies wired into [`NotificationIsland`] for Downloads and Settings.
 #[derive(Clone)]
 pub struct IslandHubDeps {
     pub backend: Arc<dyn LauncherBackend>,
     pub library: Entity<LibraryEntity>,
     pub queue: Entity<QueueUiEntity>,
-    pub runners: Entity<RunnersEntity>,
 }
 
 pub mod morph_and_clock;
@@ -115,9 +112,7 @@ pub struct NotificationIsland {
     pub(crate) menu_drag_state: Rc<RefCell<GrabDragState>>,
 
     pub(crate) hub_queue: Option<Entity<QueueUiEntity>>,
-    pub(crate) hub_runners: Option<Entity<RunnersEntity>>,
     pub(crate) downloads_panel: Option<Entity<IslandDownloadsPanel>>,
-    pub(crate) runners_panel: Option<Entity<IslandRunnersPanel>>,
     pub(crate) settings_panel: Option<Entity<IslandSettingsPanel>>,
     pub(crate) _hub_subs: Vec<gpui::Subscription>,
 
@@ -131,7 +126,6 @@ pub struct NotificationIsland {
     pub(crate) debug_idle_clock_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) debug_idle_menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) debug_idle_game_badge_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
-    pub(crate) debug_idle_runner_badge_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) debug_idle_bell_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     pub(crate) debug_copy_bounds: Rc<RefCell<HashMap<u64, Bounds<Pixels>>>>,
 }
@@ -236,9 +230,7 @@ impl NotificationIsland {
             menu_scroll: ScrollHandle::new(),
             menu_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
             hub_queue: None,
-            hub_runners: None,
             downloads_panel: None,
-            runners_panel: None,
             settings_panel: None,
             _hub_subs: vec![tokens_sub],
             toast_auto_hide_task: None,
@@ -249,7 +241,6 @@ impl NotificationIsland {
             debug_idle_clock_bounds: Rc::new(Cell::new(None)),
             debug_idle_menu_bounds: Rc::new(Cell::new(None)),
             debug_idle_game_badge_bounds: Rc::new(Cell::new(None)),
-            debug_idle_runner_badge_bounds: Rc::new(Cell::new(None)),
             debug_idle_bell_bounds: Rc::new(Cell::new(None)),
             debug_copy_bounds: Rc::new(RefCell::new(HashMap::new())),
         };
@@ -257,20 +248,15 @@ impl NotificationIsland {
         island
     }
 
-    /// Attaches hub dependencies (`backend`, `library`, `queue`, `runners`) and initializes
-    /// the modular Downloads, Runners, and Settings Menu panels once.
+    /// Attaches hub dependencies (`backend`, `library`, `queue`) and initializes
+    /// the modular Downloads and Settings Menu panels once.
     pub fn with_hub_deps(mut self, deps: IslandHubDeps, cx: &mut Context<Self>) -> Self {
         {
             let q = deps.queue.read(cx);
-            let r = deps.runners.read(cx);
-            self.morph.seed_known_downloads(Some(&q.0), Some(&r.0));
+            self.morph.seed_known_downloads(Some(&q.0));
         }
         let queue_sub = cx.observe(&deps.queue, |this, queue, cx| {
             this.handle_queue_change(&queue, cx);
-            cx.notify();
-        });
-        let runners_sub = cx.observe(&deps.runners, |this, _, cx| {
-            this.sync_download_peek(cx);
             cx.notify();
         });
 
@@ -283,25 +269,14 @@ impl NotificationIsland {
                 cx,
             )
         });
-        let runners_panel = cx.new(|cx| {
-            IslandRunnersPanel::new(
-                Arc::clone(&deps.backend),
-                deps.runners.clone(),
-                self.session.clone(),
-                cx,
-            )
-        });
         let settings_panel = cx.new(|cx| {
             IslandSettingsPanel::new(Arc::clone(&deps.backend), self.session.clone(), cx)
         });
 
         self.hub_queue = Some(deps.queue);
-        self.hub_runners = Some(deps.runners);
         self.downloads_panel = Some(downloads_panel);
-        self.runners_panel = Some(runners_panel);
         self.settings_panel = Some(settings_panel);
         self._hub_subs.push(queue_sub);
-        self._hub_subs.push(runners_sub);
         self
     }
 
@@ -334,50 +309,22 @@ impl NotificationIsland {
         self.downloads_panel.as_ref()
     }
 
-    /// Returns the embedded Runners/Proton panel entity when hub dependencies are wired.
-    pub fn runners_panel(&self) -> Option<&Entity<IslandRunnersPanel>> {
-        self.runners_panel.as_ref()
-    }
-
     /// Returns the embedded Settings panel entity when hub dependencies are wired.
     pub fn settings_panel(&self) -> Option<&Entity<IslandSettingsPanel>> {
         self.settings_panel.as_ref()
     }
 
     /// Closes any open child dropdowns/popups inside Menu panels without collapsing the island.
-    pub fn dismiss_open_dropdown(&self, cx: &mut App) -> bool {
-        if matches!(
-            self.morph.expanded_panel(),
-            Some(ExpandedPanel::Menu(IslandMenuTab::Runners))
-        )
-            && let Some(panel) = &self.runners_panel
-            && panel.read(cx).has_open_dropdown(cx)
-        {
-            panel.update(cx, |p, cx| p.close_open_popups(cx));
-            return true;
-        }
+    pub fn dismiss_open_dropdown(&self, _cx: &mut App) -> bool {
         false
     }
 
-    /// Returns screen bounds of any open dropdown menu inside the runners panel so outside-click
-    /// checks can avoid collapsing the island when clicking a deferred dropdown overlay item.
-    pub fn open_dropdown_menu_bounds(&self, cx: &App) -> Option<Bounds<Pixels>> {
-        if matches!(
-            self.morph.expanded_panel(),
-            Some(ExpandedPanel::Menu(IslandMenuTab::Runners))
-        )
-            && let Some(panel) = &self.runners_panel
-        {
-            return panel.read(cx).open_dropdown_menu_bounds(cx);
-        }
+    /// Returns screen bounds of any open dropdown menu inside Menu panels.
+    pub fn open_dropdown_menu_bounds(&self, _cx: &App) -> Option<Bounds<Pixels>> {
         None
     }
 
-    fn close_open_child_popups(&self, cx: &mut App) {
-        if let Some(panel) = &self.runners_panel {
-            panel.update(cx, |p, cx| p.close_open_popups(cx));
-        }
-    }
+    fn close_open_child_popups(&self, _cx: &mut App) {}
 
     /// Returns focus handles of inputs inside inactive/collapsed panels for stale focus recovery.
     pub fn active_inactive_input_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
@@ -386,11 +333,6 @@ impl NotificationIsland {
             Some(ExpandedPanel::Menu(tab)) => Some(tab),
             _ => None,
         };
-        if active_tab != Some(IslandMenuTab::Runners)
-            && let Some(panel) = &self.runners_panel
-        {
-            handles.extend(panel.read(cx).active_focus_handles(cx));
-        }
         if active_tab != Some(IslandMenuTab::Settings)
             && let Some(panel) = &self.settings_panel
         {
@@ -481,11 +423,6 @@ impl NotificationIsland {
     /// Returns captured prepaint bounds for the active game download progress badge in `IdlePill`.
     pub fn debug_idle_game_badge_bounds(&self) -> Option<Bounds<Pixels>> {
         self.debug_idle_game_badge_bounds.get()
-    }
-
-    /// Returns captured prepaint bounds for the active runner download progress badge in `IdlePill`.
-    pub fn debug_idle_runner_badge_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.debug_idle_runner_badge_bounds.get()
     }
 
     /// Returns the current morph animation epoch counter.
@@ -594,9 +531,8 @@ impl NotificationIsland {
 
     fn sync_download_peek(&mut self, cx: &mut Context<Self>) {
         let q = self.hub_queue.as_ref().map(|e| &e.read(cx).0);
-        let r = self.hub_runners.as_ref().map(|e| &e.read(cx).0);
         let has_active_toasts = !self.session.read(cx).active_toasts().is_empty();
-        if let Some(target) = self.morph.sync_download_peek(q, r, has_active_toasts) {
+        if let Some(target) = self.morph.sync_download_peek(q, has_active_toasts) {
             self.trigger_download_peek(target, cx);
         } else if self.morph.download_peek_target().is_none() {
             self.download_peek_task = None;
@@ -605,8 +541,7 @@ impl NotificationIsland {
 
     fn download_peek_info(&self, cx: &App) -> Option<(String, f32, &'static str, IslandMenuTab)> {
         let q = self.hub_queue.as_ref().map(|e| &e.read(cx).0);
-        let r = self.hub_runners.as_ref().map(|e| &e.read(cx).0);
-        let info = compute_download_peek_info(self.morph.download_peek_target()?, q, r)?;
+        let info = compute_download_peek_info(self.morph.download_peek_target()?, q)?;
         Some((info.title, info.progress, info.icon_path, info.target_tab))
     }
 
@@ -615,17 +550,11 @@ impl NotificationIsland {
         active_game_download_stats(&queue_ent.read(cx).0)
     }
 
-    fn active_runner_download_stats(&self, cx: &App) -> Option<(usize, f32)> {
-        let runners_ent = self.hub_runners.as_ref()?;
-        active_runner_download_stats(&runners_ent.read(cx).0)
-    }
-
     fn sync_stack_and_mode_transitions(&mut self, cx: &mut Context<Self>) {
         self.sync_download_peek(cx);
         let t = *cx.tokens();
         let sess = self.session.read(cx);
-        let active_badge_slots = usize::from(self.active_game_download_stats(cx).is_some())
-            + usize::from(self.active_runner_download_stats(cx).is_some());
+        let active_badge_slots = usize::from(self.active_game_download_stats(cx).is_some());
         let fallback_w = target_shell_width_px(self.morph.last_mode(), active_badge_slots, &t);
         let fallback_h = target_shell_height_px(
             self.morph.last_mode(),
@@ -1067,13 +996,11 @@ impl NotificationIsland {
         &self,
         active_tab: IslandMenuTab,
         game_badge: Option<(usize, f32)>,
-        runner_badge: Option<(usize, f32)>,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let tabs: [(IslandMenuTab, &'static str, Option<usize>); 3] = [
+        let tabs: [(IslandMenuTab, &'static str, Option<usize>); 2] = [
             (IslandMenuTab::Downloads, "Unduhan", game_badge.map(|(c, _)| c)),
-            (IslandMenuTab::Runners, "Proton", runner_badge.map(|(c, _)| c)),
             (IslandMenuTab::Settings, "Settingan", None),
         ];
 
@@ -1151,17 +1078,6 @@ impl NotificationIsland {
                         .text_size(t.typography.sm())
                         .text_color(t.colors.text_muted)
                         .child("Downloads unavailable")
-                        .into_any_element()
-                }),
-            IslandMenuTab::Runners => self
-                .runners_panel
-                .as_ref()
-                .map(|p| p.clone().into_any_element())
-                .unwrap_or_else(|| {
-                    div()
-                        .text_size(t.typography.sm())
-                        .text_color(t.colors.text_muted)
-                        .child("Proton manager unavailable")
                         .into_any_element()
                 }),
             IslandMenuTab::Settings => self
@@ -1263,22 +1179,11 @@ impl Render for NotificationIsland {
         let unread_count = sess.unread_count();
         let unread_has_error = sess.unread_has_error();
         let game_badge = self.active_game_download_stats(cx);
-        let runner_badge = self.active_runner_download_stats(cx);
-        let unified_download_badge = match (game_badge, runner_badge) {
-            (Some((gc, gp)), Some((rc, rp))) => {
-                let total = gc + rc;
-                let avg = ((gp * gc as f32 + rp * rc as f32) / total as f32).clamp(0.0, 1.0);
-                Some((total, avg))
-            }
-            (Some(g), None) => Some(g),
-            (None, Some(r)) => Some(r),
-            (None, None) => None,
-        };
+        let unified_download_badge = game_badge;
         let active_badge_slots = usize::from(unified_download_badge.is_some());
 
         self.debug_active_avatar_count.set(0);
         self.debug_idle_game_badge_bounds.set(None);
-        self.debug_idle_runner_badge_bounds.set(None);
         self.debug_copy_bounds.borrow_mut().clear();
 
         let shell_capture = Rc::clone(&self.debug_shell_bounds);
@@ -1555,7 +1460,7 @@ impl Render for NotificationIsland {
                     &t,
                     cx,
                 ))
-                .child(self.render_menu_body(tab, game_badge, runner_badge, &t, cx)),
+                .child(self.render_menu_body(tab, game_badge, &t, cx)),
             IslandMode::ProfileExpanded => {
                 let display_name_block = wrap_expanded_body_reveal(
                     div()

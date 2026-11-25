@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use hyperx_app::hydrate_store_states;
 use hyperx_domain::{
     BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallCard, InstallDetails,
-    JobProgressSample, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
+    JobProgressSample, NativeProtonStatus, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
 use hyperx_ui::entities::{
     LibraryEntity, LibraryState, PRESET_AVATAR_PATHS, ProfileAvatar, QueueState, QueueUiEntity,
-    RunnersEntity, RunnersState, SessionEntity, SessionState, UserProfile, UserProfileStore,
+    SessionEntity, SessionState, UserProfile, UserProfileStore,
 };
 
 fn walk_rs_files(dir: &Path) -> Vec<PathBuf> {
@@ -97,7 +97,6 @@ fn static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens() {
 fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_details() {
     let mut library = LibraryState::default();
     let mut queue = QueueState::default();
-    let mut runners = RunnersState::default();
     let mut session = SessionState::default();
 
     // Seed stale details, job progress cache, and telemetry samples from a prior session.
@@ -164,12 +163,11 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             }),
             ..Default::default()
         },
-        runners: Vec::new(),
+        native_proton: NativeProtonStatus::default(),
         catalog: Vec::new(),
         install_settings: HashMap::new(),
         global_settings: GlobalSettings::default(),
         presets: Vec::new(),
-        steam_runtimes: Vec::new(),
         prefixes: Vec::new(),
         connectivity: ConnectivityStatus::Online,
         running_state: RunningState::Idle,
@@ -181,7 +179,6 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
         HashMap::new(),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
 
@@ -283,7 +280,6 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
         config_dir: root.join("config"),
         data_dir: root.join("data"),
         cache_dir: root.join("cache"),
-        umu_data_dir: root.join("umu"),
     };
     let linux = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs))
         .expect("init LinuxBackend with temp dirs");
@@ -301,11 +297,10 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
         .run(move |cx| {
             let library = cx.new(|_| LibraryEntity::default());
             let queue = cx.new(|_| QueueUiEntity::default());
-            let runners = cx.new(|_| RunnersEntity::default());
             let session = cx.new(|_| SessionEntity::default());
 
             hyperx_app::hydrate_initial_bootstrap_blocking(
-                &linux, &library, &queue, &runners, &session, cx,
+                &linux, &library, &queue, &session, cx,
             );
 
             let lib = library.read(cx);

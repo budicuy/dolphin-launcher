@@ -10,8 +10,8 @@ use hyperx_backend_linux::LinuxBackend;
 use hyperx_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::entities::{
-    LibraryEntity, LibraryState, QueueState, QueueUiEntity, RunnersEntity, RunnersState,
-    SessionEntity, SessionFileLogger, SessionState, UserProfileStore,
+    LibraryEntity, LibraryState, QueueState, QueueUiEntity, SessionEntity, SessionFileLogger,
+    SessionState, UserProfileStore,
 };
 
 /// Initializes runtime session state with a disk file logger and persisted user profile store.
@@ -66,18 +66,6 @@ pub fn hydrate_queue_state(queue: &mut QueueState, snapshot: &BootstrapSnapshot)
     queue.update_snapshot(snapshot.queue.clone());
 }
 
-/// Hydrates runner store state from a bootstrap snapshot while clearing invalid category filters.
-pub fn hydrate_runners_state(runners: &mut RunnersState, snapshot: &BootstrapSnapshot) {
-    let active_still_valid = runners
-        .active_category
-        .as_ref()
-        .is_some_and(|cat| snapshot.runners.iter().any(|group| &group.name == cat));
-    if !active_still_valid {
-        runners.active_category = None;
-    }
-    runners.apply_bootstrap(snapshot.runners.clone());
-}
-
 /// Hydrates session store state from a bootstrap snapshot.
 pub fn hydrate_session_state(session: &mut SessionState, snapshot: &BootstrapSnapshot) {
     session.apply_bootstrap(snapshot);
@@ -91,12 +79,10 @@ pub fn hydrate_store_states(
     install_settings: HashMap<InstallId, InstallSettings>,
     library: &mut LibraryState,
     queue: &mut QueueState,
-    runners: &mut RunnersState,
     session: &mut SessionState,
 ) {
     hydrate_library_state(library, snapshot, catalog, install_settings);
     hydrate_queue_state(queue, snapshot);
-    hydrate_runners_state(runners, snapshot);
     hydrate_session_state(session, snapshot);
 }
 
@@ -108,7 +94,6 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
     install_settings: HashMap<InstallId, InstallSettings>,
     library: &Entity<LibraryEntity>,
     queue: &Entity<QueueUiEntity>,
-    runners: &Entity<RunnersEntity>,
     session: &Entity<SessionEntity>,
     cx: &mut C,
 ) {
@@ -119,11 +104,6 @@ pub fn hydrate_stores_from_snapshot<C: AppContext>(
 
     queue.update(cx, |q, cx| {
         hydrate_queue_state(q, snapshot);
-        cx.notify();
-    });
-
-    runners.update(cx, |r, cx| {
-        hydrate_runners_state(r, snapshot);
         cx.notify();
     });
 
@@ -139,7 +119,6 @@ pub fn hydrate_initial_bootstrap_blocking(
     backend: &LinuxBackend,
     library: &Entity<LibraryEntity>,
     queue: &Entity<QueueUiEntity>,
-    runners: &Entity<RunnersEntity>,
     session: &Entity<SessionEntity>,
     cx: &mut gpui::App,
 ) {
@@ -153,7 +132,6 @@ pub fn hydrate_initial_bootstrap_blocking(
                 snapshot.install_settings.clone(),
                 library,
                 queue,
-                runners,
                 session,
                 cx,
             );

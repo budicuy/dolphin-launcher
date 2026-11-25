@@ -15,10 +15,8 @@ use hyperx_domain::{
 };
 use hyperx_components::{DesignTokens, RootPalette};
 use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::dynamic_island::panels::{
-    IslandDownloadsPanel, IslandRunnersPanel, IslandSettingsPanel,
-};
-use hyperx_ui::entities::{LibraryEntity, QueueUiEntity, RunnersEntity, SessionEntity};
+use hyperx_ui::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
+use hyperx_ui::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
 
 struct PanelHarness<V: Render + 'static> {
     panel: Entity<V>,
@@ -204,90 +202,6 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
                 assert!(hits.get() > before_tokens, "IslandDownloadsPanel must observe DesignTokens");
 
                 let _ = queue;
-                completed_inner.set(true);
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
-
-    assert!(completed.get());
-}
-
-#[test]
-fn runners_panel_filters_versions_switches_groups_and_opens_directory() {
-    let completed = Rc::new(Cell::new(false));
-    let completed_ref = Rc::clone(&completed);
-
-    gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
-        .with_quit_mode(QuitMode::Explicit)
-        .run(move |cx| {
-            cx.set_global(DesignTokens::default());
-            let completed_inner = Rc::clone(&completed_ref);
-
-            cx.spawn(async move |cx| {
-                let backend: Arc<dyn LauncherBackend> =
-                    Arc::new(common::StubBackend::new());
-                let events_rx = backend.subscribe_events();
-                let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
-
-                let (panel, window) = cx.update(|cx| {
-                    let runners = cx.new(|_| {
-                        let mut r = RunnersEntity::default();
-                        r.apply_bootstrap(snapshot.runners.clone());
-                        r
-                    });
-                    let session = cx.new(|_| SessionEntity::default());
-                    let backend_w = Arc::clone(&backend);
-                    let panel =
-                        cx.new(|cx| IslandRunnersPanel::new(backend_w, runners, session, cx));
-                    let panel_w = panel.clone();
-                    let win = cx
-                        .open_window(
-                            WindowOptions::default(),
-                            move |_, cx| cx.new(|_| PanelHarness { panel: panel_w }),
-                        )
-                        .expect("headless runners panel opens")
-                        .into();
-                    (panel, win)
-                });
-
-                cx.update(|cx| {
-                    draw_window(window, cx);
-                    let dd = panel.read(cx).default_runner_dropdown().clone();
-                    dd.update(cx, |d, cx| d.toggle_open(cx));
-                    assert!(panel.read(cx).has_open_dropdown(cx));
-                    draw_window(window, cx);
-                    assert!(panel.read(cx).open_dropdown_menu_bounds(cx).is_some());
-                    panel.update(cx, |p, cx| p.close_open_popups(cx));
-                    assert!(!panel.read(cx).has_open_dropdown(cx));
-
-                    let filter = panel.read(cx).filter_input().clone();
-                    filter.update(cx, |ti, cx| ti.set_text("Proton-GE-9-20", cx));
-                    draw_window(window, cx);
-                    panel.update(cx, |p, cx| p.select_group(1, cx));
-                    draw_window(window, cx);
-                });
-
-                while events_rx.try_recv().is_ok() {}
-                cx.update(|cx| {
-                    panel.update(cx, |p, cx| {
-                        p.open_runner_directory("/tmp/runners/Proton-GE".into(), cx);
-                    });
-                });
-                cx.background_executor().timer(Duration::from_millis(25)).await;
-
-                let mut toast_emitted = false;
-                while let Ok(evt) = events_rx.try_recv() {
-                    if matches!(evt, BackendEvent::Toast { .. }) {
-                        toast_emitted = true;
-                    }
-                }
-                assert!(
-                    !toast_emitted,
-                    "open_runner_directory must not emit a notification toast"
-                );
-
                 completed_inner.set(true);
                 cx.update(|cx| cx.quit());
             })

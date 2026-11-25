@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use hyperx_app_state::{QueueState, RunnersState};
+use hyperx_app_state::QueueState;
 
 use crate::tabs::IslandMenuTab;
 
@@ -31,7 +31,6 @@ pub enum ExpandedPanel {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DownloadPeekTarget {
     GameJob(String),
-    Runner(String),
 }
 
 /// Display metadata for the active download peek pill.
@@ -106,50 +105,10 @@ pub fn active_game_download_stats(queue: &QueueState) -> Option<(usize, f32)> {
     Some((active_count, progress))
 }
 
-/// Computes `(active_count, average_progress)` for actively downloading runners.
-pub fn active_runner_download_stats(runners: &RunnersState) -> Option<(usize, f32)> {
-    let mut active_count = 0usize;
-    let mut progress_sum = 0.0f32;
-    for group in &runners.runner_groups {
-        for ver in &group.versions {
-            if ver.downloading && !ver.installed {
-                active_count += 1;
-                progress_sum += ver.progress.clamp(0.0, 1.0);
-            }
-        }
-    }
-    if active_count == 0 {
-        return None;
-    }
-    Some((active_count, (progress_sum / active_count as f32).clamp(0.0, 1.0)))
-}
-
-/// Combines game and runner download badge stats into a single unified download badge.
-pub fn combine_download_badges(
-    game: Option<(usize, f32)>,
-    runner: Option<(usize, f32)>,
-) -> Option<(usize, f32)> {
-    match (game, runner) {
-        (Some((gc, gp)), Some((rc, rp))) => {
-            let total = gc + rc;
-            if total == 0 {
-                None
-            } else {
-                let avg = ((gp * gc as f32 + rp * rc as f32) / total as f32).clamp(0.0, 1.0);
-                Some((total, avg))
-            }
-        }
-        (Some(g), None) => Some(g),
-        (None, Some(r)) => Some(r),
-        (None, None) => None,
-    }
-}
-
 /// Resolves display title, clamped progress, icon path, and destination tab for `target`.
 pub fn compute_download_peek_info(
     target: &DownloadPeekTarget,
     queue: Option<&QueueState>,
-    runners: Option<&RunnersState>,
 ) -> Option<DownloadPeekInfo> {
     match target {
         DownloadPeekTarget::GameJob(target_id) => {
@@ -168,20 +127,6 @@ pub fn compute_download_peek_info(
                 progress,
                 icon_path: "icons/download.svg",
                 target_tab: IslandMenuTab::Downloads,
-            })
-        }
-        DownloadPeekTarget::Runner(version) => {
-            let r = runners?;
-            let ver = r
-                .runner_groups
-                .iter()
-                .flat_map(|g| g.versions.iter())
-                .find(|v| &v.version == version && v.downloading && !v.installed)?;
-            Some(DownloadPeekInfo {
-                title: ver.version.clone(),
-                progress: ver.progress.clamp(0.0, 1.0),
-                icon_path: "icons/cpu.svg",
-                target_tab: IslandMenuTab::Runners,
             })
         }
     }
@@ -254,7 +199,6 @@ pub struct IslandMorphController {
     mode_epoch: u64,
     menu_tab_epoch: u64,
     known_download_job_ids: HashSet<String>,
-    known_runner_downloads: HashSet<String>,
     download_peek_target: Option<DownloadPeekTarget>,
 }
 
@@ -277,7 +221,6 @@ impl IslandMorphController {
             mode_epoch: 0,
             menu_tab_epoch: 0,
             known_download_job_ids: HashSet::new(),
-            known_runner_downloads: HashSet::new(),
             download_peek_target: None,
         }
     }
@@ -341,16 +284,9 @@ impl IslandMorphController {
     }
 
     /// Seeds known download IDs so pre-existing downloads on startup do not trigger a peek.
-    pub fn seed_known_downloads(
-        &mut self,
-        queue: Option<&QueueState>,
-        runners: Option<&RunnersState>,
-    ) {
+    pub fn seed_known_downloads(&mut self, queue: Option<&QueueState>) {
         if let Some(q) = queue {
             self.known_download_job_ids = collect_queue_job_ids(q);
-        }
-        if let Some(r) = runners {
-            self.known_runner_downloads = collect_downloading_runners(r);
         }
     }
 
@@ -358,7 +294,6 @@ impl IslandMorphController {
     pub fn sync_download_peek(
         &mut self,
         queue: Option<&QueueState>,
-        runners: Option<&RunnersState>,
         has_active_toasts: bool,
     ) -> Option<DownloadPeekTarget> {
         let mut new_target: Option<DownloadPeekTarget> = None;
@@ -380,25 +315,6 @@ impl IslandMorphController {
 
             if let Some(DownloadPeekTarget::GameJob(peek_id)) = self.download_peek_target.as_ref()
                 && !self.known_download_job_ids.contains(peek_id)
-            {
-                self.clear_download_peek();
-            }
-        }
-
-        if let Some(r) = runners {
-            let current_runners = collect_downloading_runners(r);
-            if new_target.is_none()
-                && let Some(new_ver) = current_runners
-                    .iter()
-                    .find(|v| !self.known_runner_downloads.contains(*v))
-                    .cloned()
-            {
-                new_target = Some(DownloadPeekTarget::Runner(new_ver));
-            }
-            self.known_runner_downloads = current_runners;
-
-            if let Some(DownloadPeekTarget::Runner(peek_ver)) = self.download_peek_target.as_ref()
-                && !self.known_runner_downloads.contains(peek_ver)
             {
                 self.clear_download_peek();
             }
@@ -551,19 +467,9 @@ fn collect_queue_job_ids(queue: &QueueState) -> HashSet<String> {
         .collect()
 }
 
-fn collect_downloading_runners(runners: &RunnersState) -> HashSet<String> {
-    runners
-        .runner_groups
-        .iter()
-        .flat_map(|g| g.versions.iter())
-        .filter(|v| v.downloading && !v.installed)
-        .map(|v| v.version.clone())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use hyperx_domain::{JobProgressSample, QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion};
+    use hyperx_domain::{JobProgressSample, QueueJob, QueueSnapshot};
 
     use super::*;
 
@@ -614,7 +520,7 @@ mod tests {
 
         // Switching tabs within MenuExpanded keeps mode_epoch unchanged while bumping menu_tab_epoch.
         let tab_epoch_before = ctrl.menu_tab_epoch();
-        ctrl.select_menu_tab(IslandMenuTab::Runners);
+        ctrl.select_menu_tab(IslandMenuTab::Settings);
         let tab_res = ctrl.sync_mode_transition(false, Some((560.0, 420.0)), (560.0, 420.0));
         assert!(tab_res.mode_changed);
         assert!(!tab_res.morph_replayed);
@@ -622,7 +528,7 @@ mod tests {
         assert_eq!(ctrl.menu_tab_epoch(), tab_epoch_before + 1);
 
         // Clicking active tab toggles menu closed
-        assert!(!ctrl.open_menu(Some(IslandMenuTab::Runners)));
+        assert!(!ctrl.open_menu(Some(IslandMenuTab::Settings)));
         let close_res = ctrl.sync_mode_transition(false, Some((560.0, 420.0)), (560.0, 420.0));
         assert!(close_res.mode_changed);
         assert!(close_res.morph_replayed);
@@ -632,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn active_download_badges_and_peek_tracking_work_for_games_and_runners() {
+    fn active_download_badges_and_peek_tracking_work_for_games() {
         let mut queue = QueueState::default();
         queue.update_snapshot(QueueSnapshot {
             running: Some(make_job("job-1", "HSR Update", 0.4)),
@@ -650,35 +556,8 @@ mod tests {
             disk_bps: 10,
         });
 
-        let mut runners = RunnersState::default();
-        runners.apply_bootstrap(vec![RunnerGroup {
-            name: "Proton-GE".into(),
-            description: "Proton".into(),
-            versions: vec![
-                RunnerVersion {
-                    version: "Proton-GE-9-20".into(),
-                    installed: false,
-                    downloading: true,
-                    progress: 0.2,
-                },
-                RunnerVersion {
-                    version: "Proton-GE-9-19".into(),
-                    installed: true,
-                    downloading: false,
-                    progress: 1.0,
-                },
-            ],
-        }]);
-
         let game_stats = active_game_download_stats(&queue).expect("game stats");
         assert_eq!(game_stats, (2, 0.6));
-
-        let runner_stats = active_runner_download_stats(&runners).expect("runner stats");
-        assert_eq!(runner_stats, (1, 0.2));
-
-        let combined = combine_download_badges(Some(game_stats), Some(runner_stats)).unwrap();
-        assert_eq!(combined.0, 3);
-        assert!((combined.1 - ((0.6 * 2.0 + 0.2) / 3.0)).abs() < 1e-5);
 
         assert_eq!(format_badge_count(5), "5");
         assert_eq!(format_badge_count(99), "99");
@@ -686,16 +565,15 @@ mod tests {
 
         let mut ctrl = IslandMorphController::new(260.0, 40.0);
         let empty_q = QueueState::default();
-        let empty_r = RunnersState::default();
-        ctrl.seed_known_downloads(Some(&empty_q), Some(&empty_r));
+        ctrl.seed_known_downloads(Some(&empty_q));
 
         let triggered = ctrl
-            .sync_download_peek(Some(&queue), Some(&empty_r), false)
+            .sync_download_peek(Some(&queue), false)
             .expect("new game job should trigger peek");
         assert_eq!(triggered, DownloadPeekTarget::GameJob("job-1".into()));
         assert_eq!(ctrl.mode(false), IslandMode::DownloadPeek);
 
-        let info = compute_download_peek_info(&triggered, Some(&queue), Some(&runners)).unwrap();
+        let info = compute_download_peek_info(&triggered, Some(&queue)).unwrap();
         assert_eq!(info.title, "HSR Update");
         assert!((info.progress - 0.6).abs() < 1e-6);
         assert_eq!(info.icon_path, "icons/download.svg");
@@ -704,18 +582,6 @@ mod tests {
         assert!(ctrl.expire_download_peek_if_matching(&triggered));
         assert_eq!(ctrl.mode(false), IslandMode::IdlePill);
 
-        // Runner download triggers runner peek when no new game jobs arrive
-        let runner_peek = ctrl
-            .sync_download_peek(Some(&queue), Some(&runners), false)
-            .expect("new runner download triggers peek");
-        assert_eq!(runner_peek, DownloadPeekTarget::Runner("Proton-GE-9-20".into()));
-        let runner_info =
-            compute_download_peek_info(&runner_peek, Some(&queue), Some(&runners)).unwrap();
-        assert_eq!(runner_info.title, "Proton-GE-9-20");
-        assert_eq!(runner_info.icon_path, "icons/cpu.svg");
-        assert_eq!(runner_info.target_tab, IslandMenuTab::Runners);
-
-        assert!(ctrl.dismiss_download_peek());
         assert!(!ctrl.dismiss_download_peek());
     }
 

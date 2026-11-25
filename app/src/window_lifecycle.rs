@@ -16,9 +16,7 @@ use hyperx_domain::{AfterLaunchAction, RunningState};
 use hyperx_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
 };
-use hyperx_ui::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
-};
+use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use hyperx_ui::root_shell::RootShell;
 
 /// Dependencies needed to open the launcher GPUI window cleanly.
@@ -28,7 +26,6 @@ pub struct LauncherWindowDeps {
     pub navigation: Entity<NavigationEntity>,
     pub library: Entity<LibraryEntity>,
     pub queue: Entity<QueueUiEntity>,
-    pub runners: Entity<RunnersEntity>,
     pub session: Entity<SessionEntity>,
 }
 
@@ -67,7 +64,6 @@ fn open_launcher_window(
     let navigation = deps.navigation.clone();
     let library = deps.library.clone();
     let queue = deps.queue.clone();
-    let runners = deps.runners.clone();
     let session = deps.session.clone();
 
     let handle = cx.open_window(window_options, move |window, cx| {
@@ -77,7 +73,6 @@ fn open_launcher_window(
                 navigation,
                 library,
                 queue,
-                runners,
                 session,
                 cx,
             )

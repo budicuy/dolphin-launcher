@@ -14,9 +14,7 @@ use gpui::{
     WindowOptions, bounds, div, point, px, size,
 };
 use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{
-    QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion,
-};
+use hyperx_domain::{QueueJob, QueueSnapshot};
 use hyperx_components::DesignTokens;
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::dynamic_island::{
@@ -24,8 +22,8 @@ use hyperx_ui::dynamic_island::{
     NotificationIsland, format_local_clock_12h, format_local_date_short,
 };
 use hyperx_ui::entities::{
-    LibraryEntity, ProfileAvatar, QueueUiEntity, RunnersEntity, SessionEntity, SessionFileLogger,
-    SessionState, UserProfileStore,
+    LibraryEntity, ProfileAvatar, QueueUiEntity, SessionEntity, SessionFileLogger, SessionState,
+    UserProfileStore,
 };
 
 fn make_temp_dir(prefix: &str) -> PathBuf {
@@ -138,7 +136,6 @@ fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
                     let bounds_map = view.debug_idle_bounds();
                     let menu_b = view.debug_idle_menu_bounds();
                     assert!(view.debug_idle_game_badge_bounds().is_none());
-                    assert!(view.debug_idle_runner_badge_bounds().is_none());
                     if let (Some(av), Some(clk), Some(menu), Some(bell)) =
                         (bounds_map.0, bounds_map.1, menu_b, bounds_map.2)
                     {
@@ -810,7 +807,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
 }
 
 #[test]
-fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell() {
+fn idle_mode_shows_active_game_progress_badge_between_menu_and_bell() {
     let log_dir = make_temp_dir("badges_log");
     let profile_dir = make_temp_dir("badges_profile");
     let completed = Rc::new(Cell::new(false));
@@ -830,7 +827,7 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     Arc::new(common::StubBackend::new());
                 let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
 
-                let (island, queue, runners, window) = cx.update(|cx| {
+                let (island, queue, window) = cx.update(|cx| {
                     let logger = SessionFileLogger::init(log_dir_w, "LinuxBackend");
                     let profile_store = UserProfileStore::new(profile_dir_w);
                     let session = cx.new(|_| {
@@ -846,13 +843,11 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                         lib
                     });
                     let queue = cx.new(|_| QueueUiEntity::default());
-                    let runners = cx.new(|_| RunnersEntity::default());
 
                     let deps = IslandHubDeps {
                         backend: Arc::clone(&backend),
                         library,
                         queue: queue.clone(),
-                        runners: runners.clone(),
                     };
                     let island = cx.new(|cx| {
                         NotificationIsland::new(session, profile_store, cx).with_hub_deps(deps, cx)
@@ -871,10 +866,10 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                         )
                         .expect("headless window opens")
                         .into();
-                    (island, queue, runners, win)
+                    (island, queue, win)
                 });
 
-                // 1. Only game download active -> ONLY game badge is shown
+                // 1. Game download active -> badge shown between Menu and Bell
                 cx.update(|cx| {
                     queue.update(cx, |q, cx| {
                         q.update_snapshot(QueueSnapshot {
@@ -907,41 +902,14 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
 
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::IdlePill);
-                    assert!(view.debug_idle_game_badge_bounds().is_some());
-                    assert!(view.debug_idle_runner_badge_bounds().is_none());
-                });
-
-                // 2. Both game & runner downloads active -> unified into a single download badge between Menu and Bell
-                cx.update(|cx| {
-                    runners.update(cx, |r, cx| {
-                        r.apply_bootstrap(vec![RunnerGroup {
-                            name: "Proton-GE".into(),
-                            description: "Proton".into(),
-                            versions: vec![RunnerVersion {
-                                version: "Proton-GE-9-20".into(),
-                                installed: false,
-                                downloading: true,
-                                progress: 0.5,
-                            }],
-                        }]);
-                        cx.notify();
-                    });
-                    draw_window(window, cx);
-                    island.update(cx, |i, cx| i.dismiss_download_peek(cx));
-                    draw_window(window, cx);
-
-                    let view = island.read(cx);
-                    assert_eq!(view.mode(cx), IslandMode::IdlePill);
                     let menu_b = view.debug_idle_menu_bounds().expect("menu bounds");
-                    let game_b = view.debug_idle_game_badge_bounds().expect("unified download badge bounds");
-                    assert!(view.debug_idle_runner_badge_bounds().is_none());
+                    let game_b = view.debug_idle_game_badge_bounds().expect("download badge bounds");
                     let bell_b = view.debug_idle_bounds().2.expect("bell bounds");
-
                     assert!(menu_b.right() <= game_b.left() + px(1.0));
                     assert!(game_b.right() <= bell_b.left() + px(1.0));
                 });
 
-                // 3. Only runner download active -> still shown under the unified download badge
+                // 2. Clear game download -> badge disappears
                 cx.update(|cx| {
                     queue.update(cx, |q, cx| {
                         q.update_snapshot(QueueSnapshot::default());
@@ -949,20 +917,7 @@ fn idle_mode_shows_active_game_and_runner_progress_badges_between_menu_and_bell(
                     });
                     draw_window(window, cx);
                     let view = island.read(cx);
-                    assert!(view.debug_idle_game_badge_bounds().is_some());
-                    assert!(view.debug_idle_runner_badge_bounds().is_none());
-                });
-
-                // 4. Clear runner download -> all badges disappear
-                cx.update(|cx| {
-                    runners.update(cx, |r, cx| {
-                        r.update_progress("Proton-GE-9-20", 1.0, true);
-                        cx.notify();
-                    });
-                    draw_window(window, cx);
-                    let view = island.read(cx);
                     assert!(view.debug_idle_game_badge_bounds().is_none());
-                    assert!(view.debug_idle_runner_badge_bounds().is_none());
                 });
 
                 completed_inner.set(true);
@@ -1013,17 +968,11 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
                         lib
                     });
                     let queue = cx.new(|_| QueueUiEntity::default());
-                    let runners = cx.new(|_| {
-                        let mut r = RunnersEntity::default();
-                        r.apply_bootstrap(snapshot.runners.clone());
-                        r
-                    });
 
                     let deps = IslandHubDeps {
                         backend: Arc::clone(&backend),
                         library,
                         queue,
-                        runners,
                     };
                     let island = cx.new(|cx| {
                         NotificationIsland::new(session, profile_store, cx).with_hub_deps(deps, cx)
@@ -1058,11 +1007,11 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
                     let epoch_menu = island.read(cx).debug_mode_epoch();
                     assert!(epoch_menu > epoch_idle, "Entering MenuExpanded must bump mode_epoch once");
 
-                    island.update(cx, |i, cx| i.select_menu_tab(IslandMenuTab::Runners, cx));
+                    island.update(cx, |i, cx| i.select_menu_tab(IslandMenuTab::Settings, cx));
                     draw_window(window, cx);
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        IslandMode::MenuExpanded(IslandMenuTab::Runners)
+                        IslandMode::MenuExpanded(IslandMenuTab::Settings)
                     );
                     assert_eq!(
                         island.read(cx).debug_mode_epoch(),
@@ -1070,31 +1019,12 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
                         "Switching tabs inside MenuExpanded must NOT replay 720ms morph epoch"
                     );
 
-                    island.update(cx, |i, cx| i.select_menu_tab(IslandMenuTab::Settings, cx));
-                    draw_window(window, cx);
-                    assert_eq!(island.read(cx).debug_mode_epoch(), epoch_menu);
-
                     let shell_b = island.read(cx).debug_shell_bounds().expect("shell bounds");
                     assert!(
                         shell_b.size.height <= DesignTokens::default().scale.island_menu_max_height() + px(1.0),
                         "MenuExpanded shell height {:?} must stay <= island_menu_max_height",
                         shell_b.size.height
                     );
-
-                    // Open Default Proton dropdown inside Runners tab and test dismiss_open_dropdown precedes collapse_if_expanded
-                    island.update(cx, |i, cx| i.select_menu_tab(IslandMenuTab::Runners, cx));
-                    draw_window(window, cx);
-                    let runners_p = island.read(cx).runners_panel().expect("runners panel").clone();
-                    let dd = runners_p.read(cx).default_runner_dropdown().clone();
-                    dd.update(cx, |d, cx| d.toggle_open(cx));
-                    draw_window(window, cx);
-                    assert!(island.update(cx, |i, cx| i.dismiss_open_dropdown(cx)));
-                    assert_eq!(
-                        island.read(cx).mode(cx),
-                        IslandMode::MenuExpanded(IslandMenuTab::Runners),
-                        "dismiss_open_dropdown must close dropdown without collapsing Menu"
-                    );
-                    assert!(!island.update(cx, |i, cx| i.dismiss_open_dropdown(cx)));
                 });
 
                 completed_inner.set(true);
@@ -1251,16 +1181,10 @@ fn game_download_widens_island_for_two_seconds_then_minimizes() {
                         lib
                     });
                     let queue = cx.new(|_| QueueUiEntity::default());
-                    let runners = cx.new(|_| {
-                        let mut r = RunnersEntity::default();
-                        r.apply_bootstrap(snapshot.runners.clone());
-                        r
-                    });
                     let deps = IslandHubDeps {
                         backend: Arc::clone(&backend),
                         library,
                         queue: queue.clone(),
-                        runners,
                     };
                     let island = cx.new(|cx| {
                         NotificationIsland::new(session, profile_store, cx).with_hub_deps(deps, cx)

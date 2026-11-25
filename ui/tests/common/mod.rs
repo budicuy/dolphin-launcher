@@ -7,8 +7,8 @@ use hyperx_domain::{
     AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, ConnectivityStatus,
     CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GamePreflightInfo,
     GlobalSettings, GlobalSettingsPatch, InstallCard, InstallDetails, InstallId,
-    InstallSettingPatch, InstallSettings, QueueCommand, QueueSnapshot, RunnerGroup, RunnerVersion,
-    RunningState, SteamRuntimeId, UninstallOptions, builtin_catalog_entries,
+    InstallSettingPatch, InstallSettings, NativeProtonStatus, QueueCommand, QueueSnapshot,
+    RunningState, UninstallOptions, builtin_catalog_entries,
 };
 
 /// Minimal in-memory `LauncherBackend` stub for `hyperx-ui-shell` integration tests.
@@ -89,28 +89,11 @@ impl LauncherBackend for StubBackend {
             ],
             active_install_id: Some("genshin".into()),
             queue: QueueSnapshot::default(),
-            runners: vec![
-                RunnerGroup {
-                    name: "Proton-GE".into(),
-                    description: "GloriousEggroll Proton builds".into(),
-                    versions: vec![RunnerVersion {
-                        version: "Proton-GE-9-20".into(),
-                        installed: true,
-                        downloading: false,
-                        progress: 1.0,
-                    }],
-                },
-                RunnerGroup {
-                    name: "Proton-CachyOS".into(),
-                    description: "CachyOS Proton builds".into(),
-                    versions: vec![RunnerVersion {
-                        version: "Proton-CachyOS-9-0".into(),
-                        installed: false,
-                        downloading: false,
-                        progress: 0.0,
-                    }],
-                },
-            ],
+            native_proton: NativeProtonStatus {
+                installed: true,
+                version: Some("hyperx-proton-11.0-test".into()),
+                path: Some("/usr/share/hyperx-proton".into()),
+            },
             catalog: builtin_catalog_entries(),
             install_settings: self
                 .install_settings
@@ -119,7 +102,6 @@ impl LauncherBackend for StubBackend {
                 .clone(),
             global_settings: GlobalSettings::default(),
             presets: Vec::new(),
-            steam_runtimes: Vec::new(),
             prefixes: Vec::new(),
             connectivity: ConnectivityStatus::Online,
             running_state: RunningState::Idle,
@@ -179,9 +161,6 @@ impl LauncherBackend for StubBackend {
             }
             if let Some(v) = patch.env_vars {
                 settings.env_vars = v;
-            }
-            if let Some(v) = patch.runner_version {
-                settings.runner_version = v;
             }
             if let Some(v) = patch.prefix_path {
                 settings.prefix_path = v;
@@ -273,29 +252,6 @@ impl LauncherBackend for StubBackend {
             }
             _ => ready(Ok(())),
         }
-    }
-
-    fn install_runner(&self, _version: &str) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn remove_runner(&self, _version: &str) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn install_steam_runtime(&self, _id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn repair_steam_runtime(&self, _id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn uninstall_steam_runtime(
-        &self,
-        _id: SteamRuntimeId,
-    ) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
     }
 
     fn delete_prefix(&self, _prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {

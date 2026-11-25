@@ -406,9 +406,22 @@ impl Render for IslandSettingsPanel {
                 )
         });
 
-        // 4. Steam Runtime Management (steamrt3 / steamrt4)
-        let steam_runtimes = self.session.read(cx).steam_runtimes.clone();
+        // 4. HyperX-Proton (Native) Status (Read-only)
+        let native_proton = self.session.read(cx).native_proton.clone();
+        let proton_badge_text = if native_proton.installed {
+            let ver = native_proton.version.as_deref().unwrap_or("Native");
+            format!("Terpasang ({ver})")
+        } else {
+            "HyperX-Proton belum terpasang".to_string()
+        };
+        let proton_badge_color = if native_proton.installed {
+            t.colors.success
+        } else {
+            t.colors.warning
+        };
+
         let mut runtime_card = div()
+            .id("island_settings_native_proton_card")
             .p(t.scale.space_sm())
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface)
@@ -419,93 +432,37 @@ impl Render for IslandSettingsPanel {
             .gap(t.scale.space_xs())
             .child(
                 div()
-                    .text_size(t.typography.xs())
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(t.colors.text_primary)
-                    .child("Steam Runtime"),
-            );
-
-        for rt in steam_runtimes {
-            let rt_id = rt.id;
-            let status_text = if rt.installed && rt.entry_point_ok {
-                let ver = rt.version.as_deref().unwrap_or("Ready");
-                format!("Ready ({ver}) · {}", format_bytes_compact(rt.size_bytes))
-            } else if rt.installed {
-                "Corrupt (_v2-entry-point tidak valid)".to_string()
-            } else {
-                "Not Installed".to_string()
-            };
-            let status_color = if rt.installed && rt.entry_point_ok {
-                t.colors.success
-            } else if rt.installed {
-                t.colors.warning
-            } else {
-                t.colors.text_muted
-            };
-
-            let mut actions = div().flex().items_center().gap(t.scale.space_xxs());
-            if !rt.installed {
-                actions = actions.child(
-                    Button::new("Install")
-                        .id(format!("steamrt_install_{}", rt.id.as_str()))
-                        .tone(ButtonTone::Primary)
-                        .size(ButtonSize::Sm)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.spawn_runtime_action(rt_id, "install", cx);
-                        })),
-                );
-            } else {
-                actions = actions
-                    .child(
-                        Button::new("Repair")
-                            .id(format!("steamrt_repair_{}", rt.id.as_str()))
-                            .tone(ButtonTone::Secondary)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.spawn_runtime_action(rt_id, "repair", cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("Uninstall")
-                            .id(format!("steamrt_uninstall_{}", rt.id.as_str()))
-                            .tone(ButtonTone::Danger)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.spawn_runtime_action(rt_id, "uninstall", cx);
-                            })),
-                    );
-            }
-
-            runtime_card = runtime_card.child(
-                div()
                     .w_full()
-                    .p(t.scale.space_xs())
-                    .rounded(t.radius.sm)
-                    .bg(t.colors.bg_surface_elevated)
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(t.scale.space_sm())
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(rt.name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(status_color)
-                                    .child(status_text),
-                            ),
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child("HyperX-Proton (Native)"),
                     )
-                    .child(actions),
+                    .child(
+                        div()
+                            .id("island_settings_native_proton_badge")
+                            .px(t.scale.space_xs())
+                            .py(t.scale.space_xxs())
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.bg_surface_elevated)
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(proton_badge_color)
+                            .child(proton_badge_text),
+                    ),
+            );
+        if let Some(ref path) = native_proton.path {
+            runtime_card = runtime_card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(path.clone()),
             );
         }
 

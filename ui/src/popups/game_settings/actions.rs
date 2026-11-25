@@ -7,27 +7,10 @@ use hyperx_game_settings_ctrl::{
     build_uninstall_options, normalize_preset_env_vars, resolve_presets_config_path,
 };
 
-use super::super::{
-    build_preset_dropdown_options, extract_runner_options, sync_runner_selection_index,
-};
+use super::super::build_preset_dropdown_options;
 use super::{match_preset_id_for_settings, GameSettingsModal};
 
 impl GameSettingsModal {
-    pub(crate) fn sync_runner_options(&mut self, cx: &mut Context<Self>) {
-        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
-        let current = self
-            .runner_dropdown
-            .read(cx)
-            .selected_item()
-            .cloned()
-            .unwrap_or_default();
-        let runner_idx = sync_runner_selection_index(&runner_options, &current);
-        self.runner_dropdown.update(cx, |dd, cx| {
-            dd.items = runner_options;
-            dd.selected_index = runner_idx;
-            cx.notify();
-        });
-    }
 
     pub(crate) fn active_game_id(&self, cx: &App) -> String {
         self.library
@@ -246,10 +229,6 @@ impl GameSettingsModal {
             self.executable_path_input.read(cx).path(cx),
             self.launch_args_input.read(cx).text(),
             self.env_vars_input.read(cx).text(),
-            self.runner_dropdown
-                .read(cx)
-                .selected_item()
-                .cloned(),
             self.prefix_path_input.read(cx).path(cx),
             self.mangohud_toggle.read(cx).checked,
             self.gamemode_toggle.read(cx).checked,

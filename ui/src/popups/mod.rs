@@ -17,7 +17,6 @@ use hyperx_components::tokens::ThemeExt;
 pub use dialog_overlay::DialogOverlay;
 pub use download_wizard::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
-pub use hyperx_app_state::{extract_runner_options, sync_runner_selection_index};
 pub use hyperx_download_wizard::build_download_request;
 pub use hyperx_game_settings_ctrl::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
 pub use hyperx_presets::{EnvPresetOption, build_preset_dropdown_options};

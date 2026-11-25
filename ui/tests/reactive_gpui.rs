@@ -27,8 +27,7 @@ use hyperx_components::tooltip::TooltipWrapper;
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::dynamic_island::IslandMenuTab;
 use hyperx_ui::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, RunnersEntity, SessionEntity,
-    runner_family_directory, runner_version_directory,
+    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity,
 };
 use hyperx_ui::root_shell::RootShell;
 use hyperx_ui::{inner_corner_radius, render_game_icon};
@@ -131,7 +130,7 @@ impl Render for UniformListRowHarness {
                                 Rc::clone(&row1_b)
                             };
                             let label = if i == 0 {
-                                "Proton-GE-9-20 (longer label)"
+                                "HyperX-Proton-10 (longer label)"
                             } else {
                                 "Wine-8"
                             };
@@ -170,7 +169,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
             let backend_concrete = Arc::new(common::StubBackend::new());
             let backend: Arc<dyn LauncherBackend> = backend_concrete;
-            let events_rx = backend.subscribe_events();
+            let _events_rx = backend.subscribe_events();
 
             cx.spawn(async move |cx| {
                 let snapshot = backend
@@ -188,14 +187,12 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     navigation,
                     library,
                     queue,
-                    runners,
                     session,
                     root_window,
                     root_entity,
                     sidebar,
                     settings_panel,
                     downloads_panel,
-                    runners_panel,
                     dialog_overlay,
                     dl_modal,
                     gs_modal,
@@ -203,7 +200,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     root_hits,
                     settings_panel_hits,
                     downloads_panel_hits,
-                    runners_panel_hits,
                     dialog_hits,
                     dl_modal_hits,
                     gs_modal_hits,
@@ -215,13 +211,11 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         lib
                     });
                     let queue = cx.new(|_| QueueUiEntity::default());
-                    let runners = cx.new(|_| RunnersEntity::default());
                     let session = cx.new(|_| SessionEntity::default());
 
                     let nav_w = navigation.clone();
                     let lib_w = library.clone();
                     let queue_w = queue.clone();
-                    let runners_w = runners.clone();
                     let sess_w = session.clone();
                     let backend_w = Arc::clone(&backend);
 
@@ -233,7 +227,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                                     nav_w,
                                     lib_w,
                                     queue_w,
-                                    runners_w,
                                     sess_w,
                                     cx,
                                 )
@@ -247,7 +240,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     let root_hits = Rc::new(Cell::new(0usize));
                     let settings_panel_hits = Rc::new(Cell::new(0usize));
                     let downloads_panel_hits = Rc::new(Cell::new(0usize));
-                    let runners_panel_hits = Rc::new(Cell::new(0usize));
                     let dialog_hits = Rc::new(Cell::new(0usize));
                     let dl_modal_hits = Rc::new(Cell::new(0usize));
                     let gs_modal_hits = Rc::new(Cell::new(0usize));
@@ -257,7 +249,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     let island_read = root_read.notification_island().read(cx);
                     let settings_panel = island_read.settings_panel().expect("settings panel").clone();
                     let downloads_panel = island_read.downloads_panel().expect("downloads panel").clone();
-                    let runners_panel = island_read.runners_panel().expect("runners panel").clone();
                     let dialog_overlay = root_read.dialog_overlay().clone();
                     let dl_modal = root_read.download_game_modal().clone();
                     let gs_modal = root_read.game_settings_modal().clone();
@@ -282,11 +273,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                             .detach();
                     }
                     {
-                        let h = runners_panel_hits.clone();
-                        cx.observe(&runners_panel, move |_, _| h.set(h.get() + 1))
-                            .detach();
-                    }
-                    {
                         let h = dialog_hits.clone();
                         cx.observe(&dialog_overlay, move |_, _| h.set(h.get() + 1))
                             .detach();
@@ -306,14 +292,12 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         navigation,
                         library,
                         queue,
-                        runners,
                         session,
                         root_window,
                         root_entity,
                         sidebar,
                         settings_panel,
                         downloads_panel,
-                        runners_panel,
                         dialog_overlay,
                         dl_modal,
                         gs_modal,
@@ -321,7 +305,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         root_hits,
                         settings_panel_hits,
                         downloads_panel_hits,
-                        runners_panel_hits,
                         dialog_hits,
                         dl_modal_hits,
                         gs_modal_hits,
@@ -332,7 +315,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     &sidebar,
                     &settings_panel,
                     &downloads_panel,
-                    &runners_panel,
                 );
                 let any_root: AnyWindowHandle = root_window.into();
 
@@ -454,7 +436,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 let s_before = sidebar_hits.get();
                 let sp_before = settings_panel_hits.get();
                 let dp_before = downloads_panel_hits.get();
-                let rp_before = runners_panel_hits.get();
                 let dlg_before = dialog_hits.get();
                 let gs_before = gs_modal_hits.get();
 
@@ -471,10 +452,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 assert!(
                     downloads_panel_hits.get() > dp_before,
                     "IslandDownloadsPanel must observe DesignTokens"
-                );
-                assert!(
-                    runners_panel_hits.get() > rp_before,
-                    "IslandRunnersPanel must observe DesignTokens"
                 );
                 assert!(
                     dialog_hits.get() > dlg_before,
@@ -543,7 +520,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 cx.update(|cx| {
                     let dd = cx.new(|cx| {
                         SelectDropdown::new(
-                            vec!["Proton-GE-9-20".to_string(), "Wine-GE-8-26".to_string()],
+                            vec!["HyperX-Proton".to_string(), "Native-Default".to_string()],
                             |v: &String| v.clone().into(),
                             cx,
                         )
@@ -906,74 +883,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     "IslandDownloadsPanel must observe QueueUiEntity and LibraryEntity"
                 );
 
-                // Render IslandRunnersPanel inside MenuExpanded(Runners) across runner groups, filtered states, and open directory actions
-                cx.update(|cx| {
-                    runners.update(cx, |r, cx| {
-                        r.apply_bootstrap(snapshot.runners.clone());
-                        cx.notify();
-                    });
-                    island.update(cx, |i, cx| i.select_menu_tab(IslandMenuTab::Runners, cx));
-                });
-                cx.update(|cx| draw_window(any_root, cx));
-
-                // Filter to an installed runner version, draw, then test empty filter state and group switch
-                cx.update(|cx| {
-                    let filter_input = runners_panel.read(cx).filter_input().clone();
-                    filter_input.update(cx, |ti, cx| ti.set_text("Proton-GE-9-20", cx));
-                });
-                cx.update(|cx| draw_window(any_root, cx));
-
-                cx.update(|cx| {
-                    let filter_input = runners_panel.read(cx).filter_input().clone();
-                    filter_input.update(cx, |ti, cx| ti.set_text("no-such-runner", cx));
-                });
-                cx.update(|cx| draw_window(any_root, cx));
-
-                cx.update(|cx| {
-                    let filter_input = runners_panel.read(cx).filter_input().clone();
-                    filter_input.update(cx, |ti, cx| ti.set_text("", cx));
-                    runners_panel.update(cx, |p, cx| p.select_group(1, cx));
-                });
-                cx.update(|cx| draw_window(any_root, cx));
-
-                while events_rx.try_recv().is_ok() {}
-                let default_install_dir = cx.update(|cx| {
-                    session
-                        .read(cx)
-                        .global_settings
-                        .default_install_dir
-                        .clone()
-                });
-                let expected_family_dir = runner_family_directory(&default_install_dir, "Proton-GE");
-                let expected_version_dir = runner_version_directory(
-                    &default_install_dir,
-                    "Proton-GE",
-                    "Proton-GE-9-20",
-                );
-                cx.update(|cx| {
-                    runners_panel.update(cx, |p, cx| {
-                        p.open_runner_directory(expected_family_dir.clone(), cx);
-                        p.open_runner_directory(expected_version_dir.clone(), cx);
-                    });
-                });
-                cx.background_executor().timer(Duration::from_millis(25)).await;
-
-                let mut toast_messages = Vec::new();
-                while let Ok(evt) = events_rx.try_recv() {
-                    if let BackendEvent::Toast {
-                        message,
-                        is_error: _,
-                        detail_log: _,
-                    } = evt
-                    {
-                        toast_messages.push(message);
-                    }
-                }
-                assert!(
-                    toast_messages.is_empty(),
-                    "open_runner_directory must not emit notification toasts, got {toast_messages:?}"
-                );
-
                 // Verify Layer 7 Dynamic Island mount, error detail propagation, and Esc priority over open modal
                 cx.update(|cx| {
                     island.update(cx, |i, cx| {
@@ -993,7 +902,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
                 cx.update(|cx| {
                     session.update(cx, |sess, cx| {
-                        let (mut lib, mut q, mut r) = Default::default();
+                        let (mut lib, mut q) = Default::default();
                         hyperx_ui::entities::dispatch_backend_event_sync(
                             BackendEvent::Toast {
                                 message: "Backend launch error".to_string(),
@@ -1002,7 +911,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                             },
                             &mut lib,
                             &mut q,
-                            &mut r,
                             sess,
                         );
                         cx.notify();
@@ -1110,58 +1018,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         "Subsequent Esc after ProfileExpanded collapse must dismiss GameSettings modal"
                     );
 
-                    // Layered Esc inside MenuExpanded(Runners) with open Default Proton SelectDropdown + underlying GameSettings modal
-                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
-                        nav.open_popup(ActivePopup::GameSettings {
-                            install_id: first_install_id.clone(),
-                            initial_tab: GameSettingTab::Launch,
-                        });
-                    });
-                    island.update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Runners), cx));
-                    draw_window(any_root, cx);
-                    let dd = runners_panel.read(cx).default_runner_dropdown().clone();
-                    dd.update(cx, |d, cx| d.toggle_open(cx));
-                    draw_window(any_root, cx);
-                    assert!(dd.read(cx).is_open());
-
-                    cx.update_window(any_root, |_, win, app| {
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert!(!dd.read(cx).is_open(), "First Esc closes Default Proton dropdown");
-                    assert_eq!(
-                        island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::MenuExpanded(IslandMenuTab::Runners),
-                        "First Esc must keep MenuExpanded open"
-                    );
-
-                    cx.update_window(any_root, |_, win, app| {
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert_ne!(
-                        island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::MenuExpanded(IslandMenuTab::Runners),
-                        "Second Esc must collapse MenuExpanded"
-                    );
-                    assert!(
-                        matches!(navigation.read(cx).popup, ActivePopup::GameSettings { .. }),
-                        "Second Esc must NOT dismiss underlying GameSettings modal"
-                    );
-
-                    cx.update_window(any_root, |_, win, app| {
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert_eq!(
-                        navigation.read(cx).popup,
-                        ActivePopup::None,
-                        "Third Esc must dismiss underlying GameSettings modal"
-                    );
-
                     session.update(cx, |sess, cx| {
                         sess.clear_active_toasts();
                         cx.notify();
@@ -1248,7 +1104,6 @@ fn root_shell_re_renders_immediately_when_session_completes_setup() {
             let navigation = cx.new(|_| NavigationEntity::default());
             let library = cx.new(|_| LibraryEntity::default());
             let queue = cx.new(|_| QueueUiEntity::default());
-            let runners = cx.new(|_| RunnersEntity::default());
             let mut sess = SessionEntity::default();
             sess.global_settings.setup_completed = false;
             let session = cx.new(|_| sess);
@@ -1256,7 +1111,6 @@ fn root_shell_re_renders_immediately_when_session_completes_setup() {
             let nav_w = navigation.clone();
             let lib_w = library.clone();
             let q_w = queue.clone();
-            let run_w = runners.clone();
             let sess_w = session.clone();
 
             cx.spawn(async move |cx| {
@@ -1264,7 +1118,7 @@ fn root_shell_re_renders_immediately_when_session_completes_setup() {
                     let root_window = cx
                         .open_window(WindowOptions::default(), move |_window, cx| {
                             cx.new(|cx| {
-                                RootShell::new(backend, nav_w, lib_w, q_w, run_w, sess_w, cx)
+                                RootShell::new(backend, nav_w, lib_w, q_w, sess_w, cx)
                             })
                         })
                         .expect("headless RootShell window opens");

@@ -9,19 +9,13 @@ use gpui::{
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{
-    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SelectDropdown, SurfaceCard,
-    SurfacePadding, TextInput, ThemeExt, ToggleSwitch, TooltipWrapper,
+    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SurfaceCard, SurfacePadding,
+    TextInput, ThemeExt, ToggleSwitch, TooltipWrapper,
 };
-use hyperx_domain::RunnerGroup;
-use hyperx_setup_wizard::{
-    SetupSubmitInput, collect_setup_proton_options, default_setup_proton_index,
-    installed_proton_version, sync_setup_proton_options, validate_and_build_setup_patch,
-};
+use hyperx_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
 use crate::dynamic_island::render_avatar_circle;
-use crate::entities::{
-    PRESET_AVATAR_PATHS, ProfileAvatar, RunnersEntity, SessionEntity, UserProfileStore,
-};
+use crate::entities::{PRESET_AVATAR_PATHS, ProfileAvatar, SessionEntity, UserProfileStore};
 
 fn make_setup_info_badge(
     tooltip_text: impl Into<SharedString>,
@@ -51,27 +45,22 @@ fn make_setup_info_badge(
     })
 }
 
-/// First-run onboarding view configuring user profile, mandatory Steam Linux Runtime 3/4,
-/// optional Proton version selection, install/prefix paths, and shared-prefix mode.
+/// First-run onboarding view configuring user profile, native `HyperX-Proton` status,
+/// install/prefix paths, and shared-prefix mode.
 pub struct SetupScreen {
     backend: Arc<dyn LauncherBackend>,
-    runners: Entity<RunnersEntity>,
     session: Entity<SessionEntity>,
     profile_store: UserProfileStore,
     focus_handle: FocusHandle,
     name_input: Entity<TextInput>,
-    proton_dropdown: Entity<SelectDropdown<String>>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
     use_shared_prefix_toggle: Entity<ToggleSwitch>,
     info_profile: Entity<TooltipWrapper>,
-    info_steamrt: Entity<TooltipWrapper>,
     info_proton: Entity<TooltipWrapper>,
     info_install_dir: Entity<TooltipWrapper>,
     info_prefix_dir: Entity<TooltipWrapper>,
     info_shared_prefix: Entity<TooltipWrapper>,
-    install_proton_checked: bool,
-    last_synced_options: Vec<String>,
     submitting: bool,
     validation_error: Option<String>,
 }
@@ -79,7 +68,6 @@ pub struct SetupScreen {
 impl SetupScreen {
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
-        runners: Entity<RunnersEntity>,
         session: Entity<SessionEntity>,
         profile_store: UserProfileStore,
         cx: &mut Context<Self>,
@@ -91,20 +79,6 @@ impl SetupScreen {
                 input.set_text(initial_name, cx);
             }
             input
-        });
-
-        let groups = runners.read(cx).runner_groups.clone();
-        let options = collect_setup_proton_options(&groups);
-        let initial_idx = default_setup_proton_index(&groups, &options);
-        let proton_dropdown = cx.new(|cx| {
-            let mut dd = SelectDropdown::new(
-                options.clone(),
-                |v: &String| SharedString::from(v.clone()),
-                cx,
-            )
-            .placeholder("Memuat katalog Proton...");
-            dd.set_selected_index(initial_idx, cx);
-            dd
         });
 
         let initial_global = session.read(cx).global_settings.clone();
@@ -125,12 +99,8 @@ impl SetupScreen {
             "Atur nama tampilan dan foto profil yang muncul di Dynamic Island.",
             cx,
         );
-        let info_steamrt = make_setup_info_badge(
-            "Container runtime resmi Valve (steamrt3 & steamrt4) yang wajib ada untuk menjalankan Proton.",
-            cx,
-        );
         let info_proton = make_setup_info_badge(
-            "Lapisan kompatibilitas Proton/Wine untuk menjalankan game Windows di Linux.",
+            "Runner HyperX-Proton native Arch Linux untuk menjalankan game Windows secara langsung.",
             cx,
         );
         let info_install_dir = make_setup_info_badge(
@@ -146,52 +116,27 @@ impl SetupScreen {
             cx,
         );
 
-        cx.observe(&runners, |this, runners_ent, cx| {
-            let groups = runners_ent.read(cx).runner_groups.clone();
-            this.sync_proton_options(&groups, cx);
-            cx.notify();
-        })
-        .detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
 
         Self {
             backend,
-            runners,
             session,
             profile_store,
             focus_handle: cx.focus_handle(),
             name_input,
-            proton_dropdown,
             default_install_dir_input,
             default_prefix_dir_input,
             use_shared_prefix_toggle,
             info_profile,
-            info_steamrt,
             info_proton,
             info_install_dir,
             info_prefix_dir,
             info_shared_prefix,
-            install_proton_checked: true,
-            last_synced_options: options,
             submitting: false,
             validation_error: None,
         }
-    }
-
-    fn sync_proton_options(&mut self, groups: &[RunnerGroup], cx: &mut Context<Self>) {
-        let current = self.proton_dropdown.read(cx).selected_item().cloned();
-        let Some((options, next_idx)) =
-            sync_setup_proton_options(groups, &self.last_synced_options, current.as_deref())
-        else {
-            return;
-        };
-        self.last_synced_options = options.clone();
-        self.proton_dropdown.update(cx, |dd, cx| {
-            dd.items = options;
-            dd.set_selected_index(next_idx, cx);
-        });
     }
 
     fn pick_custom_avatar(&self, cx: &mut Context<Self>) {
@@ -248,9 +193,6 @@ impl SetupScreen {
         }
         let input = SetupSubmitInput {
             display_name: self.name_input.read(cx).text().to_string(),
-            install_proton_checked: self.install_proton_checked,
-            selected_proton: self.proton_dropdown.read(cx).selected_item().cloned(),
-            runner_groups: self.runners.read(cx).runner_groups.clone(),
             default_install_dir: self.default_install_dir_input.read(cx).path(cx).to_string(),
             default_prefix_dir: self.default_prefix_dir_input.read(cx).path(cx).to_string(),
             use_shared_prefix: self.use_shared_prefix_toggle.read(cx).checked,
@@ -277,9 +219,7 @@ impl SetupScreen {
         });
 
         let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
         let patch = validated.global_settings_patch;
-        let proton_to_install = validated.proton_to_install;
         cx.spawn(async move |this, cx| {
             if let Err(err) = backend.update_global_settings(patch).await {
                 let _ = this.update(cx, |view, cx| {
@@ -287,26 +227,6 @@ impl SetupScreen {
                     view.validation_error = Some(err.to_string());
                     cx.notify();
                 });
-                return;
-            }
-
-            if let Some(ver) = proton_to_install {
-                let backend_dl = Arc::clone(&backend);
-                let session_dl = session.clone();
-                cx.spawn(async move |cx| {
-                    if let Err(err) = backend_dl.install_runner(&ver).await {
-                        session_dl.update(cx, |sess, cx| {
-                            sess.push_notification(
-                                "Gagal mengunduh Proton",
-                                true,
-                                Some(err.to_string()),
-                                "ui::setup",
-                            );
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
             }
         })
         .detach();
@@ -324,25 +244,18 @@ impl Render for SetupScreen {
         let t = *cx.tokens();
         let sess = self.session.read(cx);
         let profile = sess.user_profile.clone();
-        let runtime_ready = sess.global_settings.runtime_ready;
-        let groups = self.runners.read(cx).runner_groups.clone();
-        let installed_proton = installed_proton_version(&groups);
+        let native_proton = sess.native_proton.clone();
 
-        let runtime_badge_text = if runtime_ready {
-            "Sudah terpasang"
+        let proton_badge_text = if native_proton.installed {
+            let ver = native_proton.version.as_deref().unwrap_or("Native");
+            format!("Terpasang ({ver})")
         } else {
-            "Akan diunduh"
+            "HyperX-Proton belum terpasang".to_string()
         };
-        let runtime_badge_color = if runtime_ready {
+        let proton_badge_color = if native_proton.installed {
             t.colors.accent_primary
         } else {
             t.colors.warning
-        };
-
-        let proton_status_text = if let Some(ref inst) = installed_proton {
-            format!("Terpasang: {inst}")
-        } else {
-            "Belum terpasang — akan diunduh".to_string()
         };
 
         let mut preset_row = div().flex().items_center().gap(t.scale.space_xs());
@@ -472,6 +385,7 @@ impl Render for SetupScreen {
             .child(
                 SurfaceCard::new().padding(SurfacePadding::Md).child(
                     div()
+                        .id("setup_native_proton_card")
                         .flex()
                         .items_center()
                         .justify_between()
@@ -512,97 +426,17 @@ impl Render for SetupScreen {
                                                         .text_size(t.typography.sm())
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(t.colors.text_primary)
-                                                        .child("Steam Linux Runtime 3 & 4"),
+                                                        .child("HyperX-Proton (Native)"),
                                                 )
-                                                .child(self.info_steamrt.clone()),
+                                                .child(self.info_proton.clone()),
                                         )
                                         .child(
                                             div()
                                                 .text_size(t.typography.xs())
-                                                .text_color(runtime_badge_color)
-                                                .child(format!("Wajib • Terkunci ({runtime_badge_text})")),
+                                                .text_color(proton_badge_color)
+                                                .child(proton_badge_text),
                                         ),
                                 ),
-                        ),
-                ),
-            )
-            .child(
-                SurfaceCard::new().padding(SurfacePadding::Md).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(t.scale.space_sm())
-                                .child(
-                                    div()
-                                        .id("setup_proton_checkbox")
-                                        .flex()
-                                        .items_center()
-                                        .gap(t.scale.space_sm())
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.install_proton_checked = !this.install_proton_checked;
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .size(t.scale.control_height_sm())
-                                                .rounded(t.radius.sm)
-                                                .bg(if self.install_proton_checked {
-                                                    t.colors.accent_soft
-                                                } else {
-                                                    t.colors.bg_input
-                                                })
-                                                .border_1()
-                                                .border_color(if self.install_proton_checked {
-                                                    t.colors.accent_primary
-                                                } else {
-                                                    t.colors.border_subtle
-                                                })
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .children(self.install_proton_checked.then(|| {
-                                                    svg()
-                                                        .path("icons/check.svg")
-                                                        .size(t.scale.icon_sm())
-                                                        .text_color(t.colors.accent_primary)
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(t.scale.space_xs())
-                                                .child(
-                                                    div()
-                                                        .text_size(t.typography.sm())
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                        .text_color(t.colors.text_primary)
-                                                        .child("Proton Compatibility Runner"),
-                                                )
-                                                .child(self.info_proton.clone()),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .text_color(if installed_proton.is_some() {
-                                            t.colors.accent_primary
-                                        } else {
-                                            t.colors.text_muted
-                                        })
-                                        .child(proton_status_text),
-                                ),
-                        )
-                        .children(
-                            self.install_proton_checked
-                                .then(|| self.proton_dropdown.clone()),
                         ),
                 ),
             )

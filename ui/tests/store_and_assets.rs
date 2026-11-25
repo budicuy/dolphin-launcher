@@ -1,12 +1,11 @@
 use gpui::AssetSource;
 use hyperx_domain::{
     BackendEvent, ConnectivityStatus, GameEntry, InstallCard, InstallDetails, InstallSettings,
-    JobProgressSample, QueueJob, QueueSnapshot, RunnerGroup, RunnerVersion, RunningState,
-    TelemetrySample,
+    JobProgressSample, NativeProtonStatus, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::entities::{
-    DispatchTarget, LibraryState, MAX_ACTIVE_TOASTS, QueueState, RunnersState, SessionState,
+    DispatchTarget, LibraryState, MAX_ACTIVE_TOASTS, QueueState, SessionState,
     dispatch_backend_event_sync,
 };
 
@@ -56,7 +55,6 @@ fn asset_source_lists_and_loads_embedded_assets() {
 fn dispatcher_routes_events_strictly_to_affected_stores() {
     let mut library = LibraryState::default();
     let mut queue = QueueState::default();
-    let mut runners = RunnersState::default();
     let mut session = SessionState::default();
 
     // 1. LibrarySynced
@@ -74,7 +72,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::LibrarySynced(vec![card.clone()]),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Library);
@@ -98,7 +95,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::InstallSelected(details.clone()),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Library);
@@ -126,7 +122,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::QueueUpdated(snapshot),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Queue);
@@ -146,7 +141,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::JobProgress(sample.clone()),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Queue);
@@ -158,38 +152,11 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::JobProgress(sample),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target2, DispatchTarget::None);
 
-    // 5. RunnerProgress
-    runners.apply_bootstrap(vec![RunnerGroup {
-        name: "Proton".into(),
-        description: "Valve Proton".into(),
-        versions: vec![RunnerVersion {
-            version: "Proton-GE-1".into(),
-            installed: false,
-            downloading: false,
-            progress: 0.0,
-        }],
-    }]);
-    let target = dispatch_backend_event_sync(
-        BackendEvent::RunnerProgress {
-            version: "Proton-GE-1".into(),
-            progress: 0.8,
-            installed: false,
-        },
-        &mut library,
-        &mut queue,
-        &mut runners,
-        &mut session,
-    );
-    assert_eq!(target, DispatchTarget::Runners);
-    assert!(runners.runner_groups[0].versions[0].downloading);
-    assert_eq!(runners.runner_groups[0].versions[0].progress, 0.8);
-
-    // 6. SessionChanged
+    // 5. SessionChanged
     let target = dispatch_backend_event_sync(
         BackendEvent::SessionChanged {
             connectivity: ConnectivityStatus::Offline,
@@ -197,14 +164,13 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         },
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Session);
     assert_eq!(session.connectivity, ConnectivityStatus::Offline);
     assert_eq!(session.running_state, RunningState::Running);
 
-    // 7. Toast
+    // 6. Toast
     let target = dispatch_backend_event_sync(
         BackendEvent::Toast {
             message: "Test Toast".into(),
@@ -213,7 +179,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         },
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Session);
@@ -227,7 +192,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     assert_eq!(session.notification_history().len(), 1);
     assert_eq!(session.unread_count(), 1);
 
-    // 8. CatalogSynced, InstallSettingsUpdated
+    // 7. CatalogSynced, InstallSettingsUpdated
     let target = dispatch_backend_event_sync(
         BackendEvent::CatalogSynced(vec![GameEntry {
             id: "g1".into(),
@@ -242,7 +207,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         }]),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Library);
@@ -259,7 +223,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         },
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Library);
@@ -268,7 +231,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         Some(144)
     );
 
-    // 9. LibrarySynced pruning removes stale details/settings and updates removed active_install_id
+    // 8. LibrarySynced pruning removes stale details/settings and updates removed active_install_id
     let card2 = InstallCard {
         id: "game-2".into(),
         game_id: "g2".into(),
@@ -283,7 +246,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         BackendEvent::LibrarySynced(vec![card2]),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Library);
@@ -291,29 +253,22 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     assert!(!library.settings.contains_key("game-1"));
     assert_eq!(library.active_install_id.as_deref(), Some("game-2"));
 
-    // 10. RunnersSynced
-    let runner_groups = vec![RunnerGroup {
-        name: "Proton-GE".into(),
-        description: "GloriousEggroll Proton builds".into(),
-        versions: vec![RunnerVersion {
-            version: "Proton-GE-9-20".into(),
-            installed: true,
-            downloading: false,
-            progress: 1.0,
-        }],
-    }];
+    // 9. NativeProtonUpdated
+    let proton_status = NativeProtonStatus {
+        installed: true,
+        version: Some("hyperx-proton-11.0".into()),
+        path: Some("/usr/share/hyperx-proton".into()),
+    };
     let target = dispatch_backend_event_sync(
-        BackendEvent::RunnersSynced(runner_groups.clone()),
+        BackendEvent::NativeProtonUpdated(proton_status.clone()),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
-    assert_eq!(target, DispatchTarget::Runners);
-    assert_eq!(runners.runner_groups, runner_groups);
-    assert_eq!(runners.active_category.as_deref(), Some("Proton-GE"));
+    assert_eq!(target, DispatchTarget::Session);
+    assert_eq!(session.native_proton, proton_status);
 
-    // 11. GlobalSettingsUpdated
+    // 10. GlobalSettingsUpdated
     let updated_global = hyperx_domain::GlobalSettings {
         locale: "id_ID".into(),
         after_launch: hyperx_domain::AfterLaunchAction::ExitLauncher,
@@ -321,27 +276,23 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         max_download_speed_kbps: 15_000,
         default_install_dir: "/data/games".into(),
         default_prefix_dir: "/data/prefixes".into(),
-        default_runner: "Proton-GE-9-20".into(),
         use_shared_prefix: true,
-        runners_dir: "/data/runners".into(),
         ..Default::default()
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::GlobalSettingsUpdated(updated_global.clone()),
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Session);
     assert_eq!(session.global_settings, updated_global);
 
-    // 12. ExitRequested
+    // 11. ExitRequested
     let target = dispatch_backend_event_sync(
         BackendEvent::ExitRequested,
         &mut library,
         &mut queue,
-        &mut runners,
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Exit);

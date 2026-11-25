@@ -1,9 +1,8 @@
 //! Pure validation, reactive diff helpers, and headless controller state
 //! for global launcher settings.
 
-use hyperx_app_state::{extract_runner_options, sync_runner_selection_index};
 use hyperx_domain::{
-    AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, RunnerGroup,
+    AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo,
 };
 
 /// Validates concurrent download limit string (`1..=10`).
@@ -43,7 +42,6 @@ pub struct SettingsSyncDiff {
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
-    pub default_runner: Option<String>,
     pub use_shared_prefix: Option<bool>,
     pub allow_downloads_while_playing: Option<bool>,
 }
@@ -79,46 +77,12 @@ pub fn compute_settings_sync_diff(
             .then(|| next.default_install_dir.clone()),
         default_prefix_dir: (prev.default_prefix_dir != next.default_prefix_dir)
             .then(|| next.default_prefix_dir.clone()),
-        default_runner: (prev.default_runner != next.default_runner)
-            .then(|| next.default_runner.clone()),
         use_shared_prefix: (prev.use_shared_prefix != next.use_shared_prefix)
             .then_some(next.use_shared_prefix),
         allow_downloads_while_playing: (prev.allow_downloads_while_playing
             != next.allow_downloads_while_playing)
             .then_some(next.allow_downloads_while_playing),
     }
-}
-
-/// Dropdown update payload produced when available compatibility runners change.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunnerSyncUpdate {
-    pub names: Vec<String>,
-    pub options: Vec<String>,
-    pub selected_index: Option<usize>,
-}
-
-/// Builds selectable runner options from `groups` containing only installed runners.
-/// Returns an empty `Vec` when no runner is installed yet.
-pub fn settings_runner_options(groups: &[RunnerGroup]) -> Vec<String> {
-    extract_runner_options(groups)
-}
-
-/// Computes runner dropdown updates only when the installed runner list actually changed.
-pub fn compute_runner_sync(
-    prev_names: &[String],
-    groups: &[RunnerGroup],
-    default_runner: &str,
-) -> Option<RunnerSyncUpdate> {
-    let options = settings_runner_options(groups);
-    if options == prev_names {
-        return None;
-    }
-    let selected_index = sync_runner_selection_index(&options, default_runner);
-    Some(RunnerSyncUpdate {
-        names: options.clone(),
-        options,
-        selected_index,
-    })
 }
 
 /// Returns the ordered After Launch UI options (`label`, `element_id`, `action`).
@@ -365,9 +329,6 @@ impl LauncherSettingsState {
 
 #[cfg(test)]
 mod tests {
-    use hyperx_app_state::collect_runner_names;
-    use hyperx_domain::RunnerVersion;
-
     use super::*;
 
     #[test]
@@ -403,9 +364,7 @@ mod tests {
             max_download_speed_kbps: 25_000,
             default_install_dir: "/games/hyperx".into(),
             default_prefix_dir: "/prefixes/hyperx".into(),
-            default_runner: "Proton-GE-9-20".into(),
             use_shared_prefix: true,
-            runners_dir: String::new(),
             ..GlobalSettings::default()
         };
 
@@ -419,7 +378,6 @@ mod tests {
                 max_download_speed_kbps: Some(25_000),
                 default_install_dir: Some("/games/hyperx".into()),
                 default_prefix_dir: Some("/prefixes/hyperx".into()),
-                default_runner: Some("Proton-GE-9-20".into()),
                 use_shared_prefix: Some(true),
                 allow_downloads_while_playing: None,
             }
@@ -427,125 +385,6 @@ mod tests {
 
         let no_change = compute_settings_sync_diff(&arrived_settings, &arrived_settings);
         assert_eq!(no_change, SettingsSyncDiff::default());
-
-        let mut runner_only = arrived_settings.clone();
-        runner_only.default_runner = "Wine-GE-8-26".into();
-        let partial_diff = compute_settings_sync_diff(&arrived_settings, &runner_only);
-        assert_eq!(
-            partial_diff,
-            SettingsSyncDiff {
-                default_runner: Some("Wine-GE-8-26".into()),
-                ..SettingsSyncDiff::default()
-            }
-        );
-
-        let empty_opts = settings_runner_options(&[]);
-        assert!(empty_opts.is_empty());
-
-        let groups = vec![
-            RunnerGroup {
-                name: "Proton".into(),
-                description: "Proton builds".into(),
-                versions: vec![
-                    RunnerVersion {
-                        version: "Proton-Experimental".into(),
-                        installed: true,
-                        downloading: false,
-                        progress: 1.0,
-                    },
-                    RunnerVersion {
-                        version: "Proton-GE-9-20".into(),
-                        installed: true,
-                        downloading: false,
-                        progress: 1.0,
-                    },
-                ],
-            },
-            RunnerGroup {
-                name: "Wine".into(),
-                description: "Wine builds".into(),
-                versions: vec![RunnerVersion {
-                    version: "Wine-GE-8-26".into(),
-                    installed: true,
-                    downloading: false,
-                    progress: 1.0,
-                }],
-            },
-        ];
-
-        let names = collect_runner_names(&groups);
-        assert_eq!(
-            names,
-            vec![
-                "Proton-Experimental".to_string(),
-                "Proton-GE-9-20".to_string(),
-                "Wine-GE-8-26".to_string(),
-            ]
-        );
-
-        let runner_update = compute_runner_sync(&[], &groups, "Proton-GE-9-20");
-        assert_eq!(
-            runner_update,
-            Some(RunnerSyncUpdate {
-                names: names.clone(),
-                options: names.clone(),
-                selected_index: Some(1),
-            })
-        );
-
-        assert_eq!(compute_runner_sync(&names, &groups, "Proton-GE-9-20"), None);
-    }
-
-    #[test]
-    fn extract_runner_options_and_selection_clamp_test() {
-        let empty_runners: Vec<RunnerGroup> = vec![];
-        assert!(settings_runner_options(&empty_runners).is_empty());
-
-        let populated = vec![RunnerGroup {
-            name: "Proton".into(),
-            description: "Valve Proton".into(),
-            versions: vec![
-                RunnerVersion {
-                    version: "GE-Proton-9-20".into(),
-                    installed: true,
-                    downloading: false,
-                    progress: 1.0,
-                },
-                RunnerVersion {
-                    version: "UMU-Proton-10.0-4".into(),
-                    installed: false,
-                    downloading: false,
-                    progress: 0.0,
-                },
-            ],
-        }];
-        let extracted = settings_runner_options(&populated);
-        assert_eq!(extracted, vec!["GE-Proton-9-20".to_string()]);
-    }
-
-    #[test]
-    fn runner_selection_index_sync_test() {
-        let options = vec![
-            "Proton-GE-9-20".to_string(),
-            "Proton-Experimental".to_string(),
-            "Wine-GE-8-26".to_string(),
-            "System Wine".to_string(),
-        ];
-
-        assert_eq!(sync_runner_selection_index(&options, "Wine-GE-8-26"), Some(2));
-        assert_eq!(sync_runner_selection_index(&options, "Proton-GE-9-20"), Some(0));
-        assert_eq!(sync_runner_selection_index(&options, "System Wine"), Some(3));
-        assert_eq!(
-            sync_runner_selection_index(&options, "  Proton-Experimental  "),
-            Some(1)
-        );
-        assert_eq!(
-            sync_runner_selection_index(&options, "Proton-Custom-99"),
-            Some(0)
-        );
-        assert_eq!(sync_runner_selection_index(&options, ""), Some(0));
-        assert_eq!(sync_runner_selection_index(&options, "   "), Some(0));
-        assert_eq!(sync_runner_selection_index(&[], "Wine-GE-8-26"), None);
     }
 
     #[test]

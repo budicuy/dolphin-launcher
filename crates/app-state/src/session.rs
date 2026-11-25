@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyperx_domain::{
-    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, PrefixEntryInfo,
-    RunningState, SteamRuntimeInfo,
+    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, NativeProtonStatus,
+    PrefixEntryInfo, RunningState,
 };
 pub use hyperx_notifications::{
     MAX_ACTIVE_TOASTS, MAX_NOTIFICATION_HISTORY, MAX_SHARP_TOASTS, NotificationState,
@@ -20,7 +20,7 @@ pub struct SessionState {
     pub running_state: RunningState,
     pub global_settings: GlobalSettings,
     pub env_presets: Vec<EnvPreset>,
-    pub steam_runtimes: Vec<SteamRuntimeInfo>,
+    pub native_proton: NativeProtonStatus,
     pub prefixes: Vec<PrefixEntryInfo>,
     pub notifications: NotificationState,
     pub user_profile: UserProfile,
@@ -79,7 +79,7 @@ impl SessionState {
         self.running_state = snapshot.running_state;
         self.global_settings = snapshot.global_settings.clone();
         self.env_presets = snapshot.presets.clone();
-        self.steam_runtimes = snapshot.steam_runtimes.clone();
+        self.native_proton = snapshot.native_proton.clone();
         self.prefixes = snapshot.prefixes.clone();
     }
 
@@ -87,8 +87,8 @@ impl SessionState {
         self.env_presets = presets;
     }
 
-    pub fn set_steam_runtimes(&mut self, runtimes: Vec<SteamRuntimeInfo>) {
-        self.steam_runtimes = runtimes;
+    pub fn set_native_proton(&mut self, status: NativeProtonStatus) {
+        self.native_proton = status;
     }
 
     pub fn set_prefixes(&mut self, prefixes: Vec<PrefixEntryInfo>) {

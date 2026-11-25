@@ -18,10 +18,8 @@ use hyperx_download_wizard::{
     resolve_default_prefix_path,
 };
 
-use super::{
-    EnvPresetOption, build_preset_dropdown_options, cycle_modal_focus, extract_runner_options,
-};
-use crate::entities::{NavigationEntity, RunnersEntity, SessionEntity};
+use super::{EnvPresetOption, build_preset_dropdown_options, cycle_modal_focus};
+use crate::entities::{NavigationEntity, SessionEntity};
 
 /// Modal view for installing or importing an existing game on Linux.
 pub mod view;
@@ -30,13 +28,11 @@ pub struct DownloadGameModal {
     pub(super) backend: Arc<dyn LauncherBackend>,
     pub(super) navigation: Entity<NavigationEntity>,
     pub(super) session: Entity<SessionEntity>,
-    pub(super) runners: Entity<RunnersEntity>,
     pub(super) game_id: String,
     pub(super) install_dir_input: Entity<PathInput>,
     pub(super) executable_path_input: Entity<PathInput>,
     pub(super) prefix_dir_input: Entity<PathInput>,
     pub(super) auto_default_install_dir: String,
-    pub(super) runner_dropdown: Entity<SelectDropdown<String>>,
     pub(super) preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
     pub(super) existing_install_toggle: Entity<ToggleSwitch>,
     pub(super) skip_hash_toggle: Entity<ToggleSwitch>,
@@ -64,7 +60,6 @@ impl DownloadGameModal {
         backend: Arc<dyn LauncherBackend>,
         navigation: Entity<NavigationEntity>,
         session: Entity<SessionEntity>,
-        runners: Entity<RunnersEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
@@ -75,20 +70,6 @@ impl DownloadGameModal {
         let install_dir_input = cx.new(|cx| PathInput::new(true, cx));
         let executable_path_input = cx.new(|cx| PathInput::new(false, cx));
         let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
-
-        let runner_options = extract_runner_options(&runners.read(cx).runner_groups);
-
-        let runner_dropdown = cx.new(|cx| {
-            let has_options = !runner_options.is_empty();
-            let mut dd = SelectDropdown::new(
-                runner_options,
-                |v: &String| v.clone().into(),
-                cx,
-            )
-            .placeholder("Belum ada Proton terpasang");
-            dd.selected_index = has_options.then_some(0);
-            dd
-        });
 
         let preset_options =
             build_preset_dropdown_options(&session.read(cx).env_presets, "", true);
@@ -122,11 +103,6 @@ impl DownloadGameModal {
         })
         .detach();
 
-        cx.observe(&runners, |this, _, cx| {
-            this.sync_runner_options(cx);
-            cx.notify();
-        })
-        .detach();
         cx.observe(&session, |this, _, cx| {
             this.sync_preset_options(cx);
             cx.notify();
@@ -146,13 +122,11 @@ impl DownloadGameModal {
             backend,
             navigation,
             session,
-            runners,
             game_id: String::new(),
             install_dir_input,
             executable_path_input,
             prefix_dir_input,
             auto_default_install_dir: String::new(),
-            runner_dropdown,
             preset_dropdown,
             existing_install_toggle,
             skip_hash_toggle,
@@ -210,20 +184,6 @@ impl DownloadGameModal {
         &self.prefix_dir_input
     }
 
-    /// Synchronizes available compatibility runner choices from `RunnersEntity`.
-    fn sync_runner_options(&mut self, cx: &mut Context<Self>) {
-        let runner_options = extract_runner_options(&self.runners.read(cx).runner_groups);
-        self.runner_dropdown.update(cx, |dd, cx| {
-            dd.items = runner_options;
-            if dd.items.is_empty() {
-                dd.selected_index = None;
-            } else if dd.selected_index.is_none_or(|i| i >= dd.items.len()) {
-                dd.selected_index = Some(0);
-            }
-            cx.notify();
-        });
-    }
-
     /// Synchronizes available environment preset choices from `SessionEntity`.
     fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
         let preset_options =
@@ -269,7 +229,6 @@ impl DownloadGameModal {
         self.is_submitting = false;
         self.focused_control_idx = None;
 
-        self.sync_runner_options(cx);
         self.sync_preset_options(cx);
 
         let install_path = default_install_path(&game_id, default_install_dir);
@@ -391,11 +350,6 @@ impl DownloadGameModal {
 
         let skip_hash = self.skip_hash_toggle.read(cx).checked;
         let verify_on_import = self.verify_on_import_toggle.read(cx).checked;
-        let selected_runner = self
-            .runner_dropdown
-            .read(cx)
-            .selected_item()
-            .cloned();
         let preset_id = self
             .preset_dropdown
             .read(cx)
@@ -411,7 +365,6 @@ impl DownloadGameModal {
             existing,
             skip_hash,
             verify_on_import,
-            selected_runner.as_deref(),
             preset_id,
             &selected_optional,
             &self.import_state,
@@ -500,7 +453,6 @@ impl DownloadGameModal {
         }
         handles.extend(vec![
             self.prefix_dir_input.read(cx).focus_handle(cx),
-            self.runner_dropdown.read(cx).focus_handle(cx),
             self.preset_dropdown.read(cx).focus_handle(cx),
         ]);
         if existing {
