@@ -341,3 +341,84 @@ fn ui_shell_views_have_no_infinite_repeat_animations() {
         }
     }
 }
+
+#[test]
+fn background_stage_does_not_leak_frames_when_occluded_without_render() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
+
+    struct UnlimitedTestSource {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl VideoFrameSource for UnlimitedTestSource {
+        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let px = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
+            Ok(Some(Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(px),
+            ]))))
+        }
+    }
+
+    let temp_dir = create_temp_dir("occluded_no_leak");
+    let video = temp_dir.join("loop.mp4");
+    std::fs::write(&video, b"dummy video").unwrap();
+    let video_str = video.to_string_lossy().to_string();
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_factory = Arc::clone(&calls);
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(|cx| {
+            let mut st = BackgroundStage::new(cx);
+            st.set_frame_source_factory(Arc::new(move |_| {
+                Ok(Box::new(UnlimitedTestSource {
+                    calls: Arc::clone(&calls_factory),
+                }))
+            }));
+            st
+        });
+
+        let stage_async = stage.clone();
+        let calls_check = Arc::clone(&calls);
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_video(Some(video_str.clone()), cx);
+                });
+            });
+
+            // Wait ~180ms without ever invoking `render()` (simulates occluded Wayland window)
+            cx.background_executor().timer(Duration::from_millis(180)).await;
+
+            cx.update(|cx| {
+                stage_async.read_with(cx, |s, _| {
+                    assert!(s.has_video_frame(), "first frame must be decoded");
+                    assert_eq!(
+                        s.retired_frames_len(),
+                        0,
+                        "unrendered frames must never accumulate in retired_frames"
+                    );
+                });
+                assert_eq!(
+                    calls_check.load(Ordering::SeqCst),
+                    1,
+                    "decoder must pause after 1 frame via render backpressure when window is occluded"
+                );
+                // Cleanly stop the background loop before quitting
+                stage_async.update(cx, |s, cx| s.set_paused(true, cx));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
