@@ -16,8 +16,6 @@ hyperx-game-manifest = { workspace = true }
 hyperx-cdn-kuro = { workspace = true }
 hyperx-cdn-sophon = { workspace = true }
 hyperx-queue-engine = { workspace = true }
-hyperx-steam-runtime = { workspace = true }
-hyperx-proton-manager = { workspace = true }
 hyperx-game-downloader = { workspace = true }
 hyperx-game-import = { workspace = true }
 hyperx-media-cache = { workspace = true }

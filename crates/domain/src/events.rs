@@ -5,43 +5,7 @@ use std::collections::HashMap;
 use crate::library::{GameEntry, InstallCard, InstallDetails};
 use crate::navigation::InstallId;
 use crate::queue::{JobProgressSample, QueueSnapshot};
-use crate::settings::{EnvPreset, GlobalSettings, InstallSettings, RunnerGroup};
-
-/// Identifier for supported Steam Linux Runtime container versions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SteamRuntimeId {
-    SteamRt3,
-    SteamRt4,
-}
-
-impl SteamRuntimeId {
-    /// Directory / canonical identifier string (`"steamrt3"` or `"steamrt4"`).
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::SteamRt3 => "steamrt3",
-            Self::SteamRt4 => "steamrt4",
-        }
-    }
-
-    /// Human-friendly display name.
-    pub fn display_name(&self) -> &'static str {
-        match self {
-            Self::SteamRt3 => "Steam Runtime 3 (Sniper)",
-            Self::SteamRt4 => "Steam Runtime 4",
-        }
-    }
-}
-
-/// Status and metadata of a Steam Linux Runtime container installation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SteamRuntimeInfo {
-    pub id: SteamRuntimeId,
-    pub name: String,
-    pub installed: bool,
-    pub entry_point_ok: bool,
-    pub size_bytes: u64,
-    pub version: Option<String>,
-}
+use crate::settings::{EnvPreset, GlobalSettings, InstallSettings, NativeProtonStatus};
 
 /// Metadata for a Wine/Proton prefix directory on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,12 +23,11 @@ pub struct BootstrapSnapshot {
     pub installs: Vec<InstallCard>,
     pub active_install_id: Option<InstallId>,
     pub queue: QueueSnapshot,
-    pub runners: Vec<RunnerGroup>,
+    pub native_proton: NativeProtonStatus,
     pub catalog: Vec<GameEntry>,
     pub install_settings: HashMap<InstallId, InstallSettings>,
     pub global_settings: GlobalSettings,
     pub presets: Vec<EnvPreset>,
-    pub steam_runtimes: Vec<SteamRuntimeInfo>,
     pub prefixes: Vec<PrefixEntryInfo>,
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
@@ -119,7 +82,7 @@ impl std::error::Error for BackendError {}
 pub enum BackendEvent {
     LibrarySynced(Vec<InstallCard>),
     CatalogSynced(Vec<GameEntry>),
-    RunnersSynced(Vec<RunnerGroup>),
+    NativeProtonUpdated(NativeProtonStatus),
     InstallSelected(InstallDetails),
     InstallSettingsUpdated {
         install_id: InstallId,
@@ -127,15 +90,9 @@ pub enum BackendEvent {
     },
     GlobalSettingsUpdated(GlobalSettings),
     PresetsSynced(Vec<EnvPreset>),
-    SteamRuntimesUpdated(Vec<SteamRuntimeInfo>),
     PrefixesUpdated(Vec<PrefixEntryInfo>),
     QueueUpdated(QueueSnapshot),
     JobProgress(JobProgressSample),
-    RunnerProgress {
-        version: String,
-        progress: f32,
-        installed: bool,
-    },
     MediaCacheUpdated {
         game_id: String,
         video_path: Option<String>,

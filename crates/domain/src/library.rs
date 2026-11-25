@@ -213,7 +213,6 @@ pub struct CreateInstallRequest {
     pub skip_hash: bool,
     pub verify_on_import: bool,
     pub selected_optional_packages: Vec<String>,
-    pub runner_version: Option<String>,
     pub preset_id: Option<String>,
 }
 

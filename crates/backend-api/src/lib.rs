@@ -10,7 +10,7 @@ use std::pin::Pin;
 use hyperx_domain::{
     AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, EnvPreset,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, QueueCommand, SteamRuntimeId, UninstallOptions,
+    InstallSettingPatch, QueueCommand, UninstallOptions,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -62,12 +62,7 @@ pub trait LauncherBackend: Send + Sync {
     ) -> BackendFuture<Result<(), BackendError>>;
     fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>>;
 
-    // Runners, Steam Runtime, Prefixes, Repos, Global Settings, & Utility
-    fn install_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>>;
-    fn remove_runner(&self, version: &str) -> BackendFuture<Result<(), BackendError>>;
-    fn install_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
-    fn repair_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
-    fn uninstall_steam_runtime(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>>;
+    // Prefixes, Repos, Global Settings, & Utility
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>>;
     fn delete_game_data_in_prefix(
         &self,

@@ -64,8 +64,6 @@ pub struct PersistedGlobalSettings {
     #[serde(default)]
     pub default_prefix_dir: String,
     #[serde(default)]
-    pub default_runner: String,
-    #[serde(default)]
     pub use_shared_prefix: bool,
     #[serde(default)]
     pub allow_downloads_while_playing: bool,
@@ -90,7 +88,6 @@ impl Default for PersistedGlobalSettings {
         Self {
             default_install_dir: String::new(),
             default_prefix_dir: String::new(),
-            default_runner: String::new(),
             use_shared_prefix: false,
             allow_downloads_while_playing: false,
             after_launch: Some(PersistedAfterLaunchAction::SystemTray),
@@ -109,7 +106,6 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
         Self {
             default_install_dir: s.default_install_dir.clone(),
             default_prefix_dir: s.default_prefix_dir.clone(),
-            default_runner: s.default_runner.clone(),
             use_shared_prefix: s.use_shared_prefix,
             allow_downloads_while_playing: s.allow_downloads_while_playing,
             after_launch: Some(s.after_launch.into()),
@@ -133,7 +129,7 @@ impl PersistedGlobalSettings {
         }
     }
 
-    pub fn to_domain(&self, runners_dir: impl Into<String>) -> GlobalSettings {
+    pub fn to_domain(&self) -> GlobalSettings {
         GlobalSettings {
             locale: self.locale.clone(),
             after_launch: self.resolved_after_launch(),
@@ -142,12 +138,9 @@ impl PersistedGlobalSettings {
             max_download_speed_kbps: self.max_download_speed_kbps,
             default_install_dir: self.default_install_dir.clone(),
             default_prefix_dir: self.default_prefix_dir.clone(),
-            default_runner: self.default_runner.clone(),
             use_shared_prefix: self.use_shared_prefix,
             allow_downloads_while_playing: self.allow_downloads_while_playing,
-            runners_dir: runners_dir.into(),
             setup_completed: self.setup_completed,
-            runtime_ready: false,
         }
     }
 }
@@ -170,8 +163,6 @@ pub struct PersistedInstallSettings {
     #[serde(default)]
     pub xxmi_enabled: bool,
     #[serde(default)]
-    pub runner_version: String,
-    #[serde(default)]
     pub prefix_path: String,
     #[serde(default)]
     pub resolution: String,
@@ -190,7 +181,6 @@ impl PersistedInstallSettings {
             executable_path: executable_path.to_string(),
             launch_args: self.launch_args.clone(),
             env_vars: self.env_vars.clone(),
-            runner_version: self.runner_version.clone(),
             prefix_path: self.prefix_path.clone(),
             enable_mangohud: self.mangohud,
             enable_gamemode: self.gamemode,
@@ -212,7 +202,6 @@ impl PersistedInstallSettings {
             mangohud: s.enable_mangohud,
             gamescope: s.enable_gamescope,
             xxmi_enabled: s.xxmi_enabled,
-            runner_version: s.runner_version.clone(),
             prefix_path: s.prefix_path.clone(),
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
@@ -475,7 +464,7 @@ mod tests {
         assert!(!store.backup_path().exists());
 
         let mut config = loaded.schema;
-        config.global.default_runner = "GE-Proton10-20".into();
+        config.global.locale = "id_ID".into();
         config.installs.push(PersistedInstall {
             id: "game-1".into(),
             game_id: "hsr".into(),
@@ -494,7 +483,7 @@ mod tests {
         assert!(store.backup_path().exists());
 
         let reloaded = store.load_or_init().expect("reloaded config");
-        assert_eq!(reloaded.schema.global.default_runner, "GE-Proton10-20");
+        assert_eq!(reloaded.schema.global.locale, "id_ID");
         assert_eq!(reloaded.schema.installs.len(), 1);
         assert_eq!(reloaded.schema.installs[0].id, "game-1");
         assert!(!reloaded.recovered_from_backup);
@@ -506,7 +495,7 @@ mod tests {
         let store = LinuxConfigStore::new(tmp.path());
 
         let mut valid_config = ConfigFileSchema::default();
-        valid_config.global.default_runner = "Proton-GE-Latest".into();
+        valid_config.global.default_install_dir = "/tmp/games".into();
         store.save_atomic(&valid_config).expect("initial save");
 
         valid_config.global.locale = "id_ID".into();
@@ -518,7 +507,7 @@ mod tests {
 
         let recovered = store.load_or_init().expect("recovered from backup");
         assert!(recovered.recovered_from_backup);
-        assert_eq!(recovered.schema.global.default_runner, "Proton-GE-Latest");
+        assert_eq!(recovered.schema.global.default_install_dir, "/tmp/games");
         assert!(store.corrupt_path().exists());
     }
 }

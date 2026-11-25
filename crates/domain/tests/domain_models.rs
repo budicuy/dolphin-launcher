@@ -1,7 +1,7 @@
 use hyperx_domain::{
     builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AfterLaunchAction,
     AuthkeyMode, BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
-    DialogRequest, GlobalSettings, InstallCard, QueueCommand, RunningState,
+    DialogRequest, GlobalSettings, InstallCard, NativeProtonStatus, QueueCommand, RunningState,
     TelemetrySample, BUILTIN_CATALOG_SEEDS,
 };
 
@@ -143,13 +143,17 @@ fn builtin_catalog_and_new_events_work() {
     assert_eq!(err_rt, BackendError::Runtime("process crashed".into()));
     assert_eq!(format!("{err_rt}"), "Runtime error: process crashed");
 
-    let ev_runners = BackendEvent::RunnersSynced(vec![]);
-    assert_eq!(ev_runners, BackendEvent::RunnersSynced(vec![]));
+    let native_status = NativeProtonStatus {
+        installed: true,
+        version: Some("hyperx-proton-11.0-20261125".into()),
+        path: Some("/usr/share/hyperx-proton".into()),
+    };
+    let ev_proton = BackendEvent::NativeProtonUpdated(native_status.clone());
+    assert_eq!(ev_proton, BackendEvent::NativeProtonUpdated(native_status));
 
     let global_settings = GlobalSettings::default();
     assert!(!global_settings.use_shared_prefix);
     assert!(!global_settings.allow_downloads_while_playing);
-    assert_eq!(global_settings.runners_dir, "");
     let ev_settings = BackendEvent::GlobalSettingsUpdated(global_settings.clone());
     assert_eq!(ev_settings, BackendEvent::GlobalSettingsUpdated(global_settings));
 
