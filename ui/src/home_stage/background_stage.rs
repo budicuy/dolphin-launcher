@@ -1,7 +1,10 @@
 //! Full-bleed pure-video background viewport stage with seamless frame-hold crossfade animations and hero scrim overlays.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
@@ -31,7 +34,9 @@ pub struct BackgroundStage {
     previous_frame: Option<CachedImageHandle>,
     video_frame: Option<CachedImageHandle>,
     video_poster_cache: PosterLruCache<CachedImageHandle>,
+    uploaded_frames: HashSet<usize>,
     retired_frames: Vec<CachedImageHandle>,
+    frame_presented: Arc<AtomicBool>,
     frame_source_factory: FrameSourceFactory,
 }
 
@@ -45,7 +50,9 @@ impl BackgroundStage {
             previous_frame: None,
             video_frame: None,
             video_poster_cache: PosterLruCache::new(MAX_VIDEO_POSTER_CACHE),
+            uploaded_frames: HashSet::new(),
             retired_frames: Vec::new(),
+            frame_presented: Arc::new(AtomicBool::new(true)),
             frame_source_factory: default_frame_source_factory(),
         }
     }
@@ -55,12 +62,21 @@ impl BackgroundStage {
         self.frame_source_factory = factory;
     }
 
+    /// Returns the number of GPU-uploaded frames queued for `window.drop_image` on next render.
+    pub fn retired_frames_len(&self) -> usize {
+        self.retired_frames.len()
+    }
+
     fn retire_frame_if_uncached(&mut self, frame: CachedImageHandle) {
         let is_cached_poster = self
             .video_poster_cache
             .values()
             .any(|cached| Arc::ptr_eq(cached, &frame));
-        if !is_cached_poster {
+        let ptr = Arc::as_ptr(&frame) as usize;
+        // Only frames that actually passed through `render()` were uploaded to GPUI's
+        // GPU texture atlas and require `window.drop_image()`. Unrendered frames can be
+        // dropped immediately to prevent unbounded RAM growth when occluded on Wayland.
+        if !is_cached_poster && self.uploaded_frames.remove(&ptr) {
             self.retired_frames.push(frame);
         }
     }
@@ -199,6 +215,8 @@ impl BackgroundStage {
         cx: &mut Context<Self>,
     ) {
         let factory = Arc::clone(&self.frame_source_factory);
+        let frame_presented = Arc::clone(&self.frame_presented);
+        frame_presented.store(true, Ordering::Release);
 
         cx.spawn(async move |entity, cx| {
             let vp_for_spawn = video_path.clone();
@@ -227,6 +245,16 @@ impl BackgroundStage {
                     .unwrap_or(false);
                 if !keep_going {
                     break;
+                }
+
+                // Backpressure when the window is occluded / on another Wayland workspace:
+                // wait until `render()` actually presents the last decoded frame before
+                // pulling the next 1080p BGRA frame from ffmpeg.
+                if !poster_only && !frame_presented.load(Ordering::Acquire) {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(50))
+                        .await;
+                    continue;
                 }
 
                 let (dec, frame_res) = cx
@@ -262,6 +290,9 @@ impl BackgroundStage {
                                     if let Some(old_frame) = this.video_frame.replace(frame) {
                                         this.retire_frame_if_uncached(old_frame);
                                     }
+                                    if !poster_only {
+                                        this.frame_presented.store(false, Ordering::Release);
+                                    }
                                     cx.notify();
                                     true
                                 } else {
@@ -296,6 +327,7 @@ impl Render for BackgroundStage {
         for retired in self.retired_frames.drain(..) {
             let _ = window.drop_image(retired);
         }
+        self.frame_presented.store(true, Ordering::Release);
         let t = *cx.tokens();
 
         let mut root = div()
@@ -311,6 +343,8 @@ impl Render for BackgroundStage {
             ));
 
         if let Some(prev_handle) = self.previous_frame.clone() {
+            self.uploaded_frames
+                .insert(Arc::as_ptr(&prev_handle) as usize);
             root = root.child(
                 div()
                     .id("background_previous_frame_layer")
@@ -322,6 +356,8 @@ impl Render for BackgroundStage {
         }
 
         if let Some(video_handle) = self.video_frame.clone() {
+            self.uploaded_frames
+                .insert(Arc::as_ptr(&video_handle) as usize);
             let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.state.transition_id());
             let duration = t.motion.normal();
             let video_layer = div()
