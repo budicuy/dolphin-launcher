@@ -296,3 +296,265 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
 
     assert!(completed.get());
 }
+
+#[test]
+fn settings_panel_proton_card_actions_guards_and_island_badge() {
+    use std::sync::atomic::Ordering;
+    use hyperx_domain::{
+        NativeProtonStatus, ProtonHealth, ProtonOperationState, RunningState,
+    };
+    use hyperx_ui::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
+    use hyperx_ui::entities::UserProfileStore;
+
+    let completed = Rc::new(Cell::new(false));
+    let completed_ref = Rc::clone(&completed);
+
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.set_global(DesignTokens::default());
+            let completed_inner = Rc::clone(&completed_ref);
+
+            cx.spawn(async move |cx| {
+                let stub = Arc::new(common::StubBackend::new());
+                let backend: Arc<dyn LauncherBackend> = stub.clone();
+                let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+                let (panel, session, island, window) = cx.update(|cx| {
+                    let queue = cx.new(|_| QueueUiEntity::default());
+                    let library = cx.new(|_| {
+                        let mut lib = LibraryEntity::default();
+                        lib.apply_bootstrap(&snapshot);
+                        lib
+                    });
+                    let session = cx.new(|_| SessionEntity::default());
+                    let backend_w = Arc::clone(&backend);
+                    let session_w = session.clone();
+                    let panel = cx.new(|cx| IslandSettingsPanel::new(backend_w, session_w, cx));
+                    let island = cx.new(|cx| {
+                        NotificationIsland::new(
+                            session.clone(),
+                            UserProfileStore::new(
+                                std::env::temp_dir().join("hyperx_island_panel_test"),
+                            ),
+                            cx,
+                        )
+                        .with_hub_deps(
+                            IslandHubDeps {
+                                backend: Arc::clone(&backend),
+                                library,
+                                queue,
+                            },
+                            cx,
+                        )
+                    });
+                    let panel_w = panel.clone();
+                    let win = cx
+                        .open_window(
+                            WindowOptions::default(),
+                            move |_, cx| cx.new(|_| PanelHarness { panel: panel_w }),
+                        )
+                        .expect("headless settings panel opens")
+                        .into();
+                    (panel, session, island, win)
+                });
+
+                // 1. Render all HyperX-Proton card states cleanly
+                let states = [
+                    NativeProtonStatus {
+                        installed: false,
+                        health: ProtonHealth::NotInstalled,
+                        ..Default::default()
+                    },
+                    NativeProtonStatus {
+                        installed: true,
+                        version: Some("hyperx-proton-11.0-1".into()),
+                        latest_version: Some("hyperx-proton-11.0-2".into()),
+                        update_available: true,
+                        path: Some("/home/user/.local/share/hyperx-launcher/runners/HyperX-Proton/current".into()),
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    },
+                    NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        operation: ProtonOperationState::Downloading {
+                            bytes_downloaded: 50 * 1024 * 1024,
+                            total_bytes: 100 * 1024 * 1024,
+                            speed_bps: 5 * 1024 * 1024,
+                        },
+                        ..Default::default()
+                    },
+                    NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        operation: ProtonOperationState::Verifying,
+                        ..Default::default()
+                    },
+                    NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        operation: ProtonOperationState::Extracting,
+                        ..Default::default()
+                    },
+                    NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Corrupted,
+                        issue_detail: Some("File hilang: d3d12core.dll".into()),
+                        ..Default::default()
+                    },
+                    NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        operation: ProtonOperationState::Failed("Verifikasi SHA256 gagal".into()),
+                        ..Default::default()
+                    },
+                ];
+
+                for st in states {
+                    cx.update(|cx| {
+                        session.update(cx, |s, cx| {
+                            s.native_proton = st;
+                            cx.notify();
+                        });
+                        draw_window(window, cx);
+                    });
+                }
+
+                // 2. Verify disabled guards
+                assert!(!IslandSettingsPanel::proton_actions_disabled(
+                    &NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    },
+                    RunningState::Idle
+                ));
+                assert!(IslandSettingsPanel::proton_actions_disabled(
+                    &NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    },
+                    RunningState::Running
+                ));
+                assert!(IslandSettingsPanel::proton_actions_disabled(
+                    &NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        operation: ProtonOperationState::Verifying,
+                        ..Default::default()
+                    },
+                    RunningState::Idle
+                ));
+                assert!(IslandSettingsPanel::proton_actions_disabled(
+                    &NativeProtonStatus {
+                        installed: true,
+                        path: Some("/custom/proton".into()),
+                        externally_managed: true,
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    },
+                    RunningState::Idle
+                ));
+                // /usr/share/hyperx-proton allows local Install/Update takeover
+                assert!(!IslandSettingsPanel::proton_actions_disabled(
+                    &NativeProtonStatus {
+                        installed: true,
+                        path: Some("/usr/share/hyperx-proton".into()),
+                        externally_managed: true,
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    },
+                    RunningState::Idle
+                ));
+
+                // 3. Verify Dynamic Island Settings tab attention badge helper + menu render
+                assert!(!NotificationIsland::settings_tab_needs_attention(
+                    &NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    }
+                ));
+                assert!(NotificationIsland::settings_tab_needs_attention(
+                    &NativeProtonStatus {
+                        installed: true,
+                        update_available: true,
+                        health: ProtonHealth::Healthy,
+                        ..Default::default()
+                    }
+                ));
+                assert!(NotificationIsland::settings_tab_needs_attention(
+                    &NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Corrupted,
+                        ..Default::default()
+                    }
+                ));
+                assert!(NotificationIsland::settings_tab_needs_attention(
+                    &NativeProtonStatus {
+                        installed: true,
+                        health: ProtonHealth::Healthy,
+                        operation: ProtonOperationState::Failed("err".into()),
+                        ..Default::default()
+                    }
+                ));
+
+                cx.update(|cx| {
+                    island.update(cx, |isl, cx| isl.open_menu(Some(IslandMenuTab::Downloads), cx));
+                });
+
+                // 4. Verify async action handlers dispatch to backend and update SessionEntity
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.check_proton_update(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(25)).await;
+                assert_eq!(stub.proton_checks.load(Ordering::SeqCst), 1);
+                cx.update(|cx| {
+                    assert!(session.read(cx).native_proton.update_available);
+                });
+
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.install_or_update_proton(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(25)).await;
+                assert_eq!(stub.proton_updates.load(Ordering::SeqCst), 1);
+                cx.update(|cx| {
+                    assert!(!session.read(cx).native_proton.update_available);
+                    assert_eq!(
+                        session.read(cx).native_proton.version.as_deref(),
+                        Some("hyperx-proton-11.0-next")
+                    );
+                });
+
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.repair_proton(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(25)).await;
+                assert_eq!(stub.proton_repairs.load(Ordering::SeqCst), 1);
+
+                // 5. Verify error notification on backend failure
+                *stub.proton_error.lock().unwrap() = Some("network down".into());
+                cx.update(|cx| {
+                    panel.update(cx, |p, cx| p.repair_proton(cx));
+                });
+                cx.background_executor().timer(Duration::from_millis(25)).await;
+                cx.update(|cx| {
+                    let has_err_notif = session
+                        .read(cx)
+                        .notification_history()
+                        .iter()
+                        .any(|n| n.is_error && n.message.contains("HyperX-Proton"));
+                    assert!(has_err_notif, "Expected error notification on repair failure");
+                });
+
+                completed_inner.set(true);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+
+    assert!(completed.get());
+}
