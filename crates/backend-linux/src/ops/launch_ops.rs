@@ -187,76 +187,12 @@ impl LinuxBackend {
             };
             let exit_after_launch = after_launch.exits_launcher();
 
-            // Resolve runner directory
-            let runner_version = inst.settings.runner_version.trim();
-            if runner_version.is_empty() {
-                return Err(BackendError::Validation(
-                    "Runner version is not configured for this game".to_string(),
-                ));
-            }
-
-            let proton_path = if Path::new(runner_version).is_absolute()
-                && Path::new(runner_version).exists()
-            {
-                PathBuf::from(runner_version)
-            } else {
-                let mut found = None;
-                for group in &["Proton-GE", "UMU-Proton", "Proton-CachyOS", "DW-Proton"] {
-                    let candidate = inner
-                        .config
-                        .dirs
-                        .runners_dir()
-                        .join(group)
-                        .join(runner_version);
-                    if candidate.exists() {
-                        found = Some(candidate);
-                        break;
-                    }
-                }
-                if found.is_none() {
-                    let candidate = inner.config.dirs.runners_dir().join(runner_version);
-                    if candidate.exists() {
-                        found = Some(candidate);
-                    }
-                }
-                found.ok_or_else(|| {
-                    BackendError::NotFound(format!(
-                        "Runner '{runner_version}' not found in runners directory {}",
-                        inner.config.dirs.runners_dir().display()
-                    ))
-                })?
-            };
-
-            // Mandatory Steam Runtime validation before launching any game
-            let prefer_rt4 = std::fs::read_to_string(proton_path.join("toolmanifest.vdf"))
-                .map(|c| !c.contains("1628350"))
-                .unwrap_or(true);
-            let steamrt_entry_point = inner.runtime_manager.resolve_entry_point(prefer_rt4)?;
+            // Resolve native HyperX-Proton installation
+            let (proton_path, _) = hyperx_game_launcher::resolve_hyperx_proton_root(&inner.config.dirs)?;
 
             // Build default environment variables (mangohud, gamemode, fps_unlock/target_fps, xxmi)
             // and override with user env_vars
             let mut env_map = BTreeMap::new();
-
-            // Auto-mount game directory in steamrt container when located outside $HOME (e.g. /mnt/...)
-            let exe_path_obj = Path::new(&inst.executable_path);
-            if let Some(game_parent) = exe_path_obj.parent() {
-                let in_home = std::env::var_os("HOME")
-                    .filter(|h| !h.is_empty())
-                    .map(PathBuf::from)
-                    .is_some_and(|home| game_parent.starts_with(&home));
-                if !in_home {
-                    let mount_target = Path::new(&inst.install_path);
-                    let mount_path = if mount_target.exists() {
-                        mount_target
-                    } else {
-                        game_parent
-                    };
-                    env_map.insert(
-                        "STEAM_COMPAT_MOUNTS".to_string(),
-                        mount_path.to_string_lossy().to_string(),
-                    );
-                }
-            }
 
             if inst.settings.mangohud {
                 env_map.insert("MANGOHUD".to_string(), "1".to_string());
@@ -306,15 +242,7 @@ impl LinuxBackend {
             }
             let wineprefix = resolve_effective_wineprefix(&prefix_dir);
 
-            if !proton_path.join("proton").exists() {
-                return Err(BackendError::NotFound(format!(
-                    "Proton binary not found in runner directory {}",
-                    proton_path.display()
-                )));
-            }
-
             let plan = LaunchPlan {
-                steamrt_entry_point,
                 executable,
                 working_dir,
                 wineprefix,

@@ -1,4 +1,4 @@
-//! Game execution engine using Steam Linux Runtime (`_v2-entry-point`), env/args parsing,
+//! Native game execution engine using `HyperX-Proton`, env/args parsing,
 //! and process lifecycle monitoring.
 
 use std::collections::{HashSet, VecDeque};
@@ -10,9 +10,145 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncBufReadExt;
 
-use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
-use hyperx_storage::atomic_write_bytes;
+use hyperx_domain::{
+    BackendError, BackendEvent, ConnectivityStatus, NativeProtonStatus, RunningState,
+};
+use hyperx_storage::{atomic_write_bytes, LinuxDirs};
 use hyperx_wine_prefix::resolve_effective_wineprefix;
+
+const SYSTEM_HYPERX_PROTON_ROOT: &str = "/usr/share/hyperx-proton";
+
+#[derive(Debug, Clone, Deserialize)]
+struct HyperxNativeManifest {
+    schema_version: u32,
+    runner_mode: String,
+    requires_steamrt: bool,
+    #[serde(default)]
+    version: String,
+}
+
+fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
+    if !root.exists() {
+        return Err(BackendError::NotFound(format!(
+            "HyperX-Proton not found at {}",
+            root.display()
+        )));
+    }
+
+    let proton_bin = root.join("proton");
+    if !proton_bin.is_file() {
+        return Err(BackendError::NotFound(format!(
+            "HyperX-Proton binary not found at {}",
+            proton_bin.display()
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let executable_ok = std::fs::metadata(&proton_bin)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+        if !executable_ok {
+            return Err(BackendError::Validation(format!(
+                "HyperX-Proton binary at {} is not executable",
+                proton_bin.display()
+            )));
+        }
+    }
+
+    let manifest_path = root.join("hyperx-native.json");
+    if !manifest_path.is_file() {
+        return Err(BackendError::NotFound(format!(
+            "HyperX-Proton manifest hyperx-native.json not found in {}",
+            root.display()
+        )));
+    }
+
+    let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to read HyperX-Proton manifest {}: {e}",
+            manifest_path.display()
+        ))
+    })?;
+    let manifest: HyperxNativeManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+        BackendError::Validation(format!(
+            "Invalid HyperX-Proton manifest {}: {e}",
+            manifest_path.display()
+        ))
+    })?;
+
+    if manifest.schema_version != 1 || manifest.runner_mode != "native" || manifest.requires_steamrt
+    {
+        return Err(BackendError::Validation(format!(
+            "HyperX-Proton manifest {} is not a valid native v1 runner",
+            manifest_path.display()
+        )));
+    }
+
+    let version = if !manifest.version.trim().is_empty() {
+        Some(manifest.version.trim().to_string())
+    } else {
+        std::fs::read_to_string(root.join("version"))
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+
+    let status = NativeProtonStatus {
+        installed: true,
+        version,
+        path: Some(root.to_string_lossy().into_owned()),
+    };
+    Ok((root.to_path_buf(), status))
+}
+
+/// Resolves and validates the native `HyperX-Proton` installation root in deterministic order:
+/// 1. `HYPERX_PROTON_PATH` environment override (when set and non-empty)
+/// 2. `<runners_dir>/HyperX-Proton/current`
+/// 3. `/usr/share/hyperx-proton`
+pub fn resolve_hyperx_proton_root(
+    dirs: &LinuxDirs,
+) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
+    let env_override = std::env::var_os("HYPERX_PROTON_PATH")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    resolve_hyperx_proton_root_with_candidates(
+        env_override.as_deref(),
+        &dirs.runners_dir().join("HyperX-Proton").join("current"),
+        Path::new(SYSTEM_HYPERX_PROTON_ROOT),
+    )
+}
+
+#[doc(hidden)]
+pub fn resolve_hyperx_proton_root_with_candidates(
+    env_override: Option<&Path>,
+    local_current: &Path,
+    system_root: &Path,
+) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
+    if let Some(override_root) = env_override {
+        return validate_hyperx_proton_root(override_root);
+    }
+
+    for candidate in [local_current, system_root] {
+        if candidate.exists() {
+            return validate_hyperx_proton_root(candidate);
+        }
+    }
+
+    Err(BackendError::NotFound(format!(
+        "HyperX-Proton belum terpasang di {} atau {}",
+        system_root.display(),
+        local_current.display()
+    )))
+}
+
+/// Non-failing probe returning the current [`NativeProtonStatus`] for UI display.
+pub fn probe_hyperx_proton(dirs: &LinuxDirs) -> NativeProtonStatus {
+    resolve_hyperx_proton_root(dirs)
+        .map(|(_, status)| status)
+        .unwrap_or_default()
+}
 
 /// Zero-sized facade exposing game launch planning and session lifecycle methods.
 #[derive(Debug, Clone, Copy, Default)]
@@ -20,7 +156,6 @@ pub struct LauncherService;
 
 impl LauncherService {
     pub fn prepare_plan(
-        steamrt_entry_point: impl AsRef<Path>,
         executable: impl AsRef<Path>,
         prefix_dir: impl AsRef<Path>,
         proton_path: impl AsRef<Path>,
@@ -29,7 +164,6 @@ impl LauncherService {
         exit_after_launch: bool,
     ) -> Result<LaunchPlan, BackendError> {
         prepare_launch_plan(
-            steamrt_entry_point,
             executable,
             prefix_dir,
             proton_path,
@@ -103,10 +237,9 @@ impl LauncherService {
     }
 }
 
-/// Complete execution plan for launching a game directly through Steam Runtime and Proton.
+/// Complete execution plan for launching a game directly through native `HyperX-Proton`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
-    pub steamrt_entry_point: PathBuf,
     pub executable: PathBuf,
     pub working_dir: PathBuf,
     pub wineprefix: PathBuf,
@@ -174,10 +307,9 @@ pub fn parse_launch_args(raw: &str) -> Result<Vec<String>, BackendError> {
     })
 }
 
-/// Validates executable, prefix, runner, and Steam Runtime entry point paths, parses env/args,
+/// Validates executable, prefix, and native `HyperX-Proton` paths, parses env/args,
 /// and constructs a fully resolved `LaunchPlan`.
 pub fn prepare_launch_plan(
-    steamrt_entry_point: impl AsRef<Path>,
     executable: impl AsRef<Path>,
     prefix_dir: impl AsRef<Path>,
     proton_path: impl AsRef<Path>,
@@ -185,27 +317,6 @@ pub fn prepare_launch_plan(
     env_vars: &str,
     exit_after_launch: bool,
 ) -> Result<LaunchPlan, BackendError> {
-    let steamrt_entry_point = steamrt_entry_point.as_ref().to_path_buf();
-    if !steamrt_entry_point.is_file() {
-        return Err(BackendError::NotFound(format!(
-            "Steam Runtime entry point not found at {}. Please install or repair Steam Runtime in Settings.",
-            steamrt_entry_point.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let executable_ok = std::fs::metadata(&steamrt_entry_point)
-            .map(|m| m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false);
-        if !executable_ok {
-            return Err(BackendError::Validation(format!(
-                "Steam Runtime entry point at {} is not executable. Please repair Steam Runtime in Settings.",
-                steamrt_entry_point.display()
-            )));
-        }
-    }
-
     let executable = executable.as_ref().to_path_buf();
     if executable.as_os_str().is_empty() {
         return Err(BackendError::Validation(
@@ -235,27 +346,40 @@ pub fn prepare_launch_plan(
     let proton_path = proton_path.as_ref().to_path_buf();
     if proton_path.as_os_str().is_empty() {
         return Err(BackendError::Validation(
-            "Proton runner path cannot be empty".to_string(),
+            "HyperX-Proton path cannot be empty".to_string(),
         ));
     }
     if !proton_path.exists() {
         return Err(BackendError::NotFound(format!(
-            "Proton runner directory not found at {}",
+            "HyperX-Proton directory not found at {}",
             proton_path.display()
         )));
     }
-    if !proton_path.join("proton").exists() {
+    let proton_bin = proton_path.join("proton");
+    if !proton_bin.is_file() {
         return Err(BackendError::NotFound(format!(
-            "Proton binary not found in runner directory {}",
+            "HyperX-Proton binary not found in {}",
             proton_path.display()
         )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let executable_ok = std::fs::metadata(&proton_bin)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false);
+        if !executable_ok {
+            return Err(BackendError::Validation(format!(
+                "HyperX-Proton binary at {} is not executable",
+                proton_bin.display()
+            )));
+        }
     }
 
     let args = parse_launch_args(launch_args)?;
     let env_pairs = parse_env_vars(env_vars)?;
 
     Ok(LaunchPlan {
-        steamrt_entry_point,
         executable,
         working_dir,
         wineprefix,
@@ -346,7 +470,7 @@ fn read_log_tail(path: &Path) -> String {
 }
 
 /// Persisted metadata for an active game session so it survives launcher restarts
-/// and can be reliably terminated across `_v2-entry-point` / `steamrt` / Wine process groups.
+/// and can be reliably terminated across `HyperX-Proton` / Wine process groups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSessionInfo {
     pub install_id: String,
@@ -562,7 +686,7 @@ fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
     }
 }
 
-/// Reliably terminates all processes associated with `info` (`_v2-entry-point`, `steamrt`/`bwrap`, `wineserver`, and the game `.exe`).
+/// Reliably terminates all processes associated with `info` (`proton`, `wineserver`, and the game `.exe`).
 pub fn terminate_session_processes(info: &PersistedSessionInfo) {
     let initial_pids = find_session_pids(info);
     send_signal_to_targets("-TERM", info.pgid, &initial_pids);
@@ -666,7 +790,7 @@ pub fn attach_persisted_session(
     }
 }
 
-/// Spawns the game via Steam Linux Runtime (`_v2-entry-point`) and monitors its execution lifecycle.
+/// Spawns the game directly via native `HyperX-Proton` (`proton waitforexitandrun`) and monitors its execution lifecycle.
 ///
 /// Emits state transitions:
 /// - `RunningState::Preparing`
@@ -759,7 +883,7 @@ fn spawn_and_track_game_inner(
         running: RunningState::Preparing,
     });
 
-    // 2. Prepare command: <steamrt>/_v2-entry-point --verb=waitforexitandrun -- <proton> waitforexitandrun <exe> <args>
+    // 2. Prepare command: <proton> waitforexitandrun <exe> <args>
     let proton_bin = plan.proton_path.join("proton");
     let compat_data_path = plan
         .wineprefix
@@ -767,11 +891,8 @@ fn spawn_and_track_game_inner(
         .filter(|_| plan.wineprefix.file_name().and_then(|n| n.to_str()) == Some("pfx"))
         .unwrap_or(&plan.wineprefix);
 
-    let mut cmd = tokio::process::Command::new(&plan.steamrt_entry_point);
-    cmd.arg("--verb=waitforexitandrun")
-        .arg("--")
-        .arg(&proton_bin)
-        .arg("waitforexitandrun")
+    let mut cmd = tokio::process::Command::new(&proton_bin);
+    cmd.arg("waitforexitandrun")
         .arg(&plan.executable)
         .args(&plan.args)
         .current_dir(&plan.working_dir);
@@ -784,14 +905,11 @@ fn spawn_and_track_game_inner(
 
     cmd.env("WINEARCH", "win64");
     cmd.env("WINEPREFIX", &plan.wineprefix);
-    cmd.env_remove("UMU_ID");
-    cmd.env_remove("UMU_USE_STEAM");
     cmd.env("STEAM_COMPAT_APP_ID", "0");
     cmd.env("SteamAppId", "0");
     cmd.env("SteamGameId", "0");
     cmd.env("STEAM_COMPAT_DATA_PATH", compat_data_path);
     cmd.env("STEAM_COMPAT_INSTALL_PATH", &plan.working_dir);
-    cmd.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", "");
     cmd.env("STEAM_COMPAT_TOOL_PATHS", &plan.proton_path);
     cmd.env("STEAM_COMPAT_SHADER_PATH", compat_data_path.join("shadercache"));
     for (k, v) in &plan.env_pairs {

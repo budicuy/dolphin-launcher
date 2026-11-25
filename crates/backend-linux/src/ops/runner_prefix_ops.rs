@@ -1,172 +1,13 @@
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use hyperx_backend_api::BackendFuture;
 use hyperx_domain::{
-    BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, RunningState, SteamRuntimeId,
+    BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, RunningState,
 };
 
-use crate::state::LinuxBackendInner;
 use crate::*;
 
 impl LinuxBackend {
-    pub(crate) fn install_runner_impl(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
-        let version = version.to_string();
-        self.bridge(move |inner| install_runner_inner(inner, version))
-    }
-
-    pub(crate) fn remove_runner_impl(&self, version: &str) -> BackendFuture<Result<(), BackendError>> {
-        let version = version.to_string();
-        self.bridge(move |inner| async move {
-            // Check active running process
-            {
-                let state = inner
-                    .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if *state != RunningState::Idle {
-                    return Err(BackendError::Validation(
-                        "Cannot remove runner while a game is running".to_string(),
-                    ));
-                }
-            }
-
-            if inner.installer.is_active(&version) {
-                return Err(BackendError::Validation(format!(
-                    "Cannot remove runner '{version}' while download is in progress"
-                )));
-            }
-
-            let mut found_group = None;
-            for group in &["Proton-GE", "UMU-Proton", "Proton-CachyOS", "DW-Proton"] {
-                let dir = inner.config.dirs.runners_dir().join(group).join(&version);
-                if dir.exists() {
-                    found_group = Some(*group);
-                    break;
-                }
-            }
-
-            let group = found_group.ok_or_else(|| {
-                BackendError::NotFound(format!("Runner '{version}' not found on disk"))
-            })?;
-
-            inner.installer.remove(group, &version)?;
-
-            inner.emit(BackendEvent::RunnerProgress {
-                version: version.clone(),
-                progress: 0.0,
-                installed: false,
-            });
-            inner.emit(BackendEvent::info_toast(format!(
-                "Removed runner {version}"
-            )));
-            let (groups, _) = inner.catalog_service.load_cached_with_disk();
-            inner.emit(BackendEvent::RunnersSynced(groups));
-
-            Ok(())
-        })
-    }
-
-    pub(crate) fn install_steam_runtime_impl(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        self.bridge(move |inner| async move {
-            let inner_notify = Arc::clone(&inner);
-            inner
-                .runtime_manager
-                .install_runtime(id, move |ev| inner_notify.emit(ev))
-                .await?;
-            let mut dom = {
-                let guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard
-                    .global
-                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
-            };
-            dom.runtime_ready = matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
-            inner.emit(BackendEvent::GlobalSettingsUpdated(dom));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Installed {}",
-                id.display_name()
-            )));
-            Ok(())
-        })
-    }
-
-    pub(crate) fn repair_steam_runtime_impl(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        self.bridge(move |inner| async move {
-            {
-                let state = inner
-                    .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if *state != RunningState::Idle {
-                    return Err(BackendError::Validation(
-                        "Cannot repair Steam Runtime while a game is running".to_string(),
-                    ));
-                }
-            }
-            let inner_notify = Arc::clone(&inner);
-            inner
-                .runtime_manager
-                .repair_runtime(id, move |ev| inner_notify.emit(ev))
-                .await?;
-            let mut dom = {
-                let guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard
-                    .global
-                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
-            };
-            dom.runtime_ready = matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
-            inner.emit(BackendEvent::GlobalSettingsUpdated(dom));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Repaired {}",
-                id.display_name()
-            )));
-            Ok(())
-        })
-    }
-
-    pub(crate) fn uninstall_steam_runtime_impl(&self, id: SteamRuntimeId) -> BackendFuture<Result<(), BackendError>> {
-        self.bridge(move |inner| async move {
-            {
-                let state = inner
-                    .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if *state != RunningState::Idle {
-                    return Err(BackendError::Validation(
-                        "Cannot uninstall Steam Runtime while a game is running".to_string(),
-                    ));
-                }
-            }
-            let inner_notify = Arc::clone(&inner);
-            inner
-                .runtime_manager
-                .uninstall_runtime(id, move |ev| inner_notify.emit(ev))
-                .await?;
-            let mut dom = {
-                let guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                guard
-                    .global
-                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy())
-            };
-            dom.runtime_ready = matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
-            inner.emit(BackendEvent::GlobalSettingsUpdated(dom));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Uninstalled {}",
-                id.display_name()
-            )));
-            Ok(())
-        })
-    }
-
     pub(crate) fn delete_prefix_impl(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
         let prefix_name = prefix_name.trim().to_string();
         self.bridge(move |inner| async move {
@@ -377,12 +218,11 @@ impl LinuxBackend {
                 ));
             }
 
-            let (just_completed_setup, domain_global) = {
+            let domain_global = {
                 let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let prev_setup = guard.global.setup_completed;
 
                 if let Some(locale) = patch.locale {
                     guard.global.locale = locale;
@@ -413,9 +253,6 @@ impl LinuxBackend {
                 if let Some(default_prefix_dir) = patch.default_prefix_dir {
                     guard.global.default_prefix_dir = default_prefix_dir;
                 }
-                if let Some(default_runner) = patch.default_runner {
-                    guard.global.default_runner = default_runner;
-                }
                 if let Some(use_shared_prefix) = patch.use_shared_prefix {
                     guard.global.use_shared_prefix = use_shared_prefix;
                 }
@@ -427,44 +264,11 @@ impl LinuxBackend {
                 }
 
                 inner.store.save_atomic(&guard)?;
-                let mut dom = guard
-                    .global
-                    .to_domain(inner.config.dirs.runners_dir().to_string_lossy());
-                dom.runtime_ready =
-                    matches!(inner.runtime_manager.status(), RuntimeStatus::Ready);
-                (!prev_setup && guard.global.setup_completed, dom)
+                guard.global.to_domain()
             };
 
-            let runtime_ready = domain_global.runtime_ready;
             inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global));
             inner.emit(BackendEvent::info_toast("Global settings saved"));
-
-            // If setup just completed and Steam Linux Runtime is not installed yet,
-            // schedule runtime preparation in background (syncs via RuntimeManager mutex).
-            if just_completed_setup && !runtime_ready {
-                let inner_rt = Arc::clone(&inner);
-                inner.handle.spawn(async move {
-                    let inner_notify = Arc::clone(&inner_rt);
-                    if inner_rt
-                        .runtime_manager
-                        .ensure_ready(move |ev| inner_notify.emit(ev))
-                        .await
-                        .is_ok()
-                    {
-                        let mut dom = {
-                            let guard = inner_rt
-                                .schema
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            guard
-                                .global
-                                .to_domain(inner_rt.config.dirs.runners_dir().to_string_lossy())
-                        };
-                        dom.runtime_ready = true;
-                        inner_rt.emit(BackendEvent::GlobalSettingsUpdated(dom));
-                    }
-                });
-            }
 
             Ok(())
         })
@@ -522,198 +326,4 @@ impl LinuxBackend {
             Ok(())
         })
     }
-}
-
-pub(crate) async fn install_runner_inner(
-    inner: Arc<LinuxBackendInner>,
-    version: String,
-) -> Result<(), BackendError> {
-    let job_id: JobId = format!("runner:{version}");
-    if inner.installer.is_active(&version) {
-        return Err(BackendError::Validation(format!(
-            "Runner download for '{version}' is already in progress or queued"
-        )));
-    }
-    let Some(control) = inner.queue.register_control_if_inactive(&job_id) else {
-        return Err(BackendError::Validation(format!(
-            "Runner download for '{version}' is already in progress or queued"
-        )));
-    };
-    struct ControlCleanup {
-        queue: Arc<queue::QueueCoordinator>,
-        job_id: JobId,
-    }
-    impl Drop for ControlCleanup {
-        fn drop(&mut self) {
-            self.queue.unregister_control(&self.job_id);
-        }
-    }
-    let _control_cleanup = ControlCleanup {
-        queue: Arc::clone(&inner.queue),
-        job_id: job_id.clone(),
-    };
-
-    let (_, mut meta_map) = inner.catalog_service.load_cached_with_disk();
-    let mut meta = meta_map.remove(&version);
-
-    if meta.is_none() {
-        let _ = inner.catalog_service.refresh_remote(false).await;
-        let (_, mut refreshed_meta) = inner.catalog_service.load_cached_with_disk();
-        meta = refreshed_meta.remove(&version);
-    }
-
-    let meta = meta.ok_or_else(|| {
-        BackendError::NotFound(format!("Runner version '{version}' not found in catalog"))
-    })?;
-
-    // Enqueue Proton runner immediately so the user sees it queued behind
-    // steamrt3 and steamrt4 in the Downloads progress view.
-    let runner_job = QueueJob {
-        id: job_id.clone(),
-        install_id: format!("runner:{version}"),
-        title: format!("Proton: {version}"),
-        progress: 0.0,
-        bytes_downloaded: 0,
-        total_bytes: 0,
-        speed_bps: 0,
-    };
-    inner
-        .queue
-        .enqueue(vec![runner_job.clone()], &|ev| inner.emit(ev));
-
-    let _runner_guard = loop {
-        if !control.wait_if_paused().await {
-            inner
-                .queue
-                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Runner {version} download cancelled"
-            )));
-            return Ok(());
-        }
-        let guard = inner.runner_download_lock.lock().await;
-        if control.is_cancelled() {
-            inner
-                .queue
-                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Runner {version} download cancelled"
-            )));
-            return Ok(());
-        }
-        if !control.is_paused() {
-            break guard;
-        }
-        drop(guard);
-    };
-
-    // Ensure steamrt3 and steamrt4 finish before downloading Proton.
-    let inner_rt = Arc::clone(&inner);
-    if let Err(err) = inner
-        .runtime_manager
-        .ensure_ready(move |ev| inner_rt.emit(ev))
-        .await
-    {
-        inner
-            .queue
-            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-        return Err(err);
-    }
-
-    if !control.wait_if_paused().await {
-        inner
-            .queue
-            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-        inner.emit(BackendEvent::info_toast(format!(
-            "Runner {version} download cancelled"
-        )));
-        return Ok(());
-    }
-
-    inner.queue.start(runner_job, &|ev| inner.emit(ev));
-
-    let speed_limit = inner
-        .schema
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .global
-        .max_download_speed_kbps;
-
-    let inner_notify = Arc::clone(&inner);
-    let install_res = inner
-        .installer
-        .install_with_job_and_control(
-            &meta,
-            speed_limit,
-            Some(&job_id),
-            Some(Arc::clone(&control)),
-            move |ev| {
-                if let BackendEvent::JobProgress(sample) = ev {
-                    inner_notify
-                        .queue
-                        .update_progress(sample, &|e| inner_notify.emit(e));
-                } else {
-                    inner_notify.emit(ev);
-                }
-            },
-        )
-        .await;
-
-    match install_res {
-        Ok(Some(_)) => {}
-        Ok(None) => {
-            inner
-                .queue
-                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-            inner.emit(BackendEvent::info_toast(format!(
-                "Runner {version} download cancelled"
-            )));
-            return Ok(());
-        }
-        Err(err) => {
-            inner
-                .queue
-                .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
-            return Err(err);
-        }
-    }
-
-    inner.queue.complete(&job_id, &|ev| inner.emit(ev));
-    inner.emit(BackendEvent::info_toast(format!(
-        "Runner {version} installed successfully"
-    )));
-
-    let (groups, _) = inner.catalog_service.load_cached_with_disk();
-
-    // Auto-select default_runner if currently empty or pointing to a non-installed runner
-    let updated_global = {
-        let mut guard = inner
-            .schema
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let current_installed = !guard.global.default_runner.trim().is_empty()
-            && groups.iter().any(|g| {
-                g.versions
-                    .iter()
-                    .any(|v| v.installed && v.version == guard.global.default_runner)
-            });
-        if !current_installed {
-            guard.global.default_runner = version.clone();
-            let _ = inner.store.save_atomic(&guard);
-            let mut dom = guard
-                .global
-                .to_domain(inner.config.dirs.runners_dir().to_string_lossy().to_string());
-            dom.runtime_ready = true;
-            Some(dom)
-        } else {
-            None
-        }
-    };
-    if let Some(global) = updated_global {
-        inner.emit(BackendEvent::GlobalSettingsUpdated(global));
-    }
-
-    inner.emit(BackendEvent::RunnersSynced(groups));
-
-    Ok(())
 }

@@ -12,7 +12,6 @@ async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
         config_dir: tmp.path().join("config"),
         data_dir: tmp.path().join("data"),
         cache_dir: tmp.path().join("cache"),
-        umu_data_dir: tmp.path().join("umu"),
     };
     dirs.ensure_base_directories().unwrap();
     let session_file = dirs.active_session_file();
