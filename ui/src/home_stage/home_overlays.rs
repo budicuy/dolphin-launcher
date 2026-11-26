@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, relative, svg,
 };
 pub use hyperx_app_state::{
@@ -15,6 +15,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_components::ThemeExt;
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::tokens::DesignTokens;
+use hyperx_components::{TooltipPlacement, TooltipWrapper};
 use hyperx_domain::{
     ActivePopup, AfterLaunchAction, BackendError, ButtonType, GameAction, GameEntry,
     GameSettingTab, InstallCard, InstallDetails, InstallSettings, QueueCommand, RunningState,
@@ -34,6 +35,8 @@ pub struct HomeOverlaysView {
     library: Entity<LibraryEntity>,
     queue: Entity<QueueUiEntity>,
     session: Entity<SessionEntity>,
+    check_update_tooltip: Entity<TooltipWrapper>,
+    is_checking_update: bool,
 }
 
 impl HomeOverlaysView {
@@ -46,23 +49,151 @@ impl HomeOverlaysView {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&library, |_this, _, cx| {
+        cx.observe(&library, |this, _, cx| {
+            this.check_update_tooltip.update(cx, |_, cx| cx.notify());
             cx.notify();
         })
         .detach();
 
-        cx.observe(&queue, |_this, _, cx| {
+        cx.observe(&queue, |this, _, cx| {
+            this.check_update_tooltip.update(cx, |_, cx| cx.notify());
             cx.notify();
         })
         .detach();
 
-        cx.observe(&session, |_this, _, cx| {
+        cx.observe(&session, |this, _, cx| {
+            this.check_update_tooltip.update(cx, |_, cx| cx.notify());
             cx.notify();
         })
         .detach();
 
-        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global::<DesignTokens>(|this, cx| {
+            this.check_update_tooltip.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        })
+        .detach();
+
+        let weak_view = cx.weak_entity();
+        let check_update_tooltip = cx.new(|_| {
+            TooltipWrapper::new(
+                move |_, cx| {
+                    let t = *cx.tokens();
+                    let Some(view) = weak_view.upgrade() else {
+                        return div().into_any_element();
+                    };
+                    let (is_checking_update, install_id, is_downloading, is_queued, running) = {
+                        let this = view.read(cx);
+                        let lib = this.library.read(cx);
+                        let queue = this.queue.read(cx);
+                        let sess = this.session.read(cx);
+                        if let Some(card) = lib.active_install() {
+                            let action_state =
+                                resolve_active_action_state(card, None, None, queue);
+                            let is_downloading = matches!(
+                                action_state.button_type,
+                                ButtonType::Pause | ButtonType::Resume
+                            );
+                            let is_queued = action_state.button_type == ButtonType::Queued;
+                            let running = sess.running_state;
+                            (
+                                this.is_checking_update,
+                                Some(card.id.clone()),
+                                is_downloading,
+                                is_queued,
+                                running,
+                            )
+                        } else {
+                            (
+                                this.is_checking_update,
+                                None,
+                                false,
+                                false,
+                                RunningState::Idle,
+                            )
+                        }
+                    };
+
+                    let disabled = is_checking_update
+                        || is_downloading
+                        || is_queued
+                        || running != RunningState::Idle
+                        || install_id.is_none();
+
+                    let mut btn = div()
+                        .id("action_bar_check_update_btn")
+                        .size(t.scale.control_height_lg())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(t.colors.bg_surface_elevated)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .rounded(t.radius.md)
+                        .child(
+                            svg()
+                                .path("icons/refresh.svg")
+                                .size(t.scale.icon_md())
+                                .text_color(if disabled {
+                                    t.colors.text_muted
+                                } else {
+                                    t.colors.text_primary
+                                }),
+                        );
+
+                    if disabled {
+                        btn = btn.cursor_default();
+                    } else {
+                        let view_for_click = view.clone();
+                        let target_id = install_id.unwrap_or_default();
+                        btn = btn
+                            .cursor_pointer()
+                            .hover(|s| {
+                                s.bg(t.colors.bg_surface_hover)
+                                    .border_color(t.colors.border_focus)
+                            })
+                            .on_click(move |_, _, cx| {
+                                let target_id = target_id.clone();
+                                view_for_click.update(cx, |this, cx| {
+                                    if this.is_checking_update {
+                                        return;
+                                    }
+                                    this.is_checking_update = true;
+                                    this.check_update_tooltip.update(cx, |_, cx| cx.notify());
+                                    cx.notify();
+
+                                    let backend = Arc::clone(&this.backend);
+                                    let session = this.session.clone();
+                                    let tooltip = this.check_update_tooltip.clone();
+                                    let task = cx.background_executor().spawn(async move {
+                                        backend
+                                            .trigger_game_action(&target_id, GameAction::CheckUpdate)
+                                            .await
+                                    });
+                                    cx.spawn(async move |weak_self, cx| {
+                                        let result = task.await;
+                                        if let Err(err) = result {
+                                            session.update(cx, |sess, cx| {
+                                                sess.push_toast(err.to_string(), true);
+                                                cx.notify();
+                                            });
+                                        }
+                                        let _ = weak_self.update(cx, |this, cx| {
+                                            this.is_checking_update = false;
+                                            cx.notify();
+                                        });
+                                        tooltip.update(cx, |_, cx| cx.notify());
+                                    })
+                                    .detach();
+                                });
+                            });
+                    }
+
+                    btn.into_any_element()
+                },
+                "Check Update",
+            )
+            .placement(TooltipPlacement::Top)
+        });
 
         Self {
             backend,
@@ -70,6 +201,8 @@ impl HomeOverlaysView {
             library,
             queue,
             session,
+            check_update_tooltip,
+            is_checking_update: false,
         }
     }
 
@@ -174,7 +307,7 @@ impl HomeOverlaysView {
         let latest_ver = details
             .and_then(|d| d.latest_version.clone())
             .unwrap_or_else(|| card.latest_version.clone());
-        let has_update = installed_ver != latest_ver && installed_ver != "0.0.0";
+        let has_update = hyperx_domain::is_update_available(&installed_ver, &latest_ver);
 
         let description = catalog_entry
             .map(|g| g.description.clone())
@@ -473,6 +606,7 @@ impl HomeOverlaysView {
                 });
             }));
         buttons_row = buttons_row.child(settings_gear_btn);
+        buttons_row = buttons_row.child(self.check_update_tooltip.clone());
 
         let icon_color = if presentation.disabled {
             t.colors.text_muted

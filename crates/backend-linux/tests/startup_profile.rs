@@ -78,14 +78,13 @@ async fn profile_baseline_startup_steps() {
     // Measure warm subsequent startup with StartupSyncCache populated
     let mut cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
     let now_s = hyperx_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
-    cache.mark_manifests_synced(now_s);
-    cache.mark_latest_version_synced("wuwa", now_s);
     cache.mark_media_synced("wuwa", now_s);
     cache.save().unwrap();
 
     let t_warm_start = Instant::now();
     let warm_cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
-    let skip_manifests = !warm_cache.should_sync_manifests(now_s + 10);
+    let skip_media = !warm_cache.should_sync_media("wuwa", true, now_s + 10);
+    let _ = skip_media;
     let skip_size_walk = !hyperx_backend_linux::fast_startup::should_recalculate_install_size(
         snap.installs
             .first()
@@ -134,9 +133,9 @@ async fn profile_baseline_startup_steps() {
     eprintln!("bootstrap() total:         {:.2} ms ({} catalog, installed={})", t_bootstrap.as_secs_f64() * 1000.0, snap.catalog.len(), snap.native_proton.installed);
     eprintln!("TOTAL blocking startup:    {:.2} ms", (t_backend_new + t_bootstrap).as_secs_f64() * 1000.0);
     eprintln!(
-        "WARM cache check:          {:.3} ms (skip_manifests={}, skip_111GB_size_walk={})",
+        "WARM cache check:          {:.3} ms (skip_media={}, skip_111GB_size_walk={})",
         t_warm_check.as_secs_f64() * 1000.0,
-        skip_manifests,
+        skip_media,
         skip_size_walk
     );
 }

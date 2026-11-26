@@ -20,6 +20,7 @@ pub enum TooltipPlacement {
     #[default]
     Bottom,
     Right,
+    Top,
 }
 
 /// Floating tooltip container with hover debounce delay and `.anchored().deferred()` rendering.
@@ -196,6 +197,25 @@ impl Render for TooltipWrapper {
                                 t.scale.sidebar_item_size() + t.scale.tooltip_offset(),
                                 t.scale.space_xxs(),
                             ))
+                            .snap_to_window()
+                            .child(bubble)
+                    }
+                }
+                TooltipPlacement::Top => {
+                    if let Some(bounds) = self.target_bounds.get() {
+                        anchored()
+                            .anchor(Anchor::BottomLeft)
+                            .position(point(
+                                bounds.left(),
+                                bounds.top() - t.scale.tooltip_offset(),
+                            ))
+                            .snap_to_window()
+                            .child(bubble)
+                    } else {
+                        anchored()
+                            .anchor(Anchor::BottomLeft)
+                            .position_mode(AnchoredPositionMode::Local)
+                            .offset(point(Pixels::ZERO, -t.scale.tooltip_offset()))
                             .snap_to_window()
                             .child(bubble)
                     }

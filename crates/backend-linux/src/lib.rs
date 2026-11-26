@@ -73,12 +73,18 @@ impl LinuxBackend {
 
     /// Creates a new `LinuxBackend` with the specified configuration.
     pub fn with_config(config: LinuxBackendConfig) -> Result<Self, BackendError> {
+        Self::with_config_and_registry(config, game_manifest::GameManifestRegistry::from_builtin())
+    }
+
+    pub fn with_config_and_registry(
+        config: LinuxBackendConfig,
+        manifest_registry: game_manifest::GameManifestRegistry,
+    ) -> Result<Self, BackendError> {
         // 1. Ensure mandatory directory layout
         config
             .dirs
             .ensure_base_directories()
             .map_err(|e| BackendError::Io(format!("Failed to create base directories: {e}")))?;
-        game_manifest::ensure_local_manifests_seeded(&config.dirs.manifests_dir())?;
 
         // 2. Build internal dedicated multi-thread Tokio runtime
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -129,7 +135,6 @@ impl LinuxBackend {
             RunningState::Idle
         };
 
-        let initial_latest_versions = schema.latest_versions.clone();
         let initial_workers = schema.global.download_workers;
         let initial_speed_kbps = schema.global.max_download_speed_kbps;
         let inner = Arc::new(LinuxBackendInner {
@@ -142,7 +147,8 @@ impl LinuxBackend {
             active_launch_handle: std::sync::Mutex::new(None),
             queue,
             media_cache,
-            latest_versions: std::sync::Mutex::new(initial_latest_versions),
+            manifest_registry,
+            latest_versions: std::sync::Mutex::new(std::collections::HashMap::new()),
             download_slots: Arc::new(DownloadSlotCoordinator::new()),
             worker_pool: Arc::new(game_downloader::WorkerPool::new(initial_workers)),
             rate_limiter: Arc::new(game_downloader::SharedRateLimiter::new(initial_speed_kbps)),

@@ -84,6 +84,7 @@ pub enum GameAction {
     Resume,
     Pause,
     Cancel,
+    CheckUpdate,
 }
 
 /// Input parameters for determining primary action button state.
@@ -96,6 +97,51 @@ pub struct ButtonDetermineInput<'a> {
     pub is_updating_resume: bool,
     pub is_downloading: bool,
     pub is_queued: bool,
+}
+
+/// Compares `installed_version` against `latest_version` and returns `true` only when
+/// `installed_version` is a valid non-markerless version strictly older than `latest_version`.
+pub fn is_update_available(installed_version: &str, latest_version: &str) -> bool {
+    let installed = installed_version.trim();
+    let latest = latest_version.trim();
+
+    if installed.is_empty()
+        || latest.is_empty()
+        || installed.eq_ignore_ascii_case("imported")
+        || installed.eq_ignore_ascii_case("unknown")
+        || installed == "0.0.0"
+    {
+        return false;
+    }
+
+    let parse_segments = |v: &str| -> Option<Vec<u64>> {
+        let stripped = v.strip_prefix('v').or_else(|| v.strip_prefix('V')).unwrap_or(v);
+        if stripped.is_empty() {
+            return None;
+        }
+        stripped
+            .split('.')
+            .map(|seg| seg.parse::<u64>().ok())
+            .collect()
+    };
+
+    match (parse_segments(installed), parse_segments(latest)) {
+        (Some(inst_segs), Some(lat_segs)) => {
+            let max_len = inst_segs.len().max(lat_segs.len());
+            for i in 0..max_len {
+                let a = inst_segs.get(i).copied().unwrap_or(0);
+                let b = lat_segs.get(i).copied().unwrap_or(0);
+                if a < b {
+                    return true;
+                }
+                if a > b {
+                    return false;
+                }
+            }
+            false
+        }
+        _ => installed != latest,
+    }
 }
 
 /// Pure state machine function determining primary button behavior based on exact priority:
@@ -120,15 +166,8 @@ pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
     }
 
     let update_needed = match (input.installed_version, input.latest_version) {
-        (Some(installed), Some(latest)) => {
-            let trimmed = installed.trim();
-            let is_markerless = trimmed.is_empty()
-                || trimmed.eq_ignore_ascii_case("imported")
-                || trimmed.eq_ignore_ascii_case("unknown")
-                || (input.has_resume_state && trimmed == "0.0.0");
-            !is_markerless && trimmed != latest.trim()
-        }
-        (None, Some(_)) => !input.has_resume_state,
+        (Some(installed), Some(latest)) => is_update_available(installed, latest),
+        (None, Some(latest)) => !input.has_resume_state && !latest.trim().is_empty(),
         _ => false,
     };
 
@@ -273,5 +312,47 @@ mod tests {
             latest_version: Some("5.6.0"),
         });
         assert_eq!(imported, ButtonType::Launch);
+    }
+
+    #[test]
+    fn is_update_available_compares_versions_and_rejects_markerless_or_downgrade() {
+        assert!(is_update_available("7.1.0", "7.2.0"));
+        assert!(is_update_available("7.2.0", "7.10.0"));
+        assert!(!is_update_available("7.2.0", "7.2.0"));
+        assert!(!is_update_available("7.2.0", "7.1.0"));
+
+        // Markerless or empty installed_version -> false
+        assert!(!is_update_available("", "7.2.0"));
+        assert!(!is_update_available("Imported", "7.2.0"));
+        assert!(!is_update_available("unknown", "7.2.0"));
+        assert!(!is_update_available("0.0.0", "7.2.0"));
+
+        // Empty latest_version -> false
+        assert!(!is_update_available("7.1.0", ""));
+    }
+
+    #[test]
+    fn determine_button_type_returns_launch_for_empty_latest_or_downgrade() {
+        let empty_latest = determine_button_type(ButtonDetermineInput {
+            has_install: true,
+            is_downloading: false,
+            is_queued: false,
+            has_resume_state: false,
+            is_updating_resume: false,
+            installed_version: Some("7.1.0"),
+            latest_version: Some(""),
+        });
+        assert_eq!(empty_latest, ButtonType::Launch);
+
+        let downgrade = determine_button_type(ButtonDetermineInput {
+            has_install: true,
+            is_downloading: false,
+            is_queued: false,
+            has_resume_state: false,
+            is_updating_resume: false,
+            installed_version: Some("7.2.0"),
+            latest_version: Some("7.1.0"),
+        });
+        assert_eq!(downgrade, ButtonType::Launch);
     }
 }

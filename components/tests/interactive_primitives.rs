@@ -77,4 +77,10 @@ fn tooltip_wrapper_builder_and_state() {
     assert!(!right_wrapper.is_hovered());
     assert!(!right_wrapper.is_visible());
     assert_eq!(right_wrapper.placement_mode(), TooltipPlacement::Right);
+
+    let top_wrapper =
+        TooltipWrapper::new(|_, _| gpui::div(), "Check Update").placement(TooltipPlacement::Top);
+    assert!(!top_wrapper.is_hovered());
+    assert!(!top_wrapper.is_visible());
+    assert_eq!(top_wrapper.placement_mode(), TooltipPlacement::Top);
 }

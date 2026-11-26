@@ -96,7 +96,8 @@ async fn test_e2e_bootstrap_initial_xdg_and_catalog() {
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let snapshot = backend.bootstrap().await.expect("bootstrap should succeed");
 
     // 1. Initial 4 catalog games
@@ -170,7 +171,8 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
     let data_path = game_dir.join("game_data.bin");
     fs::write(&data_path, vec![0u8; 2048]).expect("write data");
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
     let req = CreateInstallRequest {
@@ -251,7 +253,8 @@ async fn test_e2e_launch_game_with_native_hyperx_proton() {
     let game_exe = game_dir.join("game.exe");
     fs::write(&game_exe, b"MZ dummy game").unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let snap = backend.bootstrap().await.expect("bootstrap");
     assert!(snap.native_proton.installed);
     assert_eq!(
@@ -347,7 +350,8 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
     fs::write(game1_dir.join("game1.exe"), b"MZ 1").unwrap();
     fs::write(game2_dir.join("game2.exe"), b"MZ 2").unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
     // 1. Import both games (always uses SHARED prefix)
@@ -500,7 +504,8 @@ async fn test_e2e_native_proton_prelaunch_validation_and_delete_prefix() {
     let exe_path = game_dir.join("StarRail.exe");
     fs::write(&exe_path, b"dummy").unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let install_id = backend
         .add_install(CreateInstallRequest {
             game_id: "hsr".into(),
@@ -554,7 +559,8 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
     fs::write(hsr_dir.join("StarRail.exe"), b"dummy").unwrap();
     fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"dummy").unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let hsr_id = backend
         .add_install(CreateInstallRequest {
             game_id: "hsr".into(),
@@ -700,34 +706,24 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     .await;
 
     let config = create_test_config(&tmp, &server.base_url);
-    let manifests_dir = config.dirs.manifests_dir();
-    fs::create_dir_all(&manifests_dir).expect("create manifests_dir");
-    fs::write(
-        manifests_dir.join("index.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "github_raw_base": "",
-            "games": ["wuwa.json"]
-        }))
-        .expect("serialize index.json"),
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = format!("{}/wuwa/index.json", server.base_url);
+    spec.media_endpoint_url = Some(format!(
+        "{}/launcher/launcher/50004_k/G153/index.json",
+        server.base_url
+    ));
+    spec.latest_version = None;
+    spec.pack_index_urls.clear();
+    spec.media_image_url = Some(format!("{}/bg.webp", server.base_url));
+    spec.media_video_url = Some(format!("{}/bg.mp4", server.base_url));
+    let backend = LinuxBackend::with_config_and_registry(
+        config.clone(),
+        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
-    .expect("write index.json");
-    fs::write(
-        manifests_dir.join("wuwa.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "id": "wuwa",
-            "title": "Wuthering Waves",
-            "provider": "kuro_cdn",
-            "app_id": "G153",
-            "branch": "50004_k",
-            "executable": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
-            "preset": "wuwa",
-            "endpoint": format!("{}/wuwa/index.json", server.base_url),
-            "media_api": format!("{}/launcher/launcher/50004_k/G153/index.json", server.base_url)
-        }))
-        .expect("serialize wuwa.json"),
-    )
-    .expect("write wuwa.json");
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    .expect("init backend");
 
     let game_dir = tmp.path().join("WuWaInstall");
     let preflight = backend
@@ -927,7 +923,6 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
         selected_optional_packages: Vec::new(),
         settings: Default::default(),
     });
-    schema.latest_versions.insert("wuwa".into(), "3.8.0".into());
     schema.selected_install_id = Some("wuwa".into());
 
     fs::write(
@@ -936,7 +931,47 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
     )
     .unwrap();
 
-    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let server = start_mock_server(|_| {
+        let mut map = HashMap::new();
+        map.insert(
+            "/wuwa/index.json".to_string(),
+            (
+                "application/json".to_string(),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": "3.8.0",
+                    "default": {
+                        "version": "3.8.0",
+                        "config": {
+                            "version": "3.8.0",
+                            "indexFile": "resources.json",
+                            "baseUrl": "res"
+                        }
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        map
+    })
+    .await;
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = format!("{}/wuwa/index.json", server.base_url);
+    spec.secondary_endpoint_url = None;
+    spec.latest_version = None;
+    spec.pack_index_urls.clear();
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+    )
+    .expect("init backend");
+    backend
+        .trigger_game_action("wuwa", GameAction::CheckUpdate)
+        .await
+        .expect("check update");
     let rx = backend.subscribe_events();
 
     backend
@@ -1021,7 +1056,8 @@ async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orpha
     )
     .unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config(config.clone())
+        .expect("init backend");
     let snap = backend.bootstrap().await.expect("bootstrap");
 
     assert!(
@@ -1169,7 +1205,6 @@ fn test_e2e_bootstrap_initial_snapshot_blocking_hydrates_install_and_catalog() {
 #[tokio::test]
 async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heuristics() {
     use hyperx_backend_linux::game_import::{normalize_game_root, resolve_existing_install};
-    use hyperx_backend_linux::game_manifest::GameManifestRegistry;
     use std::path::Path;
 
     let tmp = tempdir().expect("tempdir");
@@ -1221,7 +1256,7 @@ async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heu
     assert_eq!(inst_settings.executable_path, shipping_exe.to_string_lossy());
 
     // 3. Direct pure resolver cases
-    let registry = GameManifestRegistry::load_from_dir(&config.dirs.manifests_dir());
+    let registry = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin();
     let wuwa_spec = registry.get("wuwa").expect("wuwa spec seeded");
 
     // (a) Selecting .../Client normalizes up to wuwa_root
@@ -1326,32 +1361,13 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
     .await;
 
     let config = create_test_config(&tmp, &server.base_url);
-    let manifests_dir = config.dirs.manifests_dir();
-    fs::create_dir_all(&manifests_dir).unwrap();
-    fs::write(
-        manifests_dir.join("index.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "github_raw_base": "",
-            "games": ["wuwa.json"]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        manifests_dir.join("wuwa.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "id": "wuwa",
-            "title": "Wuthering Waves",
-            "provider": "kuro_cdn",
-            "app_id": "G153",
-            "branch": "50004_k",
-            "executable": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
-            "preset": "wuwa",
-            "endpoint": format!("{}/wuwa/index.json", server.base_url)
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = format!("{}/wuwa/index.json", server.base_url);
+    spec.pack_index_urls.clear();
+    let registry = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]);
 
     let game_dir = tmp.path().join("WuWaResume");
     let exe_path = game_dir.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
@@ -1395,7 +1411,7 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
     )
     .unwrap();
 
-    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let backend = LinuxBackend::with_config_and_registry(config, registry).expect("init backend");
     let snap = backend.bootstrap().await.expect("boot");
     assert!(snap.queue.running.is_none());
     assert!(snap.queue.paused_jobs.iter().any(|j| j.id == "game:wuwa"));
@@ -1443,7 +1459,7 @@ async fn setup_mock_wuwa_multipack_env(
     sd_bytes: &'static [u8],
     hd_bytes: &'static [u8],
     uhd_bytes: &'static [u8],
-) -> (MockServer, LinuxBackendConfig) {
+) -> (MockServer, LinuxBackendConfig, hyperx_backend_linux::game_manifest::GameManifestRegistry) {
     use md5::{Digest, Md5};
 
     let exe_md5 = hex::encode(Md5::digest(exe_bytes));
@@ -1530,36 +1546,16 @@ async fn setup_mock_wuwa_multipack_env(
     .await;
 
     let config = create_test_config(tmp, &server.base_url);
-    let manifests_dir = config.dirs.manifests_dir();
-    fs::create_dir_all(&manifests_dir).expect("create manifests_dir");
-    fs::write(
-        manifests_dir.join("index.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "github_raw_base": "",
-            "games": ["wuwa.json"]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-    fs::write(
-        manifests_dir.join("wuwa.json"),
-        serde_json::to_vec(&serde_json::json!({
-            "id": "wuwa",
-            "title": "Wuthering Waves",
-            "provider": "kuro_cdn",
-            "app_id": "G153",
-            "branch": "50004_k",
-            "version": version,
-            "executable": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
-            "preset": "wuwa",
-            "endpoint": format!("{}/res", server.base_url),
-            "packs": [format!("{}/packs/common/indexFile.json", server.base_url)]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.latest_version = Some(version.to_string());
+    spec.endpoint_url = format!("{}/res", server.base_url);
+    spec.pack_index_urls = vec![format!("{}/packs/common/indexFile.json", server.base_url)];
+    let registry = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]);
 
-    (server, config)
+    (server, config, registry)
 }
 
 #[tokio::test]
@@ -1570,7 +1566,7 @@ async fn test_e2e_import_existing_verify_on_import_persists_and_syncs_optional_p
     let hd_bytes = b"WUWA_HD_PAK_CONTENT";
     let uhd_bytes = b"WUWA_UHD_PAK_CONTENT";
 
-    let (_server, config) =
+    let (_server, config, registry) =
         setup_mock_wuwa_multipack_env(&tmp, "3.9.0", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
             .await;
 
@@ -1579,7 +1575,8 @@ async fn test_e2e_import_existing_verify_on_import_persists_and_syncs_optional_p
     fs::create_dir_all(&win64_dir).unwrap();
     fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config_and_registry(config.clone(), registry.clone())
+        .expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
     let install_id = backend
@@ -1632,7 +1629,8 @@ async fn test_e2e_import_existing_verify_on_import_persists_and_syncs_optional_p
     assert_eq!(manifest.selected_components, vec!["hd".to_string()]);
 
     // Reconstruct backend to confirm selected_optional_packages persisted in config.json
-    let backend2 = LinuxBackend::with_config(config).expect("reconstruct backend");
+    let backend2 = LinuxBackend::with_config_and_registry(config, registry)
+        .expect("reconstruct backend");
     let details2 = backend2
         .select_install(&install_id)
         .await
@@ -1648,7 +1646,7 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
     let hd_bytes = b"WUWA_HD_PAK";
     let uhd_bytes = b"WUWA_UHD_PAK_BYTES_FOR_MANUAL_VERIFY";
 
-    let (_server, config) =
+    let (_server, config, registry) =
         setup_mock_wuwa_multipack_env(&tmp, "3.9.1", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
             .await;
 
@@ -1657,7 +1655,8 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
     fs::create_dir_all(&win64_dir).unwrap();
     fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
 
-    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let backend = LinuxBackend::with_config_and_registry(config.clone(), registry.clone())
+        .expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
     let install_id = backend
@@ -1689,7 +1688,8 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
     );
 
     // Reload from config.json and run manual verify_install before any .hyperx-manifest.json exists
-    let backend2 = LinuxBackend::with_config(config).expect("reconstruct backend");
+    let backend2 = LinuxBackend::with_config_and_registry(config, registry)
+        .expect("reconstruct backend");
     let details2 = backend2
         .select_install(&install_id)
         .await
@@ -1740,7 +1740,7 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
     let hd_bytes = b"WUWA_HD_NORM";
     let uhd_bytes = b"WUWA_UHD_NORM";
 
-    let (_server, config) =
+    let (_server, config, registry) =
         setup_mock_wuwa_multipack_env(&tmp, "3.9.2", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
             .await;
 
@@ -1758,7 +1758,7 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
     fs::create_dir_all(&genshin_dir).unwrap();
     fs::write(genshin_dir.join("GenshinImpact.exe"), b"MZ").unwrap();
 
-    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let backend = LinuxBackend::with_config_and_registry(config, registry).expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
     // 1. Multiple WuWa tiers (sd, HD, uhd) + duplicate audio + whitespace -> highest tier ("uhd") wins
@@ -1863,6 +1863,248 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
         genshin_details.selected_optional_packages,
         vec!["en-us".to_string(), "ja-jp".to_string()]
     );
+}
+
+#[tokio::test]
+async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_version() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| {
+        let mut map = HashMap::new();
+        map.insert(
+            "/wuwa/index.json".to_string(),
+            (
+                "application/json".to_string(),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": "3.8.0",
+                    "default": {
+                        "version": "3.8.0",
+                        "config": {
+                            "version": "3.8.0",
+                            "indexFile": "resources.json",
+                            "baseUrl": "res"
+                        }
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        map
+    })
+    .await;
+
+    let config = create_test_config(&tmp, &server.base_url);
+    let game_dir = tmp.path().join("WuWaHoldLaunch");
+    let exe_path = game_dir.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
+    fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
+    fs::write(&exe_path, b"EXE").unwrap();
+
+    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+        id: "wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        installed_version: "3.7.0".into(),
+        sort_order: 0,
+        install_path: game_dir.to_string_lossy().into_owned(),
+        executable_path: exe_path.to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    schema.selected_install_id = Some("wuwa".into());
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = format!("{}/wuwa/index.json", server.base_url);
+    spec.secondary_endpoint_url = None;
+    spec.latest_version = None;
+    spec.pack_index_urls.clear();
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+    )
+    .expect("init backend");
+    let rx = backend.subscribe_events();
+
+    // Launch should hold (return Ok) without spawning Proton when live CDN has 3.8.0 > 3.7.0
+    backend
+        .trigger_game_action("wuwa", GameAction::Launch)
+        .await
+        .expect("launch should hold cleanly");
+
+    let mut synced_cards = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::LibrarySynced(cards) = ev {
+            synced_cards = Some(cards);
+        }
+    }
+    let cards = synced_cards.expect("LibrarySynced emitted when update detected on launch");
+    assert_eq!(cards[0].latest_version, "3.8.0");
+    assert_eq!(cards[0].installed_version, "3.7.0");
+    let snap = backend.bootstrap().await.expect("boot");
+    assert_eq!(snap.running_state, hyperx_domain::RunningState::Idle);
+}
+
+#[tokio::test]
+async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
+    let tmp = tempdir().expect("tempdir");
+    let config = create_test_config(&tmp, "http://127.0.0.1:9");
+    let game_dir = tmp.path().join("WuWaFailOpen");
+    let exe_path = game_dir.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
+    fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
+    fs::write(&exe_path, b"EXE").unwrap();
+
+    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+        id: "wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        installed_version: "3.7.0".into(),
+        sort_order: 0,
+        install_path: game_dir.to_string_lossy().into_owned(),
+        executable_path: exe_path.to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = "http://127.0.0.1:9/wuwa/index.json".to_string();
+    spec.secondary_endpoint_url = None;
+    spec.latest_version = None;
+    spec.pack_index_urls.clear();
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+    )
+    .expect("init backend");
+
+    // Unreachable CDN must fail-open and proceed to Proton launch/resolution
+    // (never holding for an update).
+    let err = backend
+        .trigger_game_action("wuwa", GameAction::Launch)
+        .await
+        .expect_err("unreachable CDN must fail-open to Proton resolution (which is absent in temp dir)");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Proton") || msg.contains("proton"),
+        "expected Proton error after fail-open, got: {msg}"
+    );
+}
+
+#[tokio::test]
+async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| {
+        let mut map = HashMap::new();
+        map.insert(
+            "/wuwa/index.json".to_string(),
+            (
+                "application/json".to_string(),
+                serde_json::to_vec(&serde_json::json!({
+                    "version": "3.9.0",
+                    "default": {
+                        "version": "3.9.0",
+                        "config": {
+                            "version": "3.9.0",
+                            "indexFile": "resources.json",
+                            "baseUrl": "res"
+                        }
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        map
+    })
+    .await;
+
+    let config = create_test_config(&tmp, &server.base_url);
+    let game_dir = tmp.path().join("WuWaCheckUpdate");
+    let exe_path = game_dir.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
+    fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
+    fs::write(&exe_path, b"EXE").unwrap();
+
+    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+        id: "wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        installed_version: "3.7.0".into(),
+        sort_order: 0,
+        install_path: game_dir.to_string_lossy().into_owned(),
+        executable_path: exe_path.to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        settings: Default::default(),
+    });
+    schema.selected_install_id = Some("wuwa".into());
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = format!("{}/wuwa/index.json", server.base_url);
+    spec.secondary_endpoint_url = None;
+    spec.latest_version = None;
+    spec.pack_index_urls.clear();
+    spec.media_image_url = Some(format!("{}/bg.webp", server.base_url));
+    spec.media_video_url = Some(format!("{}/bg.mp4", server.base_url));
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+    )
+    .expect("init backend");
+    let rx = backend.subscribe_events();
+
+    backend
+        .trigger_game_action("wuwa", GameAction::CheckUpdate)
+        .await
+        .expect("check update");
+
+    let mut synced_cards = None;
+    let mut selected_details = None;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            BackendEvent::LibrarySynced(cards) => synced_cards = Some(cards),
+            BackendEvent::InstallSelected(details) => selected_details = Some(details),
+            _ => {}
+        }
+    }
+    let cards = synced_cards.expect("LibrarySynced emitted");
+    assert_eq!(cards[0].latest_version, "3.9.0");
+    assert_eq!(cards[0].installed_version, "3.7.0");
+    let details = selected_details.expect("InstallSelected emitted");
+    assert_eq!(details.latest_version.as_deref(), Some("3.9.0"));
 }
 
 
