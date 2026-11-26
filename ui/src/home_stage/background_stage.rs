@@ -43,8 +43,8 @@ fn decode_static_image_to_render(path: &Path) -> Result<CachedImageHandle, Strin
     let img = image::open(path).map_err(|e| format!("failed to decode image: {e}"))?;
     let mut rgba = img.to_rgba8();
     // GPUI RenderImage expects BGRA8 pixel order.
-    for px in rgba.chunks_exact_mut(4) {
-        px.swap(0, 2);
+    for px in rgba.pixels_mut() {
+        px.0.swap(0, 2);
     }
     let frame = image::Frame::new(rgba);
     Ok(Arc::new(gpui::RenderImage::new(vec![frame])))

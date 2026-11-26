@@ -188,10 +188,10 @@ fn is_disallowed_portable_dir(exe_dir: &Path) -> bool {
         return true;
     }
 
-    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-        if exe_dir == home.join(".local/bin") || exe_dir == home.join(".cargo/bin") {
-            return true;
-        }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from)
+        && (exe_dir == home.join(".local/bin") || exe_dir == home.join(".cargo/bin"))
+    {
+        return true;
     }
 
     let comps: Vec<String> = exe_dir
@@ -237,19 +237,19 @@ pub fn resolve_proton_install_base(
     exe_dir: Option<&Path>,
 ) -> PathBuf {
     let portable_env = std::env::var("HYPERX_PORTABLE").ok();
-    if let Some(dir) = exe_dir {
-        if is_portable_exe_dir(dir, portable_env.as_deref()) {
-            return dir.join("HyperX-Proton");
-        }
+    if let Some(dir) = exe_dir
+        && is_portable_exe_dir(dir, portable_env.as_deref())
+    {
+        return dir.join("HyperX-Proton");
     }
 
     let trimmed = default_prefix_dir.trim();
     if !trimmed.is_empty() {
         let prefix_path = Path::new(trimmed);
-        if let Some(parent) = prefix_path.parent() {
-            if !parent.as_os_str().is_empty() {
-                return parent.join("runners").join("HyperX-Proton");
-            }
+        if let Some(parent) = prefix_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            return parent.join("runners").join("HyperX-Proton");
         }
         return prefix_path.join("runners").join("HyperX-Proton");
     }
@@ -330,10 +330,10 @@ fn build_probe_candidates(
 ) -> Vec<(PathBuf, bool)> {
     let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
     let portable_env = std::env::var("HYPERX_PORTABLE").ok();
-    if let Some(dir) = exe_dir {
-        if is_portable_exe_dir(dir, portable_env.as_deref()) {
-            candidates.push((dir.join("HyperX-Proton").join("current"), false));
-        }
+    if let Some(dir) = exe_dir
+        && is_portable_exe_dir(dir, portable_env.as_deref())
+    {
+        candidates.push((dir.join("HyperX-Proton").join("current"), false));
     }
 
     let trimmed = default_prefix_dir.trim();

@@ -122,13 +122,14 @@ impl NotificationState {
             return 0;
         }
 
-        if let Some(newest) = self.active_toasts.first_mut() {
-            if newest.message == message && newest.detail_log == detail_log {
-                let now = Instant::now();
-                newest.created_at = now;
-                newest.created_at_epoch_secs = epoch_secs;
-                return newest.id;
-            }
+        if let Some(newest) = self.active_toasts.first_mut()
+            && newest.message == message
+            && newest.detail_log == detail_log
+        {
+            let now = Instant::now();
+            newest.created_at = now;
+            newest.created_at_epoch_secs = epoch_secs;
+            return newest.id;
         }
 
         let id = self.next_toast_id;
