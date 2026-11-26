@@ -115,7 +115,7 @@ pub(crate) fn emit_proton_status(inner: &LinuxBackendInner, status: NativeProton
 pub fn classify_proton_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("sha256") {
-        return "Verifikasi SHA256 gagal — file unduhan rusak, silakan klik Repair/Coba Lagi."
+        return "SHA256 verification failed — downloaded file is corrupted, please click Repair / Retry."
             .to_string();
     }
     if lower.contains("timed out") || lower.contains("timeout") {
@@ -128,18 +128,18 @@ pub fn classify_proton_error(raw: &str) -> String {
         || lower.contains("network")
         || lower.contains("connect")
     {
-        return format!("Tidak dapat terhubung ke server (periksa koneksi internet/DNS): {raw}");
+        return format!("Cannot connect to server (check internet/DNS connection): {raw}");
     }
     if lower.contains("no space left") || lower.contains("enospc") {
         return "Ruang penyimpanan penuh (disk penuh) saat memasang HyperX-Proton.".to_string();
     }
     if lower.contains("permission denied") || lower.contains("eacces") || lower.contains("eperm") {
-        return format!("Izin tulis ditolak pada folder tujuan HyperX-Proton: {raw}");
+        return format!("Write permission denied on HyperX-Proton target folder: {raw}");
     }
     if lower.contains("tar") || lower.contains("zstd") || lower.contains("corrupt") {
-        return format!("Arsip HyperX-Proton korup atau tidak valid: {raw}");
+        return format!("HyperX-Proton archive is corrupted or invalid: {raw}");
     }
-    format!("Gagal memproses HyperX-Proton: {raw}")
+    format!("Failed to process HyperX-Proton: {raw}")
 }
 
 fn classify_io_error(err: &std::io::Error) -> String {
@@ -147,7 +147,7 @@ fn classify_io_error(err: &std::io::Error) -> String {
         return "Ruang penyimpanan penuh (disk penuh) saat memasang HyperX-Proton.".to_string();
     }
     if err.kind() == std::io::ErrorKind::PermissionDenied {
-        return format!("Izin tulis ditolak pada folder tujuan HyperX-Proton: {err}");
+        return format!("Write permission denied on HyperX-Proton target folder: {err}");
     }
     classify_proton_error(&err.to_string())
 }
@@ -173,12 +173,12 @@ async fn fetch_manifest_with_retry(http: &reqwest::Client) -> Result<ProtonRelea
                                 || manifest.download_url.trim().is_empty()
                                 || manifest.sha256.trim().is_empty()
                             {
-                                return Err("Manifest latest.json tidak valid.".to_string());
+                                return Err("Invalid latest.json manifest.".to_string());
                             }
                             return Ok(manifest);
                         }
                         Err(e) => {
-                            last_err = format!("Gagal membaca JSON manifest: {e}");
+                            last_err = format!("Failed to parse manifest JSON: {e}");
                         }
                     }
                 }
@@ -220,7 +220,7 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     let actual = hex::encode(hasher.finalize());
     if !actual.eq_ignore_ascii_case(expected_hex.trim()) {
         return Err(
-            "Verifikasi SHA256 gagal — file unduhan rusak, silakan klik Repair/Coba Lagi."
+            "SHA256 verification failed — downloaded file is corrupted, please click Repair / Retry."
                 .to_string(),
         );
     }
@@ -261,28 +261,28 @@ fn extract_and_install_atomic(
     let extract_res = (|| -> Result<(), String> {
         let file = File::open(part_path).map_err(|e| classify_io_error(&e))?;
         let decoder = zstd::stream::read::Decoder::new(file)
-            .map_err(|e| format!("Arsip zstd tidak valid: {e}"))?;
+            .map_err(|e| format!("Invalid zstd archive: {e}"))?;
         let mut archive = tar::Archive::new(decoder);
 
         let entries = archive
             .entries()
-            .map_err(|e| format!("Gagal membaca entri tar: {e}"))?;
+            .map_err(|e| format!("Failed to read tar entry: {e}"))?;
         for entry_res in entries {
             let mut entry = entry_res.map_err(|e| format!("Entri tar korup: {e}"))?;
             let rel_path = entry
                 .path()
-                .map_err(|e| format!("Path entri tar tidak valid: {e}"))?
+                .map_err(|e| format!("Invalid tar entry path: {e}"))?
                 .into_owned();
             validate_archive_rel_path(&rel_path)?;
             if let Some(link_name) = entry
                 .link_name()
-                .map_err(|e| format!("Link tar tidak valid: {e}"))?
+                .map_err(|e| format!("Invalid tar link: {e}"))?
             {
                 validate_archive_rel_path(&link_name)?;
             }
             entry
                 .unpack_in(&staging_dir)
-                .map_err(|e| format!("Gagal mengekstrak {}: {e}", rel_path.display()))?;
+                .map_err(|e| format!("Failed to extract {}: {e}", rel_path.display()))?;
         }
 
         // Locate extracted root (either staging_dir directly or single top-level directory)
@@ -299,7 +299,7 @@ fn extract_and_install_atomic(
                 }
             }
             found.ok_or_else(|| {
-                "Arsip HyperX-Proton tidak mengandung hyperx-native.json yang valid.".to_string()
+                "HyperX-Proton archive does not contain a valid hyperx-native.json.".to_string()
             })?
         };
 
@@ -540,7 +540,7 @@ pub(crate) async fn run_proton_install(
             .unwrap_or_else(|p| p.into_inner());
         if running != RunningState::Idle {
             return Err(BackendError::Validation(
-                "Tidak dapat mengubah HyperX-Proton saat game sedang berjalan.".to_string(),
+                "Cannot modify HyperX-Proton while a game is running.".to_string(),
             ));
         }
     }
@@ -553,7 +553,7 @@ pub(crate) async fn run_proton_install(
 
     let Some(_op_guard) = AtomicFlagGuard::try_acquire(&inner.proton_op_in_progress) else {
         return Err(BackendError::Validation(
-            "Operasi HyperX-Proton lain sedang berjalan.".to_string(),
+            "Another HyperX-Proton operation is already in progress.".to_string(),
         ));
     };
 
@@ -672,7 +672,7 @@ pub(crate) async fn run_proton_install(
 
     emit_proton_status(&inner, final_status.clone());
     inner.emit(BackendEvent::info_toast(format!(
-        "HyperX-Proton {} berhasil dipasang",
+        "HyperX-Proton {} installed successfully",
         manifest.version
     )));
 
@@ -704,7 +704,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
         ProtonHealth::NotInstalled => {
             if !local.externally_managed && !no_auto {
                 inner.emit(BackendEvent::info_toast(
-                    "Mengunduh HyperX-Proton otomatis...",
+                    "Downloading HyperX-Proton automatically...",
                 ));
                 let _ = run_proton_install(Arc::clone(&inner), false).await;
             }
@@ -713,9 +713,9 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
             let detail = local
                 .issue_detail
                 .as_deref()
-                .unwrap_or("file runtime hilang/rusak");
+                .unwrap_or("runtime files missing/corrupted");
             inner.emit(BackendEvent::error_toast(
-                "HyperX-Proton rusak. Buka Settings -> Repair.",
+                "HyperX-Proton is corrupted. Open Settings -> Repair.",
                 detail,
             ));
         }
@@ -738,7 +738,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     if update_avail && sync_cache.should_notify_proton_update(&manifest.version) {
                         sync_cache.mark_proton_notified(&manifest.version);
                         eprintln!(
-                            "[proton_ops] Update HyperX-Proton tersedia: {} -> {}",
+                            "[proton_ops] HyperX-Proton update available: {} -> {}",
                             local.version.as_deref().unwrap_or("-"),
                             manifest.version
                         );

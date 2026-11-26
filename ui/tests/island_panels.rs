@@ -399,13 +399,13 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                     NativeProtonStatus {
                         installed: true,
                         health: ProtonHealth::Corrupted,
-                        issue_detail: Some("File hilang: d3d12core.dll".into()),
+                        issue_detail: Some("Missing file: d3d12core.dll".into()),
                         ..Default::default()
                     },
                     NativeProtonStatus {
                         installed: true,
                         health: ProtonHealth::Healthy,
-                        operation: ProtonOperationState::Failed("Verifikasi SHA256 gagal".into()),
+                        operation: ProtonOperationState::Failed("SHA256 verification failed".into()),
                         ..Default::default()
                     },
                 ];

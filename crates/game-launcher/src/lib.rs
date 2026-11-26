@@ -149,7 +149,7 @@ pub fn resolve_hyperx_proton_root_with_candidates(
     }
 
     Err(BackendError::NotFound(format!(
-        "HyperX-Proton belum terpasang di {} atau {}",
+        "HyperX-Proton is not installed in {} or {}",
         system_root.display(),
         local_current.display()
     )))
@@ -299,7 +299,7 @@ pub fn validate_hyperx_proton_root_deep(
     for rel in REQUIRED_PROTON_RUNTIME_FILES {
         if !resolved.join(rel).is_file() {
             return Err(BackendError::Validation(format!(
-                "File runtime HyperX-Proton hilang atau rusak: {rel}"
+                "HyperX-Proton runtime file missing or corrupted: {rel}"
             )));
         }
     }
@@ -378,7 +378,7 @@ pub fn resolve_hyperx_proton_root_for_settings(
     }
 
     Err(BackendError::NotFound(
-        "HyperX-Proton belum terpasang".to_string(),
+        "HyperX-Proton is not installed".to_string(),
     ))
 }
 

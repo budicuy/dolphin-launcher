@@ -106,12 +106,12 @@ pub fn after_launch_options() -> &'static [(&'static str, &'static str, AfterLau
 pub fn delete_prefix_warning_message(target: &PrefixEntryInfo) -> String {
     if target.is_shared {
         format!(
-            "Prefix '{}' adalah Shared Prefix. Menghapusnya akan menghapus data Wine/AppData seluruh game yang memakainya (prefix baru akan dibuat saat game dijalankan lagi).",
+            "Prefix '{}' is a Shared Prefix. Deleting it will remove Wine/AppData for all games using it (a new prefix will be created when a game is launched again).",
             target.name
         )
     } else {
         format!(
-            "Hapus prefix '{}'? Data Wine/AppData di dalam prefix ini akan dihapus permanen.",
+            "Delete prefix '{}'? Wine/AppData inside this prefix will be permanently deleted.",
             target.name
         )
     }
@@ -120,7 +120,7 @@ pub fn delete_prefix_warning_message(target: &PrefixEntryInfo) -> String {
 /// Formats the confirmation warning message when deleting per-game AppData inside a shared prefix.
 pub fn delete_game_in_prefix_warning_message(prefix_name: &str, install_id: &str) -> String {
     format!(
-        "Hapus data AppData/log game '{install_id}' di dalam prefix '{prefix_name}'? Game lain di shared prefix tidak akan tersentuh."
+        "Delete AppData/log data for '{install_id}' inside prefix '{prefix_name}'? Other games in the shared prefix will not be affected."
     )
 }
 

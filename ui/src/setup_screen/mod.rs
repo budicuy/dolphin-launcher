@@ -72,7 +72,7 @@ impl SetupScreen {
     ) -> Self {
         let initial_name = session.read(cx).user_profile.display_name.clone();
         let name_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx).placeholder("Masukkan nama tampilan...");
+            let mut input = TextInput::new(cx).placeholder("Enter display name...");
             if !initial_name.trim().is_empty() {
                 input.set_text(initial_name, cx);
             }
@@ -92,19 +92,19 @@ impl SetupScreen {
         });
 
         let info_profile = make_setup_info_badge(
-            "Atur nama tampilan dan foto profil yang muncul di Dynamic Island.",
+            "Set the display name and profile photo shown in the Dynamic Island.",
             cx,
         );
         let info_proton = make_setup_info_badge(
-            "Runner HyperX-Proton native Arch Linux untuk menjalankan game Windows secara langsung.",
+            "Native Arch Linux HyperX-Proton runner for running Windows games directly.",
             cx,
         );
         let info_install_dir = make_setup_info_badge(
-            "Folder default tempat game baru diunduh dan dipasang. Biarkan bawaan atau ubah sesuai drive Anda.",
+            "Default folder where new games are downloaded and installed. Keep the default or change it to match your drive.",
             cx,
         );
         let info_prefix_dir = make_setup_info_badge(
-            "Folder default penyimpanan prefix Wine/Proton (registry, AppData, dan dependensi Windows).",
+            "Default folder for storing Wine/Proton prefixes (registry, AppData, and Windows dependencies).",
             cx,
         );
 
@@ -134,7 +134,7 @@ impl SetupScreen {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Pilih Foto Profil".into()),
+            prompt: Some("Choose Profile Photo".into()),
         });
         let session = self.session.clone();
         let store = self.profile_store.clone();
@@ -237,9 +237,9 @@ impl Render for SetupScreen {
 
         let proton_badge_text = if native_proton.installed {
             let ver = native_proton.version.as_deref().unwrap_or("Native");
-            format!("Terpasang ({ver})")
+            format!("Installed ({ver})")
         } else {
-            "HyperX-Proton belum terpasang".to_string()
+            "HyperX-Proton not installed".to_string()
         };
         let proton_badge_color = if native_proton.installed {
             t.colors.accent_primary
@@ -298,13 +298,13 @@ impl Render for SetupScreen {
                             .text_size(t.typography.lg())
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(t.colors.text_primary)
-                            .child("Selamat Datang di HyperX Launcher"),
+                            .child("Welcome to HyperX Launcher"),
                     )
                     .child(
                         div()
                             .text_size(t.typography.sm())
                             .text_color(t.colors.text_secondary)
-                            .child("Lengkapi profil, direktori penyimpanan, dan runtime Linux sebelum memulai."),
+                            .child("Complete your profile, storage directories, and Linux runtime before starting."),
                     ),
             )
             .child(
@@ -323,7 +323,7 @@ impl Render for SetupScreen {
                                         .text_size(t.typography.sm())
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(t.colors.text_primary)
-                                        .child("Profil Pengguna"),
+                                        .child("User Profile"),
                                 )
                                 .child(self.info_profile.clone()),
                         )
@@ -353,7 +353,7 @@ impl Render for SetupScreen {
                                                 .gap(t.scale.space_xs())
                                                 .child(preset_row)
                                                 .child(
-                                                    Button::secondary("Pilih Foto")
+                                                    Button::secondary("Choose Photo")
                                                         .size(ButtonSize::Sm)
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.pick_custom_avatar(cx);
@@ -434,7 +434,7 @@ impl Render for SetupScreen {
                                                         .id("setup_native_proton_auto_download_hint")
                                                         .text_size(t.typography.xs())
                                                         .text_color(t.colors.text_muted)
-                                                        .child("HyperX-Proton akan diunduh otomatis di sebelah folder prefix pilihan Anda segera setelah setup selesai."),
+                                                        .child("HyperX-Proton will be downloaded automatically next to your chosen prefix folder right after setup completes."),
                                                 )
                                             },
                                         ),
@@ -463,7 +463,7 @@ impl Render for SetupScreen {
                                                 .text_size(t.typography.sm())
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(t.colors.text_primary)
-                                                .child("Direktori Instalasi Game (Opsional)"),
+                                                .child("Game Install Directory (Optional)"),
                                         )
                                         .child(self.info_install_dir.clone()),
                                 )
@@ -484,7 +484,7 @@ impl Render for SetupScreen {
                                                 .text_size(t.typography.sm())
                                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                                 .text_color(t.colors.text_primary)
-                                                .child("Lokasi Wine / Proton Prefix (Opsional)"),
+                                                .child("Wine / Proton Prefix Location (Optional)"),
                                         )
                                         .child(self.info_prefix_dir.clone()),
                                 )

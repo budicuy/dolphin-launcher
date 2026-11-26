@@ -276,7 +276,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                     .items_center()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child("Belum ada pilihan tersedia")
+                    .child("No options available")
                     .into_any_element()
             } else {
                 let label_fn = self.label_fn.clone();

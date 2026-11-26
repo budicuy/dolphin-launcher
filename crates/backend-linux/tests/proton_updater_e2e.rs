@@ -467,7 +467,7 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     while tokio::time::Instant::now() < deadline {
         if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
             if let Ok(BackendEvent::Toast { message, .. }) = ev
-                && message.contains("Update HyperX-Proton tersedia")
+                && message.contains("HyperX-Proton update available")
             {
                 saw_update_toast += 1;
             }
@@ -591,5 +591,5 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
         .repair_proton()
         .await
         .expect_err("repair_proton must be rejected while game is running");
-    assert!(running_err.to_string().contains("berjalan"));
+    assert!(running_err.to_string().contains("running"));
 }

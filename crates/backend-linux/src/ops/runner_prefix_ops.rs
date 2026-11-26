@@ -177,9 +177,9 @@ impl LinuxBackend {
             };
             inner.emit(BackendEvent::PrefixesUpdated(prefixes));
             let msg = if removed_any {
-                format!("Data {display_name} di prefix '{prefix_name}' dihapus")
+                format!("Deleted {display_name} data in prefix '{prefix_name}'")
             } else {
-                format!("Tidak ada data AppData {display_name} di prefix '{prefix_name}'")
+                format!("No AppData for {display_name} found in prefix '{prefix_name}'")
             };
             inner.emit(BackendEvent::info_toast(msg));
             Ok(())
