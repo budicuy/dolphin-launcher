@@ -134,9 +134,12 @@ impl LinuxBackend {
                     inst.game_id
                 ))
             })?;
-            let selected_components = game_downloader::load_managed_manifest(Path::new(&inst.install_path))
-                .map(|m| m.selected_components)
-                .unwrap_or_default();
+            let selected_components =
+                game_downloader::load_managed_manifest(Path::new(&inst.install_path))
+                    .map(|m| m.selected_components)
+                    .unwrap_or_else(|| {
+                        normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)
+                    });
 
             spawn_media_sync_task(Arc::clone(&inner), spec.clone());
             spawn_game_download_task(
@@ -161,7 +164,7 @@ impl LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
-            let (inst, updated_details) = {
+            let (inst, normalized_packages, updated_details) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -173,27 +176,8 @@ impl LinuxBackend {
                     .ok_or_else(|| {
                         BackendError::NotFound(format!("Install '{install_id}' not found"))
                     })?;
-                let packages = if inst.game_id == "wuwa" {
-                    let best_quality = ["uhd", "hd", "sd"].into_iter().find(|q| {
-                        packages.iter().any(|p| p.eq_ignore_ascii_case(q))
-                    });
-                    let mut normalized: Vec<String> = packages
-                        .iter()
-                        .filter(|p| {
-                            !p.eq_ignore_ascii_case("sd")
-                                && !p.eq_ignore_ascii_case("hd")
-                                && !p.eq_ignore_ascii_case("uhd")
-                        })
-                        .cloned()
-                        .collect();
-                    if let Some(q) = best_quality {
-                        normalized.push(q.to_string());
-                    }
-                    normalized
-                } else {
-                    packages.clone()
-                };
-                inst.selected_optional_packages = packages.clone();
+                let normalized = normalize_optional_packages(&inst.game_id, &packages);
+                inst.selected_optional_packages = normalized.clone();
                 let inst_clone = inst.clone();
                 inner.store.save_atomic(&guard)?;
                 let latest = inner
@@ -204,7 +188,7 @@ impl LinuxBackend {
                     .cloned();
                 let mut details = inst_clone.to_details(latest);
                 apply_cached_media_to_details(&mut details, &inner.media_cache);
-                (inst_clone, details)
+                (inst_clone, normalized, details)
             };
 
             let registry = game_manifest::GameManifestRegistry::load_from_dir(
@@ -223,7 +207,7 @@ impl LinuxBackend {
                 install_id,
                 spec,
                 game_downloader::GameDownloadMode::VerifyRepair,
-                packages,
+                normalized_packages,
             );
             inner.emit(BackendEvent::info_toast(format!(
                 "Queued optional pack sync for {}",
@@ -272,6 +256,36 @@ impl LinuxBackend {
             res
         })
     }
+}
+
+pub(crate) fn normalize_optional_packages(game_id: &str, packages: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut sanitized: Vec<String> = Vec::with_capacity(packages.len());
+    for pkg in packages {
+        let trimmed = pkg.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_ascii_lowercase()) {
+            sanitized.push(trimmed.to_string());
+        }
+    }
+
+    if game_id.eq_ignore_ascii_case("wuwa") {
+        let best_quality = ["uhd", "hd", "sd"]
+            .into_iter()
+            .find(|q| sanitized.iter().any(|p| p.eq_ignore_ascii_case(q)));
+        sanitized.retain(|p| {
+            !p.eq_ignore_ascii_case("sd")
+                && !p.eq_ignore_ascii_case("hd")
+                && !p.eq_ignore_ascii_case("uhd")
+        });
+        if let Some(q) = best_quality {
+            sanitized.push(q.to_string());
+        }
+    }
+
+    sanitized
 }
 
 pub(crate) async fn resolve_preflight_for_spec(

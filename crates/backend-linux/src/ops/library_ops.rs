@@ -9,8 +9,8 @@ use hyperx_domain::{
 };
 
 use crate::ops::download_ops::{
-    resolve_latest_version_for_spec, resolve_preflight_for_spec, spawn_game_download_task,
-    spawn_media_sync_task,
+    normalize_optional_packages, resolve_latest_version_for_spec, resolve_preflight_for_spec,
+    spawn_game_download_task, spawn_media_sync_task,
 };
 use crate::state::{apply_cached_media_to_card, apply_cached_media_to_details};
 use crate::*;
@@ -362,6 +362,9 @@ impl LinuxBackend {
                 ));
             }
 
+            let selected_optional_packages =
+                normalize_optional_packages(&game_id, &req.selected_optional_packages);
+
             let registry = game_manifest::GameManifestRegistry::load_from_dir(
                 &inner.config.dirs.manifests_dir(),
             );
@@ -395,7 +398,10 @@ impl LinuxBackend {
                     resolve_preflight_for_spec(&inner.http, &spec, &install_dir_path).await?;
                 let mut required = preflight.required_disk_bytes;
                 for opt in &preflight.optional_packages {
-                    if req.selected_optional_packages.contains(&opt.id) {
+                    if selected_optional_packages
+                        .iter()
+                        .any(|p| p.eq_ignore_ascii_case(&opt.id))
+                    {
                         required = required.saturating_add(opt.required_disk_bytes);
                     }
                 }
@@ -463,7 +469,7 @@ impl LinuxBackend {
                     install_path: install_dir_path.to_string_lossy().to_string(),
                     executable_path: exe_path.to_string_lossy().to_string(),
                     installed_size_bytes,
-                    selected_optional_packages: req.selected_optional_packages.clone(),
+                    selected_optional_packages: selected_optional_packages.clone(),
                     settings: PersistedInstallSettings {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: String::new(),
@@ -510,7 +516,7 @@ impl LinuxBackend {
                         install_id.clone(),
                         spec,
                         game_downloader::GameDownloadMode::FreshInstall,
-                        req.selected_optional_packages,
+                        selected_optional_packages,
                     );
                 }
                 inner.emit(BackendEvent::info_toast(format!(
@@ -525,7 +531,7 @@ impl LinuxBackend {
                         install_id.clone(),
                         spec,
                         game_downloader::GameDownloadMode::VerifyRepair,
-                        req.selected_optional_packages,
+                        selected_optional_packages,
                     );
                 }
                 inner.emit(BackendEvent::info_toast(format!(

@@ -95,11 +95,7 @@ pub mod import_rules {
             skip_hash,
         );
         req.verify_on_import = existing_install && verify_on_import;
-        req.selected_optional_packages = if existing_install {
-            Vec::new()
-        } else {
-            selected_optional_packages.to_vec()
-        };
+        req.selected_optional_packages = selected_optional_packages.to_vec();
         req
     }
 }
@@ -222,6 +218,25 @@ pub fn effective_download_bytes(
     pf.download_size_bytes.saturating_add(extra)
 }
 
+/// Toggles selection of an optional package inside `selected`.
+/// WuWa quality packs (`sd`, `hd`, `uhd`, case-insensitive) are mutually exclusive (radio-style),
+/// while audio packs remain multi-select.
+pub fn toggle_optional_package_in_set(selected: &mut HashSet<String>, pkg_id: &str) {
+    let is_wuwa_quality = pkg_id.eq_ignore_ascii_case("sd")
+        || pkg_id.eq_ignore_ascii_case("hd")
+        || pkg_id.eq_ignore_ascii_case("uhd");
+    if is_wuwa_quality {
+        selected.retain(|id| {
+            !id.eq_ignore_ascii_case("sd")
+                && !id.eq_ignore_ascii_case("hd")
+                && !id.eq_ignore_ascii_case("uhd")
+        });
+        selected.insert(pkg_id.to_string());
+    } else if !selected.remove(pkg_id) {
+        selected.insert(pkg_id.to_string());
+    }
+}
+
 /// Headless controller state for the Download / Import Existing Game Wizard modal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DownloadWizardState {
@@ -332,19 +347,7 @@ impl DownloadWizardState {
     /// Toggles selection of an optional package.
     /// WuWa quality packs (`sd`, `hd`, `uhd`) are mutually exclusive (radio-style).
     pub fn toggle_optional_package(&mut self, pkg_id: &str) {
-        let is_wuwa_quality = pkg_id.eq_ignore_ascii_case("sd")
-            || pkg_id.eq_ignore_ascii_case("hd")
-            || pkg_id.eq_ignore_ascii_case("uhd");
-        if is_wuwa_quality {
-            self.selected_optional_packages.retain(|id| {
-                !id.eq_ignore_ascii_case("sd")
-                    && !id.eq_ignore_ascii_case("hd")
-                    && !id.eq_ignore_ascii_case("uhd")
-            });
-            self.selected_optional_packages.insert(pkg_id.to_string());
-        } else if !self.selected_optional_packages.remove(pkg_id) {
-            self.selected_optional_packages.insert(pkg_id.to_string());
-        }
+        toggle_optional_package_in_set(&mut self.selected_optional_packages, pkg_id);
     }
 
     /// Validates import readiness and constructs a [`CreateInstallRequest`], storing any validation error.
@@ -491,7 +494,10 @@ mod tests {
             "/games/Custom/GameB.exe"
         );
         assert!(req_with_override.verify_on_import);
-        assert!(req_with_override.selected_optional_packages.is_empty());
+        assert_eq!(
+            req_with_override.selected_optional_packages,
+            vec!["hd".to_string()]
+        );
 
         let req_direct = build_modal_submit_request(
             "wuwa",
@@ -628,5 +634,50 @@ mod tests {
         wiz.toggle_optional_package("ja-jp");
         assert!(!wiz.selected_optional_packages.contains("ja-jp"));
         assert!(wiz.selected_optional_packages.contains("en-us"));
+    }
+
+    #[test]
+    fn toggle_optional_package_in_set_enforces_wuwa_exclusion_and_import_preserves_packs() {
+        let mut selected = HashSet::new();
+        toggle_optional_package_in_set(&mut selected, "sd");
+        toggle_optional_package_in_set(&mut selected, "HD");
+        toggle_optional_package_in_set(&mut selected, "ja-jp");
+        toggle_optional_package_in_set(&mut selected, "zh-cn");
+
+        assert!(!selected.contains("sd"));
+        assert!(selected.contains("HD"));
+        assert!(selected.contains("ja-jp"));
+        assert!(selected.contains("zh-cn"));
+
+        toggle_optional_package_in_set(&mut selected, "uhd");
+        assert!(!selected.contains("HD"));
+        assert!(selected.contains("uhd"));
+
+        toggle_optional_package_in_set(&mut selected, "ja-jp");
+        assert!(!selected.contains("ja-jp"));
+        assert!(selected.contains("zh-cn"));
+
+        let mut wiz = DownloadWizardState::new();
+        wiz.reset_for_game("wuwa", "/games", "/prefixes");
+        wiz.toggle_optional_package("uhd");
+        wiz.toggle_optional_package("ja-jp");
+
+        let req = wiz
+            .validate_and_build_submit_request(
+                "/games/WuWa",
+                "",
+                "/prefixes/SHARED",
+                true,
+                false,
+                true,
+            )
+            .expect("valid import request");
+        assert!(req.existing_install);
+        assert!(req.verify_on_import);
+        let req_packs: HashSet<String> = req.selected_optional_packages.into_iter().collect();
+        assert_eq!(
+            req_packs,
+            HashSet::from(["uhd".to_string(), "ja-jp".to_string()])
+        );
     }
 }
