@@ -21,6 +21,10 @@ struct MediaCacheMetadata {
     video_url: Option<String>,
     #[serde(default)]
     video_file: Option<String>,
+    #[serde(default)]
+    image_url: Option<String>,
+    #[serde(default)]
+    image_file: Option<String>,
 }
 
 /// Manages local disk caching of official game background videos.
@@ -63,6 +67,22 @@ impl MediaCacheService {
                     .into_iter()
                     .map(|name| dir.join(name))
                     .find(|p| p.is_file())
+            })
+            .or_else(|| {
+                meta.image_file
+                    .as_deref()
+                    .map(|f| dir.join(f))
+                    .filter(|p| p.is_file())
+            })
+            .or_else(|| {
+                [
+                    "background_image.webp",
+                    "background_image.jpg",
+                    "background_image.png",
+                ]
+                .into_iter()
+                .map(|name| dir.join(name))
+                .find(|p| p.is_file())
             });
 
         CachedGameMedia { video_path }
@@ -117,6 +137,47 @@ impl MediaCacheService {
                     on_update(current.clone());
                 }
             } else {
+                on_update(current.clone());
+            }
+        } else if let Some(ref img_url) = asset_info.image_url {
+            let ext = infer_ext(img_url, "webp");
+            let file_name = format!("background_image.{ext}");
+            let dest = dir.join(&file_name);
+            let cached_ok = meta.image_url.as_deref() == Some(img_url.as_str())
+                && meta.image_file.as_deref() == Some(file_name.as_str())
+                && meta.video_file.is_none()
+                && dest.is_file();
+
+            if !cached_ok {
+                let downloaded = if meta.image_url.as_deref() == Some(img_url.as_str())
+                    && meta.image_file.as_deref() == Some(file_name.as_str())
+                    && dest.is_file()
+                {
+                    true
+                } else {
+                    download_to_file_atomic(http, img_url, &dest).await.is_ok()
+                };
+
+                if downloaded {
+                    // Remove stale video file when switching from video to static image.
+                    if let Some(old_vid) = meta.video_file.take() {
+                        let _ = std::fs::remove_file(dir.join(old_vid));
+                    }
+                    for fallback_vid in ["background_video.webm", "background_video.mp4"] {
+                        let p = dir.join(fallback_vid);
+                        if p.is_file() {
+                            let _ = std::fs::remove_file(p);
+                        }
+                    }
+                    meta.video_url = None;
+                    meta.image_url = Some(img_url.clone());
+                    meta.image_file = Some(file_name);
+                    let _ = self.save_meta(&dir, &meta);
+                    current.video_path = Some(dest);
+                    on_update(current.clone());
+                }
+            } else {
+                current.video_path = Some(dest);
                 on_update(current.clone());
             }
         }

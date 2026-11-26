@@ -338,3 +338,115 @@ async fn test_resolve_sophon_release_filters_core_and_selected_optional_audio() 
 
     srv.abort();
 }
+
+
+#[tokio::test]
+async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("");
+                let body = if path.contains("game_id=gopR6Cufr3") {
+                    r#"{
+                        "retcode": 0,
+                        "data": {
+                            "game_info_list": [{
+                                "game": { "id": "gopR6Cufr3" },
+                                "backgrounds": [
+                                    {
+                                        "id": "1",
+                                        "type": "BACKGROUND_TYPE_UNSPECIFIED",
+                                        "background": { "url": "https://launcher-webstatic.hoyoverse.com/genshin_bg_0.webp" },
+                                        "video": { "url": "", "size": 0 },
+                                        "icon": { "url": "https://launcher-webstatic.hoyoverse.com/genshin_icon.png" }
+                                    },
+                                    {
+                                        "id": "2",
+                                        "type": "BACKGROUND_TYPE_UNSPECIFIED",
+                                        "background": { "url": "https://launcher-webstatic.hoyoverse.com/genshin_bg_1.webp" },
+                                        "video": { "url": "", "size": 0 },
+                                        "icon": { "url": "" }
+                                    }
+                                ]
+                            }]
+                        }
+                    }"#
+                } else {
+                    r#"{
+                        "retcode": 0,
+                        "data": {
+                            "game_info_list": [{
+                                "game": { "id": "multi_vid" },
+                                "backgrounds": [
+                                    {
+                                        "background": { "url": "https://example.com/bg0.webp" },
+                                        "video": { "url": "" },
+                                        "icon": { "url": "" }
+                                    },
+                                    {
+                                        "background": { "url": "" },
+                                        "video": { "url": "https://example.com/bg1.webm" },
+                                        "icon": { "url": "https://example.com/icon1.png" }
+                                    }
+                                ]
+                            }]
+                        }
+                    }"#
+                };
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body.as_bytes()).await;
+            });
+        }
+    });
+
+    let http = default_http_client();
+    let mut genshin_spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "genshin")
+        .unwrap();
+    genshin_spec.media_endpoint_url = Some(format!("{base}/getAllGameBasicInfo"));
+
+    let genshin_media = fetch_hoyo_media(&http, &genshin_spec).await.unwrap();
+    assert_eq!(genshin_media.video_url, None);
+    assert_eq!(
+        genshin_media.image_url.as_deref(),
+        Some("https://launcher-webstatic.hoyoverse.com/genshin_bg_0.webp")
+    );
+    assert_eq!(
+        genshin_media.icon_url.as_deref(),
+        Some("https://launcher-webstatic.hoyoverse.com/genshin_icon.png")
+    );
+
+    let mut multi_spec = genshin_spec;
+    multi_spec.global_app_id = "multi_vid".into();
+    let multi_media = fetch_hoyo_media(&http, &multi_spec).await.unwrap();
+    assert_eq!(
+        multi_media.video_url.as_deref(),
+        Some("https://example.com/bg1.webm")
+    );
+    assert_eq!(
+        multi_media.image_url.as_deref(),
+        Some("https://example.com/bg0.webp")
+    );
+    assert_eq!(
+        multi_media.icon_url.as_deref(),
+        Some("https://example.com/icon1.png")
+    );
+
+    srv.abort();
+}
