@@ -54,51 +54,7 @@ impl Drop for EnvGuard {
 }
 
 fn build_mock_proton_tar_zst(version: &str) -> (Vec<u8>, String) {
-    let stage = tempdir().unwrap();
-    let root = stage.path().join(version);
-    fs::create_dir_all(&root).unwrap();
-
-    let proton_bin = root.join("proton");
-    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
-    let mut perms = fs::metadata(&proton_bin).unwrap().permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&proton_bin, perms).unwrap();
-
-    fs::write(
-        root.join("hyperx-native.json"),
-        format!(
-            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
-        ),
-    )
-    .unwrap();
-
-    for rel in REQUIRED_PROTON_RUNTIME_FILES {
-        let p = root.join(rel);
-        if let Some(parent) = p.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(&p, format!("mock-{version}-{rel}")).unwrap();
-    }
-
-    let mut tar_bytes = Vec::new();
-    {
-        let mut builder = tar::Builder::new(&mut tar_bytes);
-        builder.append_dir_all(version, &root).unwrap();
-        builder.finish().unwrap();
-    }
-
-    let mut compressed = Vec::new();
-    {
-        let mut encoder = zstd::stream::write::Encoder::new(&mut compressed, 3).unwrap();
-        encoder.write_all(&tar_bytes).unwrap();
-        encoder.finish().unwrap();
-    }
-
-    let mut hasher = Sha256::new();
-    hasher.update(&compressed);
-    let sha = hex::encode(hasher.finalize());
-
-    (compressed, sha)
+    build_mock_proton_tar_zst_with_symlinks(version, &[])
 }
 
 fn create_test_config(tmp: &TempDir) -> LinuxBackendConfig {
@@ -592,4 +548,136 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
         .await
         .expect_err("repair_proton must be rejected while game is running");
     assert!(running_err.to_string().contains("running"));
+}
+
+fn build_mock_proton_tar_zst_with_symlinks(
+    version: &str,
+    extra_symlinks: &[(&str, &str)],
+) -> (Vec<u8>, String) {
+    let stage = tempdir().unwrap();
+    let root = stage.path().join(version);
+    fs::create_dir_all(&root).unwrap();
+
+    let proton_bin = root.join("proton");
+    fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
+    let mut perms = fs::metadata(&proton_bin).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&proton_bin, perms).unwrap();
+
+    fs::write(
+        root.join("hyperx-native.json"),
+        format!(
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+        ),
+    )
+    .unwrap();
+
+    for rel in REQUIRED_PROTON_RUNTIME_FILES {
+        if extra_symlinks.iter().any(|(link_rel, _)| link_rel == rel) {
+            continue;
+        }
+        let p = root.join(rel);
+        if let Some(parent) = p.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&p, format!("mock-{version}-{rel}")).unwrap();
+    }
+
+    // Create real x86_64-unix targets so WoW64 relative symlinks resolve cleanly
+    let x64_unix = root.join("files/lib/wine/x86_64-unix");
+    fs::create_dir_all(&x64_unix).unwrap();
+    fs::write(x64_unix.join("wine64"), b"mock-wine64").unwrap();
+    fs::write(x64_unix.join("wine64-preloader"), b"mock-preloader").unwrap();
+
+    let mut tar_bytes = Vec::new();
+    {
+        let mut builder = tar::Builder::new(&mut tar_bytes);
+        builder.append_dir_all(version, &root).unwrap();
+        for (link_rel, target) in extra_symlinks {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_cksum();
+            builder
+                .append_link(&mut header, format!("{version}/{link_rel}"), target)
+                .unwrap();
+        }
+        builder.finish().unwrap();
+    }
+
+    let mut compressed = Vec::new();
+    {
+        let mut encoder = zstd::stream::write::Encoder::new(&mut compressed, 3).unwrap();
+        encoder.write_all(&tar_bytes).unwrap();
+        encoder.finish().unwrap();
+    }
+
+    let mut hasher = Sha256::new();
+    hasher.update(&compressed);
+    let sha = hex::encode(hasher.finalize());
+    (compressed, sha)
+}
+
+#[tokio::test]
+async fn relative_internal_symlinks_succeed_while_escaping_symlinks_are_rejected() {
+    let _lock = ENV_LOCK.lock().await;
+
+    // 1. Safe internal WoW64 relative symlinks (matches real HyperX-Proton tarball)
+    let version_ok = "hyperx-proton-11.0-20261206";
+    let (archive_ok, sha_ok) = build_mock_proton_tar_zst_with_symlinks(
+        version_ok,
+        &[
+            ("files/lib/wine/i386-unix/wine64", "../x86_64-unix/wine64"),
+            (
+                "files/lib/wine/i386-unix/wine64-preloader",
+                "../x86_64-unix/wine64-preloader",
+            ),
+        ],
+    );
+    let server_ok = start_mock_proton_server(version_ok, archive_ok, Some(sha_ok)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    let manifest_url = format!("{}/latest.json", server_ok.base_url);
+    let _env = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+    ]);
+
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+    let status = backend.install_or_update_proton().await.unwrap();
+    assert_eq!(status.health, ProtonHealth::Healthy);
+    let wine64_link = config
+        .dirs
+        .runners_dir()
+        .join("HyperX-Proton/current/files/lib/wine/i386-unix/wine64");
+    assert!(
+        wine64_link.is_file(),
+        "extracted relative symlink must resolve cleanly"
+    );
+
+    // 2. Malicious symlink escaping archive root must still be rejected!
+    let version_bad = "hyperx-proton-11.0-20261207";
+    let (archive_bad, sha_bad) = build_mock_proton_tar_zst_with_symlinks(
+        version_bad,
+        &[("files/evil", "../../../../etc/passwd")],
+    );
+    let server_bad = start_mock_proton_server(version_bad, archive_bad, Some(sha_bad)).await;
+    let bad_url = format!("{}/latest.json", server_bad.base_url);
+    let _env_bad = EnvGuard::set(&[
+        ("HYPERX_PROTON_MANIFEST_URL", Some(&bad_url)),
+        ("HYPERX_PROTON_PATH", None),
+        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+    ]);
+
+    let err = backend
+        .install_or_update_proton()
+        .await
+        .expect_err("escaping symlink must be rejected");
+    assert!(
+        err.to_string().to_ascii_lowercase().contains("traversal"),
+        "expected path traversal error, got: {err}"
+    );
 }

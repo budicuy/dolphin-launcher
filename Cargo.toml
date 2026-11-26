@@ -82,7 +82,6 @@ md-5 = "0.10"
 hex = "0.4"
 libc = "0.2"
 walkdir = "2.5"
-rand = "0.8"
 shell-words = "1.1"
 tempfile = "3.14"
 ksni = { version = "0.3", features = ["blocking"] }
