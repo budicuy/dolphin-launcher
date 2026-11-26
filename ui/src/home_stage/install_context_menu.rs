@@ -207,7 +207,7 @@ impl Render for InstallContextMenu {
                     nav.set_context_menu(false);
                     nav.open_popup(ActivePopup::GameSettings {
                         install_id: id_clone,
-                        initial_tab: GameSettingTab::General,
+                        initial_tab: GameSettingTab::Launch,
                     });
                 });
             }));

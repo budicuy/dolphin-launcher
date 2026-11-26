@@ -163,3 +163,28 @@ fn storage_loads_legacy_config_ignoring_removed_runner_fields() {
     assert!(saved_raw.contains("wuwa-1"));
     assert!(saved_raw.contains("/prefixes/SHARED"));
 }
+
+#[test]
+fn test_legacy_persisted_install_settings_ignores_removed_xxmi_fields() {
+    let legacy_json = r#"{
+        "launch_args": "-popupwindow",
+        "env_vars": "FOO=1",
+        "fps_unlock": true,
+        "gamemode": false,
+        "mangohud": true,
+        "gamescope": false,
+        "xxmi_enabled": true,
+        "xxmi_path": "/old/xxmi",
+        "prefix_path": "/prefixes/TEST",
+        "target_fps": 120
+    }"#;
+
+    let parsed: hyperx_storage::PersistedInstallSettings =
+        serde_json::from_str(legacy_json).expect("legacy PersistedInstallSettings must deserialize");
+    assert_eq!(parsed.launch_args, "-popupwindow");
+    assert_eq!(parsed.env_vars, "FOO=1");
+    assert!(parsed.fps_unlock);
+    assert!(parsed.mangohud);
+    assert_eq!(parsed.prefix_path, "/prefixes/TEST");
+    assert_eq!(parsed.target_fps, 120);
+}

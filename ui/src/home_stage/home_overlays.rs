@@ -468,7 +468,7 @@ impl HomeOverlaysView {
                 this.update_navigation(cx, |nav| {
                     nav.open_popup(ActivePopup::GameSettings {
                         install_id: target_id,
-                        initial_tab: GameSettingTab::General,
+                        initial_tab: GameSettingTab::Launch,
                     });
                 });
             }));

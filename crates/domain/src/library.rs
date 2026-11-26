@@ -232,15 +232,6 @@ pub struct DiskSpaceEstimate {
     pub free_bytes: u64,
 }
 
-/// Authkey export mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum AuthkeyMode {
-    #[default]
-    Url,
-    Raw,
-    Clipboard,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

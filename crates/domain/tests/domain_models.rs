@@ -1,6 +1,6 @@
 use hyperx_domain::{
     builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AfterLaunchAction,
-    AuthkeyMode, BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
+    BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
     DialogRequest, GlobalSettings, InstallCard, NativeProtonStatus, QueueCommand, RunningState,
     TelemetrySample, BUILTIN_CATALOG_SEEDS,
 };
@@ -51,7 +51,6 @@ fn test_default_values_and_error_display() {
     assert_eq!(ConnectivityStatus::default(), ConnectivityStatus::Online);
     assert_eq!(RunningState::default(), RunningState::Idle);
     assert_eq!(ButtonType::default(), ButtonType::Download);
-    assert_eq!(AuthkeyMode::default(), AuthkeyMode::Url);
 
     let cmd = QueueCommand::Pause("job_1".into());
     assert_eq!(cmd, QueueCommand::Pause("job_1".into()));

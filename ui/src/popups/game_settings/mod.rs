@@ -1,4 +1,4 @@
-//! Linux GameSettings modal popup with 7 full tabs, authkey export, and gated uninstall.
+//! Linux GameSettings modal popup with 5 full tabs and gated uninstall.
 
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ use hyperx_game_settings_ctrl::{
 use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 
-/// 7-tab Linux Game Settings modal view.
+/// 5-tab Linux Game Settings modal view.
 pub mod actions;
 pub mod tabs;
 
@@ -31,17 +31,13 @@ pub struct GameSettingsModal {
     pub(crate) library: Entity<LibraryEntity>,
     pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) tab_focus_handles: [FocusHandle; 7],
-    pub(crate) xxmi_toggle_focus: FocusHandle,
+    pub(crate) tab_focus_handles: [FocusHandle; 5],
     pub(crate) fps_unlock_toggle_focus: FocusHandle,
     pub(crate) mangohud_toggle_focus: FocusHandle,
     pub(crate) gamemode_toggle_focus: FocusHandle,
     pub(crate) gamescope_toggle_focus: FocusHandle,
     pub(crate) open_install_dir_focus: FocusHandle,
     pub(crate) open_prefix_dir_focus: FocusHandle,
-    pub(crate) copy_url_focus: FocusHandle,
-    pub(crate) copy_raw_focus: FocusHandle,
-    pub(crate) copy_clipboard_focus: FocusHandle,
     pub(crate) delete_game_files_toggle_focus: FocusHandle,
     pub(crate) delete_prefix_toggle_focus: FocusHandle,
     pub(crate) ack_toggle_focus: FocusHandle,
@@ -56,13 +52,11 @@ pub struct GameSettingsModal {
     pub(crate) env_vars_input: Entity<TextInput>,
     pub(crate) gamescope_args_input: Entity<TextInput>,
     pub(crate) target_fps_input: Entity<TextInput>,
-    pub(crate) xxmi_path_input: Entity<PathInput>,
 
     pub(crate) mangohud_toggle: Entity<ToggleSwitch>,
     pub(crate) gamemode_toggle: Entity<ToggleSwitch>,
     pub(crate) gamescope_toggle: Entity<ToggleSwitch>,
     pub(crate) fps_unlock_toggle: Entity<ToggleSwitch>,
-    pub(crate) xxmi_toggle: Entity<ToggleSwitch>,
 
     // Uninstall tab confirmation controls
     pub(crate) delete_game_files_toggle: Entity<ToggleSwitch>,
@@ -85,16 +79,12 @@ impl GameSettingsModal {
 
         let focus_handle = cx.focus_handle();
         let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
-        let xxmi_toggle_focus = cx.focus_handle();
         let fps_unlock_toggle_focus = cx.focus_handle();
         let mangohud_toggle_focus = cx.focus_handle();
         let gamemode_toggle_focus = cx.focus_handle();
         let gamescope_toggle_focus = cx.focus_handle();
         let open_install_dir_focus = cx.focus_handle();
         let open_prefix_dir_focus = cx.focus_handle();
-        let copy_url_focus = cx.focus_handle();
-        let copy_raw_focus = cx.focus_handle();
-        let copy_clipboard_focus = cx.focus_handle();
         let delete_game_files_toggle_focus = cx.focus_handle();
         let delete_prefix_toggle_focus = cx.focus_handle();
         let ack_toggle_focus = cx.focus_handle();
@@ -128,13 +118,11 @@ impl GameSettingsModal {
             ti
         });
 
-        let xxmi_path_input = cx.new(|cx| PathInput::new(true, cx));
 
         let mangohud_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamemode_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
         let fps_unlock_toggle = cx.new(|_| ToggleSwitch::new(false));
-        let xxmi_toggle = cx.new(|_| ToggleSwitch::new(false));
 
         let delete_game_files_toggle = cx.new(|_| ToggleSwitch::new(true));
         let delete_prefix_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -145,7 +133,6 @@ impl GameSettingsModal {
             &gamemode_toggle,
             &gamescope_toggle,
             &fps_unlock_toggle,
-            &xxmi_toggle,
             &delete_game_files_toggle,
             &delete_prefix_toggle,
             &ack_toggle,
@@ -163,16 +150,12 @@ impl GameSettingsModal {
             ctrl: GameSettingsController::default(),
             focus_handle,
             tab_focus_handles,
-            xxmi_toggle_focus,
             fps_unlock_toggle_focus,
             mangohud_toggle_focus,
             gamemode_toggle_focus,
             gamescope_toggle_focus,
             open_install_dir_focus,
             open_prefix_dir_focus,
-            copy_url_focus,
-            copy_raw_focus,
-            copy_clipboard_focus,
             delete_game_files_toggle_focus,
             delete_prefix_toggle_focus,
             ack_toggle_focus,
@@ -186,13 +169,11 @@ impl GameSettingsModal {
             env_vars_input,
             gamescope_args_input,
             target_fps_input,
-            xxmi_path_input,
 
             mangohud_toggle,
             gamemode_toggle,
             gamescope_toggle,
             fps_unlock_toggle,
-            xxmi_toggle,
 
             delete_game_files_toggle,
             delete_prefix_toggle,
@@ -320,9 +301,6 @@ impl GameSettingsModal {
         self.target_fps_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.target_fps.to_string(), cx);
         });
-        self.xxmi_path_input.update(cx, |pi, cx| {
-            pi.set_path(current_settings.xxmi_path, cx);
-        });
 
         // 2. Toggles
         self.mangohud_toggle.update(cx, |t, cx| {
@@ -339,10 +317,6 @@ impl GameSettingsModal {
         });
         self.fps_unlock_toggle.update(cx, |t, cx| {
             t.checked = current_settings.fps_unlock;
-            cx.notify();
-        });
-        self.xxmi_toggle.update(cx, |t, cx| {
-            t.checked = current_settings.xxmi_enabled;
             cx.notify();
         });
 
@@ -368,15 +342,10 @@ impl GameSettingsModal {
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut handles: Vec<FocusHandle> = self.tab_focus_handles.to_vec();
         let tab_controls: Vec<FocusHandle> = match self.ctrl.active_tab {
-            GameSettingTab::General => vec![],
             GameSettingTab::Launch => vec![
                 self.executable_path_input.read(cx).focus_handle(cx),
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
-            ],
-            GameSettingTab::Xxmi => vec![
-                self.xxmi_toggle_focus.clone(),
-                self.xxmi_path_input.read(cx).focus_handle(cx),
             ],
             GameSettingTab::Fps => vec![
                 self.fps_unlock_toggle_focus.clone(),
@@ -391,9 +360,6 @@ impl GameSettingsModal {
             GameSettingTab::Manage => vec![
                 self.open_install_dir_focus.clone(),
                 self.open_prefix_dir_focus.clone(),
-                self.copy_url_focus.clone(),
-                self.copy_raw_focus.clone(),
-                self.copy_clipboard_focus.clone(),
             ],
             GameSettingTab::Uninstall => vec![
                 self.delete_game_files_toggle_focus.clone(),
@@ -436,8 +402,8 @@ impl Render for GameSettingsModal {
             .map(|c| c.display_name.clone())
             .unwrap_or_else(|| install_id.clone());
         let installed_version = card
-            .map(|c| c.installed_version.clone())
-            .unwrap_or_else(|| "1.0.0".into());
+            .map(|c| c.installed_version.trim().to_string())
+            .unwrap_or_default();
 
         let mut body = div()
             .flex()
@@ -445,7 +411,7 @@ impl Render for GameSettingsModal {
             .gap(t.scale.space_md())
             .w_full();
 
-        // 1. Navigation Tab Bar (All 7 Linux Tabs)
+        // 1. Navigation Tab Bar (All 5 Linux Tabs)
         let mut tab_bar = div()
             .flex()
             .items_center()
@@ -550,11 +516,7 @@ impl Render for GameSettingsModal {
 
         // 2. Active Tab Content
         let tab_content = match active_tab {
-            GameSettingTab::General => {
-                self.render_general_tab(&t, &install_id, &display_name, &installed_version, cx)
-            }
             GameSettingTab::Launch => self.render_launch_tab(&t, cx),
-            GameSettingTab::Xxmi => self.render_xxmi_tab(&t, window, cx),
             GameSettingTab::Fps => self.render_fps_tab(&t, window, cx),
             GameSettingTab::Compat => self.render_compat_tab(&t, window, cx),
             GameSettingTab::Manage => self.render_manage_tab(&t, window, cx),
@@ -608,7 +570,14 @@ impl Render for GameSettingsModal {
         let entity_frame_close = cx.entity().clone();
         let entity_backdrop_close = cx.entity().clone();
 
-        let frame = PopupFrame::new(format!("Game Settings - {}", display_name), body)
+        let modal_title = if !installed_version.is_empty()
+            && !installed_version.eq_ignore_ascii_case("unknown")
+        {
+            format!("Game Settings - {} - {}", display_name, installed_version)
+        } else {
+            format!("Game Settings - {}", display_name)
+        };
+        let frame = PopupFrame::new(modal_title, body)
             .footer(footer)
             .max_width(t.scale.modal_wide_max_width())
             .on_close(move |_window, cx| {
