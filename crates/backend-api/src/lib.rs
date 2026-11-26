@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use hyperx_domain::{
-    AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, EnvPreset,
+    AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
     InstallSettingPatch, NativeProtonStatus, QueueCommand, UninstallOptions,
 };
@@ -73,8 +73,6 @@ pub trait LauncherBackend: Send + Sync {
         &self,
         patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>>;
-    fn save_env_preset(&self, preset: EnvPreset) -> BackendFuture<Result<(), BackendError>>;
-    fn delete_env_preset(&self, preset_id: &str) -> BackendFuture<Result<(), BackendError>>;
     fn copy_authkey(
         &self,
         install_id: &str,

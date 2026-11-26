@@ -6,10 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hyperx_domain::{
-    format_prefix_folder_name, CreateInstallRequest, DiskSpaceEstimate, EnvPreset,
-    GamePreflightInfo,
+    format_prefix_folder_name, CreateInstallRequest, DiskSpaceEstimate, GamePreflightInfo,
 };
-pub use hyperx_presets::{build_preset_dropdown_options, EnvPresetOption};
 
 static SUFFIX_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -82,7 +80,6 @@ pub mod import_rules {
         existing_install: bool,
         skip_hash: bool,
         verify_on_import: bool,
-        preset_id: Option<String>,
         selected_optional_packages: &[String],
         rules: &ImportFormState,
     ) -> CreateInstallRequest {
@@ -99,7 +96,6 @@ pub mod import_rules {
             existing_install,
             skip_hash,
         );
-        req.preset_id = preset_id;
         req.verify_on_import = existing_install && verify_on_import;
         req.selected_optional_packages = if existing_install {
             Vec::new()
@@ -129,7 +125,6 @@ pub fn build_download_request(
         prefix_dir: prefix_dir.trim().to_string(),
         existing_install,
         skip_hash,
-        preset_id: None,
         ..CreateInstallRequest::default()
     }
 }
@@ -252,25 +247,6 @@ pub fn effective_download_bytes(
     pf.download_size_bytes.saturating_add(extra)
 }
 
-/// Computes ordered preset dropdown options and preserved/default selection index.
-pub fn sync_wizard_preset_options(
-    presets: &[EnvPreset],
-    game_id: &str,
-    current_selected_id: Option<&str>,
-) -> (Vec<EnvPresetOption>, Option<usize>) {
-    let options = build_preset_dropdown_options(presets, game_id, true);
-    let selected_idx = if options.is_empty() {
-        None
-    } else if let Some(cid) = current_selected_id
-        && let Some(pos) = options.iter().position(|o| o.id.as_deref() == Some(cid))
-    {
-        Some(pos)
-    } else {
-        Some(0)
-    };
-    (options, selected_idx)
-}
-
 /// Headless controller state for the Download / Import Existing Game Wizard modal.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DownloadWizardState {
@@ -380,9 +356,20 @@ impl DownloadWizardState {
         effective_download_bytes(self.preflight.as_ref(), &self.selected_optional_packages)
     }
 
-    /// Toggles selection of an optional audio package.
+    /// Toggles selection of an optional package.
+    /// WuWa quality packs (`sd`, `hd`, `uhd`) are mutually exclusive (radio-style).
     pub fn toggle_optional_package(&mut self, pkg_id: &str) {
-        if !self.selected_optional_packages.remove(pkg_id) {
+        let is_wuwa_quality = pkg_id.eq_ignore_ascii_case("sd")
+            || pkg_id.eq_ignore_ascii_case("hd")
+            || pkg_id.eq_ignore_ascii_case("uhd");
+        if is_wuwa_quality {
+            self.selected_optional_packages.retain(|id| {
+                !id.eq_ignore_ascii_case("sd")
+                    && !id.eq_ignore_ascii_case("hd")
+                    && !id.eq_ignore_ascii_case("uhd")
+            });
+            self.selected_optional_packages.insert(pkg_id.to_string());
+        } else if !self.selected_optional_packages.remove(pkg_id) {
             self.selected_optional_packages.insert(pkg_id.to_string());
         }
     }
@@ -397,7 +384,6 @@ impl DownloadWizardState {
         existing_install: bool,
         skip_hash: bool,
         verify_on_import: bool,
-        preset_id: Option<String>,
     ) -> Result<CreateInstallRequest, String> {
         if existing_install && !self.import_state.is_import_ready(install_dir) {
             let err = "Please select an existing game directory.".to_string();
@@ -418,7 +404,6 @@ impl DownloadWizardState {
             existing_install,
             skip_hash,
             verify_on_import,
-            preset_id,
             &selected_optional,
             &self.import_state,
         );
@@ -453,7 +438,6 @@ mod tests {
     };
     use super::*;
     use hyperx_domain::OptionalPackageInfo;
-    use hyperx_presets::builtin_env_presets;
 
     #[test]
     fn build_download_request_trims_fields() {
@@ -498,7 +482,6 @@ mod tests {
             true,
             false,
             false,
-            None,
             &[],
             &rules,
         );
@@ -526,7 +509,6 @@ mod tests {
             true,
             false,
             true,
-            Some("universal-default".into()),
             &["hd".to_string()],
             &rules,
         );
@@ -546,7 +528,6 @@ mod tests {
             false,
             true,
             true,
-            Some("wuwa".into()),
             &["audio-jp".to_string()],
             &rules,
         );
@@ -556,7 +537,6 @@ mod tests {
             req_direct.selected_optional_packages,
             vec!["audio-jp".to_string()]
         );
-        assert_eq!(req_direct.preset_id.as_deref(), Some("wuwa"));
 
         rules.toggle_exe_override();
         assert!(!rules.show_executable_override());
@@ -640,7 +620,6 @@ mod tests {
                 true,
                 false,
                 false,
-                None,
             )
             .unwrap_err();
         assert_eq!(err, "Please select an existing game directory.");
@@ -653,11 +632,35 @@ mod tests {
         assert!(!wiz.is_submitting);
         assert!(!wiz.import_state.show_executable_override());
         assert_eq!(wiz.import_state.error_message(), None);
+    }
 
-        let presets = builtin_env_presets();
-        let (preset_opts, preset_idx) = sync_wizard_preset_options(&presets, "wuwa", Some("wuwa"));
-        assert_eq!(preset_opts[0].id, None);
-        assert_eq!(preset_opts[1].id.as_deref(), Some("wuwa"));
-        assert_eq!(preset_idx, Some(1));
+    #[test]
+    fn wuwa_quality_packs_are_mutually_exclusive_while_audio_packs_stay_multi_select() {
+        let mut wiz = DownloadWizardState::default();
+        wiz.toggle_optional_package("sd");
+        assert!(wiz.selected_optional_packages.contains("sd"));
+
+        wiz.toggle_optional_package("hd");
+        assert!(!wiz.selected_optional_packages.contains("sd"));
+        assert!(wiz.selected_optional_packages.contains("hd"));
+
+        // Clicking already-selected quality pack keeps it selected
+        wiz.toggle_optional_package("hd");
+        assert!(wiz.selected_optional_packages.contains("hd"));
+
+        wiz.toggle_optional_package("UHD");
+        assert!(!wiz.selected_optional_packages.contains("hd"));
+        assert!(wiz.selected_optional_packages.contains("UHD"));
+
+        // Audio packs remain multi-select
+        wiz.toggle_optional_package("ja-jp");
+        wiz.toggle_optional_package("en-us");
+        assert!(wiz.selected_optional_packages.contains("UHD"));
+        assert!(wiz.selected_optional_packages.contains("ja-jp"));
+        assert!(wiz.selected_optional_packages.contains("en-us"));
+
+        wiz.toggle_optional_package("ja-jp");
+        assert!(!wiz.selected_optional_packages.contains("ja-jp"));
+        assert!(wiz.selected_optional_packages.contains("en-us"));
     }
 }

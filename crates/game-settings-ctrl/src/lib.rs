@@ -1,15 +1,10 @@
-//! Pure headless Game Settings controller, 7-tab metadata, FPS/args/preset validation,
+//! Pure headless Game Settings controller, 7-tab metadata, FPS/args validation,
 //! optional packs tracking, and uninstall confirmation gating (zero GPUI).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use hyperx_domain::{
-    EnvPreset, GameSettingTab, InstallSettingPatch, InstallSettings, OptionalPackageInfo,
-    UninstallOptions,
-};
-pub use hyperx_presets::{
-    build_preset_dropdown_options, match_preset_id_for_settings, EnvPresetOption,
+    GameSettingTab, InstallSettingPatch, InstallSettings, OptionalPackageInfo, UninstallOptions,
 };
 
 /// Complete canonical list of all 7 Linux GameSettings tabs.
@@ -103,78 +98,6 @@ pub fn validate_target_fps(
         Ok(v) if v > 0 || !fps_unlock_checked => Ok(Some(v)),
         _ => Err("Target FPS harus berupa angka lebih dari 0."),
     }
-}
-
-/// Normalizes multi-line preset `env_vars` into a single space-separated string.
-pub fn normalize_preset_env_vars(raw: &str) -> String {
-    raw.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-/// Constructs a custom user [`EnvPreset`] for a game from current form inputs.
-pub fn build_custom_preset(
-    game_id: &str,
-    raw_name: &str,
-    env_vars: &str,
-    launch_args: &str,
-) -> EnvPreset {
-    let trimmed_name = raw_name.trim();
-    let name = if trimmed_name.is_empty() {
-        format!("{game_id} Custom")
-    } else {
-        trimmed_name.to_string()
-    };
-    let slug: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() {
-                c.to_ascii_lowercase()
-            } else {
-                '-'
-            }
-        })
-        .collect();
-    let id = format!("custom-{}", slug.trim_matches('-'));
-    EnvPreset {
-        id,
-        name,
-        game_id: Some(game_id.to_string()),
-        description: "Preset kustom pengguna".to_string(),
-        env_vars: env_vars.to_string(),
-        launch_args: launch_args.to_string(),
-        builtin: false,
-    }
-}
-
-/// Returns `true` when the currently selected preset id corresponds to a non-builtin preset.
-pub fn is_selected_preset_custom(presets: &[EnvPreset], selected_id: Option<&str>) -> bool {
-    selected_id
-        .and_then(|id| presets.iter().find(|p| p.id == id))
-        .is_some_and(|p| !p.builtin)
-}
-
-/// Builds preset dropdown choices for `game_id` and matches the active settings index.
-pub fn sync_game_preset_options(
-    presets: &[EnvPreset],
-    game_id: &str,
-    cur_env: &str,
-    cur_args: &str,
-) -> (Vec<EnvPresetOption>, Option<usize>) {
-    let options = build_preset_dropdown_options(presets, game_id, false);
-    let matched_id = match_preset_id_for_settings(presets, game_id, cur_env, cur_args);
-    let selected_idx = if options.is_empty() {
-        None
-    } else if let Some(mid) = matched_id
-        && let Some(pos) = options.iter().position(|o| o.id.as_ref() == Some(&mid))
-    {
-        Some(pos)
-    } else {
-        Some(0)
-    };
-    (options, selected_idx)
 }
 
 /// Validates form inputs and produces an [`InstallSettingPatch`] ready to persist.
@@ -271,20 +194,6 @@ pub fn build_uninstall_options(
     })
 }
 
-/// Resolves the `presets.json` path under XDG config directories.
-pub fn resolve_presets_config_path() -> PathBuf {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        })
-        .map(|c| c.join("hyperx-launcher").join("presets.json"))
-        .unwrap_or_else(|| PathBuf::from("presets.json"))
-}
-
 /// Headless state controller for Game Settings modal tabs, uninstall flag, and optional packs.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameSettingsController {
@@ -352,8 +261,19 @@ impl GameSettingsController {
     }
 
     /// Toggles selection of an optional package id.
+    /// WuWa quality packs (`sd`, `hd`, `uhd`) are mutually exclusive (radio-style).
     pub fn toggle_optional_package(&mut self, pkg_id: &str) {
-        if !self.selected_optional_packages.remove(pkg_id) {
+        let is_wuwa_quality = pkg_id.eq_ignore_ascii_case("sd")
+            || pkg_id.eq_ignore_ascii_case("hd")
+            || pkg_id.eq_ignore_ascii_case("uhd");
+        if is_wuwa_quality {
+            self.selected_optional_packages.retain(|id| {
+                !id.eq_ignore_ascii_case("sd")
+                    && !id.eq_ignore_ascii_case("hd")
+                    && !id.eq_ignore_ascii_case("uhd")
+            });
+            self.selected_optional_packages.insert(pkg_id.to_string());
+        } else if !self.selected_optional_packages.remove(pkg_id) {
             self.selected_optional_packages.insert(pkg_id.to_string());
         }
     }
@@ -458,59 +378,46 @@ mod tests {
     }
 
     #[test]
-    fn match_preset_prefers_game_scoped_preset_when_env_and_args_tie() {
-        let presets = vec![
-            EnvPreset {
-                id: "genshin".into(),
-                name: "Genshin Impact".into(),
-                game_id: Some("genshin".into()),
-                description: String::new(),
-                env_vars: "PROTONFIXES_DISABLE=1".into(),
-                launch_args: String::new(),
-                builtin: true,
-            },
-            EnvPreset {
-                id: "zzz".into(),
-                name: "Zenless Zone Zero".into(),
-                game_id: Some("zzz".into()),
-                description: String::new(),
-                env_vars: "PROTONFIXES_DISABLE=1".into(),
-                launch_args: String::new(),
-                builtin: true,
-            },
-        ];
+    fn wuwa_quality_packs_are_mutually_exclusive_while_audio_packs_stay_multi_select() {
+        let mut ctrl = GameSettingsController::default();
+        ctrl.toggle_optional_package("sd");
+        assert!(ctrl.selected_optional_packages.contains("sd"));
 
-        assert_eq!(
-            match_preset_id_for_settings(&presets, "zzz", "PROTONFIXES_DISABLE=1", ""),
-            Some("zzz".into())
-        );
-        assert_eq!(
-            match_preset_id_for_settings(&presets, "genshin", "PROTONFIXES_DISABLE=1", ""),
-            Some("genshin".into())
-        );
+        ctrl.toggle_optional_package("hd");
+        assert!(!ctrl.selected_optional_packages.contains("sd"));
+        assert!(ctrl.selected_optional_packages.contains("hd"));
+
+        // Clicking already-selected quality pack keeps it selected
+        ctrl.toggle_optional_package("hd");
+        assert!(ctrl.selected_optional_packages.contains("hd"));
+
+        ctrl.toggle_optional_package("UHD");
+        assert!(!ctrl.selected_optional_packages.contains("hd"));
+        assert!(ctrl.selected_optional_packages.contains("UHD"));
+
+        // Audio packs remain multi-select
+        ctrl.toggle_optional_package("ja-jp");
+        ctrl.toggle_optional_package("en-us");
+        assert!(ctrl.selected_optional_packages.contains("UHD"));
+        assert!(ctrl.selected_optional_packages.contains("ja-jp"));
+        assert!(ctrl.selected_optional_packages.contains("en-us"));
+
+        ctrl.toggle_optional_package("ja-jp");
+        assert!(!ctrl.selected_optional_packages.contains("ja-jp"));
+        assert!(ctrl.selected_optional_packages.contains("en-us"));
     }
 
     #[test]
-    fn fps_validation_patch_presets_and_optional_packs_controller() {
+    fn fps_validation_patch_and_optional_packs_controller() {
         assert_eq!(validate_target_fps("", true), Ok(None));
         assert_eq!(validate_target_fps("144", true), Ok(Some(144)));
         assert_eq!(validate_target_fps("0", false), Ok(Some(0)));
         assert!(validate_target_fps("0", true).is_err());
         assert!(validate_target_fps("abc", true).is_err());
 
-        assert_eq!(
-            normalize_preset_env_vars("  FOO=1 \n\n BAR=2  "),
-            "FOO=1 BAR=2"
-        );
-        let custom = build_custom_preset("wuwa", "  ", "A=1", "-SkipSplash");
-        assert_eq!(custom.id, "custom-wuwa-custom");
-        assert_eq!(custom.name, "wuwa Custom");
-        assert!(!custom.builtin);
-        assert!(is_selected_preset_custom(&[custom], Some("custom-wuwa-custom")));
-
         let patch = build_install_setting_patch(
             "/games/wuwa/game.exe",
-            "-SkipSplash",
+            "-dx11",
             "FOO=1",
             "/prefixes/SHARED",
             true,

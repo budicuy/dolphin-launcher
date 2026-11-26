@@ -10,4 +10,3 @@ path = "src/lib.rs"
 
 [dependencies]
 hyperx-domain = { workspace = true }
-hyperx-presets = { workspace = true }

@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Window};
 use hyperx_backend_api::LauncherBackend;
-use hyperx_components::select_dropdown::SelectDropdown;
 use hyperx_components::text_input::PathInput;
 use hyperx_components::toggle_switch::ToggleSwitch;
 use hyperx_components::tokens::DesignTokens;
@@ -18,7 +17,7 @@ use hyperx_download_wizard::{
     resolve_default_prefix_path,
 };
 
-use super::{EnvPresetOption, build_preset_dropdown_options, cycle_modal_focus};
+use super::cycle_modal_focus;
 use crate::entities::{NavigationEntity, SessionEntity};
 
 /// Modal view for installing or importing an existing game on Linux.
@@ -33,7 +32,6 @@ pub struct DownloadGameModal {
     pub(super) executable_path_input: Entity<PathInput>,
     pub(super) prefix_dir_input: Entity<PathInput>,
     pub(super) auto_default_install_dir: String,
-    pub(super) preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
     pub(super) existing_install_toggle: Entity<ToggleSwitch>,
     pub(super) skip_hash_toggle: Entity<ToggleSwitch>,
     pub(super) verify_on_import_toggle: Entity<ToggleSwitch>,
@@ -71,19 +69,6 @@ impl DownloadGameModal {
         let executable_path_input = cx.new(|cx| PathInput::new(false, cx));
         let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
 
-        let preset_options =
-            build_preset_dropdown_options(&session.read(cx).env_presets, "", true);
-        let preset_dropdown = cx.new(|cx| {
-            let mut dd = SelectDropdown::new(
-                preset_options,
-                |o: &EnvPresetOption| o.label.clone().into(),
-                cx,
-            )
-            .placeholder("Otomatis (Deteksi Game / Universal Default)");
-            dd.selected_index = (!dd.items.is_empty()).then_some(0);
-            dd
-        });
-
         let existing_install_toggle = cx.new(|_| ToggleSwitch::new(false));
         let skip_hash_toggle = cx.new(|_| ToggleSwitch::new(false));
 
@@ -103,8 +88,7 @@ impl DownloadGameModal {
         })
         .detach();
 
-        cx.observe(&session, |this, _, cx| {
-            this.sync_preset_options(cx);
+        cx.observe(&session, |_, _, cx| {
             cx.notify();
         })
         .detach();
@@ -127,7 +111,6 @@ impl DownloadGameModal {
             executable_path_input,
             prefix_dir_input,
             auto_default_install_dir: String::new(),
-            preset_dropdown,
             existing_install_toggle,
             skip_hash_toggle,
             verify_on_import_toggle,
@@ -184,26 +167,6 @@ impl DownloadGameModal {
         &self.prefix_dir_input
     }
 
-    /// Synchronizes available environment preset choices from `SessionEntity`.
-    fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
-        let preset_options =
-            build_preset_dropdown_options(&self.session.read(cx).env_presets, &self.game_id, true);
-        self.preset_dropdown.update(cx, |dd, cx| {
-            let current_id = dd.selected_item().and_then(|o| o.id.clone());
-            dd.items = preset_options;
-            if dd.items.is_empty() {
-                dd.selected_index = None;
-            } else if let Some(cid) = current_id
-                && let Some(pos) = dd.items.iter().position(|o| o.id.as_ref() == Some(&cid))
-            {
-                dd.selected_index = Some(pos);
-            } else {
-                dd.selected_index = Some(0);
-            }
-            cx.notify();
-        });
-    }
-
     /// Moves initial focus into the install directory field when opened.
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.install_dir_input.read(cx).focus_handle(cx).focus(window, cx);
@@ -228,8 +191,6 @@ impl DownloadGameModal {
         self.game_id = game_id.clone();
         self.is_submitting = false;
         self.focused_control_idx = None;
-
-        self.sync_preset_options(cx);
 
         let install_path = default_install_path(&game_id, default_install_dir);
         self.auto_default_install_dir = install_path.clone();
@@ -350,11 +311,6 @@ impl DownloadGameModal {
 
         let skip_hash = self.skip_hash_toggle.read(cx).checked;
         let verify_on_import = self.verify_on_import_toggle.read(cx).checked;
-        let preset_id = self
-            .preset_dropdown
-            .read(cx)
-            .selected_item()
-            .and_then(|o| o.id.clone());
         let selected_optional: Vec<String> = self.selected_optional_packages.iter().cloned().collect();
 
         let req = build_modal_submit_request(
@@ -365,7 +321,6 @@ impl DownloadGameModal {
             existing,
             skip_hash,
             verify_on_import,
-            preset_id,
             &selected_optional,
             &self.import_state,
         );
@@ -453,7 +408,6 @@ impl DownloadGameModal {
         }
         handles.extend(vec![
             self.prefix_dir_input.read(cx).focus_handle(cx),
-            self.preset_dropdown.read(cx).focus_handle(cx),
         ]);
         if existing {
             handles.push(self.verify_on_import_toggle_focus.clone());

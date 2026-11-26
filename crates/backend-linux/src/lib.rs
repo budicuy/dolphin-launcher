@@ -14,7 +14,6 @@ pub use hyperx_storage::fast_startup;
 
 pub use hyperx_game_launcher::*;
 pub use hyperx_game_manifest::*;
-pub use hyperx_presets::*;
 pub use hyperx_queue_engine::*;
 pub use hyperx_storage::*;
 pub use hyperx_wine_prefix::*;
@@ -31,7 +30,7 @@ use std::sync::Arc;
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     builtin_catalog_entries, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
-    CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GlobalSettingsPatch,
+    CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch,
     InstallDetails, InstallId, InstallSettingPatch, QueueCommand, QueueJob, RunningState,
     UninstallOptions,
 };
@@ -112,8 +111,6 @@ impl LinuxBackend {
         }
 
         let http = default_http_client();
-        let presets_store = LinuxPresetsStore::new(config.dirs.presets_file());
-        let initial_presets = presets_store.load_or_seed()?;
         let queue = Arc::new(QueueCoordinator::new());
         let media_cache = media_cache::MediaCacheService::new(config.dirs.media_cache_dir());
 
@@ -139,9 +136,7 @@ impl LinuxBackend {
         let inner = Arc::new(LinuxBackendInner {
             config,
             store,
-            presets_store,
             schema: std::sync::Mutex::new(schema),
-            presets: std::sync::Mutex::new(initial_presets),
             subscribers: std::sync::Mutex::new(Vec::new()),
             running_state: std::sync::Mutex::new(initial_running_state),
             connectivity: std::sync::Mutex::new(hyperx_domain::ConnectivityStatus::Online),
@@ -344,14 +339,6 @@ impl LauncherBackend for LinuxBackend {
         patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>> {
         self.update_global_settings_impl(patch)
-    }
-
-    fn save_env_preset(&self, preset: EnvPreset) -> BackendFuture<Result<(), BackendError>> {
-        self.save_env_preset_impl(preset)
-    }
-
-    fn delete_env_preset(&self, preset_id: &str) -> BackendFuture<Result<(), BackendError>> {
-        self.delete_env_preset_impl(preset_id)
     }
 
     fn copy_authkey(

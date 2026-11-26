@@ -213,7 +213,6 @@ pub struct CreateInstallRequest {
     pub skip_hash: bool,
     pub verify_on_import: bool,
     pub selected_optional_packages: Vec<String>,
-    pub preset_id: Option<String>,
 }
 
 /// Options payload for multi-tier uninstall confirmation.

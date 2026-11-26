@@ -35,9 +35,7 @@ impl DownloadSlotCoordinator {
 pub struct LinuxBackendInner {
     pub(crate) config: LinuxBackendConfig,
     pub(crate) store: LinuxConfigStore,
-    pub(crate) presets_store: LinuxPresetsStore,
     pub(crate) schema: std::sync::Mutex<ConfigFileSchema>,
-    pub(crate) presets: std::sync::Mutex<Vec<EnvPreset>>,
     pub(crate) subscribers: std::sync::Mutex<Vec<async_channel::Sender<BackendEvent>>>,
     pub(crate) running_state: std::sync::Mutex<RunningState>,
     pub(crate) connectivity: std::sync::Mutex<hyperx_domain::ConnectivityStatus>,

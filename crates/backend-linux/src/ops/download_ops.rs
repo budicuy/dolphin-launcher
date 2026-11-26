@@ -173,6 +173,26 @@ impl LinuxBackend {
                     .ok_or_else(|| {
                         BackendError::NotFound(format!("Install '{install_id}' not found"))
                     })?;
+                let packages = if inst.game_id == "wuwa" {
+                    let best_quality = ["uhd", "hd", "sd"].into_iter().find(|q| {
+                        packages.iter().any(|p| p.eq_ignore_ascii_case(q))
+                    });
+                    let mut normalized: Vec<String> = packages
+                        .iter()
+                        .filter(|p| {
+                            !p.eq_ignore_ascii_case("sd")
+                                && !p.eq_ignore_ascii_case("hd")
+                                && !p.eq_ignore_ascii_case("uhd")
+                        })
+                        .cloned()
+                        .collect();
+                    if let Some(q) = best_quality {
+                        normalized.push(q.to_string());
+                    }
+                    normalized
+                } else {
+                    packages.clone()
+                };
                 inst.selected_optional_packages = packages.clone();
                 let inst_clone = inst.clone();
                 inner.store.save_atomic(&guard)?;

@@ -20,7 +20,6 @@ hyperx-game-downloader = { workspace = true }
 hyperx-game-import = { workspace = true }
 hyperx-media-cache = { workspace = true }
 hyperx-wine-prefix = { workspace = true }
-hyperx-presets = { workspace = true }
 hyperx-game-launcher = { workspace = true }
 async-channel = { workspace = true }
 tokio = { workspace = true }
