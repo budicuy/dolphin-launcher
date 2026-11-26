@@ -84,3 +84,26 @@ fn tooltip_wrapper_builder_and_state() {
     assert!(!top_wrapper.is_visible());
     assert_eq!(top_wrapper.placement_mode(), TooltipPlacement::Top);
 }
+
+#[test]
+fn radio_tokens_and_item_builder_state() {
+    let tokens = DesignTokens::default();
+    assert!(tokens.scale.radio_size() > tokens.scale.radio_dot_size());
+    assert!(tokens.scale.radio_dot_size() > gpui::Pixels::ZERO);
+
+    let item = hyperx_components::RadioItem::new("quality-high", "High")
+        .selected(true)
+        .disabled(false)
+        .status_badge("Recommended", tokens.colors.accent_primary)
+        .trailing_text("1080p")
+        .on_click(|_ev, _window, _cx| {});
+
+    assert!(item.is_selected());
+    assert!(!item.is_disabled());
+    assert_eq!(item.label().as_ref(), "High");
+
+    let disabled_item = hyperx_components::RadioItem::new("quality-low", "Low").disabled(true);
+    assert!(!disabled_item.is_selected());
+    assert!(disabled_item.is_disabled());
+    assert_eq!(disabled_item.label().as_ref(), "Low");
+}

@@ -219,21 +219,14 @@ pub fn effective_download_bytes(
 }
 
 /// Toggles selection of an optional package inside `selected`.
-/// WuWa quality packs (`sd`, `hd`, `uhd`, case-insensitive) are mutually exclusive (radio-style),
-/// while audio packs remain multi-select.
+/// Empty/whitespace-only IDs are ignored.
 pub fn toggle_optional_package_in_set(selected: &mut HashSet<String>, pkg_id: &str) {
-    let is_wuwa_quality = pkg_id.eq_ignore_ascii_case("sd")
-        || pkg_id.eq_ignore_ascii_case("hd")
-        || pkg_id.eq_ignore_ascii_case("uhd");
-    if is_wuwa_quality {
-        selected.retain(|id| {
-            !id.eq_ignore_ascii_case("sd")
-                && !id.eq_ignore_ascii_case("hd")
-                && !id.eq_ignore_ascii_case("uhd")
-        });
-        selected.insert(pkg_id.to_string());
-    } else if !selected.remove(pkg_id) {
-        selected.insert(pkg_id.to_string());
+    let trimmed = pkg_id.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !selected.remove(trimmed) {
+        selected.insert(trimmed.to_string());
     }
 }
 
@@ -345,7 +338,6 @@ impl DownloadWizardState {
     }
 
     /// Toggles selection of an optional package.
-    /// WuWa quality packs (`sd`, `hd`, `uhd`) are mutually exclusive (radio-style).
     pub fn toggle_optional_package(&mut self, pkg_id: &str) {
         toggle_optional_package_in_set(&mut self.selected_optional_packages, pkg_id);
     }
@@ -607,21 +599,22 @@ mod tests {
     }
 
     #[test]
-    fn wuwa_quality_packs_are_mutually_exclusive_while_audio_packs_stay_multi_select() {
+    fn wuwa_quality_packs_and_audio_packs_are_multi_select() {
         let mut wiz = DownloadWizardState::default();
         wiz.toggle_optional_package("sd");
         assert!(wiz.selected_optional_packages.contains("sd"));
 
         wiz.toggle_optional_package("hd");
-        assert!(!wiz.selected_optional_packages.contains("sd"));
+        assert!(wiz.selected_optional_packages.contains("sd"));
         assert!(wiz.selected_optional_packages.contains("hd"));
 
-        // Clicking already-selected quality pack keeps it selected
+        // Clicking already-selected quality pack toggles it off
         wiz.toggle_optional_package("hd");
-        assert!(wiz.selected_optional_packages.contains("hd"));
+        assert!(!wiz.selected_optional_packages.contains("hd"));
+        assert!(wiz.selected_optional_packages.contains("sd"));
 
         wiz.toggle_optional_package("UHD");
-        assert!(!wiz.selected_optional_packages.contains("hd"));
+        assert!(wiz.selected_optional_packages.contains("sd"));
         assert!(wiz.selected_optional_packages.contains("UHD"));
 
         // Audio packs remain multi-select
@@ -637,19 +630,26 @@ mod tests {
     }
 
     #[test]
-    fn toggle_optional_package_in_set_enforces_wuwa_exclusion_and_import_preserves_packs() {
+    fn toggle_optional_package_in_set_allows_multi_select_and_import_preserves_packs() {
         let mut selected = HashSet::new();
+        toggle_optional_package_in_set(&mut selected, "   ");
+        assert!(selected.is_empty());
+
         toggle_optional_package_in_set(&mut selected, "sd");
         toggle_optional_package_in_set(&mut selected, "HD");
         toggle_optional_package_in_set(&mut selected, "ja-jp");
         toggle_optional_package_in_set(&mut selected, "zh-cn");
 
-        assert!(!selected.contains("sd"));
+        assert!(selected.contains("sd"));
         assert!(selected.contains("HD"));
         assert!(selected.contains("ja-jp"));
         assert!(selected.contains("zh-cn"));
 
         toggle_optional_package_in_set(&mut selected, "uhd");
+        assert!(selected.contains("HD"));
+        assert!(selected.contains("uhd"));
+
+        toggle_optional_package_in_set(&mut selected, "HD");
         assert!(!selected.contains("HD"));
         assert!(selected.contains("uhd"));
 

@@ -16,6 +16,7 @@ pub struct InstallSettings {
     pub gamescope_args: String,
     pub fps_unlock: bool,
     pub target_fps: u32,
+    pub wuwa_quality: String,
 }
 
 /// Patch structure for updating individual install settings fields.
@@ -31,6 +32,7 @@ pub struct InstallSettingPatch {
     pub gamescope_args: Option<String>,
     pub fps_unlock: Option<bool>,
     pub target_fps: Option<u32>,
+    pub wuwa_quality: Option<String>,
 }
 
 /// Behavior of the launcher window after launching a game.

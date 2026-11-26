@@ -86,7 +86,7 @@ impl LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
-            let (inst, normalized_packages, updated_details) = {
+            let (inst, normalized_packages, updated_details, updated_settings) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -100,6 +100,21 @@ impl LinuxBackend {
                     })?;
                 let normalized = normalize_optional_packages(&inst.game_id, &packages);
                 inst.selected_optional_packages = normalized.clone();
+
+                let mut settings_changed = false;
+                if inst.game_id.eq_ignore_ascii_case("wuwa") {
+                    let current = normalize_wuwa_quality_tier(&inst.settings.wuwa_quality);
+                    let still_present = !current.is_empty()
+                        && normalized.iter().any(|p| p.eq_ignore_ascii_case(&current));
+                    if !still_present {
+                        let fallback = highest_wuwa_quality_in(&normalized);
+                        if inst.settings.wuwa_quality != fallback {
+                            inst.settings.wuwa_quality = fallback;
+                            settings_changed = true;
+                        }
+                    }
+                }
+
                 let inst_clone = inst.clone();
                 inner.store.save_atomic(&guard)?;
                 let latest = inner
@@ -110,7 +125,9 @@ impl LinuxBackend {
                     .cloned();
                 let mut details = inst_clone.to_details(latest);
                 apply_cached_media_to_details(&mut details, &inner.media_cache);
-                (inst_clone, normalized, details)
+                let updated_settings = settings_changed
+                    .then(|| inst_clone.settings.to_domain(&inst_clone.id, &inst_clone.executable_path));
+                (inst_clone, normalized, details, updated_settings)
             };
 
             let spec = inner.manifest_registry.get(&inst.game_id).cloned().ok_or_else(|| {
@@ -120,6 +137,12 @@ impl LinuxBackend {
                 ))
             })?;
 
+            if let Some(settings) = updated_settings {
+                inner.emit(BackendEvent::InstallSettingsUpdated {
+                    install_id: inst.id.clone(),
+                    settings,
+                });
+            }
             inner.emit(BackendEvent::InstallSelected(updated_details));
             spawn_game_download_task(
                 Arc::clone(&inner),
@@ -177,30 +200,40 @@ impl LinuxBackend {
     }
 }
 
+pub(crate) fn normalize_wuwa_quality_tier(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sd" => "sd".to_string(),
+        "hd" => "hd".to_string(),
+        "uhd" => "uhd".to_string(),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn highest_wuwa_quality_in(packages: &[String]) -> String {
+    for tier in ["uhd", "hd", "sd"] {
+        if packages.iter().any(|p| p.eq_ignore_ascii_case(tier)) {
+            return tier.to_string();
+        }
+    }
+    String::new()
+}
+
 pub(crate) fn normalize_optional_packages(game_id: &str, packages: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut sanitized: Vec<String> = Vec::with_capacity(packages.len());
+    let is_wuwa = game_id.eq_ignore_ascii_case("wuwa");
     for pkg in packages {
         let trimmed = pkg.trim();
         if trimmed.is_empty() {
             continue;
         }
-        if seen.insert(trimmed.to_ascii_lowercase()) {
-            sanitized.push(trimmed.to_string());
-        }
-    }
-
-    if game_id.eq_ignore_ascii_case("wuwa") {
-        let best_quality = ["uhd", "hd", "sd"]
-            .into_iter()
-            .find(|q| sanitized.iter().any(|p| p.eq_ignore_ascii_case(q)));
-        sanitized.retain(|p| {
-            !p.eq_ignore_ascii_case("sd")
-                && !p.eq_ignore_ascii_case("hd")
-                && !p.eq_ignore_ascii_case("uhd")
-        });
-        if let Some(q) = best_quality {
-            sanitized.push(q.to_string());
+        let lower = trimmed.to_ascii_lowercase();
+        if seen.insert(lower.clone()) {
+            if is_wuwa && matches!(lower.as_str(), "sd" | "hd" | "uhd") {
+                sanitized.push(lower);
+            } else {
+                sanitized.push(trimmed.to_string());
+            }
         }
     }
 

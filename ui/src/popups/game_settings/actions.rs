@@ -1,9 +1,10 @@
 use std::sync::Arc;
 
 use gpui::Context;
-use hyperx_domain::ExternalTarget;
+use hyperx_domain::{ExternalTarget, InstallSettingPatch};
 use hyperx_game_settings_ctrl::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
+    resolve_active_wuwa_quality,
 };
 
 use super::GameSettingsModal;
@@ -49,11 +50,28 @@ impl GameSettingsModal {
         let task = cx
             .background_executor()
             .spawn(async move { backend.update_optional_packages(&id, packages).await });
+        let library = self.library.clone();
+        let id_for_update = self.ctrl.install_id.clone();
         cx.spawn(async move |weak, cx| {
             let res = task.await;
             if res.is_ok() {
                 let _ = weak.update(cx, |this, cx| {
                     this.ctrl.mark_optional_packages_applied(applied_set);
+                    let resolved = resolve_active_wuwa_quality(
+                        &this.ctrl.active_wuwa_quality,
+                        &this.ctrl.installed_optional_packages,
+                    )
+                    .unwrap_or("")
+                    .to_string();
+                    if resolved != this.ctrl.active_wuwa_quality {
+                        this.ctrl.active_wuwa_quality = resolved.clone();
+                        library.update(cx, |lib, cx| {
+                            if let Some(s) = lib.settings.get_mut(&id_for_update) {
+                                s.wuwa_quality = resolved;
+                            }
+                            cx.notify();
+                        });
+                    }
                     cx.notify();
                 });
             }
@@ -86,6 +104,7 @@ impl GameSettingsModal {
             self.gamescope_args_input.read(cx).text(),
             fps_unlock_checked,
             &raw_fps,
+            &self.ctrl.active_wuwa_quality,
         ) {
             Ok(patch) => patch,
             Err(msg) => {
@@ -126,6 +145,132 @@ impl GameSettingsModal {
                 Err(err) => {
                     session.update(cx, |sess, cx| {
                         sess.push_toast(format!("Failed to save game settings: {err}"), true);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn select_installed_wuwa_quality(&mut self, tier: &str, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let tier_owned = tier.to_string();
+        let prev_quality = self.ctrl.active_wuwa_quality.clone();
+        self.ctrl.active_wuwa_quality = tier_owned.clone();
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let library = self.library.clone();
+        let id_for_task = self.ctrl.install_id.clone();
+        let id_for_update = self.ctrl.install_id.clone();
+        let patch = InstallSettingPatch {
+            wuwa_quality: Some(tier_owned.clone()),
+            ..Default::default()
+        };
+
+        let task = cx.background_executor().spawn(async move {
+            backend.update_install_setting(&id_for_task, patch).await
+        });
+
+        cx.spawn(async move |weak, cx| {
+            match task.await {
+                Ok(()) => {
+                    library.update(cx, |lib, cx| {
+                        if let Some(s) = lib.settings.get_mut(&id_for_update) {
+                            s.wuwa_quality = tier_owned;
+                        }
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.ctrl.active_wuwa_quality = prev_quality;
+                        cx.notify();
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(format!("Failed to update quality setting: {err}"), true);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn request_wuwa_quality_download(&mut self, tier: &str, cx: &mut Context<Self>) {
+        self.ctrl.pending_quality_download = Some(tier.to_string());
+        cx.notify();
+    }
+
+    pub fn cancel_wuwa_quality_download(&mut self, cx: &mut Context<Self>) {
+        self.ctrl.pending_quality_download = None;
+        cx.notify();
+    }
+
+    pub fn confirm_wuwa_quality_download(&mut self, cx: &mut Context<Self>) {
+        let Some(tier) = self.ctrl.pending_quality_download.take() else {
+            return;
+        };
+        if self.ctrl.install_id.is_empty() {
+            cx.notify();
+            return;
+        }
+
+        let mut pkg_set = self.ctrl.installed_optional_packages.clone();
+        pkg_set.insert(tier.clone());
+        let packages: Vec<String> = pkg_set.iter().cloned().collect();
+
+        let prev_quality = self.ctrl.active_wuwa_quality.clone();
+        self.ctrl.active_wuwa_quality = tier.clone();
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let library = self.library.clone();
+        let id_for_task = self.ctrl.install_id.clone();
+        let id_for_update = self.ctrl.install_id.clone();
+        let tier_for_update = tier.clone();
+        let tier_for_ctrl = tier.clone();
+
+        let task = cx.background_executor().spawn(async move {
+            backend.update_optional_packages(&id_for_task, packages).await?;
+            let patch = InstallSettingPatch {
+                wuwa_quality: Some(tier),
+                ..Default::default()
+            };
+            backend.update_install_setting(&id_for_task, patch).await
+        });
+
+        cx.spawn(async move |weak, cx| {
+            match task.await {
+                Ok(()) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.ctrl.selected_optional_packages.insert(tier_for_ctrl);
+                        this.ctrl.mark_optional_packages_applied(pkg_set);
+                        cx.notify();
+                    });
+                    library.update(cx, |lib, cx| {
+                        if let Some(s) = lib.settings.get_mut(&id_for_update) {
+                            s.wuwa_quality = tier_for_update;
+                        }
+                        cx.notify();
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast("Quality pack download queued.", false);
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.ctrl.active_wuwa_quality = prev_quality;
+                        cx.notify();
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(format!("Failed to queue quality pack: {err}"), true);
                         cx.notify();
                     });
                 }
@@ -217,6 +362,7 @@ impl GameSettingsModal {
     /// Discards unsaved edits and closes the modal returning to `ActivePopup::None`.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.ctrl.is_uninstalling = false;
+        self.ctrl.pending_quality_download = None;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();

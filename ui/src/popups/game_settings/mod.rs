@@ -285,6 +285,14 @@ impl GameSettingsModal {
             .cloned()
             .unwrap_or_else(|| default_install_settings(install_id));
 
+        self.ctrl.active_wuwa_quality = hyperx_game_settings_ctrl::resolve_active_wuwa_quality(
+            &current_settings.wuwa_quality,
+            &self.ctrl.installed_optional_packages,
+        )
+        .unwrap_or("")
+        .to_string();
+        self.ctrl.pending_quality_download = None;
+
         // 1. Text inputs
         self.executable_path_input.update(cx, |pi, cx| {
             pi.set_path(current_settings.executable_path, cx);
@@ -586,7 +594,7 @@ impl Render for GameSettingsModal {
                 });
             });
 
-        div()
+        let mut root = div()
             .id("game_settings_modal_root")
             .absolute()
             .inset_0()
@@ -595,7 +603,11 @@ impl Render for GameSettingsModal {
             .key_context("game_settings_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    this.close(cx);
+                    if this.ctrl.pending_quality_download.is_some() {
+                        this.cancel_wuwa_quality_download(cx);
+                    } else {
+                        this.close(cx);
+                    }
                     cx.stop_propagation();
                 } else if event.keystroke.key == "tab" {
                     this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
@@ -608,6 +620,94 @@ impl Render for GameSettingsModal {
                         this.close(cx);
                     });
                 }),
-            )
+            );
+
+        if let Some(pending_tier) = self.ctrl.pending_quality_download.clone() {
+            let tier_upper = pending_tier.to_uppercase();
+            let size_str = self
+                .ctrl
+                .available_optional_packages
+                .iter()
+                .find(|p| p.id.eq_ignore_ascii_case(&pending_tier))
+                .map(|p| hyperx_app_state::format_bytes(p.download_size_bytes));
+            let msg = if let Some(sz) = size_str {
+                format!(
+                    "{} Quality Pack ({}) is not installed yet. Download it now and set active launch quality to {}?",
+                    tier_upper, sz, tier_upper
+                )
+            } else {
+                format!(
+                    "{} Quality Pack is not installed yet. Download it now and set active launch quality to {}?",
+                    tier_upper, tier_upper
+                )
+            };
+
+            let cancel_btn = Button::secondary("Cancel")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_wuwa_quality_download(cx);
+                }));
+
+            let confirm_btn = Button::primary("Download & Activate")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_wuwa_quality_download(cx);
+                }));
+
+            let dialog = div()
+                .w_full()
+                .max_w(t.scale.dialog_max_width())
+                .p(t.scale.space_lg())
+                .bg(t.colors.bg_modal)
+                .border_1()
+                .border_color(t.colors.border_strong)
+                .rounded(t.radius.lg)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .text_size(t.typography.lg())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_primary)
+                        .child(format!("Download {} Quality Pack?", tier_upper)),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.body())
+                        .text_color(t.colors.text_secondary)
+                        .child(msg),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(t.scale.space_sm())
+                        .child(cancel_btn)
+                        .child(confirm_btn),
+                );
+
+            root = root.child(
+                div()
+                    .id("wuwa_quality_download_overlay")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .bg(t.colors.bg_overlay_dim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(t.scale.space_lg())
+                    .child(dialog),
+            );
+        }
+
+        root
     }
 }

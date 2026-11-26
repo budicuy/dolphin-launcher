@@ -3,6 +3,7 @@ pub mod card;
 pub mod charts;
 pub mod grab_scroll;
 pub mod modal;
+pub mod radio;
 pub mod select_dropdown;
 pub mod text_buffer;
 pub mod text_input;
@@ -22,6 +23,7 @@ pub use grab_scroll::{
     GrabDragState, GrabScrollContainer, clamp_scroll_y, exceeds_drag_threshold,
 };
 pub use modal::{ModalBackdrop, PopupFrame};
+pub use radio::RadioItem;
 pub use select_dropdown::SelectDropdown;
 pub use text_buffer::TextBuffer;
 pub use text_input::{NumberInput, PathInput, TextInput};

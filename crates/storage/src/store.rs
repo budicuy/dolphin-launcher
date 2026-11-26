@@ -154,6 +154,8 @@ pub struct PersistedInstallSettings {
     pub gamescope_args: String,
     #[serde(default)]
     pub target_fps: u32,
+    #[serde(default)]
+    pub wuwa_quality: String,
 }
 
 impl PersistedInstallSettings {
@@ -170,6 +172,7 @@ impl PersistedInstallSettings {
             gamescope_args: self.gamescope_args.clone(),
             fps_unlock: self.fps_unlock,
             target_fps: self.target_fps,
+            wuwa_quality: self.wuwa_quality.clone(),
         }
     }
 
@@ -185,6 +188,7 @@ impl PersistedInstallSettings {
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
             target_fps: s.target_fps,
+            wuwa_quality: s.wuwa_quality.clone(),
         }
     }
 }

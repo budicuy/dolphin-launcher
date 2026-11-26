@@ -271,6 +271,8 @@ pub struct ScaleTokens {
     pub toggle_track_width_px: f32,
     pub toggle_track_height_px: f32,
     pub toggle_knob_size_px: f32,
+    pub radio_size_px: f32,
+    pub radio_dot_size_px: f32,
     pub modal_max_width_px: f32,
     pub modal_wide_max_width_px: f32,
     pub modal_header_height_px: f32,
@@ -340,6 +342,8 @@ impl Default for ScaleTokens {
             toggle_track_width_px: 40.0,
             toggle_track_height_px: 22.0,
             toggle_knob_size_px: 16.0,
+            radio_size_px: 18.0,
+            radio_dot_size_px: 8.0,
             modal_max_width_px: 560.0,
             modal_wide_max_width_px: 760.0,
             modal_header_height_px: 52.0,
@@ -464,6 +468,14 @@ impl ScaleTokens {
 
     pub const fn toggle_knob_size(&self) -> Pixels {
         px(self.toggle_knob_size_px)
+    }
+
+    pub const fn radio_size(&self) -> Pixels {
+        px(self.radio_size_px)
+    }
+
+    pub const fn radio_dot_size(&self) -> Pixels {
+        px(self.radio_dot_size_px)
     }
 
     pub const fn modal_max_width(&self) -> Pixels {
