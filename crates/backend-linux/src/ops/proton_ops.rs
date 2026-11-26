@@ -737,11 +737,11 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     let update_avail = compute_update_available(&local, &manifest.version);
                     if update_avail && sync_cache.should_notify_proton_update(&manifest.version) {
                         sync_cache.mark_proton_notified(&manifest.version);
-                        inner.emit(BackendEvent::info_toast(format!(
-                            "Update HyperX-Proton tersedia: {} → {}",
+                        eprintln!(
+                            "[proton_ops] Update HyperX-Proton tersedia: {} -> {}",
                             local.version.as_deref().unwrap_or("-"),
                             manifest.version
-                        )));
+                        );
                     }
                     let _ = sync_cache.save();
 

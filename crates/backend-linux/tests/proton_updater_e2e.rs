@@ -475,7 +475,7 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
             break;
         }
     }
-    assert_eq!(saw_update_toast, 1);
+    assert_eq!(saw_update_toast, 0);
 
     let reloaded_cache = StartupSyncCache::load(&config.dirs.cache_dir);
     assert!(!reloaded_cache.should_notify_proton_update("hyperx-proton-11.0-20261201"));
