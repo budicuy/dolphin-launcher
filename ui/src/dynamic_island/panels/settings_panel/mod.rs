@@ -214,26 +214,6 @@ impl IslandSettingsPanel {
         .detach();
     }
 
-    /// Triggers manual update and media cache sync across all installed games.
-    pub fn check_all_game_updates(&mut self, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { backend.check_game_updates().await });
-        cx.spawn(async move |_, cx| {
-            let res = task.await;
-            session.update(cx, |sess, cx| {
-                match res {
-                    Ok(()) => sess.push_toast("Checked game updates and refreshed media cache.", false),
-                    Err(err) => sess.push_toast(format!("Update check failed: {err}"), true),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     /// Returns whether popup toast notifications are enabled (default: `true`).
     pub fn popup_notifications_enabled(&self, cx: &App) -> bool {
         self.session.read(cx).notifications.popup_notifications_enabled

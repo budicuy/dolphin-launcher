@@ -15,8 +15,8 @@ impl IslandMenuTab {
     /// Display label shown in the Dynamic Island tab bar.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Downloads => "Unduhan",
-            Self::Settings => "Settingan",
+            Self::Downloads => "Downloads",
+            Self::Settings => "Settings",
         }
     }
 
@@ -37,8 +37,8 @@ mod tests {
     fn menu_tab_default_labels_and_order() {
         assert_eq!(IslandMenuTab::default(), IslandMenuTab::Downloads);
         assert_eq!(IslandMenuTab::ALL.len(), 2);
-        assert_eq!(IslandMenuTab::Downloads.label(), "Unduhan");
-        assert_eq!(IslandMenuTab::Settings.label(), "Settingan");
+        assert_eq!(IslandMenuTab::Downloads.label(), "Downloads");
+        assert_eq!(IslandMenuTab::Settings.label(), "Settings");
         assert!(!IslandMenuTab::Downloads.unavailable_message().is_empty());
         assert!(!IslandMenuTab::Settings.unavailable_message().is_empty());
     }

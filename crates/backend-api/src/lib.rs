@@ -48,7 +48,6 @@ pub trait LauncherBackend: Send + Sync {
         game_id: &str,
         install_dir: &str,
     ) -> BackendFuture<Result<GamePreflightInfo, BackendError>>;
-    fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>>;
     fn verify_install(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>>;
     fn update_optional_packages(
         &self,
