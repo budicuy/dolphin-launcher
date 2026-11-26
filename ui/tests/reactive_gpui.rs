@@ -727,7 +727,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                                 total_bytes: 1000,
                                 speed_bps: 100,
                             }),
-                            active_jobs: Vec::new(),
                             queued: vec![QueueJob {
                                 id: "job-dl-2".to_string(),
                                 install_id: "inst-2".to_string(),
@@ -827,7 +826,6 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                                 total_bytes: 1000,
                                 speed_bps: 100,
                             }),
-                            active_jobs: Vec::new(),
                             queued: vec![QueueJob {
                                 id: "job-dl-2".to_string(),
                                 install_id: alt_install_id.clone(),

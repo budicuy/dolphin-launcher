@@ -440,18 +440,15 @@ fn test_preflight_disk_space_check_returns_real_bytes() {
 }
 
 #[tokio::test]
-async fn test_fair_worker_pool_no_lost_wakeup_under_contention() {
-    let pool = Arc::new(hyperx_game_downloader::FairWorkerPool::new(1));
-    let _g1 = pool.register_job("job-a");
-    let _g2 = pool.register_job("job-b");
+async fn test_worker_pool_no_lost_wakeup_under_contention() {
+    let pool = Arc::new(hyperx_game_downloader::WorkerPool::new(1));
 
     let mut handles = Vec::new();
-    for i in 0..32 {
+    for _ in 0..32 {
         let p = Arc::clone(&pool);
-        let jid = if i % 2 == 0 { "job-a" } else { "job-b" };
         handles.push(tokio::spawn(async move {
             for _ in 0..5 {
-                let _permit = p.acquire_permit(jid).await;
+                let _permit = p.acquire().await;
                 tokio::task::yield_now().await;
             }
         }));
@@ -463,7 +460,7 @@ async fn test_fair_worker_pool_no_lost_wakeup_under_contention() {
         }
     })
     .await
-    .expect("FairWorkerPool must not lose wakeups under high contention");
+    .expect("WorkerPool must not lose wakeups under high contention");
 }
 
 #[tokio::test]

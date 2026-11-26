@@ -41,7 +41,6 @@ fn test_default_values_and_error_display() {
     assert_eq!(global.after_launch, AfterLaunchAction::SystemTray);
     assert!(!global.exit_after_launch());
     assert!(global.after_launch.uses_system_tray());
-    assert_eq!(global.max_concurrent_downloads, 3);
 
     let err = BackendError::Validation("Bad input".into());
     assert_eq!(format!("{err}"), "Validation error: Bad input");

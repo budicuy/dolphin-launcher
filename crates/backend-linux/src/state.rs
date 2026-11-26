@@ -7,28 +7,14 @@ use crate::*;
 
 /// Internal shared state of [`LinuxBackend`].
 pub(crate) struct DownloadSlotCoordinator {
-    pub(crate) max_concurrent: std::sync::atomic::AtomicUsize,
     pub(crate) notify: tokio::sync::Notify,
 }
 
 impl DownloadSlotCoordinator {
-    pub(crate) fn new(max_concurrent: u32) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            max_concurrent: std::sync::atomic::AtomicUsize::new(max_concurrent.max(1) as usize),
             notify: tokio::sync::Notify::new(),
         }
-    }
-
-    pub(crate) fn set_max_concurrent(&self, max_concurrent: u32) {
-        self.max_concurrent
-            .store(max_concurrent.max(1) as usize, std::sync::atomic::Ordering::Release);
-        self.notify.notify_waiters();
-    }
-
-    pub(crate) fn max_concurrent(&self) -> usize {
-        self.max_concurrent
-            .load(std::sync::atomic::Ordering::Acquire)
-            .max(1)
     }
 }
 
@@ -44,7 +30,7 @@ pub struct LinuxBackendInner {
     pub(crate) media_cache: media_cache::MediaCacheService,
     pub(crate) latest_versions: std::sync::Mutex<HashMap<String, String>>,
     pub(crate) download_slots: Arc<DownloadSlotCoordinator>,
-    pub(crate) worker_pool: Arc<game_downloader::FairWorkerPool>,
+    pub(crate) worker_pool: Arc<game_downloader::WorkerPool>,
     pub(crate) rate_limiter: Arc<game_downloader::SharedRateLimiter>,
     pub(crate) http: reqwest::Client,
     pub(crate) handle: tokio::runtime::Handle,

@@ -72,7 +72,6 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
                                 total_bytes: 1000,
                                 speed_bps: 1024 * 1024,
                             }),
-                            active_jobs: Vec::new(),
                             queued: vec![
                                 QueueJob {
                                     id: "job-q1".into(),
@@ -246,15 +245,15 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
                 cx.update(|cx| {
                     draw_window(window, cx);
 
-                    let concurrent = panel.read(cx).concurrent_downloads_input().clone();
-                    concurrent.update(cx, |ti, cx| ti.set_text("99", cx));
+                    let speed = panel.read(cx).speed_limit_input().clone();
+                    speed.update(cx, |ti, cx| ti.set_text("abc", cx));
                     panel.update(cx, |p, cx| p.save_download_settings(cx));
                     assert!(
                         panel.read(cx).downloads_error().is_some(),
-                        "Out-of-range concurrent downloads must set inline validation error"
+                        "Invalid speed limit must set inline validation error"
                     );
 
-                    concurrent.update(cx, |ti, cx| ti.set_text("4", cx));
+                    speed.update(cx, |ti, cx| ti.set_text("0", cx));
                     panel.update(cx, |p, cx| p.save_download_settings(cx));
                     assert!(
                         panel.read(cx).downloads_error().is_none(),

@@ -51,7 +51,6 @@ impl QueueState {
     /// Returns `true` when any download or runner installation job is actively running or queued.
     pub fn has_running_or_queued_downloads(&self) -> bool {
         self.snapshot.running.is_some()
-            || !self.snapshot.active_jobs.is_empty()
             || !self.snapshot.queued.is_empty()
     }
 
@@ -79,8 +78,7 @@ impl QueueState {
     /// and pruning progress samples for jobs no longer active, queued, or paused.
     pub fn update_snapshot(&mut self, snapshot: QueueSnapshot) {
         self.progress_by_job_id.retain(|jid, _| {
-            snapshot.active_jobs.iter().any(|j| &j.id == jid)
-                || snapshot.running.as_ref().is_some_and(|j| &j.id == jid)
+            snapshot.running.as_ref().is_some_and(|j| &j.id == jid)
                 || snapshot.queued.iter().any(|j| &j.id == jid)
                 || snapshot.paused_jobs.iter().any(|j| &j.id == jid)
         });
@@ -202,8 +200,7 @@ mod tests {
         });
 
         queue.update_snapshot(QueueSnapshot {
-            running: None,
-            active_jobs: vec![QueueJob {
+            running: Some(QueueJob {
                 id: "job-active".into(),
                 install_id: "hsr".into(),
                 title: "HSR".into(),
@@ -211,7 +208,7 @@ mod tests {
                 bytes_downloaded: 50,
                 total_bytes: 100,
                 speed_bps: 10,
-            }],
+            }),
             queued: vec![],
             paused_jobs: vec![],
             ..Default::default()

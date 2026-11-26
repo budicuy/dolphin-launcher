@@ -240,6 +240,11 @@ impl LinuxBackend {
             {
                 return resume_job_with_preempt(&inner, job_id, install_id);
             }
+            if let QueueCommand::Prioritize(ref job_id) = cmd {
+                inner
+                    .queue
+                    .preempt_running_to_queued(job_id, &|ev| inner.emit(ev));
+            }
             let cancel_without_worker_install_id = match &cmd {
                 QueueCommand::Cancel(job_id) if !inner.queue.has_control(job_id) => {
                     job_id.strip_prefix("game:").map(ToOwned::to_owned)
@@ -342,11 +347,10 @@ pub(crate) fn resume_job_with_preempt(
         None
     };
 
-    let max_c = inner.download_slots.max_concurrent();
-    if inner.queue.active_count() >= max_c {
+    if inner.queue.has_running() {
         inner
             .queue
-            .preempt_oldest_active_to_queued(job_id, &|ev| inner.emit(ev));
+            .preempt_running_to_queued(job_id, &|ev| inner.emit(ev));
     }
     if let Err(err) = inner
         .queue
@@ -531,10 +535,9 @@ fn spawn_game_download_task_with_control(
                 if ctrl.is_paused() {
                     break;
                 }
-                let max_c = inner.download_slots.max_concurrent();
                 if inner
                     .queue
-                    .try_acquire_slot_for_job(&job_id, &qjob, max_c, &|ev| inner.emit(ev))
+                    .try_acquire_slot_for_job(&job_id, &qjob, &|ev| inner.emit(ev))
                 {
                     break;
                 }

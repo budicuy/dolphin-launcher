@@ -1127,7 +1127,6 @@ fn test_pause_all_active_and_queued_moves_jobs_to_paused_and_sets_control() {
 
     let snap = q.snapshot();
     assert!(snap.running.is_none());
-    assert!(snap.active_jobs.is_empty());
     assert!(snap.queued.is_empty());
     assert_eq!(snap.paused_jobs.len(), 2);
     assert!(snap.paused_jobs.iter().all(|j| j.speed_bps == 0));

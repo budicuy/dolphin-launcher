@@ -215,16 +215,9 @@ pub fn resolve_active_action_state(
     let install_id = &card.id;
     let running_job = queue
         .snapshot
-        .active_jobs
-        .iter()
-        .find(|job| &job.install_id == install_id)
-        .or_else(|| {
-            queue
-                .snapshot
-                .running
-                .as_ref()
-                .filter(|job| &job.install_id == install_id)
-        });
+        .running
+        .as_ref()
+        .filter(|job| &job.install_id == install_id);
     let queued_job = queue
         .snapshot
         .queued
@@ -457,7 +450,6 @@ mod tests {
                 total_bytes: 10_000_000_000,
                 speed_bps: 50_000_000,
             }),
-            active_jobs: Vec::new(),
             queued: vec![QueueJob {
                 id: "job-2".into(),
                 install_id: "zzz".into(),

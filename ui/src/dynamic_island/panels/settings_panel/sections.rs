@@ -168,20 +168,6 @@ impl Render for IslandSettingsPanel {
                                 div()
                                     .text_size(t.typography.xs())
                                     .text_color(t.colors.text_muted)
-                                    .child("Max Concurrent (1-10)"),
-                            )
-                            .child(self.concurrent_downloads_input.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
                                     .child("Workers (1-8)"),
                             )
                             .child(self.download_workers_input.clone()),

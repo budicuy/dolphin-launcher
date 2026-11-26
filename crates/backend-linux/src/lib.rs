@@ -130,7 +130,6 @@ impl LinuxBackend {
         };
 
         let initial_latest_versions = schema.latest_versions.clone();
-        let initial_max_concurrent = schema.global.max_concurrent_downloads;
         let initial_workers = schema.global.download_workers;
         let initial_speed_kbps = schema.global.max_download_speed_kbps;
         let inner = Arc::new(LinuxBackendInner {
@@ -144,8 +143,8 @@ impl LinuxBackend {
             queue,
             media_cache,
             latest_versions: std::sync::Mutex::new(initial_latest_versions),
-            download_slots: Arc::new(DownloadSlotCoordinator::new(initial_max_concurrent)),
-            worker_pool: Arc::new(game_downloader::FairWorkerPool::new(initial_workers)),
+            download_slots: Arc::new(DownloadSlotCoordinator::new()),
+            worker_pool: Arc::new(game_downloader::WorkerPool::new(initial_workers)),
             rate_limiter: Arc::new(game_downloader::SharedRateLimiter::new(initial_speed_kbps)),
             http,
             handle: handle.clone(),

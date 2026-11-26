@@ -191,11 +191,6 @@ impl LinuxBackend {
         patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>> {
         self.bridge(move |inner| async move {
-            if patch.max_concurrent_downloads == Some(0) {
-                return Err(BackendError::Validation(
-                    "Max concurrent downloads must be at least 1".to_string(),
-                ));
-            }
             if let Some(workers) = patch.download_workers
                 && !(1..=8).contains(&workers)
             {
@@ -232,12 +227,6 @@ impl LinuxBackend {
                 if let Some(after_launch) = patch.after_launch {
                     guard.global.after_launch = Some(after_launch.into());
                     guard.global.exit_after_launch = after_launch.exits_launcher();
-                }
-                if let Some(max_concurrent_downloads) = patch.max_concurrent_downloads {
-                    guard.global.max_concurrent_downloads = max_concurrent_downloads;
-                    inner
-                        .download_slots
-                        .set_max_concurrent(max_concurrent_downloads);
                 }
                 if let Some(download_workers) = patch.download_workers {
                     guard.global.download_workers = download_workers;
