@@ -147,8 +147,6 @@ pub struct PersistedInstallSettings {
     #[serde(default)]
     pub gamescope: bool,
     #[serde(default)]
-    pub xxmi_enabled: bool,
-    #[serde(default)]
     pub prefix_path: String,
     #[serde(default)]
     pub resolution: String,
@@ -156,8 +154,6 @@ pub struct PersistedInstallSettings {
     pub gamescope_args: String,
     #[serde(default)]
     pub target_fps: u32,
-    #[serde(default)]
-    pub xxmi_path: String,
 }
 
 impl PersistedInstallSettings {
@@ -174,8 +170,6 @@ impl PersistedInstallSettings {
             gamescope_args: self.gamescope_args.clone(),
             fps_unlock: self.fps_unlock,
             target_fps: self.target_fps,
-            xxmi_enabled: self.xxmi_enabled,
-            xxmi_path: self.xxmi_path.clone(),
         }
     }
 
@@ -187,12 +181,10 @@ impl PersistedInstallSettings {
             gamemode: s.enable_gamemode,
             mangohud: s.enable_mangohud,
             gamescope: s.enable_gamescope,
-            xxmi_enabled: s.xxmi_enabled,
             prefix_path: s.prefix_path.clone(),
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
             target_fps: s.target_fps,
-            xxmi_path: s.xxmi_path.clone(),
         }
     }
 }

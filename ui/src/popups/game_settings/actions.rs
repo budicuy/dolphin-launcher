@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use gpui::Context;
-use hyperx_domain::{AuthkeyMode, ExternalTarget};
+use hyperx_domain::ExternalTarget;
 use hyperx_game_settings_ctrl::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
@@ -105,8 +105,6 @@ impl GameSettingsModal {
             self.gamescope_args_input.read(cx).text(),
             fps_unlock_checked,
             &raw_fps,
-            self.xxmi_toggle.read(cx).checked,
-            self.xxmi_path_input.read(cx).path(cx),
         ) {
             Ok(patch) => patch,
             Err(msg) => {
@@ -147,35 +145,6 @@ impl GameSettingsModal {
                 Err(err) => {
                     session.update(cx, |sess, cx| {
                         sess.push_toast(format!("Failed to save game settings: {err}"), true);
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    /// Triggers copying the game authkey in the selected mode.
-    pub fn copy_authkey(&mut self, mode: AuthkeyMode, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        let install_id = self.ctrl.install_id.clone();
-
-        let task = cx.background_executor().spawn(async move {
-            backend.copy_authkey(&install_id, mode).await
-        });
-
-        cx.spawn(async move |_this, cx| {
-            match task.await {
-                Ok(_key) => {
-                    session.update(cx, |sess, cx| {
-                        sess.push_toast("Authkey copied to clipboard successfully.", false);
-                        cx.notify();
-                    });
-                }
-                Err(err) => {
-                    session.update(cx, |sess, cx| {
-                        sess.push_toast(format!("Failed to copy authkey: {err}"), true);
                         cx.notify();
                     });
                 }

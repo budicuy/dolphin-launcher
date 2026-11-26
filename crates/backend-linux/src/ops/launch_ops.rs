@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use hyperx_backend_api::BackendFuture;
 use hyperx_domain::{
-    AuthkeyMode, BackendError, BackendEvent, ExternalTarget, GameAction, RunningState,
+    BackendError, BackendEvent, ExternalTarget, GameAction, RunningState,
 };
 
 use crate::ops::download_ops::{
@@ -195,7 +195,7 @@ impl LinuxBackend {
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
             )?;
 
-            // Build default environment variables (mangohud, gamemode, fps_unlock/target_fps, xxmi)
+            // Build default environment variables (mangohud, gamemode, fps_unlock/target_fps)
             // and override with user env_vars
             let mut env_map = BTreeMap::new();
 
@@ -212,12 +212,6 @@ impl LinuxBackend {
                     "DXVK_FRAME_RATE".to_string(),
                     inst.settings.target_fps.to_string(),
                 );
-            }
-            if inst.settings.xxmi_enabled {
-                env_map.insert("XXMI_ENABLE".to_string(), "1".to_string());
-                if !inst.settings.xxmi_path.is_empty() {
-                    env_map.insert("XXMI_PATH".to_string(), inst.settings.xxmi_path.clone());
-                }
             }
 
             let user_pairs = parse_env_vars(&inst.settings.env_vars)?;
@@ -323,16 +317,6 @@ impl LinuxBackend {
 
             Ok(())
         })
-    }
-
-    pub(crate) fn copy_authkey_impl(
-        &self,
-        _install_id: &str,
-        _mode: AuthkeyMode,
-    ) -> BackendFuture<Result<String, BackendError>> {
-        Box::pin(std::future::ready(Err(BackendError::Validation(
-            "Authkey export is not supported in Linux backend Phase 1".to_string(),
-        ))))
     }
 
     pub(crate) fn open_external_impl(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {

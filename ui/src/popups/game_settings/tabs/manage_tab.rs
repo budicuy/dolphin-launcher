@@ -1,6 +1,5 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, InteractiveElement, MouseButton, ParentElement, Styled, Window, div};
-use hyperx_domain::AuthkeyMode;
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::tokens::DesignTokens;
 
@@ -16,7 +15,7 @@ impl GameSettingsModal {
     ) -> gpui::Div {
         let install_id = self.ctrl.install_id.clone();
         let lib_read = self.library.read(cx);
-                let prefix_dir = self.shared_prefix_dir(cx).to_string_lossy().to_string();
+                let prefix_dir = self.game_prefix_data_dir(cx).to_string_lossy().to_string();
                 let install_dir = lib_read
                     .details
                     .get(&install_id)
@@ -28,9 +27,6 @@ impl GameSettingsModal {
                 let entity_check_updates = cx.entity().clone();
                 let entity_verify_files = cx.entity().clone();
                 let entity_apply_packs = cx.entity().clone();
-                let entity_copy_url = cx.entity().clone();
-                let entity_copy_raw = cx.entity().clone();
-                let entity_copy_clip = cx.entity().clone();
 
                 let optional_packs_card = if self.ctrl.is_loading_packs
                     || !self.ctrl.available_optional_packages.is_empty()
@@ -287,13 +283,19 @@ impl GameSettingsModal {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_size(t.typography.body())
                                             .text_color(t.colors.text_primary)
-                                            .child("Open Wine Prefix Directory"),
+                                            .child("Game Prefix Data Location"),
                                     )
                                     .child(
                                         div()
                                             .text_size(t.typography.xs())
                                             .text_color(t.colors.text_muted)
                                             .child(prefix_dir.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_muted)
+                                            .child("Prefix location is managed globally in Settings"),
                                     ),
                             )
                             .child(focusable_button(
@@ -311,72 +313,6 @@ impl GameSettingsModal {
                                     });
                                 },
                             )),
-                    )
-                    .child(
-                        div()
-                            .p(t.scale.space_md())
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .rounded(t.radius.md)
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_sm())
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_size(t.typography.body())
-                                    .text_color(t.colors.text_primary)
-                                    .child("Export Game Wish / Gacha Authkey"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .child("Export game authkey for wish counter tools like Paimon.moe or Star Rail Station."),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_sm())
-                                    .child(focusable_button(
-                                        "gs_copy_authkey_url_btn",
-                                        &self.copy_url_focus,
-                                        Button::secondary("Copy URL").size(ButtonSize::Sm),
-                                        window,
-                                        cx,
-                                        move |_window, cx| {
-                                            entity_copy_url.update(cx, |this, cx| {
-                                                this.copy_authkey(AuthkeyMode::Url, cx);
-                                            });
-                                        },
-                                    ))
-                                    .child(focusable_button(
-                                        "gs_copy_authkey_raw_btn",
-                                        &self.copy_raw_focus,
-                                        Button::secondary("Copy Raw Key").size(ButtonSize::Sm),
-                                        window,
-                                        cx,
-                                        move |_window, cx| {
-                                            entity_copy_raw.update(cx, |this, cx| {
-                                                this.copy_authkey(AuthkeyMode::Raw, cx);
-                                            });
-                                        },
-                                    ))
-                                    .child(focusable_button(
-                                        "gs_copy_authkey_clip_btn",
-                                        &self.copy_clipboard_focus,
-                                        Button::secondary("Direct Clipboard").size(ButtonSize::Sm),
-                                        window,
-                                        cx,
-                                        move |_window, cx| {
-                                            entity_copy_clip.update(cx, |this, cx| {
-                                                this.copy_authkey(AuthkeyMode::Clipboard, cx);
-                                            });
-                                        },
-                                    )),
-                            ),
                     )
     }
 }

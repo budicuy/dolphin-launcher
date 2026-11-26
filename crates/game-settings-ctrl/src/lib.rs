@@ -1,4 +1,4 @@
-//! Pure headless Game Settings controller, 7-tab metadata, FPS/args validation,
+//! Pure headless Game Settings controller, 5-tab metadata, FPS/args validation,
 //! optional packs tracking, and uninstall confirmation gating (zero GPUI).
 
 use std::collections::HashSet;
@@ -7,11 +7,9 @@ use hyperx_domain::{
     GameSettingTab, InstallSettingPatch, InstallSettings, OptionalPackageInfo, UninstallOptions,
 };
 
-/// Complete canonical list of all 7 Linux GameSettings tabs.
-pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
-    GameSettingTab::General,
+/// Complete canonical list of all 5 Linux GameSettings tabs.
+pub const GAME_SETTING_TABS: [GameSettingTab; 5] = [
     GameSettingTab::Launch,
-    GameSettingTab::Xxmi,
     GameSettingTab::Fps,
     GameSettingTab::Compat,
     GameSettingTab::Manage,
@@ -21,9 +19,7 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
 /// Returns the display label for a [`GameSettingTab`].
 pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
     match tab {
-        GameSettingTab::General => "General",
         GameSettingTab::Launch => "Launch",
-        GameSettingTab::Xxmi => "XXMI Mods",
         GameSettingTab::Fps => "FPS Unlock",
         GameSettingTab::Compat => "Compatibility",
         GameSettingTab::Manage => "Manage",
@@ -80,8 +76,6 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         gamescope_args: String::new(),
         fps_unlock: false,
         target_fps: 144,
-        xxmi_enabled: false,
-        xxmi_path: String::new(),
     }
 }
 
@@ -113,8 +107,6 @@ pub fn build_install_setting_patch(
     gamescope_args: &str,
     fps_unlock: bool,
     raw_target_fps: &str,
-    xxmi_enabled: bool,
-    xxmi_path: &str,
 ) -> Result<InstallSettingPatch, &'static str> {
     let target_fps = validate_target_fps(raw_target_fps, fps_unlock)?;
     Ok(InstallSettingPatch {
@@ -128,8 +120,6 @@ pub fn build_install_setting_patch(
         gamescope_args: Some(gamescope_args.to_string()),
         fps_unlock: Some(fps_unlock),
         target_fps,
-        xxmi_enabled: Some(xxmi_enabled),
-        xxmi_path: Some(xxmi_path.to_string()),
     })
 }
 
@@ -164,12 +154,6 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(tf) = patch.target_fps {
         settings.target_fps = tf;
-    }
-    if let Some(xe) = patch.xxmi_enabled {
-        settings.xxmi_enabled = xe;
-    }
-    if let Some(ref xp) = patch.xxmi_path {
-        settings.xxmi_path = xp.clone();
     }
 }
 
@@ -206,7 +190,7 @@ impl Default for GameSettingsController {
     fn default() -> Self {
         Self {
             install_id: String::new(),
-            active_tab: GameSettingTab::General,
+            active_tab: GameSettingTab::Launch,
             is_uninstalling: false,
             available_optional_packages: Vec::new(),
             selected_optional_packages: HashSet::new(),
@@ -346,19 +330,15 @@ mod tests {
 
     #[test]
     fn game_setting_tabs_completeness() {
-        assert_eq!(GAME_SETTING_TABS.len(), 7);
-        assert_eq!(GAME_SETTING_TABS[0], GameSettingTab::General);
-        assert_eq!(GAME_SETTING_TABS[1], GameSettingTab::Launch);
-        assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Xxmi);
-        assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Fps);
-        assert_eq!(GAME_SETTING_TABS[4], GameSettingTab::Compat);
-        assert_eq!(GAME_SETTING_TABS[5], GameSettingTab::Manage);
-        assert_eq!(GAME_SETTING_TABS[6], GameSettingTab::Uninstall);
+        assert_eq!(GAME_SETTING_TABS.len(), 5);
+        assert_eq!(GAME_SETTING_TABS[0], GameSettingTab::Launch);
+        assert_eq!(GAME_SETTING_TABS[1], GameSettingTab::Fps);
+        assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Compat);
+        assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Manage);
+        assert_eq!(GAME_SETTING_TABS[4], GameSettingTab::Uninstall);
 
         for tab in [
-            GameSettingTab::General,
             GameSettingTab::Launch,
-            GameSettingTab::Xxmi,
             GameSettingTab::Fps,
             GameSettingTab::Compat,
             GameSettingTab::Manage,
@@ -368,8 +348,8 @@ mod tests {
             assert!(!game_setting_tab_label(tab).is_empty());
         }
 
-        assert_eq!(next_tab_index(0, true), 6);
-        assert_eq!(next_tab_index(6, false), 0);
+        assert_eq!(next_tab_index(0, true), 4);
+        assert_eq!(next_tab_index(4, false), 0);
     }
 
     #[test]
@@ -421,8 +401,6 @@ mod tests {
             "",
             true,
             "120",
-            false,
-            "",
         )
         .expect("valid patch");
         let mut settings = default_install_settings("wuwa-1");
@@ -450,6 +428,6 @@ mod tests {
         ctrl.toggle_optional_package("jp");
         assert!(ctrl.selected_optional_packages.contains("jp"));
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Uninstall);
-        assert_eq!(ctrl.step_tab(false), GameSettingTab::General);
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Launch);
     }
 }

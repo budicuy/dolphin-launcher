@@ -12,7 +12,7 @@ use hyperx_backend_linux::{
     LinuxBackend, LinuxBackendConfig, LinuxDirs,
 };
 use hyperx_domain::{
-    builtin_catalog_entries, AuthkeyMode, BackendError, BackendEvent, CreateInstallRequest, GameAction,
+    builtin_catalog_entries, BackendError, BackendEvent, CreateInstallRequest, GameAction,
     InstallSettingPatch, RunningState, UninstallOptions,
 };
 
@@ -402,23 +402,6 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
     let snap = backend.bootstrap().await.expect("bootstrap");
     assert_eq!(snap.installs.len(), 1);
     assert_eq!(snap.installs[0].id, id2);
-}
-
-#[tokio::test]
-async fn test_e2e_copy_authkey_validation_error() {
-    let tmp = tempdir().expect("tempdir");
-    let server = start_mock_server(|_| HashMap::new()).await;
-    let config = create_test_config(&tmp, &server.base_url);
-
-    let backend = LinuxBackend::with_config(config).expect("init backend");
-
-    let result = backend.copy_authkey("genshin", AuthkeyMode::Url).await;
-    match result {
-        Err(BackendError::Validation(_)) => {
-            // Success: Phase 1 returns BackendError::Validation
-        }
-        other => panic!("Expected BackendError::Validation, got: {:?}", other),
-    }
 }
 
 #[tokio::test]

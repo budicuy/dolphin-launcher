@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_channel::Sender;
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
-    AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, ConnectivityStatus,
+    BackendError, BackendEvent, BootstrapSnapshot, ConnectivityStatus,
     CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo,
     GlobalSettings, GlobalSettingsPatch, InstallCard, InstallDetails, InstallId,
     InstallSettingPatch, InstallSettings, NativeProtonStatus, QueueCommand, QueueSnapshot,
@@ -192,12 +192,6 @@ impl LauncherBackend for StubBackend {
             if let Some(v) = patch.target_fps {
                 settings.target_fps = v;
             }
-            if let Some(v) = patch.xxmi_enabled {
-                settings.xxmi_enabled = v;
-            }
-            if let Some(v) = patch.xxmi_path {
-                settings.xxmi_path = v;
-            }
             settings.clone()
         };
         self.emit(BackendEvent::InstallSettingsUpdated {
@@ -280,14 +274,6 @@ impl LauncherBackend for StubBackend {
         _patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
-    }
-
-    fn copy_authkey(
-        &self,
-        _install_id: &str,
-        _mode: AuthkeyMode,
-    ) -> BackendFuture<Result<String, BackendError>> {
-        ready(Ok(String::new()))
     }
 
     fn open_external(&self, _target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {

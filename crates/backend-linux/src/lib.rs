@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
-    builtin_catalog_entries, AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot,
+    builtin_catalog_entries, BackendError, BackendEvent, BootstrapSnapshot,
     CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch,
     InstallDetails, InstallId, InstallSettingPatch, QueueCommand, QueueJob, RunningState,
     UninstallOptions,
@@ -338,14 +338,6 @@ impl LauncherBackend for LinuxBackend {
         patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>> {
         self.update_global_settings_impl(patch)
-    }
-
-    fn copy_authkey(
-        &self,
-        install_id: &str,
-        mode: AuthkeyMode,
-    ) -> BackendFuture<Result<String, BackendError>> {
-        self.copy_authkey_impl(install_id, mode)
     }
 
     fn open_external(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {

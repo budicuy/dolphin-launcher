@@ -22,9 +22,7 @@ pub enum ActivePopup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GameSettingTab {
     #[default]
-    General,
     Launch,
-    Xxmi,
     Fps,
     Compat,
     Manage,

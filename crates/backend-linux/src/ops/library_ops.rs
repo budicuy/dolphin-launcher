@@ -622,12 +622,6 @@ impl LinuxBackend {
                 if let Some(f) = patch.target_fps {
                     inst.settings.target_fps = f;
                 }
-                if let Some(b) = patch.xxmi_enabled {
-                    inst.settings.xxmi_enabled = b;
-                }
-                if let Some(p) = patch.xxmi_path {
-                    inst.settings.xxmi_path = p;
-                }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
 
