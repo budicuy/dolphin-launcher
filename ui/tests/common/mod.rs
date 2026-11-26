@@ -174,6 +174,9 @@ impl LauncherBackend for StubBackend {
             if let Some(v) = patch.prefix_path {
                 settings.prefix_path = v;
             }
+            if let Some(v) = patch.wuwa_quality {
+                settings.wuwa_quality = v;
+            }
             if let Some(v) = patch.enable_mangohud {
                 settings.enable_mangohud = v;
             }

@@ -62,6 +62,36 @@ pub fn next_focus_index(current: Option<usize>, count: usize, reverse: bool) -> 
     }
 }
 
+/// Normalizes a WuWa quality tier string (`sd`, `hd`, `uhd`, case-insensitive).
+pub fn normalize_wuwa_quality(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sd" => Some("sd"),
+        "hd" => Some("hd"),
+        "uhd" => Some("uhd"),
+        _ => None,
+    }
+}
+
+/// Resolves the active WuWa quality tier from `wuwa_quality` and `installed_packages`.
+/// If `wuwa_quality` is valid and either `installed_packages` is empty or contains it, returns it.
+/// Otherwise falls back to the highest installed tier (`uhd` > `hd` > `sd`), or `None`.
+pub fn resolve_active_wuwa_quality(
+    wuwa_quality: &str,
+    installed_packages: &HashSet<String>,
+) -> Option<&'static str> {
+    if let Some(q) = normalize_wuwa_quality(wuwa_quality)
+        && (installed_packages.is_empty()
+            || installed_packages.iter().any(|p| p.eq_ignore_ascii_case(q)))
+    {
+        return Some(q);
+    }
+    ["uhd", "hd", "sd"].into_iter().find(|&tier| {
+        installed_packages
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(tier))
+    })
+}
+
 /// Returns default fallback [`InstallSettings`] when none are stored for `install_id`.
 pub fn default_install_settings(install_id: &str) -> InstallSettings {
     InstallSettings {
@@ -76,6 +106,7 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         gamescope_args: String::new(),
         fps_unlock: false,
         target_fps: 144,
+        wuwa_quality: String::new(),
     }
 }
 
@@ -107,6 +138,7 @@ pub fn build_install_setting_patch(
     gamescope_args: &str,
     fps_unlock: bool,
     raw_target_fps: &str,
+    wuwa_quality: &str,
 ) -> Result<InstallSettingPatch, &'static str> {
     let target_fps = validate_target_fps(raw_target_fps, fps_unlock)?;
     Ok(InstallSettingPatch {
@@ -120,6 +152,7 @@ pub fn build_install_setting_patch(
         gamescope_args: Some(gamescope_args.to_string()),
         fps_unlock: Some(fps_unlock),
         target_fps,
+        wuwa_quality: Some(normalize_wuwa_quality(wuwa_quality).unwrap_or("").to_string()),
     })
 }
 
@@ -155,6 +188,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     if let Some(tf) = patch.target_fps {
         settings.target_fps = tf;
     }
+    if let Some(ref wq) = patch.wuwa_quality {
+        settings.wuwa_quality = wq.clone();
+    }
 }
 
 /// Constructs [`UninstallOptions`] when acknowledgement is confirmed.
@@ -184,6 +220,8 @@ pub struct GameSettingsController {
     pub installed_optional_packages: HashSet<String>,
     pub is_loading_packs: bool,
     pub packs_generation: u64,
+    pub active_wuwa_quality: String,
+    pub pending_quality_download: Option<String>,
 }
 
 impl Default for GameSettingsController {
@@ -197,6 +235,8 @@ impl Default for GameSettingsController {
             installed_optional_packages: HashSet::new(),
             is_loading_packs: false,
             packs_generation: 0,
+            active_wuwa_quality: String::new(),
+            pending_quality_download: None,
         }
     }
 }
@@ -219,6 +259,7 @@ impl GameSettingsController {
         self.available_optional_packages.clear();
         self.packs_generation = self.packs_generation.wrapping_add(1);
         self.is_loading_packs = has_details;
+        self.pending_quality_download = None;
         self.packs_generation
     }
 
@@ -240,20 +281,14 @@ impl GameSettingsController {
     }
 
     /// Toggles selection of an optional package id.
-    /// WuWa quality packs (`sd`, `hd`, `uhd`) are mutually exclusive (radio-style).
+    /// Empty/whitespace-only IDs are ignored.
     pub fn toggle_optional_package(&mut self, pkg_id: &str) {
-        let is_wuwa_quality = pkg_id.eq_ignore_ascii_case("sd")
-            || pkg_id.eq_ignore_ascii_case("hd")
-            || pkg_id.eq_ignore_ascii_case("uhd");
-        if is_wuwa_quality {
-            self.selected_optional_packages.retain(|id| {
-                !id.eq_ignore_ascii_case("sd")
-                    && !id.eq_ignore_ascii_case("hd")
-                    && !id.eq_ignore_ascii_case("uhd")
-            });
-            self.selected_optional_packages.insert(pkg_id.to_string());
-        } else if !self.selected_optional_packages.remove(pkg_id) {
-            self.selected_optional_packages.insert(pkg_id.to_string());
+        let trimmed = pkg_id.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if !self.selected_optional_packages.remove(trimmed) {
+            self.selected_optional_packages.insert(trimmed.to_string());
         }
     }
 
@@ -353,21 +388,22 @@ mod tests {
     }
 
     #[test]
-    fn wuwa_quality_packs_are_mutually_exclusive_while_audio_packs_stay_multi_select() {
+    fn wuwa_quality_packs_and_audio_packs_are_multi_select() {
         let mut ctrl = GameSettingsController::default();
         ctrl.toggle_optional_package("sd");
         assert!(ctrl.selected_optional_packages.contains("sd"));
 
         ctrl.toggle_optional_package("hd");
-        assert!(!ctrl.selected_optional_packages.contains("sd"));
+        assert!(ctrl.selected_optional_packages.contains("sd"));
         assert!(ctrl.selected_optional_packages.contains("hd"));
 
-        // Clicking already-selected quality pack keeps it selected
+        // Clicking already-selected quality pack toggles it off
         ctrl.toggle_optional_package("hd");
-        assert!(ctrl.selected_optional_packages.contains("hd"));
+        assert!(!ctrl.selected_optional_packages.contains("hd"));
+        assert!(ctrl.selected_optional_packages.contains("sd"));
 
         ctrl.toggle_optional_package("UHD");
-        assert!(!ctrl.selected_optional_packages.contains("hd"));
+        assert!(ctrl.selected_optional_packages.contains("sd"));
         assert!(ctrl.selected_optional_packages.contains("UHD"));
 
         // Audio packs remain multi-select
@@ -380,6 +416,29 @@ mod tests {
         ctrl.toggle_optional_package("ja-jp");
         assert!(!ctrl.selected_optional_packages.contains("ja-jp"));
         assert!(ctrl.selected_optional_packages.contains("en-us"));
+    }
+
+    #[test]
+    fn resolve_active_wuwa_quality_handles_active_and_fallback_tiers() {
+        assert_eq!(normalize_wuwa_quality(" HD "), Some("hd"));
+        assert_eq!(normalize_wuwa_quality("unknown"), None);
+
+        let empty = HashSet::new();
+        assert_eq!(resolve_active_wuwa_quality("hd", &empty), Some("hd"));
+        assert_eq!(resolve_active_wuwa_quality("", &empty), None);
+
+        let both = HashSet::from(["hd".to_string(), "uhd".to_string()]);
+        assert_eq!(resolve_active_wuwa_quality("hd", &both), Some("hd"));
+
+        let only_sd_hd = HashSet::from(["sd".to_string(), "hd".to_string()]);
+        assert_eq!(
+            resolve_active_wuwa_quality("uhd", &only_sd_hd),
+            Some("hd")
+        );
+        assert_eq!(
+            resolve_active_wuwa_quality("", &only_sd_hd),
+            Some("hd")
+        );
     }
 
     #[test]
@@ -401,11 +460,13 @@ mod tests {
             "",
             true,
             "120",
+            "HD",
         )
         .expect("valid patch");
         let mut settings = default_install_settings("wuwa-1");
         apply_install_setting_patch(&mut settings, &patch);
         assert_eq!(settings.target_fps, 120);
+        assert_eq!(settings.wuwa_quality, "hd");
         assert!(settings.enable_mangohud);
         assert!(settings.fps_unlock);
 

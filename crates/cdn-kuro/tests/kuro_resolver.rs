@@ -363,3 +363,102 @@ async fn test_kuro_multipack_index_files_combines_common_and_hd() {
     );
     srv.abort();
 }
+
+#[tokio::test]
+async fn test_kuro_multipack_deduplicates_overlapping_quality_packs() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let common_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "Client/Binaries/Win64/Wuthering Waves.exe", "md5": "c1", "size": 1000 }
+            ]
+        }))
+        .unwrap(),
+    );
+    let hd_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "Client/Content/Paks/pakchunk_shared.pak", "md5": "hd_shared", "size": 2000 },
+                { "dest": "Client/Content/Paks/pakchunk_hd.pak", "md5": "hd_only", "size": 500 }
+            ]
+        }))
+        .unwrap(),
+    );
+    let uhd_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "Client/Content/Paks/pakchunk_shared.pak", "md5": "uhd_shared", "size": 3000 },
+                { "dest": "Client/Content/Paks/pakchunk_uhd.pak", "md5": "uhd_only", "size": 1500 }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let common_json = Arc::clone(&common_json);
+            let hd_json = Arc::clone(&hd_json);
+            let uhd_json = Arc::clone(&uhd_json);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body: &[u8] = if path == "/common/indexFile.json" {
+                    &common_json
+                } else if path == "/hd/indexFile.json" {
+                    &hd_json
+                } else if path == "/uhd/indexFile.json" {
+                    &uhd_json
+                } else {
+                    b""
+                };
+                let resp = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.latest_version = Some("3.8.0".into());
+    spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
+
+    let http = default_http_client();
+    let release = resolve_kuro_release(&http, &spec, &["hd".to_string(), "uhd".to_string()])
+        .await
+        .unwrap();
+    // common (1000) + hd_only (500) + uhd_shared (3000, replacing hd_shared 2000) + uhd_only (1500) = 6000
+    assert_eq!(release.files.len(), 4);
+    assert_eq!(release.total_size_bytes, 6000);
+    let shared = release
+        .files
+        .iter()
+        .find(|f| f.dest == "Client/Content/Paks/pakchunk_shared.pak")
+        .unwrap();
+    assert_eq!(shared.md5, "uhd_shared");
+    assert_eq!(shared.size, 3000);
+    srv.abort();
+}

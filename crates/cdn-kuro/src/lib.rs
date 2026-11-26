@@ -223,6 +223,7 @@ fn append_kuro_resources(
     exclude_prefixes: &[String],
     files: &mut Vec<KuroFilePlan>,
     total_size: &mut u64,
+    seen: &mut std::collections::HashMap<String, usize>,
 ) -> Result<(), BackendError> {
     for item in items {
         let _ = validate_safe_relative_path(&item.dest)?;
@@ -232,12 +233,26 @@ fn append_kuro_resources(
         {
             continue;
         }
-        *total_size = total_size.saturating_add(item.size);
-        files.push(KuroFilePlan {
-            dest: item.dest,
-            md5: item.md5,
-            size: item.size,
-        });
+        if let Some(&idx) = seen.get(&item.dest) {
+            let prev_size = files[idx].size;
+            *total_size = total_size
+                .saturating_sub(prev_size)
+                .saturating_add(item.size);
+            files[idx] = KuroFilePlan {
+                dest: item.dest,
+                md5: item.md5,
+                size: item.size,
+            };
+        } else {
+            let idx = files.len();
+            seen.insert(item.dest.clone(), idx);
+            *total_size = total_size.saturating_add(item.size);
+            files.push(KuroFilePlan {
+                dest: item.dest,
+                md5: item.md5,
+                size: item.size,
+            });
+        }
     }
     Ok(())
 }
@@ -326,6 +341,7 @@ pub async fn resolve_kuro_release(
 
         let mut files = Vec::new();
         let mut total_size = 0u64;
+        let mut seen = std::collections::HashMap::new();
 
         for pack_url in &urls_to_fetch {
             let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, pack_url).await?;
@@ -334,6 +350,7 @@ pub async fn resolve_kuro_release(
                 &spec.exclude_prefixes,
                 &mut files,
                 &mut total_size,
+                &mut seen,
             )?;
         }
 
@@ -381,11 +398,13 @@ pub async fn resolve_kuro_release(
 
     let mut files = Vec::with_capacity(payload.resource.len());
     let mut total_size = 0u64;
+    let mut seen = std::collections::HashMap::with_capacity(payload.resource.len());
     append_kuro_resources(
         payload.resource,
         &spec.exclude_prefixes,
         &mut files,
         &mut total_size,
+        &mut seen,
     )?;
 
     Ok(KuroResolvedRelease {

@@ -188,4 +188,32 @@ fn test_legacy_persisted_install_settings_ignores_removed_xxmi_fields() {
     assert!(parsed.mangohud);
     assert_eq!(parsed.prefix_path, "/prefixes/TEST");
     assert_eq!(parsed.target_fps, 120);
+    assert_eq!(parsed.wuwa_quality, "");
+}
+
+#[test]
+fn test_wuwa_quality_persisted_legacy_default_and_roundtrip() {
+    let legacy_json = r#"{
+        "launch_args": "-dx11",
+        "target_fps": 60
+    }"#;
+    let parsed: hyperx_storage::PersistedInstallSettings =
+        serde_json::from_str(legacy_json).expect("legacy config without wuwa_quality");
+    assert_eq!(parsed.wuwa_quality, "");
+    let domain = parsed.to_domain("wuwa-1", "Wuthering Waves.exe");
+    assert_eq!(domain.wuwa_quality, "");
+
+    let mut updated = domain;
+    updated.wuwa_quality = "hd".to_string();
+    let persisted = hyperx_storage::PersistedInstallSettings::from_domain(&updated);
+    let serialized = serde_json::to_string(&persisted).expect("serialize");
+    let reloaded: hyperx_storage::PersistedInstallSettings =
+        serde_json::from_str(&serialized).expect("reload");
+    assert_eq!(reloaded.wuwa_quality, "hd");
+    assert_eq!(
+        reloaded
+            .to_domain("wuwa-1", "Wuthering Waves.exe")
+            .wuwa_quality,
+        "hd"
+    );
 }

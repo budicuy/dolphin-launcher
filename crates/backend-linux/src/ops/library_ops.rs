@@ -393,6 +393,13 @@ impl LinuxBackend {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: String::new(),
                         launch_args: String::new(),
+                        wuwa_quality: if game_id.eq_ignore_ascii_case("wuwa") {
+                            crate::ops::download_ops::highest_wuwa_quality_in(
+                                &selected_optional_packages,
+                            )
+                        } else {
+                            String::new()
+                        },
                         ..Default::default()
                     },
                 };
@@ -540,6 +547,10 @@ impl LinuxBackend {
                 }
                 if let Some(f) = patch.target_fps {
                     inst.settings.target_fps = f;
+                }
+                if let Some(q) = patch.wuwa_quality {
+                    inst.settings.wuwa_quality =
+                        crate::ops::download_ops::normalize_wuwa_quality_tier(&q);
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);

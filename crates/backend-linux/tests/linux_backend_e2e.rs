@@ -1733,7 +1733,78 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
 }
 
 #[tokio::test]
-async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
+async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"WUWA_EXE_SWITCH";
+    let sd_bytes = b"WUWA_SD_SWITCH";
+    let hd_bytes = b"WUWA_HD_SWITCH";
+    let uhd_bytes = b"WUWA_UHD_SWITCH";
+
+    let (_server, config, registry) =
+        setup_mock_wuwa_multipack_env(&tmp, "3.9.2", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
+            .await;
+
+    let wuwa_dir = tmp.path().join("WuWaSwitch");
+    let win64_dir = wuwa_dir.join("Client/Binaries/Win64");
+    fs::create_dir_all(&win64_dir).unwrap();
+    fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
+
+    let backend = LinuxBackend::with_config_and_registry(config, registry).expect("init backend");
+    let _ = backend.bootstrap().await.expect("bootstrap");
+
+    let wuwa_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: wuwa_dir.to_string_lossy().into_owned(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            verify_on_import: false,
+            selected_optional_packages: vec!["hd".into(), "uhd".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("import wuwa");
+
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    let settings = snap.install_settings.get(&wuwa_id).expect("wuwa settings");
+    assert_eq!(settings.wuwa_quality, "uhd");
+
+    // Switch active quality to "hd"
+    backend
+        .update_install_setting(
+            &wuwa_id,
+            InstallSettingPatch {
+                wuwa_quality: Some("hd".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("switch wuwa_quality to hd");
+
+    let snap_after_switch = backend.bootstrap().await.expect("bootstrap after switch");
+    let settings_after_switch = snap_after_switch
+        .install_settings
+        .get(&wuwa_id)
+        .expect("wuwa settings after switch");
+    assert_eq!(settings_after_switch.wuwa_quality, "hd");
+
+    // Remove "hd" pack -> should automatically fall back to "uhd"
+    backend
+        .update_optional_packages(&wuwa_id, vec!["uhd".into()])
+        .await
+        .expect("remove hd optional package");
+
+    let snap_after_remove = backend.bootstrap().await.expect("bootstrap after remove");
+    let settings_after_remove = snap_after_remove
+        .install_settings
+        .get(&wuwa_id)
+        .expect("wuwa settings after remove");
+    assert_eq!(settings_after_remove.wuwa_quality, "uhd");
+}
+
+#[tokio::test]
+async fn test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_default_quality() {
     let tmp = tempdir().expect("tempdir");
     let exe_bytes = b"WUWA_EXE_NORM";
     let sd_bytes = b"WUWA_SD_NORM";
@@ -1761,7 +1832,7 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
     let backend = LinuxBackend::with_config_and_registry(config, registry).expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
-    // 1. Multiple WuWa tiers (sd, HD, uhd) + duplicate audio + whitespace -> highest tier ("uhd") wins
+    // 1. Multiple WuWa tiers (sd, HD, uhd) + duplicate audio + whitespace -> all tiers preserved canonical lowercase, default wuwa_quality is "uhd"
     let wuwa_id = backend
         .add_install(CreateInstallRequest {
             game_id: "wuwa".into(),
@@ -1781,13 +1852,21 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
             ..Default::default()
         })
         .await
-        .expect("import wuwa with conflicting quality tiers");
+        .expect("import wuwa with multiple quality tiers");
 
     let details = backend.select_install(&wuwa_id).await.expect("select wuwa");
     assert_eq!(
         details.selected_optional_packages,
-        vec!["ja-jp".to_string(), "uhd".to_string()]
+        vec![
+            "sd".to_string(),
+            "hd".to_string(),
+            "uhd".to_string(),
+            "ja-jp".to_string()
+        ]
     );
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    let settings = snap.install_settings.get(&wuwa_id).expect("wuwa settings");
+    assert_eq!(settings.wuwa_quality, "uhd");
 
     let mut completed = false;
     for _ in 0..80 {
@@ -1806,20 +1885,33 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
 
     assert_eq!(
         fs::read(wuwa_dir.join("Client/Content/Paks/uhd_pack.pak"))
-            .expect("only highest tier uhd pack should be downloaded"),
+            .expect("uhd pack should be downloaded"),
         uhd_bytes
     );
-    assert!(!wuwa_dir.join("Client/Content/Paks/hd_pack.pak").exists());
-    assert!(!wuwa_dir.join("Client/Content/Paks/sd_pack.pak").exists());
+    assert_eq!(
+        fs::read(wuwa_dir.join("Client/Content/Paks/hd_pack.pak"))
+            .expect("hd pack should be downloaded"),
+        hd_bytes
+    );
+    assert_eq!(
+        fs::read(wuwa_dir.join("Client/Content/Paks/sd_pack.pak"))
+            .expect("sd pack should be downloaded"),
+        sd_bytes
+    );
 
     let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&wuwa_dir)
         .expect(".hyperx-manifest.json written");
     assert_eq!(
         manifest.selected_components,
-        vec!["ja-jp".to_string(), "uhd".to_string()]
+        vec![
+            "sd".to_string(),
+            "hd".to_string(),
+            "uhd".to_string(),
+            "ja-jp".to_string()
+        ]
     );
 
-    // 2. sd + HD -> hd wins (canonical lowercase)
+    // 2. sd + HD -> both preserved (canonical lowercase), default wuwa_quality is "hd"
     let wuwa_id2 = backend
         .add_install(CreateInstallRequest {
             game_id: "wuwa".into(),
@@ -1834,7 +1926,13 @@ async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
         .await
         .expect("import second wuwa");
     let details2 = backend.select_install(&wuwa_id2).await.expect("select wuwa2");
-    assert_eq!(details2.selected_optional_packages, vec!["hd".to_string()]);
+    assert_eq!(
+        details2.selected_optional_packages,
+        vec!["sd".to_string(), "hd".to_string()]
+    );
+    let snap2 = backend.bootstrap().await.expect("bootstrap2");
+    let settings2 = snap2.install_settings.get(&wuwa_id2).expect("wuwa2 settings");
+    assert_eq!(settings2.wuwa_quality, "hd");
 
     // 3. Non-WuWa game deduplicates and trims without stripping non-WuWa packs
     let genshin_id = backend

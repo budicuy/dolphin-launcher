@@ -306,7 +306,12 @@ impl LinuxBackend {
             let env_pairs: Vec<(String, String)> = env_map.into_iter().collect();
 
             let mut args = parse_launch_args(&inst.settings.launch_args)?;
-            apply_dynamic_game_launch_args(&inst.game_id, &inst.selected_optional_packages, &mut args);
+            apply_dynamic_game_launch_args(
+                &inst.game_id,
+                &inst.settings.wuwa_quality,
+                &inst.selected_optional_packages,
+                &mut args,
+            );
             let executable = PathBuf::from(&inst.executable_path);
             if !executable.exists() {
                 return Err(BackendError::NotFound(format!(
@@ -454,6 +459,7 @@ impl LinuxBackend {
 
 fn apply_dynamic_game_launch_args(
     game_id: &str,
+    wuwa_quality: &str,
     selected_optional_packages: &[String],
     args: &mut Vec<String>,
 ) {
@@ -474,6 +480,13 @@ fn apply_dynamic_game_launch_args(
             .any(|pkg| pkg.eq_ignore_ascii_case(target))
     };
 
+    let active_tier = crate::ops::download_ops::normalize_wuwa_quality_tier(wuwa_quality);
+    if !active_tier.is_empty() && (selected_optional_packages.is_empty() || has_pkg(&active_tier))
+    {
+        args.push(format!("-krqlv={active_tier}"));
+        return;
+    }
+
     if has_pkg("uhd") {
         args.push("-krqlv=uhd".to_string());
     } else if has_pkg("hd") {
@@ -490,29 +503,30 @@ mod tests {
     #[test]
     fn wuwa_injects_sd() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", &["sd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", &["sd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=sd"]);
     }
 
     #[test]
     fn wuwa_injects_hd() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", &["hd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", &["hd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=hd"]);
     }
 
     #[test]
     fn wuwa_injects_uhd() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", &["uhd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", &["uhd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=uhd"]);
     }
 
     #[test]
-    fn wuwa_picks_highest_precedence_uhd() {
+    fn wuwa_picks_highest_precedence_uhd_for_legacy_empty_quality() {
         let mut args = Vec::new();
         apply_dynamic_game_launch_args(
             "wuwa",
+            "",
             &["sd".to_string(), "uhd".to_string()],
             &mut args,
         );
@@ -520,16 +534,35 @@ mod tests {
     }
 
     #[test]
+    fn wuwa_uses_selected_quality_when_multiple_installed() {
+        let mut args = Vec::new();
+        apply_dynamic_game_launch_args(
+            "wuwa",
+            "hd",
+            &["hd".to_string(), "uhd".to_string()],
+            &mut args,
+        );
+        assert_eq!(args, vec!["-krqlv=hd"]);
+    }
+
+    #[test]
+    fn wuwa_falls_back_to_installed_tier_when_active_quality_missing() {
+        let mut args = Vec::new();
+        apply_dynamic_game_launch_args("wuwa", "uhd", &["hd".to_string()], &mut args);
+        assert_eq!(args, vec!["-krqlv=hd"]);
+    }
+
+    #[test]
     fn wuwa_empty_packages_injects_nothing() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", &[], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", &[], &mut args);
         assert!(args.is_empty());
     }
 
     #[test]
     fn wuwa_respects_existing_manual_krqlv_override() {
         let mut args = vec!["-krqlv=hd".to_string()];
-        apply_dynamic_game_launch_args("wuwa", &["sd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "uhd", &["sd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=hd"]);
     }
 
@@ -537,7 +570,7 @@ mod tests {
     fn non_wuwa_games_inject_nothing() {
         for game_id in ["hsr", "zzz", "genshin"] {
             let mut args = Vec::new();
-            apply_dynamic_game_launch_args(game_id, &["sd".to_string()], &mut args);
+            apply_dynamic_game_launch_args(game_id, "uhd", &["sd".to_string()], &mut args);
             assert!(args.is_empty(), "expected no args for {game_id}");
         }
     }
