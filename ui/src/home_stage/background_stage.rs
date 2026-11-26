@@ -28,6 +28,28 @@ fn default_frame_source_factory() -> FrameSourceFactory {
     Arc::new(spawn_ffmpeg_render_source)
 }
 
+fn is_static_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "webp" | "png" | "jpg" | "jpeg"
+            )
+        })
+}
+
+fn decode_static_image_to_render(path: &Path) -> Result<CachedImageHandle, String> {
+    let img = image::open(path).map_err(|e| format!("failed to decode image: {e}"))?;
+    let mut rgba = img.to_rgba8();
+    // GPUI RenderImage expects BGRA8 pixel order.
+    for px in rgba.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    let frame = image::Frame::new(rgba);
+    Ok(Arc::new(gpui::RenderImage::new(vec![frame])))
+}
+
 /// Full-bleed pure-video background view implementing Layer 0 of the launcher Z-stack.
 pub struct BackgroundStage {
     state: BackgroundVideoState,
@@ -214,6 +236,35 @@ impl BackgroundStage {
         poster_only: bool,
         cx: &mut Context<Self>,
     ) {
+        if is_static_image_path(Path::new(&video_path)) {
+            cx.spawn(async move |entity, cx| {
+                let vp_for_decode = video_path.clone();
+                let decoded = cx
+                    .background_executor()
+                    .spawn(async move { decode_static_image_to_render(Path::new(&vp_for_decode)) })
+                    .await;
+
+                let _ = entity.update(cx, |this, cx| {
+                    if this.state.video_generation() != generation {
+                        return;
+                    }
+                    match decoded {
+                        Ok(frame) => {
+                            this.video_poster_cache
+                                .insert(video_path, Arc::clone(&frame));
+                            this.video_frame = Some(frame);
+                        }
+                        Err(_) => {
+                            this.video_frame = None;
+                        }
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+
         let factory = Arc::clone(&self.frame_source_factory);
         let frame_presented = Arc::clone(&self.frame_presented);
         frame_presented.store(true, Ordering::Release);

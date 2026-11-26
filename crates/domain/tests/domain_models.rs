@@ -225,6 +225,7 @@ fn preflight_and_media_asset_info_construct() {
     assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
 
     let media = MediaAssetInfo {
+        image_url: None,
         video_url: Some("https://example.com/bg.webm".into()),
         icon_url: None,
     };

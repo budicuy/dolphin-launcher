@@ -422,3 +422,68 @@ fn background_stage_does_not_leak_frames_when_occluded_without_render() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+
+#[test]
+fn background_stage_decodes_static_png_without_spawning_ffmpeg() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    let temp_dir = std::env::temp_dir().join(format!(
+        "hx_bg_static_img_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&temp_dir).unwrap();
+    let img_path = temp_dir.join("background_image.png");
+    let png_bytes: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    std::fs::write(&img_path, png_bytes).unwrap();
+
+    let factory_calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls_clone = Arc::clone(&factory_calls);
+    let img_path_str = img_path.to_string_lossy().into_owned();
+
+    gpui_platform::application().run(move |cx| {
+        let stage = cx.new(|cx| {
+            let mut s = BackgroundStage::new(cx);
+            s.set_frame_source_factory(Arc::new(move |_| {
+                factory_calls_clone.fetch_add(1, Ordering::SeqCst);
+                Err("ffmpeg must not be spawned for static images".into())
+            }));
+            s
+        });
+
+        stage.update(cx, |s, cx| {
+            s.set_background_video(Some(img_path_str.clone()), cx);
+        });
+
+        let stage_async = stage.clone();
+        let calls_check = Arc::clone(&factory_calls);
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(80)).await;
+            cx.update(|cx| {
+                stage_async.read_with(cx, |s, _| {
+                    assert!(s.has_video_frame(), "static image must decode into video_frame");
+                });
+                assert_eq!(
+                    calls_check.load(Ordering::SeqCst),
+                    0,
+                    "frame_source_factory (ffmpeg) must not be called for static images"
+                );
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

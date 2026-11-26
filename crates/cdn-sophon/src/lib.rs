@@ -584,6 +584,8 @@ struct HypBasicGameInfo {
 #[derive(Debug, Deserialize)]
 struct HypBackgroundEntry {
     #[serde(default)]
+    background: Option<HypMediaUrl>,
+    #[serde(default)]
     video: Option<HypMediaUrl>,
     #[serde(default)]
     icon: Option<HypMediaUrl>,
@@ -601,8 +603,9 @@ pub async fn fetch_hoyo_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_video_url.is_some() {
+    if spec.media_video_url.is_some() || spec.media_image_url.is_some() {
         return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
             video_url: spec.media_video_url.clone(),
             icon_url: spec.icon_url.clone(),
         });
@@ -624,21 +627,39 @@ pub async fn fetch_hoyo_media(
         return Ok(MediaAssetInfo::default());
     }
 
-    let bg = resp
+    let backgrounds = resp
         .data
         .and_then(|d| {
             d.game_info_list
                 .into_iter()
                 .find(|g| g.game.id == spec.global_app_id)
         })
-        .and_then(|g| g.backgrounds.into_iter().next());
+        .map(|g| g.backgrounds)
+        .unwrap_or_default();
 
-    Ok(match bg {
-        Some(b) => MediaAssetInfo {
-            video_url: b.video.map(|u| u.url).filter(|u| !u.is_empty()),
-            icon_url: b.icon.map(|u| u.url).filter(|u| !u.is_empty()),
-        },
-        None => MediaAssetInfo::default(),
+    let mut image_url = None;
+    let mut video_url = None;
+    let mut icon_url = None;
+
+    for entry in backgrounds {
+        if image_url.is_none() {
+            image_url = entry.background.map(|u| u.url).filter(|u| !u.is_empty());
+        }
+        if video_url.is_none() {
+            video_url = entry.video.map(|u| u.url).filter(|u| !u.is_empty());
+        }
+        if icon_url.is_none() {
+            icon_url = entry.icon.map(|u| u.url).filter(|u| !u.is_empty());
+        }
+        if image_url.is_some() && video_url.is_some() && icon_url.is_some() {
+            break;
+        }
+    }
+
+    Ok(MediaAssetInfo {
+        image_url,
+        video_url,
+        icon_url,
     })
 }
 

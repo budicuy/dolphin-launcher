@@ -93,6 +93,8 @@ struct KuroBackgroundJson {
     background_file: Option<String>,
     #[serde(default, rename = "backgroundFileType")]
     background_file_type: Option<i64>,
+    #[serde(default, rename = "firstFrameImage")]
+    first_frame_image: Option<String>,
 }
 
 async fn fetch_json_maybe_gzip<T: serde::de::DeserializeOwned>(
@@ -401,8 +403,9 @@ pub async fn fetch_kuro_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_video_url.is_some() {
+    if spec.media_video_url.is_some() || spec.media_image_url.is_some() {
         return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
             video_url: spec.media_video_url.clone(),
             icon_url: spec.icon_url.clone(),
         });
@@ -437,8 +440,13 @@ pub async fn fetch_kuro_media(
     } else {
         None
     };
+    let image_url = bg
+        .first_frame_image
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| spec.media_image_url.clone());
 
     Ok(MediaAssetInfo {
+        image_url,
         video_url,
         icon_url: None,
     })

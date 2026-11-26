@@ -198,6 +198,7 @@ pub struct GamePreflightInfo {
 /// Remote media URLs resolved from an official game API.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MediaAssetInfo {
+    pub image_url: Option<String>,
     pub video_url: Option<String>,
     pub icon_url: Option<String>,
 }
