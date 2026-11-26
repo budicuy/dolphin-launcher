@@ -415,7 +415,7 @@ impl Render for GameSettingsModal {
             .gap(t.scale.space_md())
             .w_full();
 
-        // 1. Navigation Tab Bar (All 5 Linux Tabs)
+        // 1. Navigation Tab Bar (All 4 Linux Tabs)
         let mut tab_bar = div()
             .flex()
             .items_center()
