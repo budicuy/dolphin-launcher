@@ -18,7 +18,7 @@ use tempfile::{tempdir, TempDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct EnvGuard {
     saved: Vec<(&'static str, Option<String>)>,
@@ -255,7 +255,7 @@ async fn start_mock_proton_server(
 
 #[tokio::test]
 async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = ENV_LOCK.lock().await;
     let (archive, sha) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261201");
     let server = start_mock_proton_server("hyperx-proton-11.0-20261201", archive, Some(sha)).await;
 
@@ -303,7 +303,7 @@ async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
 
 #[tokio::test]
 async fn http_range_resume_completes_from_partial_file() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = ENV_LOCK.lock().await;
     let version = "hyperx-proton-11.0-20261202";
     let (archive, sha) = build_mock_proton_tar_zst(version);
     let half = archive.len() / 2;
@@ -336,7 +336,7 @@ async fn http_range_resume_completes_from_partial_file() {
 
 #[tokio::test]
 async fn sha256_mismatch_preserves_existing_healthy_install_and_reports_failure() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = ENV_LOCK.lock().await;
     let (archive, _) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261203");
     let bad_sha = "0".repeat(64);
     let server =
@@ -378,7 +378,7 @@ async fn sha256_mismatch_preserves_existing_healthy_install_and_reports_failure(
 
 #[tokio::test]
 async fn repair_clears_part_and_restores_missing_runtime_file_without_touching_prefixes() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = ENV_LOCK.lock().await;
     let version = "hyperx-proton-11.0-20261204";
     let (archive, sha) = build_mock_proton_tar_zst(version);
     let server = start_mock_proton_server(version, archive, Some(sha)).await;
@@ -421,7 +421,7 @@ async fn repair_clears_part_and_restores_missing_runtime_file_without_touching_p
 
 #[tokio::test]
 async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = ENV_LOCK.lock().await;
     let (archive, sha) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261201");
     let server =
         start_mock_proton_server("hyperx-proton-11.0-20261201", archive, Some(sha)).await;
@@ -466,10 +466,10 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while tokio::time::Instant::now() < deadline {
         if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
-            if let Ok(BackendEvent::Toast { message, .. }) = ev {
-                if message.contains("Update HyperX-Proton tersedia") {
-                    saw_update_toast += 1;
-                }
+            if let Ok(BackendEvent::Toast { message, .. }) = ev
+                && message.contains("Update HyperX-Proton tersedia")
+            {
+                saw_update_toast += 1;
             }
         } else if saw_update_toast > 0 {
             break;
@@ -483,7 +483,7 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
 
 #[tokio::test]
 async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() {
-    let _lock = ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let _lock = ENV_LOCK.lock().await;
     let version = "hyperx-proton-11.0-20261205";
     let (archive, sha) = build_mock_proton_tar_zst(version);
     let server = start_mock_proton_server(version, archive, Some(sha)).await;
@@ -537,11 +537,10 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
     while tokio::time::Instant::now() < deadline {
         if let Ok(Ok(BackendEvent::NativeProtonUpdated(st))) =
             tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+            && st.health == ProtonHealth::Healthy
         {
-            if st.health == ProtonHealth::Healthy {
-                installed_ok = true;
-                break;
-            }
+            installed_ok = true;
+            break;
         }
     }
     assert!(

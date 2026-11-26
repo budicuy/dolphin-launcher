@@ -536,8 +536,7 @@ impl NotificationIsland {
             self.trigger_download_peek(target, cx);
             true
         } else if self.morph.download_peek_target().is_none() {
-            let had_task = self.download_peek_task.take().is_some();
-            had_task
+            self.download_peek_task.take().is_some()
         } else {
             false
         }
