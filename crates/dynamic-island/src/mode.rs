@@ -76,32 +76,18 @@ pub fn inline_date_visible(mode: IslandMode) -> bool {
 
 /// Computes `(active_count, average_progress)` for active/queued game downloads.
 pub fn active_game_download_stats(queue: &QueueState) -> Option<(usize, f32)> {
-    let running_count = if !queue.snapshot.active_jobs.is_empty() {
-        queue.snapshot.active_jobs.len()
-    } else {
-        usize::from(queue.snapshot.running.is_some())
-    };
+    let running_count = usize::from(queue.snapshot.running.is_some());
     let active_count = running_count + queue.snapshot.queued.len();
     if active_count == 0 {
         return None;
     }
-    let progress = if !queue.snapshot.active_jobs.is_empty() {
-        let sum: f32 = queue
-            .snapshot
-            .active_jobs
-            .iter()
-            .map(|j| queue.live_progress_for(&j.id, j.progress).clamp(0.0, 1.0))
-            .sum();
-        (sum / queue.snapshot.active_jobs.len() as f32).clamp(0.0, 1.0)
-    } else {
-        queue
-            .snapshot
-            .running
-            .as_ref()
-            .map(|j| queue.live_progress_for(&j.id, j.progress))
-            .unwrap_or(0.0)
-            .clamp(0.0, 1.0)
-    };
+    let progress = queue
+        .snapshot
+        .running
+        .as_ref()
+        .map(|j| queue.live_progress_for(&j.id, j.progress))
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
     Some((active_count, progress))
 }
 
@@ -115,9 +101,8 @@ pub fn compute_download_peek_info(
             let q = queue?;
             let job = q
                 .snapshot
-                .active_jobs
+                .running
                 .iter()
-                .chain(q.snapshot.running.iter())
                 .chain(q.snapshot.queued.iter())
                 .find(|j| &j.id == target_id)
                 .or(q.snapshot.running.as_ref())?;
@@ -302,9 +287,8 @@ impl IslandMorphController {
             let current_ids = collect_queue_job_ids(q);
             if let Some(new_job_id) = q
                 .snapshot
-                .active_jobs
+                .running
                 .iter()
-                .chain(q.snapshot.running.iter())
                 .chain(q.snapshot.queued.iter())
                 .find(|job| !self.known_download_job_ids.contains(&job.id))
                 .map(|job| job.id.clone())
@@ -459,9 +443,8 @@ impl IslandMorphController {
 fn collect_queue_job_ids(queue: &QueueState) -> HashSet<String> {
     queue
         .snapshot
-        .active_jobs
+        .running
         .iter()
-        .chain(queue.snapshot.running.iter())
         .chain(queue.snapshot.queued.iter())
         .map(|job| job.id.clone())
         .collect()
@@ -542,7 +525,6 @@ mod tests {
         let mut queue = QueueState::default();
         queue.update_snapshot(QueueSnapshot {
             running: Some(make_job("job-1", "HSR Update", 0.4)),
-            active_jobs: Vec::new(),
             queued: vec![make_job("job-2", "ZZZ", 0.0)],
             ..Default::default()
         });

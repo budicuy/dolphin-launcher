@@ -83,7 +83,7 @@ pub use disk_and_hash::{
 };
 use disk_and_hash::{save_state, state_file_path};
 use kuro_worker::process_kuro_file;
-pub use pool_and_limiter::{FairJobGuard, FairWorkerPermit, FairWorkerPool, SharedRateLimiter};
+pub use pool_and_limiter::{SharedRateLimiter, WorkerPermit, WorkerPool};
 use sophon_worker::process_sophon_asset;
 
 pub(crate) fn cleanup_on_cancel(
@@ -335,7 +335,7 @@ pub async fn run_game_download_job(
     ctrl: Arc<JobControl>,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<DownloadJobOutcome, BackendError> {
-    let worker_pool = Arc::new(FairWorkerPool::new(concurrency));
+    let worker_pool = Arc::new(WorkerPool::new(concurrency));
     let rate_limiter = Arc::new(SharedRateLimiter::new(speed_limit_kbps));
     run_game_download_job_with_shared(
         http,
@@ -355,7 +355,7 @@ pub async fn run_game_download_job(
     .await
 }
 
-/// Executes a streaming game download using shared global [`FairWorkerPool`] and [`SharedRateLimiter`].
+/// Executes a streaming game download using shared global [`WorkerPool`] and [`SharedRateLimiter`].
 #[allow(clippy::too_many_arguments)]
 pub async fn run_game_download_job_with_shared(
     http: reqwest::Client,
@@ -367,7 +367,7 @@ pub async fn run_game_download_job_with_shared(
     selected_components: &[String],
     install_dir: &Path,
     job_id: &str,
-    worker_pool: Arc<FairWorkerPool>,
+    worker_pool: Arc<WorkerPool>,
     rate_limiter: Arc<SharedRateLimiter>,
     ctrl: Arc<JobControl>,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
@@ -413,7 +413,7 @@ pub async fn run_game_download_job_with_shared(
     let state = Arc::new(Mutex::new(initial_state));
     let rate_limiter = Some(rate_limiter);
     let total_bytes = plan.total_bytes();
-    let _job_guard = worker_pool.register_job(job_id);
+    let _ = job_id;
     let on_event: Arc<dyn Fn(BackendEvent) + Send + Sync> = Arc::new(on_event);
     let tracker = Arc::new(ProgressTracker::new(
         job_id.to_string(),
@@ -431,7 +431,7 @@ pub async fn run_game_download_job_with_shared(
                 if ctrl.is_cancelled() || ctrl.is_paused() {
                     break;
                 }
-                let permit = worker_pool.acquire_permit(job_id).await;
+                let permit = worker_pool.acquire().await;
                 let http_c = http.clone();
                 let dir_c = install_dir.to_path_buf();
                 let ctrl_c = Arc::clone(&ctrl);
@@ -472,7 +472,7 @@ pub async fn run_game_download_job_with_shared(
                 if ctrl.is_cancelled() || ctrl.is_paused() {
                     break;
                 }
-                let permit = worker_pool.acquire_permit(job_id).await;
+                let permit = worker_pool.acquire().await;
                 let http_c = http.clone();
                 let dir_c = install_dir.to_path_buf();
                 let rel_c = Arc::clone(&rel);

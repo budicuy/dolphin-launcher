@@ -135,8 +135,8 @@ impl Render for IslandDownloadsPanel {
             let samples: Vec<TelemetrySample> = q.telemetry_samples().iter().copied().collect();
             let live_running: Vec<_> = q
                 .snapshot
-                .running_jobs()
-                .into_iter()
+                .running
+                .iter()
                 .map(|job| {
                     let (progress, bytes, total, speed) = q.live_stats_for(job);
                     (job.clone(), progress, bytes, total, speed)
@@ -145,7 +145,7 @@ impl Render for IslandDownloadsPanel {
             (q.snapshot.clone(), samples, live_running)
         };
 
-        let active_count = live_running.len();
+        let active_count = if snap.running.is_some() { 1 } else { 0 };
         let queued_count = snap.queued.len();
         let paused_count = snap.paused_jobs.len();
         let completed_count = snap.completed.len();
@@ -619,24 +619,9 @@ impl IslandDownloadsPanel {
                             })),
                     )
                     .child(
-                        Button::new("Resume")
-                            .id(("island_dl_resume_q", idx))
-                            .tone(ButtonTone::Primary)
-                            .size(ButtonSize::Sm)
-                            .on_click(cx.listener({
-                                let resume_id = prio_id.clone();
-                                move |this, _, _, cx| {
-                                    this.send_queue_command(
-                                        QueueCommand::Resume(resume_id.clone()),
-                                        cx,
-                                    );
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("Prioritize")
+                        Button::new("Start Now")
                             .id(("island_dl_prio", idx))
-                            .tone(ButtonTone::Secondary)
+                            .tone(ButtonTone::Primary)
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(

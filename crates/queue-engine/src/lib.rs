@@ -115,11 +115,10 @@ impl QueueCoordinator {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let in_state = state_guard.active_jobs.iter().any(|a| &a.id == job_id)
-            || state_guard
-                .running
-                .as_ref()
-                .is_some_and(|r| &r.id == job_id)
+        let in_state = state_guard
+            .running
+            .as_ref()
+            .is_some_and(|r| &r.id == job_id)
             || state_guard.queued.iter().any(|q| &q.id == job_id)
             || state_guard.paused_jobs.iter().any(|p| &p.id == job_id);
         if in_state {
@@ -229,7 +228,6 @@ impl QueueCoordinator {
                     .running
                     .as_ref()
                     .is_some_and(|r| r.id == job.id)
-                    || guard.active_jobs.iter().any(|a| a.id == job.id)
                     || guard.queued.iter().any(|q| q.id == job.id)
                     || guard.paused_jobs.iter().any(|p| p.id == job.id);
                 if !already_present {
@@ -245,7 +243,7 @@ impl QueueCoordinator {
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Moves a job from `queued` into `active_jobs` (or inserts it) and emits `QueueUpdated`.
+    /// Moves a job from `queued` into `running` (or inserts it) and emits `QueueUpdated`.
     pub fn start(&self, job: QueueJob, emit: &dyn Fn(BackendEvent)) {
         if let Some(ctrl) = self.get_control(&job.id) {
             ctrl.mark_started();
@@ -262,10 +260,7 @@ impl QueueCoordinator {
             } else {
                 job
             };
-            if !guard.active_jobs.iter().any(|a| a.id == item.id) {
-                guard.active_jobs.push(item);
-            }
-            guard.running = guard.active_jobs.first().cloned();
+            guard.running = Some(item);
             guard.clone()
         };
         emit(BackendEvent::QueueUpdated(snapshot));
@@ -278,43 +273,38 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(active) = guard
-                .active_jobs
-                .iter_mut()
-                .find(|a| a.id == sample.job_id)
-            {
+            if let Some(active) = guard.running.as_mut().filter(|a| a.id == sample.job_id) {
                 active.progress = sample.progress.clamp(0.0, 1.0);
                 active.bytes_downloaded = sample.bytes_downloaded;
                 active.total_bytes = sample.total_bytes.max(sample.bytes_downloaded);
                 active.speed_bps = sample.speed_bps;
             }
-            guard.running = guard.active_jobs.first().cloned();
         }
         emit(BackendEvent::JobProgress(sample));
     }
 
-    /// Marks `job_id` as completed (moving it from `active_jobs` to `completed`) and emits `QueueUpdated`.
+    /// Marks `job_id` as completed (moving it from `running` to `completed`) and emits `QueueUpdated`.
     pub fn complete(&self, job_id: &JobId, emit: &dyn Fn(BackendEvent)) {
         let snapshot = {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(pos) = guard.active_jobs.iter().position(|a| &a.id == job_id) {
-                let mut done = guard.active_jobs.remove(pos);
+            if guard.running.as_ref().is_some_and(|r| &r.id == job_id)
+                && let Some(mut done) = guard.running.take()
+            {
                 done.progress = 1.0;
                 done.speed_bps = 0;
                 guard.completed.retain(|c| &c.id != job_id);
                 guard.completed.insert(0, done);
             }
-            guard.running = guard.active_jobs.first().cloned();
             guard.queued.retain(|q| &q.id != job_id);
             guard.clone()
         };
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Removes a failed or cancelled job from `active_jobs`, `queued`, and `paused_jobs`, then emits `QueueUpdated`.
+    /// Removes a failed or cancelled job from `running`, `queued`, and `paused_jobs`, then emits `QueueUpdated`.
     pub fn fail_or_remove(&self, job_ids: &[JobId], emit: &dyn Fn(BackendEvent)) {
         if job_ids.is_empty() {
             return;
@@ -324,8 +314,9 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.active_jobs.retain(|a| !job_ids.contains(&a.id));
-            guard.running = guard.active_jobs.first().cloned();
+            if guard.running.as_ref().is_some_and(|r| job_ids.contains(&r.id)) {
+                guard.running = None;
+            }
             guard.queued.retain(|q| !job_ids.contains(&q.id));
             guard.paused_jobs.retain(|p| !job_ids.contains(&p.id));
             guard.clone()
@@ -333,12 +324,11 @@ impl QueueCoordinator {
         emit(BackendEvent::QueueUpdated(snapshot));
     }
 
-    /// Attempts to claim an active download slot respecting `max_concurrent` and queue head order.
+    /// Attempts to claim the single active download slot respecting queue head order.
     pub fn try_acquire_slot_for_job(
         &self,
         job_id: &JobId,
         fallback_job: &QueueJob,
-        max_concurrent: usize,
         emit: &dyn Fn(BackendEvent),
     ) -> bool {
         let snapshot = {
@@ -346,13 +336,13 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if guard.active_jobs.iter().any(|a| &a.id == job_id) {
+            if guard.running.as_ref().is_some_and(|r| &r.id == job_id) {
                 return true;
             }
             if guard.paused_jobs.iter().any(|p| &p.id == job_id) {
                 return false;
             }
-            if guard.active_jobs.len() >= max_concurrent.max(1) {
+            if guard.running.is_some() {
                 return false;
             }
             if let Some(head) = guard.queued.first()
@@ -368,8 +358,7 @@ impl QueueCoordinator {
             } else {
                 fallback_job.clone()
             };
-            guard.active_jobs.push(item);
-            guard.running = guard.active_jobs.first().cloned();
+            guard.running = Some(item);
             guard.clone()
         };
         if let Some(ctrl) = self.get_control(job_id) {
@@ -387,10 +376,11 @@ impl QueueCoordinator {
             .remove(job_id)
     }
 
-    /// Moves an active job back into `queued` (preemption) and pauses its cooperative control handle.
-    pub fn preempt_oldest_active_to_queued(
+    /// Moves the currently running job (if `!= target_job_id`) back into `queued` (preemption)
+    /// and pauses its cooperative control handle.
+    pub fn preempt_running_to_queued(
         &self,
-        except_job_id: &JobId,
+        target_job_id: &JobId,
         emit: &dyn Fn(BackendEvent),
     ) -> Option<JobId> {
         let (preempted_id, snapshot) = {
@@ -398,14 +388,16 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let pos = guard
-                .active_jobs
-                .iter()
-                .position(|a| &a.id != except_job_id)?;
-            let mut job = guard.active_jobs.remove(pos);
+            if !guard
+                .running
+                .as_ref()
+                .is_some_and(|r| &r.id != target_job_id)
+            {
+                return None;
+            }
+            let mut job = guard.running.take()?;
             job.speed_bps = 0;
             let pid = job.id.clone();
-            guard.running = guard.active_jobs.first().cloned();
             guard.queued.push(job);
             (pid, guard.clone())
         };
@@ -426,22 +418,21 @@ impl QueueCoordinator {
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.active_jobs.iter().any(|a| &a.id == job_id)
-            || guard
-                .running
-                .as_ref()
-                .is_some_and(|r| &r.id == job_id)
+        guard
+            .running
+            .as_ref()
+            .is_some_and(|r| &r.id == job_id)
             || guard.queued.iter().any(|q| &q.id == job_id)
             || guard.paused_jobs.iter().any(|p| &p.id == job_id)
     }
 
-    /// Returns the number of currently active running jobs.
-    pub fn active_count(&self) -> usize {
+    /// Returns whether a download job is currently running.
+    pub fn has_running(&self) -> bool {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .active_jobs
-            .len()
+            .running
+            .is_some()
     }
 
     /// Pauses all currently active and queued jobs (used by Game Focus on launch).
@@ -452,10 +443,8 @@ impl QueueCoordinator {
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let mut active = std::mem::take(&mut guard.active_jobs);
             let mut queued = std::mem::take(&mut guard.queued);
-            guard.running = None;
-            for mut job in active.drain(..) {
+            if let Some(mut job) = guard.running.take() {
                 job.speed_bps = 0;
                 paused_ids.push(job.id.clone());
                 guard.paused_jobs.push(job);
@@ -517,10 +506,10 @@ impl QueueCoordinator {
                     guard.queued = reordered;
                 }
                 QueueCommand::Pause(job_id) => {
-                    if let Some(pos) = guard.active_jobs.iter().position(|a| a.id == job_id) {
-                        let mut paused = guard.active_jobs.remove(pos);
+                    if guard.running.as_ref().is_some_and(|r| r.id == job_id)
+                        && let Some(mut paused) = guard.running.take()
+                    {
                         paused.speed_bps = 0;
-                        guard.running = guard.active_jobs.first().cloned();
                         guard.paused_jobs.push(paused);
                     } else if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
                         let mut paused = guard.queued.remove(pos);
@@ -540,16 +529,15 @@ impl QueueCoordinator {
                     let is_started = ctrl.as_ref().is_some_and(|c| c.is_started());
                     if let Some(pos) = guard.paused_jobs.iter().position(|j| j.id == job_id) {
                         let job = guard.paused_jobs.remove(pos);
-                        if is_started && guard.active_jobs.is_empty() {
-                            guard.active_jobs.push(job);
-                            guard.running = guard.active_jobs.first().cloned();
+                        if is_started && guard.running.is_none() {
+                            guard.running = Some(job);
                         } else {
                             guard.queued.insert(0, job);
                         }
                     } else if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
                         let job = guard.queued.remove(pos);
                         guard.queued.insert(0, job);
-                    } else if !guard.active_jobs.iter().any(|j| j.id == job_id) {
+                    } else if !guard.running.as_ref().is_some_and(|r| r.id == job_id) {
                         return Err(BackendError::NotFound(format!(
                             "Paused or queued job '{job_id}' not found"
                         )));
@@ -560,12 +548,10 @@ impl QueueCoordinator {
                 }
                 QueueCommand::Cancel(job_id) => {
                     let mut found = false;
-                    let before_a = guard.active_jobs.len();
-                    guard.active_jobs.retain(|j| j.id != job_id);
-                    if guard.active_jobs.len() != before_a {
+                    if guard.running.as_ref().is_some_and(|r| r.id == job_id) {
+                        guard.running = None;
                         found = true;
                     }
-                    guard.running = guard.active_jobs.first().cloned();
                     let before_q = guard.queued.len();
                     guard.queued.retain(|j| j.id != job_id);
                     if guard.queued.len() != before_q {
@@ -624,10 +610,10 @@ mod tests {
         coord.enqueue(vec![j1.clone(), j2.clone()], &emit);
         assert_eq!(coord.snapshot().queued.len(), 2);
 
-        // Start job-1 (moves from queued -> active_jobs, marks control started)
+        // Start job-1 (moves from queued -> running, marks control started)
         coord.start(j1.clone(), &emit);
         assert!(c1.is_started());
-        assert_eq!(coord.active_count(), 1);
+        assert!(coord.has_running());
         assert_eq!(coord.snapshot().running.as_ref().unwrap().id, "job-1");
 
         // Pause active job-1
@@ -636,7 +622,6 @@ mod tests {
             .expect("pause active job-1");
         assert!(c1.is_paused());
         let snap = coord.snapshot();
-        assert!(snap.active_jobs.is_empty());
         assert!(snap.running.is_none());
         assert_eq!(snap.paused_jobs.len(), 1);
         assert_eq!(snap.paused_jobs[0].id, "job-1");
@@ -650,14 +635,13 @@ mod tests {
         assert_eq!(coord.snapshot().queued.len(), 0);
         assert_eq!(coord.snapshot().paused_jobs.len(), 2);
 
-        // Resume job-1 (started && active_jobs empty -> returns directly to active_jobs)
+        // Resume job-1 (started && running is None -> returns directly to running)
         coord
             .handle_command(QueueCommand::Resume("job-1".into()), &emit)
             .expect("resume job-1");
         assert!(!c1.is_paused());
         let snap = coord.snapshot();
-        assert_eq!(snap.active_jobs.len(), 1);
-        assert_eq!(snap.active_jobs[0].id, "job-1");
+        assert_eq!(snap.running.as_ref().unwrap().id, "job-1");
 
         // Resume job-2 (not started -> inserted at head of queued)
         coord
@@ -717,18 +701,18 @@ mod tests {
             .collect();
         assert_eq!(ids, vec!["job-2", "job-1", "job-3"]);
 
-        // Acquire slots respecting max_concurrent = 1 and head order
-        assert!(!coord.try_acquire_slot_for_job(&j1.id, &j1, 1, &emit));
-        assert!(coord.try_acquire_slot_for_job(&j2.id, &j2, 1, &emit));
-        assert_eq!(coord.active_count(), 1);
-        assert!(!coord.try_acquire_slot_for_job(&j1.id, &j1, 1, &emit));
+        // Acquire single active slot respecting head order
+        assert!(!coord.try_acquire_slot_for_job(&j1.id, &j1, &emit));
+        assert!(coord.try_acquire_slot_for_job(&j2.id, &j2, &emit));
+        assert!(coord.has_running());
+        assert!(!coord.try_acquire_slot_for_job(&j1.id, &j1, &emit));
 
-        // Preempt oldest active (job-2) back to queued
-        let preempted = coord.preempt_oldest_active_to_queued(&j3.id, &emit);
+        // Preempt running (job-2) back to queued
+        let preempted = coord.preempt_running_to_queued(&j3.id, &emit);
         assert_eq!(preempted.as_deref(), Some("job-2"));
         assert!(coord.take_requeue_on_pause(&j2.id));
         assert!(!coord.take_requeue_on_pause(&j2.id));
-        assert_eq!(coord.active_count(), 0);
+        assert!(!coord.has_running());
         assert!(coord.snapshot().queued.iter().any(|q| q.id == "job-2"));
 
         // Cancel job-1 (queued) and job-3 (control)

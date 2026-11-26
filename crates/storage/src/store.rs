@@ -19,10 +19,6 @@ fn default_locale() -> String {
     "en_US".into()
 }
 
-fn default_max_concurrent_downloads() -> u32 {
-    3
-}
-
 fn default_download_workers() -> u32 {
     6
 }
@@ -71,8 +67,6 @@ pub struct PersistedGlobalSettings {
     pub exit_after_launch: bool,
     #[serde(default = "default_locale", alias = "language")]
     pub locale: String,
-    #[serde(default = "default_max_concurrent_downloads")]
-    pub max_concurrent_downloads: u32,
     #[serde(default = "default_download_workers")]
     pub download_workers: u32,
     #[serde(default)]
@@ -90,7 +84,6 @@ impl Default for PersistedGlobalSettings {
             after_launch: Some(PersistedAfterLaunchAction::SystemTray),
             exit_after_launch: false,
             locale: default_locale(),
-            max_concurrent_downloads: default_max_concurrent_downloads(),
             download_workers: default_download_workers(),
             max_download_speed_kbps: 0,
             setup_completed: false,
@@ -107,7 +100,6 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             after_launch: Some(s.after_launch.into()),
             exit_after_launch: s.exit_after_launch(),
             locale: s.locale.clone(),
-            max_concurrent_downloads: s.max_concurrent_downloads,
             download_workers: s.download_workers,
             max_download_speed_kbps: s.max_download_speed_kbps,
             setup_completed: s.setup_completed,
@@ -129,7 +121,6 @@ impl PersistedGlobalSettings {
         GlobalSettings {
             locale: self.locale.clone(),
             after_launch: self.resolved_after_launch(),
-            max_concurrent_downloads: self.max_concurrent_downloads,
             download_workers: self.download_workers.clamp(1, 8),
             max_download_speed_kbps: self.max_download_speed_kbps,
             default_install_dir: self.default_install_dir.clone(),

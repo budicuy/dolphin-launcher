@@ -20,7 +20,6 @@ pub struct IslandSettingsPanel {
     pub(super) session: Entity<SessionEntity>,
     pub(super) state: LauncherSettingsState,
 
-    pub(super) concurrent_downloads_input: Entity<TextInput>,
     pub(super) download_workers_input: Entity<TextInput>,
     pub(super) speed_limit_input: Entity<TextInput>,
     pub(super) default_install_dir_input: Entity<PathInput>,
@@ -37,11 +36,6 @@ impl IslandSettingsPanel {
     ) -> Self {
         let initial_settings = session.read(cx).global_settings.clone();
 
-        let concurrent_downloads_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx).placeholder("e.g. 3");
-            input.set_text(initial_settings.max_concurrent_downloads.to_string(), cx);
-            input
-        });
         let download_workers_input = cx.new(|cx| {
             let mut input = TextInput::new(cx).placeholder("e.g. 6");
             input.set_text(initial_settings.download_workers.to_string(), cx);
@@ -87,7 +81,6 @@ impl IslandSettingsPanel {
             backend,
             session,
             state: LauncherSettingsState::new(initial_settings),
-            concurrent_downloads_input,
             download_workers_input,
             speed_limit_input,
             default_install_dir_input,
@@ -140,10 +133,6 @@ impl IslandSettingsPanel {
         let Some(diff) = self.state.sync_from_session(next) else {
             return;
         };
-        if let Some(max_concurrent) = diff.max_concurrent_downloads {
-            self.concurrent_downloads_input
-                .update(cx, |ti, cx| ti.set_text(max_concurrent.to_string(), cx));
-        }
         if let Some(workers) = diff.download_workers {
             self.download_workers_input
                 .update(cx, |ti, cx| ti.set_text(workers.to_string(), cx));
@@ -169,15 +158,14 @@ impl IslandSettingsPanel {
         cx.notify();
     }
 
-    /// Validates and persists concurrent download, worker count, & bandwidth throttle settings.
+    /// Validates and persists worker count & bandwidth throttle settings.
     pub fn save_download_settings(&mut self, cx: &mut Context<Self>) {
-        let concurrent_raw = self.concurrent_downloads_input.read(cx).text().to_string();
         let workers_raw = self.download_workers_input.read(cx).text().to_string();
         let speed_raw = self.speed_limit_input.read(cx).text().to_string();
 
-        let Ok(patch) =
-            self.state
-                .prepare_save_download_settings(&concurrent_raw, &workers_raw, &speed_raw)
+        let Ok(patch) = self
+            .state
+            .prepare_save_download_settings(&workers_raw, &speed_raw)
         else {
             cx.notify();
             return;
@@ -394,11 +382,6 @@ impl IslandSettingsPanel {
         &self.allow_downloads_while_playing_toggle
     }
 
-    /// Accessor for the concurrent downloads input entity.
-    pub fn concurrent_downloads_input(&self) -> &Entity<TextInput> {
-        &self.concurrent_downloads_input
-    }
-
     /// Accessor for the speed limit input entity.
     pub fn speed_limit_input(&self) -> &Entity<TextInput> {
         &self.speed_limit_input
@@ -417,7 +400,6 @@ impl IslandSettingsPanel {
     /// Returns all focus handles owned by child inputs in this panel.
     pub fn active_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
         vec![
-            self.concurrent_downloads_input.focus_handle(cx),
             self.download_workers_input.focus_handle(cx),
             self.speed_limit_input.focus_handle(cx),
             self.default_install_dir_input.focus_handle(cx),

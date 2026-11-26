@@ -5,14 +5,6 @@ use hyperx_domain::{
     AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo,
 };
 
-/// Validates concurrent download limit string (`1..=10`).
-pub fn validate_concurrent_downloads(val: &str) -> Result<u32, &'static str> {
-    match val.trim().parse::<u32>() {
-        Ok(n) if (1..=10).contains(&n) => Ok(n),
-        _ => Err("Concurrent downloads must be between 1 and 10"),
-    }
-}
-
 /// Validates download workers count string (`1..=8`).
 pub fn validate_download_workers(val: &str) -> Result<u32, &'static str> {
     match val.trim().parse::<u32>() {
@@ -37,7 +29,6 @@ pub fn validate_speed_limit_kbps(val: &str) -> Result<u64, &'static str> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SettingsSyncDiff {
     pub after_launch: Option<AfterLaunchAction>,
-    pub max_concurrent_downloads: Option<u32>,
     pub download_workers: Option<u32>,
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
@@ -49,7 +40,6 @@ impl SettingsSyncDiff {
     /// Returns `true` if any field displayed in the settings panel changed.
     fn has_panel_changes(&self) -> bool {
         self.after_launch.is_some()
-            || self.max_concurrent_downloads.is_some()
             || self.download_workers.is_some()
             || self.max_download_speed_kbps.is_some()
             || self.default_install_dir.is_some()
@@ -65,8 +55,6 @@ pub fn compute_settings_sync_diff(
 ) -> SettingsSyncDiff {
     SettingsSyncDiff {
         after_launch: (prev.after_launch != next.after_launch).then_some(next.after_launch),
-        max_concurrent_downloads: (prev.max_concurrent_downloads != next.max_concurrent_downloads)
-            .then_some(next.max_concurrent_downloads),
         download_workers: (prev.download_workers != next.download_workers)
             .then_some(next.download_workers),
         max_download_speed_kbps: (prev.max_download_speed_kbps != next.max_download_speed_kbps)
@@ -208,17 +196,9 @@ impl LauncherSettingsState {
     /// or stores and returns the validation error message on failure.
     pub fn prepare_save_download_settings(
         &mut self,
-        concurrent_raw: &str,
         workers_raw: &str,
         speed_raw: &str,
     ) -> Result<GlobalSettingsPatch, String> {
-        let concurrent = match validate_concurrent_downloads(concurrent_raw) {
-            Ok(v) => v,
-            Err(err) => {
-                self.downloads_error = Some(err.to_string());
-                return Err(err.to_string());
-            }
-        };
         let workers = match validate_download_workers(workers_raw) {
             Ok(v) => v,
             Err(err) => {
@@ -236,7 +216,6 @@ impl LauncherSettingsState {
 
         self.downloads_error = None;
         Ok(GlobalSettingsPatch {
-            max_concurrent_downloads: Some(concurrent),
             download_workers: Some(workers),
             max_download_speed_kbps: Some(speed),
             ..Default::default()
@@ -314,13 +293,6 @@ mod tests {
 
     #[test]
     fn settings_input_validation_and_patch_helpers() {
-        assert_eq!(validate_concurrent_downloads("3"), Ok(3));
-        assert_eq!(validate_concurrent_downloads("1"), Ok(1));
-        assert_eq!(validate_concurrent_downloads("10"), Ok(10));
-        assert!(validate_concurrent_downloads("0").is_err());
-        assert!(validate_concurrent_downloads("11").is_err());
-        assert!(validate_concurrent_downloads("abc").is_err());
-
         assert_eq!(validate_download_workers("1"), Ok(1));
         assert_eq!(validate_download_workers("6"), Ok(6));
         assert_eq!(validate_download_workers("8"), Ok(8));
@@ -341,7 +313,6 @@ mod tests {
         let arrived_settings = GlobalSettings {
             locale: "en_US".into(),
             after_launch: AfterLaunchAction::ExitLauncher,
-            max_concurrent_downloads: 5,
             max_download_speed_kbps: 25_000,
             default_install_dir: "/games/hyperx".into(),
             default_prefix_dir: "/prefixes/hyperx".into(),
@@ -353,7 +324,6 @@ mod tests {
             diff,
             SettingsSyncDiff {
                 after_launch: Some(AfterLaunchAction::ExitLauncher),
-                max_concurrent_downloads: Some(5),
                 download_workers: None,
                 max_download_speed_kbps: Some(25_000),
                 default_install_dir: Some("/games/hyperx".into()),
@@ -399,29 +369,23 @@ mod tests {
     fn launcher_settings_state_downloads_toggles_and_paths() {
         let mut state = LauncherSettingsState::default();
 
-        let err_concurrent = state
-            .prepare_save_download_settings("99", "6", "0")
-            .unwrap_err();
-        assert_eq!(state.downloads_error(), Some(err_concurrent.as_str()));
-
         let err_workers = state
-            .prepare_save_download_settings("3", "0", "0")
+            .prepare_save_download_settings("0", "0")
             .unwrap_err();
         assert_eq!(state.downloads_error(), Some(err_workers.as_str()));
 
         let err_speed = state
-            .prepare_save_download_settings("3", "6", "bad")
+            .prepare_save_download_settings("6", "bad")
             .unwrap_err();
         assert_eq!(state.downloads_error(), Some(err_speed.as_str()));
 
         let ok_patch = state
-            .prepare_save_download_settings(" 4 ", " 8 ", " 12000 ")
+            .prepare_save_download_settings(" 8 ", " 12000 ")
             .expect("valid download settings");
         assert_eq!(state.downloads_error(), None);
         assert_eq!(
             ok_patch,
             GlobalSettingsPatch {
-                max_concurrent_downloads: Some(4),
                 download_workers: Some(8),
                 max_download_speed_kbps: Some(12_000),
                 ..Default::default()

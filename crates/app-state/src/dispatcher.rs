@@ -184,7 +184,6 @@ mod tests {
                 total_bytes: 1000,
                 speed_bps: 100_000,
             }),
-            active_jobs: Vec::new(),
             queued: Vec::new(),
             paused_jobs: Vec::new(),
             pausing_installs: Vec::new(),
@@ -373,7 +372,6 @@ mod tests {
         let updated_global = hyperx_domain::GlobalSettings {
             locale: "id_ID".into(),
             after_launch: hyperx_domain::AfterLaunchAction::ExitLauncher,
-            max_concurrent_downloads: 4,
             max_download_speed_kbps: 15_000,
             default_install_dir: "/data/games".into(),
             default_prefix_dir: "/data/prefixes".into(),

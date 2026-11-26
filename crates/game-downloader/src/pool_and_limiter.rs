@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,54 +52,35 @@ impl SharedRateLimiter {
     }
 }
 
-struct FairPoolState {
+struct PoolState {
     total_workers: usize,
     in_use: usize,
-    active_jobs: HashMap<String, usize>,
 }
 
-/// Global worker pool (1..=8) distributing download permits fairly across concurrent games.
-pub struct FairWorkerPool {
-    state: Mutex<FairPoolState>,
+/// Global worker pool (1..=8) bounding concurrent chunk/file downloads dynamically.
+pub struct WorkerPool {
+    state: Mutex<PoolState>,
     notify: tokio::sync::Notify,
 }
 
-pub struct FairJobGuard {
-    pool: Arc<FairWorkerPool>,
-    job_id: String,
+pub struct WorkerPermit {
+    pool: Arc<WorkerPool>,
 }
 
-impl Drop for FairJobGuard {
-    fn drop(&mut self) {
-        let mut guard = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.active_jobs.remove(&self.job_id);
-        self.pool.notify.notify_waiters();
-    }
-}
-
-pub struct FairWorkerPermit {
-    pool: Arc<FairWorkerPool>,
-    job_id: String,
-}
-
-impl Drop for FairWorkerPermit {
+impl Drop for WorkerPermit {
     fn drop(&mut self) {
         let mut guard = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
         guard.in_use = guard.in_use.saturating_sub(1);
-        if let Some(held) = guard.active_jobs.get_mut(&self.job_id) {
-            *held = held.saturating_sub(1);
-        }
         self.pool.notify.notify_waiters();
     }
 }
 
-impl FairWorkerPool {
+impl WorkerPool {
     pub fn new(total_workers: u32) -> Self {
         Self {
-            state: Mutex::new(FairPoolState {
+            state: Mutex::new(PoolState {
                 total_workers: total_workers.clamp(1, 8) as usize,
                 in_use: 0,
-                active_jobs: HashMap::new(),
             }),
             notify: tokio::sync::Notify::new(),
         }
@@ -112,19 +92,7 @@ impl FairWorkerPool {
         self.notify.notify_waiters();
     }
 
-    pub fn register_job(self: &Arc<Self>, job_id: &str) -> FairJobGuard {
-        {
-            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.active_jobs.entry(job_id.to_string()).or_insert(0);
-        }
-        self.notify.notify_waiters();
-        FairJobGuard {
-            pool: Arc::clone(self),
-            job_id: job_id.to_string(),
-        }
-    }
-
-    pub async fn acquire_permit(self: &Arc<Self>, job_id: &str) -> FairWorkerPermit {
+    pub async fn acquire(self: &Arc<Self>) -> WorkerPermit {
         loop {
             let notified = self.notify.notified();
             tokio::pin!(notified);
@@ -133,23 +101,10 @@ impl FairWorkerPool {
                 let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 let total = guard.total_workers.max(1);
                 if guard.in_use < total {
-                    let num_jobs = guard.active_jobs.len().max(1);
-                    let fair_share = (total / num_jobs).max(1);
-                    let held = guard.active_jobs.get(job_id).copied().unwrap_or(0);
-                    let hungry_others = guard
-                        .active_jobs
-                        .iter()
-                        .filter(|(k, v)| k.as_str() != job_id && **v < fair_share)
-                        .count();
-                    let remaining_after = total.saturating_sub(guard.in_use + 1);
-                    if held < fair_share || remaining_after >= hungry_others {
-                        guard.in_use += 1;
-                        *guard.active_jobs.entry(job_id.to_string()).or_insert(0) += 1;
-                        return FairWorkerPermit {
-                            pool: Arc::clone(self),
-                            job_id: job_id.to_string(),
-                        };
-                    }
+                    guard.in_use += 1;
+                    return WorkerPermit {
+                        pool: Arc::clone(self),
+                    };
                 }
             }
             notified.await;

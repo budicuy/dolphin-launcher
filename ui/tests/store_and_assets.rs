@@ -112,7 +112,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
             total_bytes: 1000,
             speed_bps: 100_000,
         }),
-        active_jobs: Vec::new(),
         queued: Vec::new(),
         paused_jobs: Vec::new(),
         pausing_installs: Vec::new(),
@@ -273,7 +272,6 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     let updated_global = hyperx_domain::GlobalSettings {
         locale: "id_ID".into(),
         after_launch: hyperx_domain::AfterLaunchAction::ExitLauncher,
-        max_concurrent_downloads: 4,
         max_download_speed_kbps: 15_000,
         default_install_dir: "/data/games".into(),
         default_prefix_dir: "/data/prefixes".into(),
@@ -321,8 +319,7 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
     });
 
     queue.update_snapshot(QueueSnapshot {
-        running: None,
-        active_jobs: vec![QueueJob {
+        running: Some(QueueJob {
             id: "job-active".into(),
             install_id: "hsr".into(),
             title: "HSR".into(),
@@ -330,7 +327,7 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
             bytes_downloaded: 50,
             total_bytes: 100,
             speed_bps: 10,
-        }],
+        }),
         queued: vec![],
         paused_jobs: vec![],
         ..Default::default()

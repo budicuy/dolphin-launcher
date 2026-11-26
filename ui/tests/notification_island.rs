@@ -887,7 +887,6 @@ fn idle_mode_shows_active_game_progress_badge_between_menu_and_bell() {
                                 total_bytes: 100,
                                 speed_bps: 10,
                             }),
-                            active_jobs: Vec::new(),
                             queued: vec![QueueJob {
                                 id: "g2".into(),
                                 install_id: "i2".into(),

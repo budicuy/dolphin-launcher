@@ -66,7 +66,6 @@ impl AfterLaunchAction {
 pub struct GlobalSettings {
     pub locale: String,
     pub after_launch: AfterLaunchAction,
-    pub max_concurrent_downloads: u32,
     pub download_workers: u32,
     pub max_download_speed_kbps: u64,
     pub default_install_dir: String,
@@ -87,7 +86,6 @@ impl Default for GlobalSettings {
         Self {
             locale: "en_US".into(),
             after_launch: AfterLaunchAction::SystemTray,
-            max_concurrent_downloads: 3,
             download_workers: 6,
             max_download_speed_kbps: 0,
             default_install_dir: String::new(),
@@ -103,7 +101,6 @@ impl Default for GlobalSettings {
 pub struct GlobalSettingsPatch {
     pub locale: Option<String>,
     pub after_launch: Option<AfterLaunchAction>,
-    pub max_concurrent_downloads: Option<u32>,
     pub download_workers: Option<u32>,
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
