@@ -134,13 +134,13 @@ impl GameSettingsModal {
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_size(t.typography.body())
                                     .text_color(t.colors.text_primary)
-                                    .child("Graphics Quality (-krqlv)"),
+                                    .child("Graphics Quality"),
                             )
                             .child(
                                 div()
                                     .text_size(t.typography.xs())
                                     .text_color(t.colors.text_muted)
-                                    .child("Choose active texture quality for Wuthering Waves (-krqlv)."),
+                                    .child("Choose active texture quality for Wuthering Waves."),
                             ),
                     )
                     .child(radio_list),
