@@ -223,14 +223,19 @@ impl LauncherBackend for StubBackend {
         }))
     }
 
-    fn verify_install(&self, _install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+    fn verify_install(
+        &self,
+        _install_id: &str,
+        _scope: hyperx_domain::VerifyScope,
+    ) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }
 
-    fn update_optional_packages(
+    fn manage_optional_package(
         &self,
         _install_id: &str,
-        _packages: Vec<String>,
+        _package_id: &str,
+        _action: hyperx_domain::OptionalPackAction,
     ) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }

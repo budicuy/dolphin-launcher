@@ -216,12 +216,12 @@ pub struct GameSettingsController {
     pub active_tab: GameSettingTab,
     pub is_uninstalling: bool,
     pub available_optional_packages: Vec<OptionalPackageInfo>,
-    pub selected_optional_packages: HashSet<String>,
     pub installed_optional_packages: HashSet<String>,
     pub is_loading_packs: bool,
     pub packs_generation: u64,
     pub active_wuwa_quality: String,
     pub pending_quality_download: Option<String>,
+    pub pending_pack_removal: Option<(String, String)>,
 }
 
 impl Default for GameSettingsController {
@@ -231,12 +231,12 @@ impl Default for GameSettingsController {
             active_tab: GameSettingTab::Launch,
             is_uninstalling: false,
             available_optional_packages: Vec::new(),
-            selected_optional_packages: HashSet::new(),
             installed_optional_packages: HashSet::new(),
             is_loading_packs: false,
             packs_generation: 0,
             active_wuwa_quality: String::new(),
             pending_quality_download: None,
+            pending_pack_removal: None,
         }
     }
 }
@@ -253,13 +253,12 @@ impl GameSettingsController {
         self.install_id = install_id.to_string();
         self.active_tab = initial_tab;
         self.is_uninstalling = false;
-        let installed_set: HashSet<String> = installed_packs.into_iter().collect();
-        self.installed_optional_packages = installed_set.clone();
-        self.selected_optional_packages = installed_set;
+        self.installed_optional_packages = installed_packs.into_iter().collect();
         self.available_optional_packages.clear();
         self.packs_generation = self.packs_generation.wrapping_add(1);
         self.is_loading_packs = has_details;
         self.pending_quality_download = None;
+        self.pending_pack_removal = None;
         self.packs_generation
     }
 
@@ -280,21 +279,14 @@ impl GameSettingsController {
         true
     }
 
-    /// Toggles selection of an optional package id.
-    /// Empty/whitespace-only IDs are ignored.
-    pub fn toggle_optional_package(&mut self, pkg_id: &str) {
-        let trimmed = pkg_id.trim();
-        if trimmed.is_empty() {
-            return;
-        }
-        if !self.selected_optional_packages.remove(trimmed) {
-            self.selected_optional_packages.insert(trimmed.to_string());
-        }
+    /// Returns true if at least one optional package is currently installed.
+    pub fn can_verify_with_optional_packs(&self) -> bool {
+        !self.installed_optional_packages.is_empty()
     }
 
-    /// Marks the provided optional package set as currently installed.
-    pub fn mark_optional_packages_applied(&mut self, applied: HashSet<String>) {
-        self.installed_optional_packages = applied;
+    /// Replaces `installed_optional_packages` from reactive backend updates.
+    pub fn sync_installed_optional_packages(&mut self, installed: impl IntoIterator<Item = String>) {
+        self.installed_optional_packages = installed.into_iter().collect();
     }
 
     /// Switches to `tab`.
@@ -388,34 +380,25 @@ mod tests {
     }
 
     #[test]
-    fn wuwa_quality_packs_and_audio_packs_are_multi_select() {
+    fn per_pack_controller_helpers_and_pending_removal_reset() {
         let mut ctrl = GameSettingsController::default();
-        ctrl.toggle_optional_package("sd");
-        assert!(ctrl.selected_optional_packages.contains("sd"));
+        assert!(!ctrl.can_verify_with_optional_packs());
+        assert_eq!(ctrl.pending_pack_removal, None);
 
-        ctrl.toggle_optional_package("hd");
-        assert!(ctrl.selected_optional_packages.contains("sd"));
-        assert!(ctrl.selected_optional_packages.contains("hd"));
+        ctrl.sync_installed_optional_packages(["hd".into(), "ja-jp".into()]);
+        assert!(ctrl.can_verify_with_optional_packs());
+        assert!(ctrl.installed_optional_packages.contains("hd"));
+        assert!(ctrl.installed_optional_packages.contains("ja-jp"));
 
-        // Clicking already-selected quality pack toggles it off
-        ctrl.toggle_optional_package("hd");
-        assert!(!ctrl.selected_optional_packages.contains("hd"));
-        assert!(ctrl.selected_optional_packages.contains("sd"));
+        ctrl.sync_installed_optional_packages(std::iter::empty());
+        assert!(!ctrl.can_verify_with_optional_packs());
 
-        ctrl.toggle_optional_package("UHD");
-        assert!(ctrl.selected_optional_packages.contains("sd"));
-        assert!(ctrl.selected_optional_packages.contains("UHD"));
-
-        // Audio packs remain multi-select
-        ctrl.toggle_optional_package("ja-jp");
-        ctrl.toggle_optional_package("en-us");
-        assert!(ctrl.selected_optional_packages.contains("UHD"));
-        assert!(ctrl.selected_optional_packages.contains("ja-jp"));
-        assert!(ctrl.selected_optional_packages.contains("en-us"));
-
-        ctrl.toggle_optional_package("ja-jp");
-        assert!(!ctrl.selected_optional_packages.contains("ja-jp"));
-        assert!(ctrl.selected_optional_packages.contains("en-us"));
+        ctrl.pending_pack_removal = Some(("hd".into(), "HD Textures".into()));
+        ctrl.begin_sync_for_install("wuwa-1", GameSettingTab::Manage, ["sd".into()], false);
+        assert_eq!(ctrl.pending_pack_removal, None);
+        assert!(ctrl.can_verify_with_optional_packs());
+        assert!(ctrl.installed_optional_packages.contains("sd"));
+        assert!(!ctrl.installed_optional_packages.contains("hd"));
     }
 
     #[test]
@@ -486,8 +469,6 @@ mod tests {
             }])
         ));
         assert!(!ctrl.is_loading_packs);
-        ctrl.toggle_optional_package("jp");
-        assert!(ctrl.selected_optional_packages.contains("jp"));
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Uninstall);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Launch);
     }

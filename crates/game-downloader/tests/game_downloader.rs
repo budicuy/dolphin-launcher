@@ -1458,3 +1458,146 @@ async fn test_sophon_final_md5_mismatch_clears_hxpart_and_completed_keys_for_ret
     assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
     assert_eq!(std::fs::read(install_dir.join("Music4.pck")).unwrap(), full);
 }
+
+
+#[tokio::test]
+async fn test_verify_core_only_preserves_installed_pack_files_and_components() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&install_dir).unwrap();
+
+    let core_bytes = b"core-game-data";
+    let pack_bytes = b"jp-audio-pack";
+    std::fs::write(install_dir.join("core.bin"), core_bytes).unwrap();
+    std::fs::write(install_dir.join("pack_jp.pck"), pack_bytes).unwrap();
+
+    let initial_manifest = HyperxManagedManifest {
+        game_id: "genshin".into(),
+        version: "3.3.0".into(),
+        selected_components: vec!["en-us".into(), "ja-jp".into()],
+        managed_files: vec!["core.bin".into(), "pack_jp.pck".into()],
+    };
+    hyperx_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.3.0".into(),
+        cdn_base_urls: vec!["http://127.0.0.1:9".into()],
+        resources_base_path: "".into(),
+        total_size_bytes: core_bytes.len() as u64,
+        files: vec![KuroFilePlan {
+            dest: "core.bin".into(),
+            size: core_bytes.len() as u64,
+            md5: md5_hex(core_bytes),
+        }],
+    });
+
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::VerifyCoreOnly,
+        "inst-verify-core",
+        "genshin",
+        &[],
+        &install_dir,
+        "job-verify-core",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect("VerifyCoreOnly should succeed");
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    assert!(install_dir.join("core.bin").exists());
+    assert!(install_dir.join("pack_jp.pck").exists());
+
+    let updated = hyperx_game_downloader::load_managed_manifest(&install_dir).unwrap();
+    assert_eq!(updated.version, "3.3.0");
+    assert_eq!(updated.selected_components, vec!["en-us", "ja-jp"]);
+    assert_eq!(updated.managed_files, vec!["core.bin", "pack_jp.pck"]);
+}
+
+#[tokio::test]
+async fn test_pack_install_merges_into_existing_manifest_without_touching_core() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&install_dir).unwrap();
+
+    let core_bytes = b"core-game-data";
+    let pack_bytes = b"jp-audio-pack";
+    std::fs::write(install_dir.join("core.bin"), core_bytes).unwrap();
+
+    let initial_manifest = HyperxManagedManifest {
+        game_id: "genshin".into(),
+        version: "3.3.0".into(),
+        selected_components: vec!["en-us".into()],
+        managed_files: vec!["core.bin".into()],
+    };
+    hyperx_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    pack_bytes.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(pack_bytes).await;
+            });
+        }
+    });
+
+    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+        version: "3.3.1".into(),
+        cdn_base_urls: vec![base_url],
+        resources_base_path: "".into(),
+        total_size_bytes: pack_bytes.len() as u64,
+        files: vec![KuroFilePlan {
+            dest: "pack_jp.pck".into(),
+            size: pack_bytes.len() as u64,
+            md5: md5_hex(pack_bytes),
+        }],
+    });
+
+    let selected = vec!["ja-jp".to_string(), "EN-US".to_string()];
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::PackInstall,
+        "inst-pack-install",
+        "genshin",
+        &selected,
+        &install_dir,
+        "job-pack-install",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect("PackInstall should succeed");
+    srv.abort();
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("core.bin")).unwrap(), core_bytes);
+    assert_eq!(std::fs::read(install_dir.join("pack_jp.pck")).unwrap(), pack_bytes);
+
+    let updated = hyperx_game_downloader::load_managed_manifest(&install_dir).unwrap();
+    assert_eq!(updated.version, "3.3.0");
+    assert_eq!(updated.selected_components, vec!["en-us", "ja-jp"]);
+    assert_eq!(updated.managed_files, vec!["core.bin", "pack_jp.pck"]);
+}

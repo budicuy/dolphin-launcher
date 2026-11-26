@@ -87,6 +87,21 @@ pub enum GameAction {
     CheckUpdate,
 }
 
+/// Scope of an installation integrity verification pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyScope {
+    GameFilesOnly,
+    GameAndOptionalPacks,
+}
+
+/// Action performed on a single optional package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionalPackAction {
+    Install,
+    Repair,
+    Remove,
+}
+
 /// Input parameters for determining primary action button state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ButtonDetermineInput<'a> {

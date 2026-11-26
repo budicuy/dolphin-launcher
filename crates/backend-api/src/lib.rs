@@ -10,7 +10,8 @@ use std::pin::Pin;
 use hyperx_domain::{
     BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, NativeProtonStatus, QueueCommand, UninstallOptions,
+    InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, UninstallOptions,
+    VerifyScope,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -48,11 +49,16 @@ pub trait LauncherBackend: Send + Sync {
         game_id: &str,
         install_dir: &str,
     ) -> BackendFuture<Result<GamePreflightInfo, BackendError>>;
-    fn verify_install(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>>;
-    fn update_optional_packages(
+    fn verify_install(
         &self,
         install_id: &str,
-        packages: Vec<String>,
+        scope: VerifyScope,
+    ) -> BackendFuture<Result<(), BackendError>>;
+    fn manage_optional_package(
+        &self,
+        install_id: &str,
+        package_id: &str,
+        action: OptionalPackAction,
     ) -> BackendFuture<Result<(), BackendError>>;
     fn trigger_game_action(
         &self,

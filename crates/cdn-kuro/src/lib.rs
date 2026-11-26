@@ -416,6 +416,60 @@ pub async fn resolve_kuro_release(
     })
 }
 
+/// Resolves ONLY the single quality pack `indexFile.json` matching `pack_id` (case-insensitive).
+pub async fn resolve_kuro_pack_only(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+    pack_id: &str,
+) -> Result<KuroResolvedRelease, BackendError> {
+    if spec.pack_index_urls.is_empty() {
+        return Err(BackendError::NotFound(format!(
+            "Optional pack '{pack_id}' not found for '{}'",
+            spec.game_id
+        )));
+    }
+
+    let wanted = pack_id.trim();
+    let (_, _, pack_url) = derive_quality_pack_urls(&spec.pack_index_urls)
+        .into_iter()
+        .find(|(id, _, _)| id.eq_ignore_ascii_case(wanted))
+        .ok_or_else(|| {
+            BackendError::NotFound(format!(
+                "Optional pack '{pack_id}' not found for '{}'",
+                spec.game_id
+            ))
+        })?;
+
+    let (origin, base_path) = split_origin_and_base_path(&spec.endpoint_url);
+    let cdns = build_multipack_cdns(&origin);
+
+    let payload: KuroResourcePayload = fetch_json_maybe_gzip(http, &pack_url).await?;
+    let mut files = Vec::new();
+    let mut total_size = 0u64;
+    let mut seen = std::collections::HashMap::new();
+    append_kuro_resources(
+        payload.resource,
+        &spec.exclude_prefixes,
+        &mut files,
+        &mut total_size,
+        &mut seen,
+    )?;
+
+    let version = spec
+        .latest_version
+        .clone()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| "3.8.0".to_string());
+
+    Ok(KuroResolvedRelease {
+        version,
+        cdn_base_urls: cdns,
+        resources_base_path: base_path,
+        total_size_bytes: total_size,
+        files,
+    })
+}
+
 /// Fetches latest background image (`firstFrameImage`) and video (`backgroundFile`) from Kuro starter JSON
 /// or direct manifest `media_image_url` / `media_video_url`.
 pub async fn fetch_kuro_media(

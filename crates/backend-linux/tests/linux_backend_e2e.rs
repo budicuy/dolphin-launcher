@@ -1697,7 +1697,7 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
     assert_eq!(details2.selected_optional_packages, vec!["uhd".to_string()]);
 
     backend2
-        .verify_install(&install_id)
+        .verify_install(&install_id, hyperx_domain::VerifyScope::GameAndOptionalPacks)
         .await
         .expect("manual verify_install succeeds");
 
@@ -1791,7 +1791,7 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
 
     // Remove "hd" pack -> should automatically fall back to "uhd"
     backend
-        .update_optional_packages(&wuwa_id, vec!["uhd".into()])
+        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Remove)
         .await
         .expect("remove hd optional package");
 
@@ -1801,6 +1801,141 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
         .get(&wuwa_id)
         .expect("wuwa settings after remove");
     assert_eq!(settings_after_remove.wuwa_quality, "uhd");
+}
+
+#[tokio::test]
+async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"WUWA_CORE_EXE";
+    let sd_bytes = b"WUWA_SD_PACK";
+    let hd_bytes = b"WUWA_HD_PACK";
+    let uhd_bytes = b"WUWA_UHD_PACK";
+
+    let (_server, config, registry) =
+        setup_mock_wuwa_multipack_env(&tmp, "3.9.5", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
+            .await;
+
+    let wuwa_dir = tmp.path().join("WuWaPerPack");
+    let win64_dir = wuwa_dir.join("Client/Binaries/Win64");
+    fs::create_dir_all(&win64_dir).unwrap();
+    fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
+
+    let backend =
+        LinuxBackend::with_config_and_registry(config, registry).expect("create backend");
+    let wuwa_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: wuwa_dir.to_string_lossy().to_string(),
+            prefix_dir: String::new(),
+            executable_path: win64_dir
+                .join("Client-Win64-Shipping.exe")
+                .to_string_lossy()
+                .to_string(),
+            existing_install: true,
+            skip_hash: false,
+            verify_on_import: false,
+            selected_optional_packages: Vec::new(),
+        })
+        .await
+        .expect("add wuwa install");
+
+    // 1. VerifyScope::GameAndOptionalPacks with 0 packs installed -> Validation error
+    let err = backend
+        .verify_install(&wuwa_id, hyperx_domain::VerifyScope::GameAndOptionalPacks)
+        .await
+        .expect_err("verify with packs must fail when no packs installed");
+    assert!(
+        matches!(err, BackendError::Validation(_)),
+        "expected Validation error, got {err:?}"
+    );
+
+    // 2. Install "hd" pack via manage_optional_package(Install)
+    backend
+        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Install)
+        .await
+        .expect("queue install hd pack");
+    for _ in 0..80 {
+        let d = backend.select_install(&wuwa_id).await.expect("select");
+        if d.selected_optional_packages.iter().any(|p| p == "hd") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let d_after_hd = backend.select_install(&wuwa_id).await.expect("select");
+    assert_eq!(d_after_hd.selected_optional_packages, vec!["hd".to_string()]);
+    assert!(wuwa_dir.join("Client/Content/Paks/hd_pack.pak").exists());
+
+    // 3. VerifyScope::GameFilesOnly verifies core without deleting installed pack files
+    backend
+        .verify_install(&wuwa_id, hyperx_domain::VerifyScope::GameFilesOnly)
+        .await
+        .expect("verify core only");
+    for _ in 0..80 {
+        let snap = backend.bootstrap().await.expect("boot poll");
+        if snap.queue.running.is_none()
+            && snap.queue.queued.is_empty()
+            && snap
+                .installs
+                .iter()
+                .any(|c| c.id == wuwa_id && c.installed_version == "3.9.5")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        wuwa_dir.join("Client/Content/Paks/hd_pack.pak").exists(),
+        "GameFilesOnly must NOT delete installed pack files"
+    );
+
+    // 4. Corrupt "hd" pack and repair it via manage_optional_package(Repair)
+    let hd_pak = wuwa_dir.join("Client/Content/Paks/hd_pack.pak");
+    fs::write(&hd_pak, b"CORRUPTED").unwrap();
+    backend
+        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Repair)
+        .await
+        .expect("queue repair hd pack");
+    for _ in 0..80 {
+        if fs::read(&hd_pak).ok().as_deref() == Some(hd_bytes) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        fs::read(&hd_pak).expect("read repaired hd pak"),
+        hd_bytes,
+        "Repair must restore corrupted hd pack"
+    );
+
+    // 5. Install "uhd" pack, then Remove "hd" pack -> deletes "hd", preserves core + "uhd", falls back wuwa_quality to "uhd"
+    backend
+        .manage_optional_package(&wuwa_id, "uhd", hyperx_domain::OptionalPackAction::Install)
+        .await
+        .expect("queue install uhd pack");
+    for _ in 0..80 {
+        let d = backend.select_install(&wuwa_id).await.expect("select");
+        if d.selected_optional_packages.iter().any(|p| p == "uhd") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(wuwa_dir.join("Client/Content/Paks/uhd_pack.pak").exists());
+
+    backend
+        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Remove)
+        .await
+        .expect("remove hd pack");
+    assert!(!hd_pak.exists(), "hd pack file must be deleted on Remove");
+    assert!(
+        wuwa_dir.join("Client/Content/Paks/uhd_pack.pak").exists(),
+        "uhd pack file must be preserved"
+    );
+    assert!(
+        win64_dir.join("Client-Win64-Shipping.exe").exists(),
+        "core exe must be preserved"
+    );
+    let d_final = backend.select_install(&wuwa_id).await.expect("select");
+    assert_eq!(d_final.selected_optional_packages, vec!["uhd".to_string()]);
 }
 
 #[tokio::test]

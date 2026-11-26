@@ -15,6 +15,7 @@ use hyperx_components::tokens::{DesignTokens, ThemeExt};
 use hyperx_domain::GameSettingTab;
 use hyperx_game_settings_ctrl::{
     GameSettingsController, default_install_settings, game_setting_tab_label,
+    resolve_active_wuwa_quality,
 };
 
 use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
@@ -75,7 +76,27 @@ impl GameSettingsModal {
     ) -> Self {
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
-        cx.observe(&library, |_, _, cx| cx.notify()).detach();
+        cx.observe(&library, |this, lib_entity, cx| {
+            let id = this.ctrl.install_id.clone();
+            if !id.is_empty() {
+                let lib = lib_entity.read(cx);
+                if let Some(detail) = lib.details.get(&id) {
+                    this.ctrl
+                        .sync_installed_optional_packages(detail.selected_optional_packages.clone());
+                }
+                if let Some(settings) = lib.settings.get(&id) {
+                    let resolved = resolve_active_wuwa_quality(
+                        &settings.wuwa_quality,
+                        &this.ctrl.installed_optional_packages,
+                    )
+                    .unwrap_or("")
+                    .to_string();
+                    this.ctrl.active_wuwa_quality = resolved;
+                }
+            }
+            cx.notify();
+        })
+        .detach();
 
         let focus_handle = cx.focus_handle();
         let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
@@ -603,7 +624,9 @@ impl Render for GameSettingsModal {
             .key_context("game_settings_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.ctrl.pending_quality_download.is_some() {
+                    if this.ctrl.pending_pack_removal.is_some() {
+                        this.cancel_remove_optional_pack(cx);
+                    } else if this.ctrl.pending_quality_download.is_some() {
                         this.cancel_wuwa_quality_download(cx);
                     } else {
                         this.close(cx);
@@ -693,6 +716,73 @@ impl Render for GameSettingsModal {
             root = root.child(
                 div()
                     .id("wuwa_quality_download_overlay")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .bg(t.colors.bg_overlay_dim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(t.scale.space_lg())
+                    .child(dialog),
+            );
+        }
+
+        if let Some((_pkg_id, pkg_label)) = self.ctrl.pending_pack_removal.clone() {
+            let cancel_btn = Button::secondary("Cancel")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_remove_optional_pack(cx);
+                }));
+
+            let confirm_btn = Button::secondary("Remove")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Danger)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_remove_optional_pack(cx);
+                }));
+
+            let dialog = div()
+                .w_full()
+                .max_w(t.scale.dialog_max_width())
+                .p(t.scale.space_lg())
+                .bg(t.colors.bg_modal)
+                .border_1()
+                .border_color(t.colors.border_strong)
+                .rounded(t.radius.lg)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .text_size(t.typography.lg())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_primary)
+                        .child(format!("Remove {}?", pkg_label)),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.body())
+                        .text_color(t.colors.text_secondary)
+                        .child("This will delete this pack's files from disk without affecting core game files. You can reinstall it anytime."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(t.scale.space_sm())
+                        .child(cancel_btn)
+                        .child(confirm_btn),
+                );
+
+            root = root.child(
+                div()
+                    .id("optional_pack_remove_overlay")
                     .absolute()
                     .inset_0()
                     .size_full()
