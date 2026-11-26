@@ -558,3 +558,140 @@ async fn test_resolve_kuro_pack_only_returns_only_requested_pack_and_not_found()
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn test_kuro_preflight_retries_transient_500_and_succeeds() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let index_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "default": {
+                "version": "3.9.0",
+                "resourcesBasePath": "game/3.9.0/zip",
+                "cdnList": [
+                    { "P": 100, "url": format!("{base}/cdn/") }
+                ],
+                "config": {
+                    "indexFile": "resource/indexFile.json",
+                    "size": 99999
+                }
+            }
+        }))
+        .unwrap(),
+    );
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    let srv = tokio::spawn({
+        let attempts = Arc::clone(&attempts);
+        async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let index_json = Arc::clone(&index_json);
+                let attempts = Arc::clone(&attempts);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let _ = sock.read(&mut buf).await;
+                    let attempt = attempts.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    } else {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            index_json.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&index_json).await;
+                    }
+                });
+            }
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.endpoint_url = format!("{base}/index.json");
+    spec.pack_index_urls.clear();
+
+    let http = default_http_client();
+    let pre = resolve_kuro_preflight(&http, &spec).await.unwrap();
+    assert_eq!(pre.latest_version, "3.9.0");
+    assert_eq!(pre.total_size_bytes, 99999);
+    assert!(attempts.load(Ordering::SeqCst) >= 2);
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_kuro_preflight_returns_err_when_all_quality_packs_fail() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let common_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "common.pak", "md5": "abc", "size": 1024 }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let common_json = Arc::clone(&common_json);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if path == "/common/indexFile.json" {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        common_json.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&common_json).await;
+                } else {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        )
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.latest_version = Some("3.9.0".into());
+    spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.9.0/hash/zip");
+    spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
+
+    let http = default_http_client();
+    let err = resolve_kuro_preflight(&http, &spec).await.unwrap_err();
+    assert!(matches!(err, BackendError::Network(_)));
+
+    srv.abort();
+}

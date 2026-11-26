@@ -46,7 +46,7 @@ pub fn collect_embedded_fonts() -> Vec<Cow<'static, [u8]>> {
     fonts
 }
 
-/// Hydrates library store state from a bootstrap snapshot, clearing any prior install details.
+/// Hydrates library store state from a bootstrap snapshot, replacing prior install details.
 pub fn hydrate_library_state(
     library: &mut LibraryState,
     snapshot: &BootstrapSnapshot,
@@ -56,7 +56,6 @@ pub fn hydrate_library_state(
     library.apply_bootstrap(snapshot);
     library.set_catalog(catalog);
     library.settings = install_settings;
-    library.details.clear();
 }
 
 /// Resets and hydrates queue store state from a bootstrap snapshot so prior telemetry

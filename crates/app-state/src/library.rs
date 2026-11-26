@@ -31,6 +31,7 @@ impl LibraryState {
             None
         };
         self.catalog = snapshot.catalog.clone();
+        self.details = snapshot.install_details.clone();
         self.settings = snapshot.install_settings.clone();
     }
 
@@ -204,5 +205,49 @@ mod tests {
         assert!(!lib.details.contains_key("i2"));
         assert!(!lib.settings.contains_key("i2"));
         assert_eq!(lib.icon_for_install("i1"), Some("card/i1.png"));
+    }
+
+    #[test]
+    fn apply_bootstrap_hydrates_install_details() {
+        use hyperx_domain::{
+            ConnectivityStatus, GlobalSettings, NativeProtonStatus, QueueSnapshot, RunningState,
+        };
+
+        let mut install_details = HashMap::new();
+        install_details.insert(
+            "i1".into(),
+            InstallDetails {
+                id: "i1".into(),
+                game_id: "g1".into(),
+                display_name: "Game 1".into(),
+                version: "1.0.0".into(),
+                latest_version: Some("1.1.0".into()),
+                icon_url: Some("details/i1.png".into()),
+                background_video_path: None,
+                version_synced: true,
+                install_path: "/games/g1".into(),
+                installed_size_bytes: 1024,
+                selected_optional_packages: vec!["jp".into()],
+            },
+        );
+
+        let snapshot = BootstrapSnapshot {
+            installs: vec![make_card("i1", "g1", 0, None)],
+            active_install_id: Some("i1".into()),
+            queue: QueueSnapshot::default(),
+            native_proton: NativeProtonStatus::default(),
+            catalog: Vec::new(),
+            install_details: install_details.clone(),
+            install_settings: HashMap::new(),
+            global_settings: GlobalSettings::default(),
+            prefixes: Vec::new(),
+            connectivity: ConnectivityStatus::Online,
+            running_state: RunningState::Idle,
+        };
+
+        let mut lib = LibraryState::default();
+        lib.apply_bootstrap(&snapshot);
+        assert_eq!(lib.details, install_details);
+        assert_eq!(lib.active_details().map(|d| d.id.as_str()), Some("i1"));
     }
 }

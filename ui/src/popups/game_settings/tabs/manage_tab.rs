@@ -31,6 +31,7 @@ impl GameSettingsModal {
 
                 let optional_packs_card = if self.ctrl.is_loading_packs
                     || !self.ctrl.available_optional_packages.is_empty()
+                    || self.ctrl.packs_error.is_some()
                 {
                     let mut packs_card = div()
                         .p(t.scale.space_md())
@@ -67,6 +68,32 @@ impl GameSettingsModal {
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_muted)
                                 .child("Loading optional packs..."),
+                        );
+                    } else if let Some(err) = &self.ctrl.packs_error {
+                        let entity_retry = cx.entity().clone();
+                        packs_card = packs_card.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.danger)
+                                        .child(err.clone()),
+                                )
+                                .child(
+                                    Button::secondary("Retry")
+                                        .id("gs_packs_retry")
+                                        .size(ButtonSize::Sm)
+                                        .on_click(move |_, _, cx| {
+                                            entity_retry.update(cx, |this, cx| {
+                                                this.retry_optional_packs(cx);
+                                            });
+                                        }),
+                                ),
                         );
                     } else {
                         for pkg in &self.ctrl.available_optional_packages {

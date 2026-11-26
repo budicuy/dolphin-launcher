@@ -97,6 +97,7 @@ impl LauncherBackend for StubBackend {
                 },
             ],
             active_install_id: Some("genshin".into()),
+            install_details: HashMap::new(),
             queue: QueueSnapshot::default(),
             native_proton: NativeProtonStatus {
                 installed: true,

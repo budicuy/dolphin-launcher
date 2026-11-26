@@ -261,14 +261,31 @@ impl Render for DownloadGameModal {
                 );
             }
         } else if let Some(err) = &self.preflight_error {
-            if !existing_install {
-                body = body.child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.warning)
-                        .child(format!("Preflight check unavailable: {err}")),
-                );
-            }
+            let entity_retry = cx.entity().clone();
+            body = body.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.warning)
+                            .child(format!("Preflight check unavailable: {err}")),
+                    )
+                    .child(
+                        Button::secondary("Retry")
+                            .id("dl_preflight_retry")
+                            .size(ButtonSize::Sm)
+                            .on_click(move |_, _, cx| {
+                                entity_retry.update(cx, |this, cx| {
+                                    this.fetch_preflight(cx);
+                                });
+                            }),
+                    ),
+            );
         } else if let Some(pf) = &self.preflight {
             if !existing_install && !pf.supports_direct_download {
                 body = body.child(

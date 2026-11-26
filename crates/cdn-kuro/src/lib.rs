@@ -101,21 +101,57 @@ async fn fetch_json_maybe_gzip<T: serde::de::DeserializeOwned>(
     http: &reqwest::Client,
     url: &str,
 ) -> Result<T, BackendError> {
-    let resp = http
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("Kuro HTTP request failed ({url}): {e}")))?;
-    if !resp.status().is_success() {
-        return Err(BackendError::Network(format!(
-            "Kuro CDN returned HTTP {} for {url}",
-            resp.status()
-        )));
+    let mut last_err: Option<BackendError> = None;
+    let mut bytes = None;
+
+    for attempt in 1..=3u64 {
+        let resp = match http.get(url).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = Some(BackendError::Network(format!(
+                    "Kuro HTTP request failed ({url}): {e}"
+                )));
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                }
+                continue;
+            }
+        };
+
+        let status = resp.status();
+        if !status.is_success() {
+            let err = BackendError::Network(format!("Kuro CDN returned HTTP {status} for {url}"));
+            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                last_err = Some(err);
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                }
+                continue;
+            }
+            return Err(err);
+        }
+
+        match resp.bytes().await {
+            Ok(b) => {
+                bytes = Some(b);
+                break;
+            }
+            Err(e) => {
+                last_err = Some(BackendError::Network(format!(
+                    "Failed reading Kuro response ({url}): {e}"
+                )));
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                }
+            }
+        }
     }
-    let bytes = resp
-        .bytes()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed reading Kuro response ({url}): {e}")))?;
+
+    let bytes = bytes.ok_or_else(|| {
+        last_err.unwrap_or_else(|| {
+            BackendError::Network(format!("Kuro HTTP request failed ({url}): unknown error"))
+        })
+    })?;
 
     let decoded = if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut decoder = GzDecoder::new(&bytes[..]);
@@ -281,21 +317,36 @@ pub async fn resolve_kuro_preflight(
                 sum_kuro_pack_bytes(http, u1, &spec.exclude_prefixes),
                 sum_kuro_pack_bytes(http, u2, &spec.exclude_prefixes),
             );
+            let mut any_ok = false;
+            let mut first_err: Option<BackendError> = None;
             for (id, label, sz_res) in [
                 (*id0, *lbl0, sz0),
                 (*id1, *lbl1, sz1),
                 (*id2, *lbl2, sz2),
             ] {
-                if let Ok(sz) = sz_res
-                    && sz > 0
-                {
-                    optional_packages.push(OptionalPackageInfo {
-                        id: id.to_string(),
-                        label: label.to_string(),
-                        download_size_bytes: sz,
-                        required_disk_bytes: sz,
-                    });
+                match sz_res {
+                    Ok(sz) => {
+                        any_ok = true;
+                        if sz > 0 {
+                            optional_packages.push(OptionalPackageInfo {
+                                id: id.to_string(),
+                                label: label.to_string(),
+                                download_size_bytes: sz,
+                                required_disk_bytes: sz,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                    }
                 }
+            }
+            if !any_ok
+                && let Some(err) = first_err
+            {
+                return Err(err);
             }
         }
 
