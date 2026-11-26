@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use hyperx_backend_api::BackendFuture;
 use hyperx_domain::{
-    BackendError, BackendEvent, EnvPreset, GlobalSettingsPatch, RunningState,
+    BackendError, BackendEvent, GlobalSettingsPatch, RunningState,
 };
 
 use crate::*;
@@ -291,59 +291,6 @@ impl LinuxBackend {
                 });
             }
 
-            Ok(())
-        })
-    }
-
-    pub(crate) fn save_env_preset_impl(&self, preset: EnvPreset) -> BackendFuture<Result<(), BackendError>> {
-        self.bridge(move |inner| async move {
-            let id = preset.id.trim().to_string();
-            if id.is_empty() || preset.name.trim().is_empty() {
-                return Err(BackendError::Validation(
-                    "Preset ID and name cannot be empty".to_string(),
-                ));
-            }
-            let updated_list = {
-                let mut guard = inner
-                    .presets
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(existing) = guard.iter_mut().find(|p| p.id == id) {
-                    *existing = preset;
-                } else {
-                    guard.push(preset);
-                }
-                inner.presets_store.save_atomic(&guard)?;
-                guard.clone()
-            };
-            inner.emit(BackendEvent::PresetsSynced(updated_list));
-            inner.emit(BackendEvent::info_toast("Preset saved to presets.json"));
-            Ok(())
-        })
-    }
-
-    pub(crate) fn delete_env_preset_impl(&self, preset_id: &str) -> BackendFuture<Result<(), BackendError>> {
-        let preset_id = preset_id.to_string();
-        self.bridge(move |inner| async move {
-            let updated_list = {
-                let mut guard = inner
-                    .presets
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let pos = guard.iter().position(|p| p.id == preset_id).ok_or_else(|| {
-                    BackendError::NotFound(format!("Preset '{preset_id}' not found"))
-                })?;
-                if guard[pos].builtin {
-                    return Err(BackendError::Validation(
-                        "Built-in presets cannot be deleted".to_string(),
-                    ));
-                }
-                guard.remove(pos);
-                inner.presets_store.save_atomic(&guard)?;
-                guard.clone()
-            };
-            inner.emit(BackendEvent::PresetsSynced(updated_list));
-            inner.emit(BackendEvent::info_toast("Preset deleted from presets.json"));
             Ok(())
         })
     }

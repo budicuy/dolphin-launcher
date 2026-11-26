@@ -99,23 +99,8 @@ impl Render for DownloadGameModal {
 
         body = body.child(prefix_path_row);
 
-        // 4. Environment Preset Selector & Verify Toggle (when existing_install is true)
+        // 4. Verify Toggle (when existing_install is true)
         if existing_install {
-            body = body.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_secondary)
-                            .child("Environment Preset (Opsional / Manual Fallback)"),
-                    )
-                    .child(self.preset_dropdown.clone()),
-            );
-
             body = body.child(
                 div()
                     .p(t.scale.space_sm())

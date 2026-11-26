@@ -105,10 +105,6 @@ pub fn dispatch_backend_event_sync(
             session.set_global_settings(settings);
             DispatchTarget::Session
         }
-        BackendEvent::PresetsSynced(presets) => {
-            session.set_env_presets(presets);
-            DispatchTarget::Session
-        }
         BackendEvent::PrefixesUpdated(prefixes) => {
             session.set_prefixes(prefixes);
             DispatchTarget::Session
@@ -120,7 +116,7 @@ pub fn dispatch_backend_event_sync(
 #[cfg(test)]
 mod tests {
     use hyperx_domain::{
-        BackendEvent, ConnectivityStatus, EnvPreset, GameEntry, InstallCard, InstallDetails,
+        BackendEvent, ConnectivityStatus, GameEntry, InstallCard, InstallDetails,
         InstallSettings, JobProgressSample, NativeProtonStatus, PrefixEntryInfo, QueueJob,
         QueueSnapshot, RunningState,
     };
@@ -356,7 +352,7 @@ mod tests {
         assert!(!library.settings.contains_key("game-1"));
         assert_eq!(library.active_install_id.as_deref(), Some("game-2"));
 
-        // 9. NativeProtonUpdated, GlobalSettingsUpdated, PresetsSynced, PrefixesUpdated
+        // 9. NativeProtonUpdated, GlobalSettingsUpdated, PrefixesUpdated
         let proton_status = NativeProtonStatus {
             installed: true,
             version: Some("hyperx-proton-11.0".into()),
@@ -394,17 +390,6 @@ mod tests {
             DispatchTarget::Session
         );
         assert_eq!(session.global_settings, updated_global);
-
-        assert_eq!(
-            dispatch_backend_event_sync(
-                BackendEvent::PresetsSynced(vec![EnvPreset::default()]),
-                &mut library,
-                &mut queue,
-                &mut session,
-            ),
-            DispatchTarget::Session
-        );
-        assert_eq!(session.env_presets.len(), 1);
 
         assert_eq!(
             dispatch_backend_event_sync(

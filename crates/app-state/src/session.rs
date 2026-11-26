@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyperx_domain::{
-    BootstrapSnapshot, ConnectivityStatus, EnvPreset, GlobalSettings, NativeProtonStatus,
+    BootstrapSnapshot, ConnectivityStatus, GlobalSettings, NativeProtonStatus,
     PrefixEntryInfo, RunningState,
 };
 pub use hyperx_notifications::{
@@ -19,7 +19,6 @@ pub struct SessionState {
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
     pub global_settings: GlobalSettings,
-    pub env_presets: Vec<EnvPreset>,
     pub native_proton: NativeProtonStatus,
     pub prefixes: Vec<PrefixEntryInfo>,
     pub notifications: NotificationState,
@@ -78,13 +77,8 @@ impl SessionState {
         self.connectivity = snapshot.connectivity;
         self.running_state = snapshot.running_state;
         self.global_settings = snapshot.global_settings.clone();
-        self.env_presets = snapshot.presets.clone();
         self.native_proton = snapshot.native_proton.clone();
         self.prefixes = snapshot.prefixes.clone();
-    }
-
-    pub fn set_env_presets(&mut self, presets: Vec<EnvPreset>) {
-        self.env_presets = presets;
     }
 
     pub fn set_native_proton(&mut self, status: NativeProtonStatus) {

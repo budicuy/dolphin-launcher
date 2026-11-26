@@ -125,12 +125,6 @@ impl LinuxBackend {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-            let presets = inner
-                .presets
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone();
-
             let snapshot = BootstrapSnapshot {
                 installs,
                 active_install_id,
@@ -139,7 +133,6 @@ impl LinuxBackend {
                 catalog,
                 install_settings,
                 global_settings,
-                presets,
                 prefixes,
                 connectivity,
                 running_state,
@@ -445,16 +438,6 @@ impl LinuxBackend {
                 (None, None) => (game_id.clone(), None),
             };
 
-            let (preset_env_vars, preset_launch_args) = {
-                let presets_guard = inner
-                    .presets
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                resolve_preset(&presets_guard, &game_id, req.preset_id.as_deref())
-                    .map(|p| (p.env_vars.clone(), p.launch_args.clone()))
-                    .unwrap_or_default()
-            };
-
             let (install_id, cards, details, install_settings, prefixes) = {
                 let mut guard = inner
                     .schema
@@ -481,8 +464,8 @@ impl LinuxBackend {
                     selected_optional_packages: req.selected_optional_packages.clone(),
                     settings: PersistedInstallSettings {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
-                        env_vars: preset_env_vars,
-                        launch_args: preset_launch_args,
+                        env_vars: String::new(),
+                        launch_args: String::new(),
                         ..Default::default()
                     },
                 };

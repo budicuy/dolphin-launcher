@@ -1,145 +1,14 @@
 use std::sync::Arc;
 
-use gpui::{App, Context};
+use gpui::Context;
 use hyperx_domain::{AuthkeyMode, ExternalTarget};
 use hyperx_game_settings_ctrl::{
-    apply_install_setting_patch, build_custom_preset, build_install_setting_patch,
-    build_uninstall_options, normalize_preset_env_vars, resolve_presets_config_path,
+    apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
 
-use super::super::build_preset_dropdown_options;
-use super::{match_preset_id_for_settings, GameSettingsModal};
+use super::GameSettingsModal;
 
 impl GameSettingsModal {
-
-    pub(crate) fn active_game_id(&self, cx: &App) -> String {
-        self.library
-            .read(cx)
-            .installs
-            .iter()
-            .find(|i| i.id == self.ctrl.install_id)
-            .map(|i| i.game_id.clone())
-            .unwrap_or_else(|| self.ctrl.install_id.clone())
-    }
-
-    pub(crate) fn sync_preset_options(&mut self, cx: &mut Context<Self>) {
-        let game_id = self.active_game_id(cx);
-        let presets = self.session.read(cx).env_presets.clone();
-        let options = build_preset_dropdown_options(&presets, &game_id, false);
-        let cur_env = self.env_vars_input.read(cx).text().to_string();
-        let cur_args = self.launch_args_input.read(cx).text().to_string();
-        let matched_id = match_preset_id_for_settings(&presets, &game_id, &cur_env, &cur_args);
-
-        self.preset_dropdown.update(cx, |dd, cx| {
-            dd.items = options;
-            if dd.items.is_empty() {
-                dd.selected_index = None;
-            } else if let Some(mid) = matched_id
-                && let Some(pos) = dd.items.iter().position(|o| o.id.as_ref() == Some(&mid))
-            {
-                dd.selected_index = Some(pos);
-            } else {
-                // Default to index 0 (game-matched preset, or universal-default if none)
-                dd.selected_index = Some(0);
-            }
-            cx.notify();
-        });
-    }
-
-    pub(crate) fn apply_selected_preset(&mut self, cx: &mut Context<Self>) {
-        let Some(selected_id) = self
-            .preset_dropdown
-            .read(cx)
-            .selected_item()
-            .and_then(|o| o.id.clone())
-        else {
-            return;
-        };
-        let preset = self
-            .session
-            .read(cx)
-            .env_presets
-            .iter()
-            .find(|p| p.id == selected_id)
-            .cloned();
-        let Some(preset) = preset else {
-            return;
-        };
-        let normalized_env = normalize_preset_env_vars(&preset.env_vars);
-        self.env_vars_input.update(cx, |ti, cx| {
-            ti.set_text(normalized_env, cx);
-        });
-        self.launch_args_input.update(cx, |ti, cx| {
-            ti.set_text(preset.launch_args.clone(), cx);
-        });
-        self.session.update(cx, |sess, cx| {
-            sess.push_toast(format!("Preset '{}' diterapkan. Klik Save untuk menyimpan.", preset.name), false);
-            cx.notify();
-        });
-        cx.notify();
-    }
-
-    pub(crate) fn save_current_as_preset(&mut self, cx: &mut Context<Self>) {
-        let game_id = self.active_game_id(cx);
-        let raw_name = self.preset_name_input.read(cx).text().to_string();
-        let env_vars = self.env_vars_input.read(cx).text().to_string();
-        let launch_args = self.launch_args_input.read(cx).text().to_string();
-        let preset = build_custom_preset(&game_id, &raw_name, &env_vars, &launch_args);
-
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        self.preset_name_input.update(cx, |ti, cx| ti.set_text("", cx));
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = backend.save_env_preset(preset).await {
-                session.update(cx, |sess, cx| {
-                    sess.push_toast(format!("Gagal menyimpan preset: {err}"), true);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub(crate) fn delete_selected_preset(&mut self, cx: &mut Context<Self>) {
-        let Some(selected_id) = self
-            .preset_dropdown
-            .read(cx)
-            .selected_item()
-            .and_then(|o| o.id.clone())
-        else {
-            return;
-        };
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = backend.delete_env_preset(&selected_id).await {
-                session.update(cx, |sess, cx| {
-                    sess.push_toast(format!("Gagal menghapus preset: {err}"), true);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    pub(crate) fn open_presets_file(&self, cx: &mut Context<Self>) {
-        let config_dir = resolve_presets_config_path();
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = backend
-                .open_external(ExternalTarget::OpenDir(config_dir.to_string_lossy().to_string()))
-                .await
-            {
-                session.update(cx, |sess, cx| {
-                    sess.push_toast(format!("Gagal membuka presets.json: {err}"), true);
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
     pub fn check_updates(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();

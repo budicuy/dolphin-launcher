@@ -2894,7 +2894,6 @@ dependencies = [
  "hyperx-game-launcher",
  "hyperx-game-manifest",
  "hyperx-media-cache",
- "hyperx-presets",
  "hyperx-queue-engine",
  "hyperx-storage",
  "hyperx-wine-prefix",
@@ -2960,7 +2959,6 @@ name = "hyperx-download-wizard"
 version = "0.1.0"
 dependencies = [
  "hyperx-domain",
- "hyperx-presets",
 ]
 
 [[package]]
@@ -3045,7 +3043,6 @@ name = "hyperx-game-settings-ctrl"
 version = "0.1.0"
 dependencies = [
  "hyperx-domain",
- "hyperx-presets",
 ]
 
 [[package]]
@@ -3103,17 +3100,6 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "hyperx-domain",
- "tempfile",
-]
-
-[[package]]
-name = "hyperx-presets"
-version = "0.1.0"
-dependencies = [
- "hyperx-domain",
- "hyperx-storage",
- "serde",
- "serde_json",
  "tempfile",
 ]
 
@@ -3178,7 +3164,6 @@ dependencies = [
  "hyperx-home-stage",
  "hyperx-launcher-settings",
  "hyperx-notifications",
- "hyperx-presets",
  "hyperx-setup-wizard",
  "hyperx-user-profile",
  "hyperx-video-decoder",

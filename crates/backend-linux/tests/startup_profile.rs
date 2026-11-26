@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::{
-    LinuxBackend, LinuxBackendConfig, LinuxConfigStore, LinuxDirs, LinuxPresetsStore,
+    LinuxBackend, LinuxBackendConfig, LinuxConfigStore, LinuxDirs,
 };
 use tempfile::tempdir;
 
@@ -25,7 +25,7 @@ async fn profile_baseline_startup_steps() {
     std::fs::create_dir_all(&dirs.cache_dir).unwrap();
     std::fs::create_dir_all(&dirs.data_dir).unwrap();
     if real_cfg.is_dir() {
-        for name in ["config.json", "presets.json", "profile.conf"] {
+        for name in ["config.json", "profile.conf"] {
             let src = real_cfg.join(name);
             if src.is_file() {
                 let _ = std::fs::copy(&src, dirs.config_dir.join(name));
@@ -47,11 +47,6 @@ async fn profile_baseline_startup_steps() {
     let store = LinuxConfigStore::new(dirs.config_dir.clone());
     let loaded = store.load_or_init().unwrap();
     let t_store = t1.elapsed();
-
-    let t2 = Instant::now();
-    let presets = LinuxPresetsStore::new(dirs.presets_file());
-    let _ = presets.load_or_seed().unwrap();
-    let t_presets = t2.elapsed();
 
     let t3 = Instant::now();
     let _http = reqwest::Client::builder()
@@ -126,7 +121,6 @@ async fn profile_baseline_startup_steps() {
     eprintln!("=== BASELINE STARTUP PROFILE ===");
     eprintln!("dirs.ensure_all:           {:.2} ms", t_dirs.as_secs_f64() * 1000.0);
     eprintln!("store.load_or_init:        {:.2} ms ({} installs)", t_store.as_secs_f64() * 1000.0, loaded.schema.installs.len());
-    eprintln!("presets.load_or_seed:      {:.2} ms", t_presets.as_secs_f64() * 1000.0);
     eprintln!("reqwest::Client::build:    {:.2} ms", t_http.as_secs_f64() * 1000.0);
     eprintln!("probe_hyperx_proton:       {:.2} ms", t_rt.as_secs_f64() * 1000.0);
     eprintln!("list_prefixes (tmp):       {:.2} ms", t_prefixes.as_secs_f64() * 1000.0);

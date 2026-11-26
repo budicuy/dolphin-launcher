@@ -9,20 +9,15 @@ use gpui::{
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::modal::{ModalBackdrop, PopupFrame};
-use hyperx_components::select_dropdown::SelectDropdown;
 use hyperx_components::text_input::{PathInput, TextInput};
 use hyperx_components::toggle_switch::ToggleSwitch;
 use hyperx_components::tokens::{DesignTokens, ThemeExt};
 use hyperx_domain::GameSettingTab;
-pub use hyperx_game_settings_ctrl::match_preset_id_for_settings;
 use hyperx_game_settings_ctrl::{
     GameSettingsController, default_install_settings, game_setting_tab_label,
 };
 
-use super::{
-    build_preset_dropdown_options, cycle_modal_focus, focusable_button, EnvPresetOption,
-    GAME_SETTING_TABS,
-};
+use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 
 /// 7-tab Linux Game Settings modal view.
@@ -63,8 +58,6 @@ pub struct GameSettingsModal {
     pub(crate) target_fps_input: Entity<TextInput>,
     pub(crate) prefix_path_input: Entity<PathInput>,
     pub(crate) xxmi_path_input: Entity<PathInput>,
-    pub(crate) preset_dropdown: Entity<SelectDropdown<EnvPresetOption>>,
-    pub(crate) preset_name_input: Entity<TextInput>,
 
     pub(crate) mangohud_toggle: Entity<ToggleSwitch>,
     pub(crate) gamemode_toggle: Entity<ToggleSwitch>,
@@ -139,27 +132,6 @@ impl GameSettingsModal {
         let prefix_path_input = cx.new(|cx| PathInput::new(true, cx));
         let xxmi_path_input = cx.new(|cx| PathInput::new(true, cx));
 
-        let preset_options =
-            build_preset_dropdown_options(&session.read(cx).env_presets, "", false);
-        let preset_dropdown = cx.new(|cx| {
-            let mut dd = SelectDropdown::new(
-                preset_options,
-                |o: &EnvPresetOption| o.label.clone().into(),
-                cx,
-            )
-            .placeholder("Pilih preset environment...");
-            if !dd.items.is_empty() {
-                dd.selected_index = Some(0);
-            }
-            dd
-        });
-
-        let preset_name_input = cx.new(|cx| {
-            let mut ti = TextInput::new(cx);
-            ti.placeholder = "Nama preset kustom baru...".into();
-            ti
-        });
-
         let mangohud_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamemode_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -184,8 +156,7 @@ impl GameSettingsModal {
         }
 
         let del_prefix = delete_prefix_toggle.clone();
-        cx.observe(&session, move |this, sess, cx| {
-            this.sync_preset_options(cx);
+        cx.observe(&session, move |_, sess, cx| {
             let use_shared = sess.read(cx).global_settings.use_shared_prefix;
             del_prefix.update(cx, |t, cx| {
                 if use_shared {
@@ -230,8 +201,6 @@ impl GameSettingsModal {
             target_fps_input,
             prefix_path_input,
             xxmi_path_input,
-            preset_dropdown,
-            preset_name_input,
 
             mangohud_toggle,
             gamemode_toggle,
@@ -342,7 +311,6 @@ impl GameSettingsModal {
         self.env_vars_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.env_vars, cx);
         });
-        self.sync_preset_options(cx);
         self.gamescope_args_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.gamescope_args, cx);
         });
@@ -406,8 +374,6 @@ impl GameSettingsModal {
             ],
             GameSettingTab::Launch => vec![
                 self.executable_path_input.read(cx).focus_handle(cx),
-                self.preset_dropdown.read(cx).focus_handle(cx),
-                self.preset_name_input.read(cx).focus_handle(cx),
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
             ],

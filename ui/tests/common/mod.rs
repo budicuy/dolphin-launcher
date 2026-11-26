@@ -6,7 +6,7 @@ use async_channel::Sender;
 use hyperx_backend_api::{BackendFuture, LauncherBackend};
 use hyperx_domain::{
     AuthkeyMode, BackendError, BackendEvent, BootstrapSnapshot, ConnectivityStatus,
-    CreateInstallRequest, EnvPreset, ExternalTarget, GameAction, GamePreflightInfo,
+    CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo,
     GlobalSettings, GlobalSettingsPatch, InstallCard, InstallDetails, InstallId,
     InstallSettingPatch, InstallSettings, NativeProtonStatus, QueueCommand, QueueSnapshot,
     RunningState, UninstallOptions, builtin_catalog_entries,
@@ -111,7 +111,6 @@ impl LauncherBackend for StubBackend {
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
             global_settings: GlobalSettings::default(),
-            presets: Vec::new(),
             prefixes: Vec::new(),
             connectivity: ConnectivityStatus::Online,
             running_state: RunningState::Idle,
@@ -280,14 +279,6 @@ impl LauncherBackend for StubBackend {
         &self,
         _patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn save_env_preset(&self, _preset: EnvPreset) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
-    fn delete_env_preset(&self, _preset_id: &str) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }
 

@@ -57,8 +57,7 @@ pub fn spawn_event_dispatcher(
                 | BackendEvent::Toast { .. }
                 | BackendEvent::NativeProtonUpdated(_)
                 | BackendEvent::GlobalSettingsUpdated(_)
-                | BackendEvent::PrefixesUpdated(_)
-                | BackendEvent::PresetsSynced(_) => {
+                | BackendEvent::PrefixesUpdated(_) => {
                     session.update(cx, |s, cx| {
                         let mut dummy_l = Default::default();
                         let mut dummy_q = Default::default();

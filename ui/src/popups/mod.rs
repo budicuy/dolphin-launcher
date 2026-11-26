@@ -19,7 +19,6 @@ pub use download_wizard::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
 pub use hyperx_download_wizard::build_download_request;
 pub use hyperx_game_settings_ctrl::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
-pub use hyperx_presets::{EnvPresetOption, build_preset_dropdown_options};
 
 /// Helper to cycle focus across an ordered slice of [`FocusHandle`]s in a modal.
 pub fn cycle_modal_focus(
