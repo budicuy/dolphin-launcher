@@ -28,6 +28,7 @@ pub struct LinuxBackendInner {
     pub(crate) active_launch_handle: std::sync::Mutex<Option<RunningProcessSession>>,
     pub(crate) queue: Arc<QueueCoordinator>,
     pub(crate) media_cache: media_cache::MediaCacheService,
+    pub(crate) manifest_registry: game_manifest::GameManifestRegistry,
     pub(crate) latest_versions: std::sync::Mutex<HashMap<String, String>>,
     pub(crate) download_slots: Arc<DownloadSlotCoordinator>,
     pub(crate) worker_pool: Arc<game_downloader::WorkerPool>,
@@ -54,13 +55,10 @@ impl LinuxBackendInner {
         &self,
         guard: &ConfigFileSchema,
     ) -> (Vec<hyperx_domain::InstallCard>, Option<InstallDetails>) {
-        let mut lv = self
+        let lv = self
             .latest_versions
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        for (k, v) in &guard.latest_versions {
-            lv.entry(k.clone()).or_insert_with(|| v.clone());
-        }
         let cards: Vec<hyperx_domain::InstallCard> = guard
             .installs
             .iter()
@@ -91,7 +89,7 @@ impl LinuxBackendInner {
     }
 
     pub fn build_catalog(&self, cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
-        let mut catalog = build_catalog_for_cards(cards);
+        let mut catalog = build_catalog_for_cards(cards, &self.manifest_registry);
         for entry in &mut catalog {
             let cached = self.media_cache.read_cached(&entry.id);
             if let Some(vid) = cached.video_path {
@@ -104,9 +102,9 @@ impl LinuxBackendInner {
 
 pub(crate) fn build_catalog_for_cards(
     cards: &[hyperx_domain::InstallCard],
+    reg: &game_manifest::GameManifestRegistry,
 ) -> Vec<hyperx_domain::GameEntry> {
     let mut catalog = builtin_catalog_entries();
-    let reg = game_manifest::GameManifestRegistry::from_builtin();
     for spec in reg.all() {
         if let Some(existing) = catalog.iter_mut().find(|c| c.id == spec.game_id) {
             existing.title = spec.title.clone();

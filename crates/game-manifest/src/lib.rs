@@ -1,13 +1,10 @@
 //! Stable game manifest configuration and built-in seeds for 4 Global titles.
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use hyperx_domain::{BackendError, GameManifestSpec, ManifestProviderKind};
-use hyperx_storage::atomic_write_bytes;
 use serde::{Deserialize, Serialize};
 
-const EMBEDDED_INDEX_JSON: &str = include_str!("../../../manifests/index.json");
 const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
     ("genshin.json", include_str!("../../../manifests/genshin.json")),
     ("hsr.json", include_str!("../../../manifests/hsr.json")),
@@ -15,18 +12,9 @@ const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
     ("wuwa.json", include_str!("../../../manifests/wuwa.json")),
 ];
 
-/// Simple `manifests/index.json` schema pointing to the user's GitHub raw folder and game JSON files.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ManifestIndexFile {
-    #[serde(default)]
-    pub github_raw_base: String,
-    #[serde(default)]
-    pub games: Vec<String>,
-}
-
 /// Optional media URLs inside a simple local `<game>.json` manifest file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct LocalManifestMedia {
+struct LocalManifestMedia {
     #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
@@ -35,7 +23,7 @@ pub struct LocalManifestMedia {
 
 /// Simple, human-editable local JSON manifest format stored in `manifests/<game>.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LocalManifestFile {
+struct LocalManifestFile {
     pub id: String,
     pub title: String,
     #[serde(default)]
@@ -115,142 +103,6 @@ impl TryFrom<LocalManifestFile> for GameManifestSpec {
     }
 }
 
-/// Ensures `<data_dir>/manifests/` contains the default `index.json` and per-game `.json` files.
-pub fn ensure_local_manifests_seeded(manifests_dir: &Path) -> Result<(), BackendError> {
-    std::fs::create_dir_all(manifests_dir)
-        .map_err(|e| BackendError::Io(format!("Failed creating manifests dir: {e}")))?;
-
-    let index_path = manifests_dir.join("index.json");
-    if !index_path.is_file() {
-        atomic_write_bytes(&index_path, EMBEDDED_INDEX_JSON.as_bytes())
-            .map_err(|e| BackendError::Io(format!("Failed writing manifests/index.json: {e}")))?;
-    }
-
-    for (filename, content) in EMBEDDED_GAME_FILES {
-        let target = manifests_dir.join(filename);
-        if !target.is_file() {
-            atomic_write_bytes(&target, content.as_bytes()).map_err(|e| {
-                BackendError::Io(format!("Failed writing manifests/{filename}: {e}"))
-            })?;
-        }
-    }
-    Ok(())
-}
-
-/// Loads all game manifests from `<data_dir>/manifests/` using `index.json` (falling back to embedded JSON).
-pub fn load_manifests_from_dir(manifests_dir: &Path) -> Vec<GameManifestSpec> {
-    let index_files: Vec<String> = std::fs::read_to_string(manifests_dir.join("index.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<ManifestIndexFile>(&s).ok())
-        .map(|idx| idx.games)
-        .filter(|g| !g.is_empty())
-        .unwrap_or_else(|| {
-            EMBEDDED_GAME_FILES
-                .iter()
-                .map(|(name, _)| (*name).to_string())
-                .collect()
-        });
-
-    let mut specs = Vec::new();
-    for file_name in index_files {
-        let safe_name = Path::new(&file_name)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(&file_name);
-        let path = manifests_dir.join(safe_name);
-        if let Ok(raw) = std::fs::read_to_string(&path)
-            && let Ok(parsed) = serde_json::from_str::<LocalManifestFile>(&raw)
-            && let Ok(spec) = GameManifestSpec::try_from(parsed)
-        {
-            specs.push(spec);
-        }
-    }
-
-    if specs.is_empty() {
-        return builtin_game_manifests();
-    }
-    specs
-}
-
-/// Checks `github_raw_base` from local `manifests/index.json` and downloads updated `.json` files
-/// into `<data_dir>/manifests/` when changes exist on GitHub.
-pub async fn sync_manifests_from_github(
-    http: &reqwest::Client,
-    manifests_dir: &Path,
-) -> Result<Vec<String>, BackendError> {
-    let index_path = manifests_dir.join("index.json");
-    let local_index_raw =
-        std::fs::read_to_string(&index_path).unwrap_or_else(|_| EMBEDDED_INDEX_JSON.to_string());
-    let local_index: ManifestIndexFile = serde_json::from_str(&local_index_raw)
-        .map_err(|e| BackendError::Validation(format!("Invalid local manifests/index.json: {e}")))?;
-
-    let base = local_index.github_raw_base.trim().trim_end_matches('/');
-    let is_allowed_scheme = base.starts_with("https://") || base.starts_with("http://127.0.0.1");
-    if base.is_empty() || base.contains("<YOUR_GITHUB_USER>") || !is_allowed_scheme {
-        return Ok(Vec::new());
-    }
-
-    let remote_index_url = format!("{base}/index.json");
-    let remote_index_raw = http
-        .get(&remote_index_url)
-        .send()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed fetching GitHub manifest index: {e}")))?
-        .error_for_status()
-        .map_err(|e| BackendError::Network(format!("GitHub manifest index HTTP error: {e}")))?
-        .text()
-        .await
-        .map_err(|e| BackendError::Network(format!("Failed reading GitHub manifest index: {e}")))?;
-
-    let remote_index: ManifestIndexFile = serde_json::from_str(&remote_index_raw)
-        .map_err(|e| BackendError::Validation(format!("Invalid remote manifests/index.json: {e}")))?;
-
-    let mut updated = Vec::new();
-    if remote_index_raw != local_index_raw {
-        atomic_write_bytes(&index_path, remote_index_raw.as_bytes())
-            .map_err(|e| BackendError::Io(format!("Failed updating local index.json: {e}")))?;
-        updated.push("index.json".to_string());
-    }
-
-    for game_file in remote_index.games {
-        let Some(safe_name) = Path::new(&game_file).file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !safe_name.ends_with(".json") {
-            continue;
-        }
-        let remote_url = format!("{base}/{safe_name}");
-        let resp = http
-            .get(&remote_url)
-            .send()
-            .await
-            .map_err(|e| BackendError::Network(format!("Failed fetching {safe_name}: {e}")))?
-            .error_for_status()
-            .map_err(|e| BackendError::Network(format!("GitHub {safe_name} HTTP error: {e}")))?;
-        let remote_raw = resp
-            .text()
-            .await
-            .map_err(|e| BackendError::Network(format!("Failed reading {safe_name}: {e}")))?;
-
-        // Validate JSON schema before writing to local manifests folder
-        let parsed: LocalManifestFile = serde_json::from_str(&remote_raw).map_err(|e| {
-            BackendError::Validation(format!("Invalid manifest JSON in {safe_name}: {e}"))
-        })?;
-        let _ = GameManifestSpec::try_from(parsed)?;
-
-        let local_path = manifests_dir.join(safe_name);
-        let existing_raw = std::fs::read_to_string(&local_path).unwrap_or_default();
-        if existing_raw != remote_raw {
-            atomic_write_bytes(&local_path, remote_raw.as_bytes()).map_err(|e| {
-                BackendError::Io(format!("Failed updating local manifests/{safe_name}: {e}"))
-            })?;
-            updated.push(safe_name.to_string());
-        }
-    }
-
-    Ok(updated)
-}
-
 /// Loads the built-in game manifests directly from the embedded `manifests/*.json` files.
 pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
     EMBEDDED_GAME_FILES
@@ -276,9 +128,9 @@ impl GameManifestRegistry {
         reg
     }
 
-    pub fn load_from_dir(manifests_dir: &Path) -> Self {
+    pub fn from_specs(specs: Vec<GameManifestSpec>) -> Self {
         let mut reg = Self::default();
-        for spec in load_manifests_from_dir(manifests_dir) {
+        for spec in specs {
             reg.insert(spec);
         }
         reg

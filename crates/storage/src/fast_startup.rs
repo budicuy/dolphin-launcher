@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs_ops::atomic_write_bytes;
 
-/// Time-to-live for GitHub manifest, Proton catalog, and latest game version checks (6 hours).
+/// Time-to-live for Proton catalog update checks (6 hours).
 pub const METADATA_SYNC_TTL_SECS: u64 = 6 * 3600;
 
 /// Time-to-live for re-checking background video URLs when the video file already exists on disk (24 hours).
@@ -25,10 +25,6 @@ pub const POST_RENDER_SYNC_DELAY: Duration = Duration::from_millis(120);
 /// Persisted timestamps of the last successful background startup syncs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct StartupSyncState {
-    #[serde(default)]
-    pub last_manifests_sync_epoch_s: Option<u64>,
-    #[serde(default)]
-    pub latest_version_sync_epoch_s: HashMap<String, u64>,
     #[serde(default)]
     pub media_sync_epoch_s: HashMap<String, u64>,
     #[serde(default)]
@@ -67,20 +63,6 @@ impl StartupSyncCache {
             .unwrap_or(0)
     }
 
-    /// Returns `true` if GitHub manifest sync is missing or older than [`METADATA_SYNC_TTL_SECS`].
-    pub fn should_sync_manifests(&self, now_s: u64) -> bool {
-        is_stale(self.state.last_manifests_sync_epoch_s, now_s, METADATA_SYNC_TTL_SECS)
-    }
-
-    /// Returns `true` if `game_id` latest version check is missing or older than [`METADATA_SYNC_TTL_SECS`].
-    pub fn should_sync_latest_version(&self, game_id: &str, now_s: u64) -> bool {
-        is_stale(
-            self.state.latest_version_sync_epoch_s.get(game_id).copied(),
-            now_s,
-            METADATA_SYNC_TTL_SECS,
-        )
-    }
-
     /// Returns `true` if `game_id` background video is missing on disk or its sync timestamp
     /// is older than [`MEDIA_SYNC_TTL_SECS`].
     pub fn should_sync_media(&self, game_id: &str, has_cached_video: bool, now_s: u64) -> bool {
@@ -92,16 +74,6 @@ impl StartupSyncCache {
             now_s,
             MEDIA_SYNC_TTL_SECS,
         )
-    }
-
-    pub fn mark_manifests_synced(&mut self, now_s: u64) {
-        self.state.last_manifests_sync_epoch_s = Some(now_s);
-    }
-
-    pub fn mark_latest_version_synced(&mut self, game_id: &str, now_s: u64) {
-        self.state
-            .latest_version_sync_epoch_s
-            .insert(game_id.to_string(), now_s);
     }
 
     pub fn mark_media_synced(&mut self, game_id: &str, now_s: u64) {
@@ -181,26 +153,18 @@ mod tests {
         let now = 1_700_000_000u64;
 
         let mut cache = StartupSyncCache::load(tmp.path());
-        assert!(cache.should_sync_manifests(now));
-        assert!(cache.should_sync_latest_version("wuwa", now));
         assert!(cache.should_sync_media("wuwa", true, now));
 
-        cache.mark_manifests_synced(now);
-        cache.mark_latest_version_synced("wuwa", now);
         cache.mark_media_synced("wuwa", now);
         cache.save().unwrap();
 
         let reloaded = StartupSyncCache::load(tmp.path());
         // Within TTL -> skipped
-        assert!(!reloaded.should_sync_manifests(now + 60));
-        assert!(!reloaded.should_sync_latest_version("wuwa", now + 60));
         assert!(!reloaded.should_sync_media("wuwa", true, now + 3600));
         // Missing video on disk -> always sync even within TTL
         assert!(reloaded.should_sync_media("wuwa", false, now + 60));
 
         // Past TTL -> stale
-        assert!(reloaded.should_sync_manifests(now + METADATA_SYNC_TTL_SECS));
-        assert!(reloaded.should_sync_latest_version("wuwa", now + METADATA_SYNC_TTL_SECS));
         assert!(reloaded.should_sync_media("wuwa", true, now + MEDIA_SYNC_TTL_SECS));
     }
 

@@ -16,11 +16,8 @@ impl LinuxBackend {
         let game_id = game_id.trim().to_string();
         let install_dir = PathBuf::from(install_dir.trim());
         self.bridge(move |inner| async move {
-            let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                &inner.config.dirs.manifests_dir(),
-            );
             let (available, total) = game_downloader::disk_space_for_path(&install_dir).unwrap_or((0, 0));
-            let Some(spec) = registry.get(&game_id).cloned() else {
+            let Some(spec) = inner.manifest_registry.get(&game_id).cloned() else {
                 return Ok(hyperx_domain::GamePreflightInfo {
                     game_id,
                     latest_version: String::new(),
@@ -53,10 +50,7 @@ impl LinuxBackend {
                         BackendError::NotFound(format!("Install '{install_id}' not found"))
                     })?
             };
-            let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                &inner.config.dirs.manifests_dir(),
-            );
-            let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
+            let spec = inner.manifest_registry.get(&inst.game_id).cloned().ok_or_else(|| {
                 BackendError::Validation(format!(
                     "Verification is not supported for '{}'",
                     inst.game_id
@@ -119,10 +113,7 @@ impl LinuxBackend {
                 (inst_clone, normalized, details)
             };
 
-            let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                &inner.config.dirs.manifests_dir(),
-            );
-            let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
+            let spec = inner.manifest_registry.get(&inst.game_id).cloned().ok_or_else(|| {
                 BackendError::Validation(format!(
                     "Optional pack management is not supported for '{}'",
                     inst.game_id
@@ -392,10 +383,7 @@ fn prepare_resumed_game_job(
         &inner.config.dirs.downloads_state_dir(),
     );
     let st = states.into_iter().find(|s| s.install_id == install_id)?;
-    let registry = game_manifest::GameManifestRegistry::load_from_dir(
-        &inner.config.dirs.manifests_dir(),
-    );
-    let spec = registry.get(&st.game_id).cloned()?;
+    let spec = inner.manifest_registry.get(&st.game_id).cloned()?;
     Some((spec, st.mode, st.selected_components))
 }
 
@@ -583,11 +571,6 @@ fn spawn_game_download_task_with_control(
                         inst.installed_size_bytes = size;
                     }
                     let (cards, sel) = inner.sync_cards_and_selected_details(&guard);
-                    guard.latest_versions = inner
-                        .latest_versions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .clone();
                     let _ = inner.store.save_atomic(&guard);
                     (cards, sel)
                 };
@@ -655,4 +638,16 @@ fn spawn_game_download_task_with_control(
         }
         }
     });
+}
+
+pub(crate) const LIVE_VERSION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(crate) async fn resolve_live_version_with_timeout(
+    http: &reqwest::Client,
+    spec: &hyperx_domain::GameManifestSpec,
+    timeout: std::time::Duration,
+) -> Result<String, BackendError> {
+    tokio::time::timeout(timeout, resolve_latest_version_for_spec(http, spec))
+        .await
+        .map_err(|_| BackendError::Network("Live version check timed out".to_string()))?
 }

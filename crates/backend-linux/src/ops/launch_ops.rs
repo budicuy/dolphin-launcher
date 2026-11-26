@@ -7,8 +7,8 @@ use hyperx_domain::{
 };
 
 use crate::ops::download_ops::{
-    resume_job_with_preempt, spawn_game_download_task, spawn_media_sync_task,
-    spawn_refresh_install_size_task,
+    LIVE_VERSION_CHECK_TIMEOUT, resolve_live_version_with_timeout, resume_job_with_preempt,
+    spawn_game_download_task, spawn_media_sync_task, spawn_refresh_install_size_task,
 };
 use crate::*;
 
@@ -51,10 +51,7 @@ impl LinuxBackend {
                                     BackendError::NotFound(format!("Install '{install_id}' not found"))
                                 })?
                         };
-                        let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                            &inner.config.dirs.manifests_dir(),
-                        );
-                        let spec = registry.get(&inst.game_id).cloned().ok_or_else(|| {
+                        let spec = inner.manifest_registry.get(&inst.game_id).cloned().ok_or_else(|| {
                             BackendError::Validation(format!(
                                 "Update/Download not supported for '{}'",
                                 inst.game_id
@@ -63,7 +60,12 @@ impl LinuxBackend {
                         let selected =
                             game_downloader::load_managed_manifest(Path::new(&inst.install_path))
                                 .map(|m| m.selected_components)
-                                .unwrap_or_default();
+                                .unwrap_or_else(|| {
+                                    crate::ops::download_ops::normalize_optional_packages(
+                                        &inst.game_id,
+                                        &inst.selected_optional_packages,
+                                    )
+                                });
                         let mode = if action == GameAction::Update {
                             game_downloader::GameDownloadMode::Update
                         } else {
@@ -127,6 +129,62 @@ impl LinuxBackend {
                     "No active game session to end".to_string(),
                 ));
             }
+            if action == GameAction::CheckUpdate {
+                let inst = {
+                    let guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    guard
+                        .installs
+                        .iter()
+                        .find(|i| i.id == install_id)
+                        .cloned()
+                        .ok_or_else(|| {
+                            BackendError::NotFound(format!("Install '{install_id}' not found"))
+                        })?
+                };
+                let spec = inner.manifest_registry.get(&inst.game_id).cloned().ok_or_else(|| {
+                    BackendError::Validation(
+                        "Update check is not supported for this game.".to_string(),
+                    )
+                })?;
+                let live_ver = resolve_live_version_with_timeout(
+                    &inner.http,
+                    &spec,
+                    LIVE_VERSION_CHECK_TIMEOUT,
+                )
+                .await
+                .map_err(|err| {
+                    BackendError::Network(format!("Failed to check for updates: {err}"))
+                })?;
+
+                {
+                    let mut lv = inner
+                        .latest_versions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    lv.insert(inst.game_id.clone(), live_ver.clone());
+                }
+                let (cards, selected_details) = {
+                    let guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    inner.sync_cards_and_selected_details(&guard)
+                };
+                inner.emit(BackendEvent::LibrarySynced(cards));
+                if let Some(details) = selected_details {
+                    inner.emit(BackendEvent::InstallSelected(details));
+                }
+                if !hyperx_domain::is_update_available(&inst.installed_version, &live_ver) {
+                    inner.emit(BackendEvent::info_toast(format!(
+                        "{} is up to date ({}).",
+                        inst.display_name, inst.installed_version
+                    )));
+                }
+                return Ok(());
+            }
             if action != GameAction::Launch {
                 return Err(BackendError::Validation(format!(
                     "Unsupported game action {action:?}"
@@ -187,6 +245,33 @@ impl LinuxBackend {
                 )
             };
             let exit_after_launch = after_launch.exits_launcher();
+
+            if let Some(spec) = inner.manifest_registry.get(&inst.game_id).cloned()
+                && let Ok(live_ver) =
+                    resolve_live_version_with_timeout(&inner.http, &spec, LIVE_VERSION_CHECK_TIMEOUT)
+                        .await
+                && hyperx_domain::is_update_available(&inst.installed_version, &live_ver)
+            {
+                {
+                    let mut lv = inner
+                        .latest_versions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    lv.insert(inst.game_id.clone(), live_ver);
+                }
+                let (cards, selected_details) = {
+                    let guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    inner.sync_cards_and_selected_details(&guard)
+                };
+                inner.emit(BackendEvent::LibrarySynced(cards));
+                if let Some(details) = selected_details {
+                    inner.emit(BackendEvent::InstallSelected(details));
+                }
+                return Ok(());
+            }
 
             // Resolve native HyperX-Proton installation
             let (proton_path, _) = hyperx_game_launcher::resolve_hyperx_proton_root_for_settings(

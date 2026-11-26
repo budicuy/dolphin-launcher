@@ -10,11 +10,5 @@ path = "src/lib.rs"
 
 [dependencies]
 hyperx-domain = { workspace = true }
-hyperx-storage = { workspace = true }
-reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-
-[dev-dependencies]
-tempfile = { workspace = true }
-tokio = { workspace = true }

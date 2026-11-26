@@ -9,7 +9,7 @@ use hyperx_domain::{
 };
 
 use crate::ops::download_ops::{
-    normalize_optional_packages, resolve_latest_version_for_spec, resolve_preflight_for_spec,
+    normalize_optional_packages, resolve_preflight_for_spec,
     spawn_game_download_task, spawn_media_sync_task,
 };
 use crate::state::{apply_cached_media_to_card, apply_cached_media_to_details};
@@ -208,37 +208,7 @@ impl LinuxBackend {
                 let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
                 let mut sync_cache_dirty = false;
 
-                let installed_game_ids = {
-                    let guard = inner_bg
-                        .schema
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard
-                        .installs
-                        .iter()
-                        .map(|i| i.game_id.clone())
-                        .collect::<Vec<String>>()
-                };
-                if sync_cache.should_sync_manifests(now_s) {
-                    if let Ok(updated_files) = game_manifest::sync_manifests_from_github(
-                        &inner_bg.http,
-                        &inner_bg.config.dirs.manifests_dir(),
-                    )
-                    .await
-                        && !updated_files.is_empty()
-                    {
-                        inner_bg.emit(BackendEvent::info_toast(format!(
-                            "Manifest source updated from GitHub: {}",
-                            updated_files.join(", ")
-                        )));
-                    }
-                    sync_cache.mark_manifests_synced(now_s);
-                    sync_cache_dirty = true;
-                }
-                let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                    &inner_bg.config.dirs.manifests_dir(),
-                );
-                for spec in registry.all() {
+                for spec in inner_bg.manifest_registry.all() {
                     let has_cached_video = inner_bg
                         .media_cache
                         .read_cached(&spec.game_id)
@@ -248,54 +218,6 @@ impl LinuxBackend {
                         spawn_media_sync_task(Arc::clone(&inner_bg), spec.clone());
                         sync_cache.mark_media_synced(&spec.game_id, now_s);
                         sync_cache_dirty = true;
-                    }
-                }
-                if !installed_game_ids.is_empty() {
-                    let mut fetched = HashMap::new();
-                    for gid in installed_game_ids {
-                        if fetched.contains_key(&gid)
-                            || !sync_cache.should_sync_latest_version(&gid, now_s)
-                        {
-                            continue;
-                        }
-                        if let Some(spec) = registry.get(&gid)
-                            && let Ok(ver) =
-                                resolve_latest_version_for_spec(&inner_bg.http, spec).await
-                        {
-                            fetched.insert(gid.clone(), ver);
-                            sync_cache.mark_latest_version_synced(&gid, now_s);
-                            sync_cache_dirty = true;
-                        }
-                    }
-                    if !fetched.is_empty() {
-                        let (cards, selected_details) = {
-                            let mut lv = inner_bg
-                                .latest_versions
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner());
-                            lv.extend(fetched);
-                            let lv_clone = lv.clone();
-                            drop(lv);
-
-                            let mut guard = inner_bg
-                                .schema
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
-                            let mut emitted = None;
-                            if guard.latest_versions != lv_clone {
-                                guard.latest_versions = lv_clone;
-                                let _ = inner_bg.store.save_atomic(&guard);
-                                emitted = Some(inner_bg.sync_cards_and_selected_details(&guard));
-                            }
-                            emitted
-                        }
-                        .unwrap_or_default();
-                        if !cards.is_empty() {
-                            inner_bg.emit(BackendEvent::LibrarySynced(cards));
-                            if let Some(details) = selected_details {
-                                inner_bg.emit(BackendEvent::InstallSelected(details));
-                            }
-                        }
                     }
                 }
 
@@ -365,10 +287,7 @@ impl LinuxBackend {
             let selected_optional_packages =
                 normalize_optional_packages(&game_id, &req.selected_optional_packages);
 
-            let registry = game_manifest::GameManifestRegistry::load_from_dir(
-                &inner.config.dirs.manifests_dir(),
-            );
-            let spec_opt = registry.get(&game_id).cloned();
+            let spec_opt = inner.manifest_registry.get(&game_id).cloned();
 
             let install_dir_path = PathBuf::from(&install_dir);
 

@@ -160,6 +160,7 @@ fn storage_loads_legacy_config_ignoring_removed_runner_fields() {
     let saved_raw = fs::read_to_string(store.config_path()).expect("read saved config");
     assert!(!saved_raw.contains("default_runner"));
     assert!(!saved_raw.contains("runner_version"));
+    assert!(!saved_raw.contains("latest_versions"));
     assert!(saved_raw.contains("wuwa-1"));
     assert!(saved_raw.contains("/prefixes/SHARED"));
 }

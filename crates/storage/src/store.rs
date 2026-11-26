@@ -258,8 +258,6 @@ pub struct ConfigFileSchema {
     pub selected_install_id: Option<String>,
     #[serde(default)]
     pub installs: Vec<PersistedInstall>,
-    #[serde(default)]
-    pub latest_versions: std::collections::HashMap<String, String>,
 }
 
 impl Default for ConfigFileSchema {
@@ -269,7 +267,6 @@ impl Default for ConfigFileSchema {
             global: PersistedGlobalSettings::default(),
             selected_install_id: None,
             installs: Vec::new(),
-            latest_versions: std::collections::HashMap::new(),
         }
     }
 }
@@ -286,7 +283,6 @@ impl ConfigFileSchema {
             },
             selected_install_id: None,
             installs: Vec::new(),
-            latest_versions: std::collections::HashMap::new(),
         }
     }
 }

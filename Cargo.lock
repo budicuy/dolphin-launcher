@@ -3030,12 +3030,8 @@ name = "hyperx-game-manifest"
 version = "0.1.0"
 dependencies = [
  "hyperx-domain",
- "hyperx-storage",
- "reqwest",
  "serde",
  "serde_json",
- "tempfile",
- "tokio",
 ]
 
 [[package]]
