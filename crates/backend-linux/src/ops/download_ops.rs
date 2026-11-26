@@ -503,7 +503,7 @@ fn spawn_game_download_task_with_control(
             id: job_id.clone(),
         };
 
-        let title = format!("{} ({:?})", spec.title, mode);
+        let title = format!("{} ({})", spec.title, mode.label());
         let qjob = QueueJob {
             id: job_id.clone(),
             install_id: install_id.clone(),

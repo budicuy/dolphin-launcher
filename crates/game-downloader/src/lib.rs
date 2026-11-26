@@ -23,6 +23,17 @@ pub enum GameDownloadMode {
     VerifyRepair,
 }
 
+impl GameDownloadMode {
+    /// Returns a human-readable label for the download mode.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::FreshInstall => "Fresh Install",
+            Self::Update => "Update",
+            Self::VerifyRepair => "Verify & Repair",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum DownloadPlan {
     Sophon(SophonResolvedRelease),

@@ -86,10 +86,15 @@ impl LinuxBackend {
                 let mut paused_jobs = Vec::new();
                 for st in incomplete {
                     if installs.iter().any(|card| card.id == st.install_id) {
+                        let game_title = catalog
+                            .iter()
+                            .find(|c| c.id == st.game_id)
+                            .map(|c| c.title.as_str())
+                            .unwrap_or(&st.game_id);
                         paused_jobs.push(QueueJob {
                             id: format!("game:{}", st.install_id),
                             install_id: st.install_id,
-                            title: format!("{} ({})", st.game_id, st.target_version),
+                            title: format!("{game_title} ({})", st.mode.label()),
                             progress: 0.0,
                             bytes_downloaded: 0,
                             total_bytes: 0,
