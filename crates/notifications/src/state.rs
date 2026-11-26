@@ -108,12 +108,35 @@ impl NotificationState {
             .unwrap_or_default()
             .as_secs();
 
+        if let Some(logger) = &self.file_logger {
+            logger.record(SessionLogRecord {
+                timestamp_epoch_secs: epoch_secs,
+                is_error,
+                source: source.clone(),
+                summary: message.clone(),
+                detail_log: detail_log.clone(),
+            });
+        }
+
+        if !is_error {
+            return 0;
+        }
+
+        if let Some(newest) = self.active_toasts.first_mut() {
+            if newest.message == message && newest.detail_log == detail_log {
+                let now = Instant::now();
+                newest.created_at = now;
+                newest.created_at_epoch_secs = epoch_secs;
+                return newest.id;
+            }
+        }
+
         let id = self.next_toast_id;
         let toast = ToastNotification {
             id,
-            message: message.clone(),
-            detail_log: detail_log.clone(),
-            source: source.clone(),
+            message,
+            detail_log,
+            source,
             is_error,
             created_at: Instant::now(),
             created_at_epoch_secs: epoch_secs,
@@ -132,16 +155,6 @@ impl NotificationState {
             self.notification_history.truncate(MAX_NOTIFICATION_HISTORY);
         }
         self.unread_count = self.unread_count.saturating_add(1);
-
-        if let Some(logger) = &self.file_logger {
-            logger.record(SessionLogRecord {
-                timestamp_epoch_secs: epoch_secs,
-                is_error,
-                source,
-                summary: message,
-                detail_log,
-            });
-        }
 
         id
     }
@@ -272,7 +285,7 @@ mod tests {
     #[test]
     fn notification_state_separates_active_and_history_and_tracks_unread_error() {
         let mut state = NotificationState::new();
-        let id1 = state.push("First info", false, None, "ui");
+        let id1 = state.push("First error", true, None, "ui");
         let id2 = state.push(
             "Second error",
             true,
@@ -283,7 +296,7 @@ mod tests {
         assert_ne!(id1, id2);
         assert_eq!(state.active_toasts().len(), 2);
         assert_eq!(state.active_toasts()[0].message, "Second error");
-        assert_eq!(state.active_toasts()[1].message, "First info");
+        assert_eq!(state.active_toasts()[1].message, "First error");
         assert_eq!(state.history().len(), 2);
         assert_eq!(state.history()[0].message, "Second error");
         assert_eq!(state.unread_count(), 2);
@@ -302,9 +315,9 @@ mod tests {
         assert_eq!(state.unread_count(), 0);
         assert!(!state.unread_has_error());
 
-        // New non-error notification does not trigger unread_has_error
+        // New info notification goes to logs only (does not increment unread_count)
         state.push_toast("Info after read", false);
-        assert_eq!(state.unread_count(), 1);
+        assert_eq!(state.unread_count(), 0);
         assert!(!state.unread_has_error());
 
         state.clear_history();
@@ -315,10 +328,10 @@ mod tests {
     #[test]
     fn active_toasts_stack_limits_sharp_to_three_blurs_rest_and_promotes_on_dismiss() {
         let mut state = NotificationState::new();
-        let id1 = state.push_toast("Toast #1", false);
-        let id2 = state.push_toast("Toast #2", false);
+        let id1 = state.push_toast("Toast #1", true);
+        let id2 = state.push_toast("Toast #2", true);
         let id3 = state.push_toast("Toast #3", true);
-        let id4 = state.push_toast("Toast #4", false);
+        let id4 = state.push_toast("Toast #4", true);
         let id5 = state.push_toast("Toast #5", true);
 
         // Newest-first: [id5, id4, id3, id2, id1]
@@ -362,7 +375,7 @@ mod tests {
     fn active_toasts_and_history_enforce_max_capacity_bounds() {
         let mut state = NotificationState::new();
         for i in 0..(MAX_NOTIFICATION_HISTORY + 15) {
-            state.push_toast(format!("Notice #{i}"), false);
+            state.push_toast(format!("Notice #{i}"), true);
         }
 
         assert_eq!(state.active_toasts().len(), MAX_ACTIVE_TOASTS);
@@ -376,7 +389,7 @@ mod tests {
     #[test]
     fn popup_notifications_disabled_keeps_active_empty_but_records_history_and_unread() {
         let mut state = NotificationState::new();
-        state.push_toast("Visible before disable", false);
+        state.push_toast("Visible before disable", true);
         assert_eq!(state.active_toasts().len(), 1);
 
         state.set_popup_notifications_enabled(false);
@@ -389,7 +402,7 @@ mod tests {
         assert!(state.unread_has_error());
 
         state.set_popup_notifications_enabled(true);
-        state.push_toast("Visible after re-enable", false);
+        state.push_toast("Visible after re-enable", true);
         assert_eq!(state.active_toasts().len(), 1);
         assert_eq!(state.active_toasts()[0].message, "Visible after re-enable");
     }
@@ -397,7 +410,7 @@ mod tests {
     #[test]
     fn expire_toasts_older_than_removes_stale_toasts_and_preserves_history_and_unread() {
         let mut state = NotificationState::new();
-        state.push_toast("Old toast", false);
+        state.push_toast("Old toast", true);
         let old_created_at = state.active_toasts()[0].created_at;
 
         // Nothing expires at exact creation instant
@@ -430,5 +443,43 @@ mod tests {
             state.active_toasts()[0].detail_log.as_deref(),
             Some("exit=127")
         );
+    }
+
+    #[test]
+    fn info_notifications_go_to_logs_only_and_skip_toasts_history_and_unread() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let logger = SessionFileLogger::init(dir.path().to_path_buf(), "test");
+        let mut state = NotificationState::new().with_file_logger(logger);
+
+        state.push("Info event", false, Some("detail".into()), "backend");
+        assert!(state.active_toasts().is_empty());
+        assert!(state.history().is_empty());
+        assert_eq!(state.unread_count(), 0);
+
+        let log_file = state.current_log_file().expect("log file");
+        drop(state);
+        let contents = std::fs::read_to_string(log_file).expect("read log file");
+        assert!(contents.contains("Info event"));
+    }
+
+    #[test]
+    fn duplicate_consecutive_errors_coalesce_without_double_counting() {
+        let mut state = NotificationState::new();
+        let first_id = state.push("Network error", true, Some("timeout".into()), "backend");
+        let first_created_at = state.active_toasts()[0].created_at;
+
+        let second_id = state.push("Network error", true, Some("timeout".into()), "backend");
+        assert_eq!(second_id, first_id);
+        assert_eq!(state.active_toasts().len(), 1);
+        assert_eq!(state.history().len(), 1);
+        assert_eq!(state.unread_count(), 1);
+        assert!(state.active_toasts()[0].created_at >= first_created_at);
+
+        // Different detail_log does not coalesce
+        let third_id = state.push("Network error", true, Some("dns".into()), "backend");
+        assert_ne!(third_id, first_id);
+        assert_eq!(state.active_toasts().len(), 2);
+        assert_eq!(state.history().len(), 2);
+        assert_eq!(state.unread_count(), 2);
     }
 }

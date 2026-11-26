@@ -55,7 +55,7 @@ impl RootPalette {
     pub const ANIM_NORMAL_MS: u64 = 250;
     pub const ANIM_SLOW_MS: u64 = 350;
     pub const ANIM_ISLAND_MORPH_MS: u64 = 720;
-    pub const ANIM_TOAST_AUTO_HIDE_MS: u64 = 2000;
+    pub const ANIM_TOAST_AUTO_HIDE_MS: u64 = 3000;
     pub const ANIM_DOWNLOAD_PEEK_MS: u64 = 2000;
     pub const ANIM_COPIED_FEEDBACK_MS: u64 = 1500;
     pub const ANIM_CARET_BLINK_MS: u64 = 500;

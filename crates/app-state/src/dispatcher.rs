@@ -245,7 +245,7 @@ mod tests {
         let target = dispatch_backend_event_sync(
             BackendEvent::Toast {
                 message: "Test Toast".into(),
-                is_error: false,
+                is_error: true,
                 detail_log: Some("diag=test".into()),
             },
             &mut library,

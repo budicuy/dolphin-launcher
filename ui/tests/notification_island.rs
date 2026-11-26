@@ -224,15 +224,15 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
                 // Push 5 notifications: 3 info + 2 error (newest ends up at index 0..4)
                 let top_error_id = cx.update(|cx| {
                     session.update(cx, |s, cx| {
-                        s.push_notification("Info #1", false, None, "ui");
-                        s.push_notification("Info #2", false, None, "ui");
+                        s.push_notification("Info #1", true, None, "ui");
+                        s.push_notification("Info #2", true, None, "ui");
                         s.push_notification(
                             "Long error #3 line1\nline2\nline3\nline4\nline5",
                             true,
                             Some("module=runner code=E_WINEDLL".into()),
                             "backend",
                         );
-                        s.push_notification("Info #4", false, None, "ui");
+                        s.push_notification("Info #4", true, None, "ui");
                         s.push_notification(
                             "Newest Error #5",
                             true,
@@ -407,7 +407,7 @@ fn history_expanded_opens_log_dir_clears_active_and_clears_history() {
 
                 cx.update(|cx| {
                     session.update(cx, |s, cx| {
-                        s.push_notification("Toast A", false, None, "ui");
+                        s.push_notification("Toast A", true, None, "ui");
                         s.push_notification("Toast B", true, Some("trace=abc".into()), "backend");
                         cx.notify();
                     });
@@ -646,7 +646,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::IdlePill);
                     assert_eq!(view.debug_active_avatar_count(), 1);
-                    let clock = view.debug_clock_text();
+                    let clock = view.debug_clock_text(cx);
                     assert!(
                         clock.ends_with(" AM") || clock.ends_with(" PM"),
                         "Idle clock must use 12h AM/PM format, got '{clock}'"
@@ -657,7 +657,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                         "Idle clock must omit seconds, got '{clock}'"
                     );
                     assert!(
-                        view.debug_inline_date_text().is_none(),
+                        view.debug_inline_date_text(cx).is_none(),
                         "IdlePill must keep date hidden inline until expanded"
                     );
                 });
@@ -736,7 +736,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                         "Expanded Dynamic Island must expand downward after horizontal spread (from {idle_shell_h:?}, got {:?})",
                         shell_bounds.size.height
                     );
-                    let clock = view.debug_clock_text();
+                    let clock = view.debug_clock_text(cx);
                     assert_eq!(
                         clock.matches(':').count(),
                         2,
@@ -747,7 +747,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                         "Expanded clock must stay in 12h AM/PM format, got '{clock}'"
                     );
                     let date_text = view
-                        .debug_inline_date_text()
+                        .debug_inline_date_text(cx)
                         .expect("Expanded island must display date inline");
                     assert!(
                         !date_text.contains(','),
@@ -762,14 +762,14 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::HistoryExpanded);
                     assert_eq!(view.debug_active_avatar_count(), 1);
-                    assert_eq!(view.debug_clock_text().matches(':').count(), 2);
-                    assert!(view.debug_inline_date_text().is_some());
+                    assert_eq!(view.debug_clock_text(cx).matches(':').count(), 2);
+                    assert!(view.debug_inline_date_text(cx).is_some());
                 });
 
                 // 4. Push toast + collapse history -> ActiveToasts preserves seconds & inline date + 1 avatar
                 cx.update(|cx| {
                     session.update(cx, |s, cx| {
-                        s.push_notification("Sync check", false, None, "ui");
+                        s.push_notification("Sync check", true, None, "ui");
                         cx.notify();
                     });
                     island.update(cx, |i, cx| {
@@ -779,20 +779,25 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::ActiveToasts);
                     assert_eq!(view.debug_active_avatar_count(), 1);
-                    assert_eq!(view.debug_clock_text().matches(':').count(), 2);
-                    assert!(view.debug_inline_date_text().is_some());
+                    assert_eq!(view.debug_clock_text(cx).matches(':').count(), 2);
+                    assert!(view.debug_inline_date_text(cx).is_some());
 
                     // 5. Clear active toasts -> back to IdlePill (no seconds, no inline date)
                     session.update(cx, |s, cx| {
                         s.clear_active_toasts();
                         cx.notify();
                     });
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+                cx.update(|cx| {
                     draw_window(window, cx);
                     let view = island.read(cx);
                     assert_eq!(view.mode(cx), IslandMode::IdlePill);
                     assert_eq!(view.debug_active_avatar_count(), 1);
-                    assert_eq!(view.debug_clock_text().matches(':').count(), 1);
-                    assert!(view.debug_inline_date_text().is_none());
+                    assert_eq!(view.debug_clock_text(cx).matches(':').count(), 1);
+                    assert!(view.debug_inline_date_text(cx).is_none());
                 });
 
                 completed_inner.set(true);
@@ -1084,7 +1089,7 @@ fn notification_popup_toggle_and_auto_hide_expiration() {
                     // 1. Disable popup notifications -> stays IdlePill, increments counter + history.
                     session.update(cx, |s, cx| {
                         s.set_popup_notifications_enabled(false);
-                        s.push_notification("Silent Notice", false, None, "test");
+                        s.push_notification("Silent Notice", true, None, "test");
                         cx.notify();
                     });
                     draw_window(window, cx);
@@ -1096,7 +1101,7 @@ fn notification_popup_toggle_and_auto_hide_expiration() {
                     // 2. Re-enable popup notifications -> shows ActiveToasts.
                     session.update(cx, |s, cx| {
                         s.set_popup_notifications_enabled(true);
-                        s.push_notification("Visible Notice", false, None, "test");
+                        s.push_notification("Visible Notice", true, None, "test");
                         cx.notify();
                     });
                     draw_window(window, cx);
@@ -1106,9 +1111,9 @@ fn notification_popup_toggle_and_auto_hide_expiration() {
                     assert_eq!(session.read(cx).active_toasts().len(), 1);
                 });
 
-                // 3. Wait slightly over 2 seconds for auto-hide timer to expire the active toast.
+                // 3. Wait slightly over 3 seconds for auto-hide timer to expire the active toast.
                 cx.background_executor()
-                    .timer(std::time::Duration::from_millis(2150))
+                    .timer(std::time::Duration::from_millis(3150))
                     .await;
 
                 cx.update(|cx| {
@@ -1218,6 +1223,11 @@ fn game_download_widens_island_for_two_seconds_then_minimizes() {
                         q.update_snapshot(snap);
                         cx.notify();
                     });
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+                cx.update(|cx| {
                     draw_window(window, cx);
                     assert_eq!(
                         island.read(cx).mode(cx),

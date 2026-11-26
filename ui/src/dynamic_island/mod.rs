@@ -8,7 +8,6 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Local;
 use gpui::{
@@ -20,14 +19,14 @@ use gpui::{
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{
     Button, ButtonSize, ButtonTone, CircularProgressRing, DesignTokens, GrabDragState,
-    GrabScrollContainer, TextInput, ThemeExt, TooltipPlacement, TooltipWrapper,
+    GrabScrollContainer, TextInput, ThemeExt,
 };
 pub use hyperx_dynamic_island::{
     ClockDisplayState, DownloadPeekTarget, ExpandedPanel, IslandMenuTab, IslandMode,
     IslandMorphController, active_game_download_stats, compute_download_peek_info,
     format_badge_count, inline_date_visible,
 };
-use hyperx_game_focus::should_pause_clock_ticks;
+use morph_and_clock::IslandClock;
 
 use crate::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
 use crate::entities::{
@@ -88,6 +87,44 @@ pub type ClipboardWriter = Arc<dyn Fn(&str, &mut App) + Send + Sync>;
 pub type AvatarPathPrompt =
     Arc<dyn Fn(&mut App) -> async_channel::Receiver<Option<PathBuf>> + Send + Sync>;
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct IslandSessionFingerprint {
+    active_toast_ids: Vec<(u64, std::time::Instant)>,
+    unread_count: usize,
+    unread_has_error: bool,
+    history_len: usize,
+    display_name: String,
+    avatar: crate::entities::ProfileAvatar,
+    proton_needs_attention: bool,
+    proton_has_error: bool,
+}
+
+impl IslandSessionFingerprint {
+    fn from_session(sess: &SessionEntity) -> Self {
+        let proton_has_error = sess.native_proton.health == hyperx_domain::ProtonHealth::Corrupted
+            || matches!(
+                sess.native_proton.operation,
+                hyperx_domain::ProtonOperationState::Failed(_)
+            );
+        Self {
+            active_toast_ids: sess
+                .active_toasts()
+                .iter()
+                .map(|t| (t.id, t.created_at))
+                .collect(),
+            unread_count: sess.unread_count(),
+            unread_has_error: sess.unread_has_error(),
+            history_len: sess.notification_history().len(),
+            display_name: sess.user_profile.display_name.clone(),
+            avatar: sess.user_profile.avatar.clone(),
+            proton_needs_attention: NotificationIsland::settings_tab_needs_attention(
+                &sess.native_proton,
+            ),
+            proton_has_error,
+        }
+    }
+}
+
 pub struct NotificationIsland {
     pub(crate) session: Entity<SessionEntity>,
     pub(crate) profile_store: UserProfileStore,
@@ -96,15 +133,15 @@ pub struct NotificationIsland {
     pub(crate) avatar_prompt: AvatarPathPrompt,
 
     pub(crate) morph: IslandMorphController,
-    pub(crate) clock: ClockDisplayState,
+    pub(crate) clock: Entity<IslandClock>,
     pub(crate) profile_name_input: Entity<TextInput>,
     pub(crate) copied_toast_id: Option<u64>,
     pub(crate) copied_reset_task: Option<Task<()>>,
     pub(crate) avatar_import_task: Option<Task<()>>,
 
-    pub(crate) clock_tooltip: Entity<TooltipWrapper>,
-    pub(crate) _clock_task: Task<()>,
     pub(crate) _session_sub: gpui::Subscription,
+    pub(crate) last_session_fingerprint: IslandSessionFingerprint,
+    pub(crate) last_queue_stats: Option<(usize, u32)>,
 
     pub(crate) history_scroll: ScrollHandle,
     pub(crate) history_drag_state: Rc<RefCell<GrabDragState>>,
@@ -137,18 +174,7 @@ impl NotificationIsland {
         profile_store: UserProfileStore,
         cx: &mut Context<Self>,
     ) -> Self {
-        let now = Local::now();
-        let clock = ClockDisplayState::new(now);
-        let initial_clock: SharedString = clock.clock_label().to_string().into();
-        let initial_date: SharedString = clock.inline_date_label().to_string().into();
-        let clock_tooltip = cx.new(|_| {
-            let label = initial_clock.clone();
-            TooltipWrapper::new(
-                move |_, cx| render_clock_chip(&label, cx),
-                initial_date.clone(),
-            )
-            .placement(TooltipPlacement::Bottom)
-        });
+        let clock = cx.new(|cx| IslandClock::new(session.clone(), cx));
 
         let session_for_name = session.clone();
         let store_for_name = profile_store.clone();
@@ -183,27 +209,18 @@ impl NotificationIsland {
             input
         });
 
-        let session_sub = cx.observe(&session, |this, _, cx| {
+        let initial_fingerprint = IslandSessionFingerprint::from_session(session.read(cx));
+        let session_sub = cx.observe(&session, |this, session, cx| {
+            let next_fp = IslandSessionFingerprint::from_session(session.read(cx));
+            if next_fp == this.last_session_fingerprint {
+                return;
+            }
+            this.last_session_fingerprint = next_fp;
             this.sync_stack_and_mode_transitions(cx);
             cx.notify();
         });
-        let tokens_sub = cx.observe_global::<DesignTokens>(|this, cx| {
-            this.clock_tooltip.update(cx, |_, cx| cx.notify());
+        let tokens_sub = cx.observe_global::<DesignTokens>(|_, cx| {
             cx.notify();
-        });
-
-        let clock_task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let Ok(()) = this.update(cx, |island, cx| {
-                    let running_state = island.session.read(cx).running_state;
-                    if !should_pause_clock_ticks(running_state) {
-                        island.sync_clock_tick(cx);
-                    }
-                }) else {
-                    break;
-                };
-            }
         });
 
         let t = *cx.tokens();
@@ -222,9 +239,9 @@ impl NotificationIsland {
             copied_toast_id: None,
             copied_reset_task: None,
             avatar_import_task: None,
-            clock_tooltip,
-            _clock_task: clock_task,
             _session_sub: session_sub,
+            last_session_fingerprint: initial_fingerprint,
+            last_queue_stats: None,
             history_scroll: ScrollHandle::new(),
             history_drag_state: Rc::new(RefCell::new(GrabDragState::default())),
             menu_scroll: ScrollHandle::new(),
@@ -257,7 +274,6 @@ impl NotificationIsland {
         }
         let queue_sub = cx.observe(&deps.queue, |this, queue, cx| {
             this.handle_queue_change(&queue, cx);
-            cx.notify();
         });
 
         let downloads_panel = cx.new(|cx| {
@@ -309,10 +325,9 @@ impl NotificationIsland {
         self.downloads_panel.as_ref()
     }
 
-    /// Returns whether the Settings tab should display an update/attention badge.
+    /// Returns whether the Settings tab should display an attention badge.
     pub fn settings_tab_needs_attention(proton: &hyperx_domain::NativeProtonStatus) -> bool {
-        proton.update_available
-            || proton.health == hyperx_domain::ProtonHealth::Corrupted
+        proton.health == hyperx_domain::ProtonHealth::Corrupted
             || matches!(
                 proton.operation,
                 hyperx_domain::ProtonOperationState::Failed(_)
@@ -451,16 +466,18 @@ impl NotificationIsland {
     }
 
     /// Returns the current formatted clock string displayed by the Dynamic Island.
-    pub fn debug_clock_text(&self) -> SharedString {
-        SharedString::from(self.clock.clock_label().to_string())
+    pub fn debug_clock_text(&self, cx: &App) -> SharedString {
+        SharedString::from(self.clock.read(cx).clock_label().to_string())
     }
 
     /// Returns the short date shown inline when expanded, or `None` while collapsed in `IdlePill`.
-    pub fn debug_inline_date_text(&self) -> Option<SharedString> {
+    pub fn debug_inline_date_text(&self, cx: &App) -> Option<SharedString> {
         if !inline_date_visible(self.morph.last_mode()) {
             None
         } else {
-            Some(SharedString::from(self.clock.inline_date_label().to_string()))
+            Some(SharedString::from(
+                self.clock.read(cx).inline_date_label().to_string(),
+            ))
         }
     }
 
@@ -472,45 +489,6 @@ impl NotificationIsland {
     /// Accessor for the profile display name input entity inside `ProfileExpanded`.
     pub fn profile_name_input(&self) -> &Entity<TextInput> {
         &self.profile_name_input
-    }
-
-    fn apply_clock_now(
-        &mut self,
-        now: chrono::DateTime<Local>,
-        is_expanded: bool,
-        update_tooltip: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let update = self.clock.apply_now(now, is_expanded);
-        if update_tooltip
-            && let Some(tooltip_clock) = update.tooltip_clock_label
-        {
-            let idle_clock_text: SharedString = tooltip_clock.into();
-            let date_text: SharedString = update.inline_date_label.into();
-            self.clock_tooltip.update(cx, |tip, cx| {
-                tip.set_text(date_text, cx);
-                tip.set_content_builder(move |_, cx| render_clock_chip(&idle_clock_text, cx), cx);
-            });
-        }
-    }
-
-    fn sync_clock_tick(&mut self, cx: &mut Context<Self>) {
-        let now = Local::now();
-        let is_expanded = self.mode(cx) != IslandMode::IdlePill;
-        if let Some(update) = self.clock.sync_tick(now, is_expanded) {
-            if let Some(tooltip_clock) = update.tooltip_clock_label {
-                let idle_clock_text: SharedString = tooltip_clock.into();
-                let date_text: SharedString = update.inline_date_label.into();
-                self.clock_tooltip.update(cx, |tip, cx| {
-                    tip.set_text(date_text, cx);
-                    tip.set_content_builder(
-                        move |_, cx| render_clock_chip(&idle_clock_text, cx),
-                        cx,
-                    );
-                });
-            }
-            cx.notify();
-        }
     }
 
     /// Dismisses any active 2-second download peek immediately, returning to `IdlePill`.
@@ -536,16 +514,32 @@ impl NotificationIsland {
     }
 
     fn handle_queue_change(&mut self, _queue: &Entity<QueueUiEntity>, cx: &mut Context<Self>) {
-        self.sync_download_peek(cx);
+        let peek_changed = self.sync_download_peek(cx);
+        let new_stats = self
+            .active_game_download_stats(cx)
+            .map(|(count, progress)| (count, progress.to_bits()));
+        let stats_changed = new_stats != self.last_queue_stats;
+        self.last_queue_stats = new_stats;
+        let shows_download_progress = matches!(
+            self.mode(cx),
+            IslandMode::IdlePill | IslandMode::DownloadPeek
+        );
+        if peek_changed || (shows_download_progress && stats_changed) {
+            cx.notify();
+        }
     }
 
-    fn sync_download_peek(&mut self, cx: &mut Context<Self>) {
+    fn sync_download_peek(&mut self, cx: &mut Context<Self>) -> bool {
         let q = self.hub_queue.as_ref().map(|e| &e.read(cx).0);
         let has_active_toasts = !self.session.read(cx).active_toasts().is_empty();
         if let Some(target) = self.morph.sync_download_peek(q, has_active_toasts) {
             self.trigger_download_peek(target, cx);
+            true
         } else if self.morph.download_peek_target().is_none() {
-            self.download_peek_task = None;
+            let had_task = self.download_peek_task.take().is_some();
+            had_task
+        } else {
+            false
         }
     }
 
@@ -581,7 +575,10 @@ impl NotificationIsland {
             .morph
             .sync_mode_transition(has_active_toasts, measured, (fallback_w, fallback_h));
         if res.morph_replayed {
-            self.apply_clock_now(Local::now(), res.new_mode != IslandMode::IdlePill, false, cx);
+            let expanded = res.new_mode != IslandMode::IdlePill;
+            self.clock.update(cx, |clk, cx| {
+                clk.apply_now(Local::now(), expanded, false, cx);
+            });
         }
 
         let has_active_toasts = !self.session.read(cx).active_toasts().is_empty();
@@ -611,17 +608,12 @@ impl NotificationIsland {
                     }
                     let Ok(keep_running) = this.update(cx, |island, cx| {
                         let auto_hide = cx.tokens().motion.toast_auto_hide();
-                        let expired = island.session.update(cx, |sess, cx| {
-                            let changed = sess.expire_toasts_older_than(auto_hide);
-                            if changed {
+                        island.session.update(cx, |sess, cx| {
+                            if sess.expire_toasts_older_than(auto_hide) {
                                 cx.notify();
                             }
-                            changed
                         });
                         let has_more = !island.session.read(cx).active_toasts().is_empty();
-                        if expired {
-                            cx.notify();
-                        }
                         if !has_more {
                             island.toast_auto_hide_task = None;
                         }
@@ -905,7 +897,7 @@ impl NotificationIsland {
             .into_any_element()
     }
 
-    fn render_expanded_clock_and_date(&self, t: &DesignTokens) -> AnyElement {
+    fn render_expanded_clock_and_date(&self, t: &DesignTokens, cx: &App) -> AnyElement {
         let clk_capture = Rc::clone(&self.debug_idle_clock_bounds);
         div()
             .id("island_expanded_clock_date")
@@ -923,7 +915,7 @@ impl NotificationIsland {
                     .text_size(t.typography.sm())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.colors.text_primary)
-                    .child(SharedString::from(self.clock.clock_label().to_string())),
+                    .child(SharedString::from(self.clock.read(cx).clock_label().to_string())),
             )
             .child(
                 div()
@@ -935,7 +927,9 @@ impl NotificationIsland {
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_secondary)
-                    .child(SharedString::from(self.clock.inline_date_label().to_string())),
+                    .child(SharedString::from(
+                        self.clock.read(cx).inline_date_label().to_string(),
+                    )),
             )
             .into_any_element()
     }
@@ -995,7 +989,7 @@ impl NotificationIsland {
                     .items_center()
                     .gap(t.scale.space_sm())
                     .child(self.render_avatar_trigger(header.profile, mode, t, cx))
-                    .child(self.render_expanded_clock_and_date(t)),
+                    .child(self.render_expanded_clock_and_date(t, cx)),
             )
             .child(right_actions)
             .into_any_element()
@@ -1195,12 +1189,15 @@ fn render_clock_chip(label: &SharedString, cx: &App) -> AnyElement {
 
 impl Render for NotificationIsland {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_stack_and_mode_transitions(cx);
         let t = *cx.tokens();
         let mode = self.mode(cx);
         let sess = self.session.read(cx);
         let profile = sess.user_profile.clone();
-        let active_toasts = sess.active_toasts().to_vec();
+        let active_toasts = if matches!(mode, IslandMode::ActiveToasts) {
+            sess.active_toasts().to_vec()
+        } else {
+            Vec::new()
+        };
         let history = if matches!(mode, IslandMode::HistoryExpanded) {
             sess.notification_history().to_vec()
         } else {
@@ -1294,7 +1291,7 @@ impl Render for NotificationIsland {
                             .on_prepaint(move |info, _, _| {
                                 clk_capture.set(Some(info.bounds));
                             })
-                            .child(self.clock_tooltip.clone()),
+                            .child(self.clock.clone()),
                     )
                     .child(right_cluster)
             }
@@ -1531,7 +1528,7 @@ impl Render for NotificationIsland {
                                     .items_center()
                                     .justify_between()
                                     .gap(t.scale.space_xs())
-                                    .child(self.render_expanded_clock_and_date(&t))
+                                    .child(self.render_expanded_clock_and_date(&t, cx))
                                     .child(
                                         div()
                                             .flex()

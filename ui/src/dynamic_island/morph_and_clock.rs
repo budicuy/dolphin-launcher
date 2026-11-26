@@ -1,17 +1,149 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use chrono::Local;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClipboardItem, Hsla, IntoElement, ObjectFit,
-    ParentElement, PathPromptOptions, Pixels, Styled, StyledImage, div, img, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, Entity, Hsla,
+    IntoElement, ObjectFit, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
+    Styled, StyledImage, Task, Window, div, img, svg,
 };
-use hyperx_components::DesignTokens;
-pub use hyperx_dynamic_island::{format_local_clock_12h, format_local_date_short, morph_progress};
+use hyperx_components::{DesignTokens, TooltipPlacement, TooltipWrapper};
+pub use hyperx_dynamic_island::{
+    ClockDisplayState, format_local_clock_12h, format_local_date_short, morph_progress,
+};
+use hyperx_game_focus::should_pause_clock_ticks;
 
-use crate::entities::{ProfileAvatar, UserProfile};
+use crate::entities::{ProfileAvatar, SessionEntity, UserProfile};
 use crate::inner_corner_radius;
 
-use super::IslandMode;
+use super::{IslandMode, render_clock_chip};
+
+/// Isolated Dynamic Island clock entity.
+///
+/// Owns the 1-second timer loop and tooltip state so `HH:MM` ticks only
+/// re-render `IslandClock` once per minute without invalidating `NotificationIsland`.
+pub struct IslandClock {
+    session: Entity<SessionEntity>,
+    state: ClockDisplayState,
+    is_expanded: bool,
+    last_clock_label: String,
+    last_date_label: String,
+    clock_tooltip: Entity<TooltipWrapper>,
+    _clock_task: Task<()>,
+    _tokens_sub: gpui::Subscription,
+}
+
+impl IslandClock {
+    pub fn new(session: Entity<SessionEntity>, cx: &mut Context<Self>) -> Self {
+        let now = Local::now();
+        let state = ClockDisplayState::new(now);
+        let last_clock_label = state.clock_label().to_string();
+        let last_date_label = state.inline_date_label().to_string();
+        let initial_clock: SharedString = last_clock_label.clone().into();
+        let initial_date: SharedString = last_date_label.clone().into();
+        let clock_tooltip = cx.new(|_| {
+            let label = initial_clock.clone();
+            TooltipWrapper::new(
+                move |_, cx| render_clock_chip(&label, cx),
+                initial_date.clone(),
+            )
+            .placement(TooltipPlacement::Bottom)
+        });
+
+        let tokens_sub = cx.observe_global::<DesignTokens>(|this, cx| {
+            this.clock_tooltip.update(cx, |_, cx| cx.notify());
+            cx.notify();
+        });
+
+        let clock_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let Ok(()) = this.update(cx, |clock, cx| {
+                    let running_state = clock.session.read(cx).running_state;
+                    if !should_pause_clock_ticks(running_state) {
+                        clock.sync_clock_tick(cx);
+                    }
+                }) else {
+                    break;
+                };
+            }
+        });
+
+        Self {
+            session,
+            state,
+            is_expanded: false,
+            last_clock_label,
+            last_date_label,
+            clock_tooltip,
+            _clock_task: clock_task,
+            _tokens_sub: tokens_sub,
+        }
+    }
+
+    pub fn clock_label(&self) -> &str {
+        self.state.clock_label()
+    }
+
+    pub fn inline_date_label(&self) -> &str {
+        self.state.inline_date_label()
+    }
+
+    pub fn apply_now(
+        &mut self,
+        now: chrono::DateTime<Local>,
+        is_expanded: bool,
+        update_tooltip: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_expanded = is_expanded;
+        let update = self.state.apply_now(now, is_expanded);
+        self.last_clock_label = self.state.clock_label().to_string();
+        self.last_date_label = self.state.inline_date_label().to_string();
+        if update_tooltip
+            && let Some(tooltip_clock) = update.tooltip_clock_label
+        {
+            let idle_clock_text: SharedString = tooltip_clock.into();
+            let date_text: SharedString = update.inline_date_label.into();
+            self.clock_tooltip.update(cx, |tip, cx| {
+                tip.set_text(date_text, cx);
+                tip.set_content_builder(move |_, cx| render_clock_chip(&idle_clock_text, cx), cx);
+            });
+        }
+    }
+
+    fn sync_clock_tick(&mut self, cx: &mut Context<Self>) {
+        let now = Local::now();
+        if let Some(update) = self.state.sync_tick(now, self.is_expanded) {
+            let new_clock = self.state.clock_label().to_string();
+            let new_date = self.state.inline_date_label().to_string();
+            if new_clock == self.last_clock_label && new_date == self.last_date_label {
+                return;
+            }
+            self.last_clock_label = new_clock;
+            self.last_date_label = new_date;
+            if let Some(tooltip_clock) = update.tooltip_clock_label {
+                let idle_clock_text: SharedString = tooltip_clock.into();
+                let date_text: SharedString = update.inline_date_label.into();
+                self.clock_tooltip.update(cx, |tip, cx| {
+                    tip.set_text(date_text, cx);
+                    tip.set_content_builder(
+                        move |_, cx| render_clock_chip(&idle_clock_text, cx),
+                        cx,
+                    );
+                });
+            }
+            cx.notify();
+        }
+    }
+}
+
+impl Render for IslandClock {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        self.clock_tooltip.clone()
+    }
+}
 
 /// Default desktop implementation for opening `dir` via `xdg-open` without backend mock events.
 pub fn default_open_log_dir(dir: &Path) -> Result<(), String> {

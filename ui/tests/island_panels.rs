@@ -478,7 +478,7 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                         ..Default::default()
                     }
                 ));
-                assert!(NotificationIsland::settings_tab_needs_attention(
+                assert!(!NotificationIsland::settings_tab_needs_attention(
                     &NativeProtonStatus {
                         installed: true,
                         update_available: true,

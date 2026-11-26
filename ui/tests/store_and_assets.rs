@@ -174,7 +174,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     let target = dispatch_backend_event_sync(
         BackendEvent::Toast {
             message: "Test Toast".into(),
-            is_error: false,
+            is_error: true,
             detail_log: Some("diag=test".into()),
         },
         &mut library,

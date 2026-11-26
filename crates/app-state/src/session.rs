@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(session.log_dir_path(), dir.path());
 
         for i in 0..25 {
-            session.push_toast(format!("toast-{i}"), false);
+            session.push_toast(format!("toast-{i}"), true);
         }
         assert!(
             session.active_toasts().len() <= MAX_ACTIVE_TOASTS,
