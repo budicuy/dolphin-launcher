@@ -1,4 +1,5 @@
 use gpui::{Context, ParentElement, Styled, Window, div};
+use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::tokens::DesignTokens;
 
 use crate::popups::{focusable_toggle, GameSettingsModal};
@@ -10,7 +11,7 @@ impl GameSettingsModal {
         install_id: &str,
         display_name: &str,
         installed_version: &str,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> gpui::Div {
                 div()
                     .flex()
@@ -47,8 +48,10 @@ impl GameSettingsModal {
                                     ),
                             ),
                     )
-                    .child(
-                        // Prefix Path
+                    .child({
+                        let data_path = self.game_prefix_data_dir(cx).to_string_lossy().to_string();
+                        let entity_open = cx.entity().clone();
+                        let data_path_for_btn = data_path.clone();
                         div()
                             .flex()
                             .flex_col()
@@ -58,10 +61,46 @@ impl GameSettingsModal {
                                     .text_size(t.typography.xs())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(t.colors.text_secondary)
-                                    .child("Wine / Proton Prefix Directory"),
+                                    .child("Game Prefix Data Location"),
                             )
-                            .child(self.prefix_path_input.clone()),
-                    )
+                            .child(
+                                div()
+                                    .p(t.scale.space_sm())
+                                    .bg(t.colors.bg_surface)
+                                    .border_1()
+                                    .border_color(t.colors.border_subtle)
+                                    .rounded(t.radius.md)
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(t.scale.space_sm())
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_size(t.typography.xs())
+                                            .text_color(t.colors.text_primary)
+                                            .child(data_path),
+                                    )
+                                    .child(
+                                        Button::secondary("Open Folder")
+                                            .id("gs_general_open_prefix_data_btn")
+                                            .size(ButtonSize::Sm)
+                                            .tone(ButtonTone::Primary)
+                                            .on_click(move |_, _, cx| {
+                                                let dir = data_path_for_btn.clone();
+                                                entity_open.update(cx, |this, cx| {
+                                                    this.open_directory(dir, cx);
+                                                });
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Prefix location is managed globally in Settings"),
+                            )
+                    })
     }
 
     pub(crate) fn render_launch_tab(

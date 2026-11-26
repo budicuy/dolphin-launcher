@@ -14,7 +14,6 @@ impl GameSettingsModal {
                 let ack_checked = self.ack_toggle.read(cx).checked;
                 let can_uninstall = can_confirm_uninstall(ack_checked);
                 let is_busy = self.ctrl.is_uninstalling;
-                let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
 
                 div()
                     .flex()
@@ -71,7 +70,7 @@ impl GameSettingsModal {
                             )),
                     )
                     .child({
-                        let mut prefix_card = div()
+                        div()
                             .p(t.scale.space_md())
                             .bg(t.colors.bg_surface)
                             .border_1()
@@ -89,7 +88,7 @@ impl GameSettingsModal {
                                         div()
                                             .text_size(t.typography.body())
                                             .text_color(t.colors.text_primary)
-                                            .child("Delete Wine / Proton Prefix"),
+                                            .child("Delete Game Data in Shared Prefix"),
                                     )
                                     .child(focusable_toggle(
                                         "gs_delete_prefix_toggle",
@@ -98,17 +97,13 @@ impl GameSettingsModal {
                                         window,
                                         cx,
                                     )),
-                            );
-
-                        if use_shared_prefix {
-                            prefix_card = prefix_card.child(
+                            )
+                            .child(
                                 div()
                                     .text_size(t.typography.xs())
-                                    .text_color(t.colors.warning)
-                                    .child("Shared prefix is enabled globally. Deleting the shared prefix will break other installed games, so this option is disabled."),
-                            );
-                        }
-                        prefix_card
+                                    .text_color(t.colors.text_muted)
+                                    .child("Removes only this game's AppData/config inside the shared prefix. The shared Wine prefix and other games will not be deleted."),
+                            )
                     })
                     .child(
                         // Ack toggle

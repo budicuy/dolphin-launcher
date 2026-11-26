@@ -64,8 +64,6 @@ pub struct PersistedGlobalSettings {
     #[serde(default)]
     pub default_prefix_dir: String,
     #[serde(default)]
-    pub use_shared_prefix: bool,
-    #[serde(default)]
     pub allow_downloads_while_playing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_launch: Option<PersistedAfterLaunchAction>,
@@ -88,7 +86,6 @@ impl Default for PersistedGlobalSettings {
         Self {
             default_install_dir: String::new(),
             default_prefix_dir: String::new(),
-            use_shared_prefix: false,
             allow_downloads_while_playing: false,
             after_launch: Some(PersistedAfterLaunchAction::SystemTray),
             exit_after_launch: false,
@@ -106,7 +103,6 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
         Self {
             default_install_dir: s.default_install_dir.clone(),
             default_prefix_dir: s.default_prefix_dir.clone(),
-            use_shared_prefix: s.use_shared_prefix,
             allow_downloads_while_playing: s.allow_downloads_while_playing,
             after_launch: Some(s.after_launch.into()),
             exit_after_launch: s.exit_after_launch(),
@@ -138,7 +134,6 @@ impl PersistedGlobalSettings {
             max_download_speed_kbps: self.max_download_speed_kbps,
             default_install_dir: self.default_install_dir.clone(),
             default_prefix_dir: self.default_prefix_dir.clone(),
-            use_shared_prefix: self.use_shared_prefix,
             allow_downloads_while_playing: self.allow_downloads_while_playing,
             setup_completed: self.setup_completed,
         }

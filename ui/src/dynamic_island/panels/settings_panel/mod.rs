@@ -25,7 +25,6 @@ pub struct IslandSettingsPanel {
     pub(super) speed_limit_input: Entity<TextInput>,
     pub(super) default_install_dir_input: Entity<PathInput>,
     pub(super) default_prefix_dir_input: Entity<PathInput>,
-    pub(super) use_shared_prefix_toggle: Entity<ToggleSwitch>,
     pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
 }
 
@@ -65,18 +64,9 @@ impl IslandSettingsPanel {
             input
         });
 
-        let use_shared_prefix_toggle =
-            cx.new(|_| ToggleSwitch::new(initial_settings.use_shared_prefix));
         let allow_downloads_while_playing_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.allow_downloads_while_playing));
 
-        cx.observe(&use_shared_prefix_toggle, |this, toggle, cx| {
-            let checked = toggle.read(cx).checked;
-            if checked != this.state.last_synced_settings().use_shared_prefix {
-                this.set_use_shared_prefix(checked, cx);
-            }
-        })
-        .detach();
         cx.observe(&allow_downloads_while_playing_toggle, |this, toggle, cx| {
             let checked = toggle.read(cx).checked;
             if checked != this.state.last_synced_settings().allow_downloads_while_playing {
@@ -102,7 +92,6 @@ impl IslandSettingsPanel {
             speed_limit_input,
             default_install_dir_input,
             default_prefix_dir_input,
-            use_shared_prefix_toggle,
             allow_downloads_while_playing_toggle,
         }
     }
@@ -170,12 +159,6 @@ impl IslandSettingsPanel {
         if let Some(prefix_dir) = diff.default_prefix_dir {
             self.default_prefix_dir_input
                 .update(cx, |pi, cx| pi.set_path(&prefix_dir, cx));
-        }
-        if let Some(shared_prefix) = diff.use_shared_prefix {
-            self.use_shared_prefix_toggle.update(cx, |t, cx| {
-                t.checked = shared_prefix;
-                cx.notify();
-            });
         }
         if let Some(allow_downloads) = diff.allow_downloads_while_playing {
             self.allow_downloads_while_playing_toggle.update(cx, |t, cx| {
@@ -376,39 +359,6 @@ impl IslandSettingsPanel {
     /// Returns current inline download validation error, if any.
     pub fn downloads_error(&self) -> Option<SharedString> {
         self.state.downloads_error().map(SharedString::from)
-    }
-
-    /// Updates and persists `use_shared_prefix` to the backend.
-    pub fn set_use_shared_prefix(&mut self, use_shared_prefix: bool, cx: &mut Context<Self>) {
-        let Some(patch) = self.state.set_use_shared_prefix(use_shared_prefix) else {
-            return;
-        };
-        self.use_shared_prefix_toggle.update(cx, |t, cx| {
-            t.checked = use_shared_prefix;
-            cx.notify();
-        });
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        cx.spawn(async move |_this, cx| {
-            if let Err(err) = backend.update_global_settings(patch).await {
-                session.update(cx, |sess, cx| {
-                    sess.push_notification(
-                        "Failed to update shared prefix setting",
-                        true,
-                        Some(err.to_string()),
-                        "ui::settings",
-                    );
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
-    /// Returns the shared prefix toggle entity (for reactive testing).
-    pub fn use_shared_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
-        &self.use_shared_prefix_toggle
     }
 
     /// Updates and persists `allow_downloads_while_playing` to the backend.

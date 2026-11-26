@@ -3,9 +3,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use rand::Rng;
 
-use hyperx_domain::{format_prefix_folder_name, BackendError, PrefixEntryInfo};
+use hyperx_domain::{BackendError, PrefixEntryInfo};
 use hyperx_storage::{
     calculate_dir_size_bytes, is_safe_user_subdir_for_removal, normalize_path, ConfigFileSchema,
     LinuxDirs,
@@ -16,12 +15,12 @@ use hyperx_storage::{
 pub struct WinePrefixManager;
 
 impl WinePrefixManager {
-    pub fn generate_unique_path(
-        base_dir: &Path,
-        game_id_or_name: &str,
-        use_shared_prefix: bool,
-    ) -> PathBuf {
-        generate_unique_prefix_path(base_dir, game_id_or_name, use_shared_prefix)
+    pub fn shared_path(base_dir: &Path) -> PathBuf {
+        shared_prefix_path(base_dir)
+    }
+
+    pub fn generate_unique_path(base_dir: &Path, game_id_or_name: &str) -> PathBuf {
+        generate_unique_prefix_path(base_dir, game_id_or_name)
     }
 
     pub fn resolve_effective_wineprefix(dir: &Path) -> PathBuf {
@@ -30,11 +29,18 @@ impl WinePrefixManager {
 
     pub fn validate_removal<P: AsRef<Path>>(
         candidate: &Path,
-        use_shared_prefix: bool,
         default_prefix_dir: &Path,
         other_prefixes: &[P],
     ) -> Result<(), BackendError> {
-        validate_prefix_removal(candidate, use_shared_prefix, default_prefix_dir, other_prefixes)
+        validate_prefix_removal(candidate, default_prefix_dir, other_prefixes)
+    }
+
+    pub fn remove_game_data(prefix_dir: &Path, game_id: &str) -> Result<bool, BackendError> {
+        remove_game_data_in_prefix(prefix_dir, game_id)
+    }
+
+    pub fn resolve_game_data_path(shared_prefix_dir: &Path, game_id: &str) -> PathBuf {
+        resolve_game_prefix_data_path(shared_prefix_dir, game_id)
     }
 
     pub fn list_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> Vec<PrefixEntryInfo> {
@@ -50,37 +56,14 @@ impl WinePrefixManager {
     }
 }
 
-/// Generates a prefix directory path.
-///
-/// If `use_shared_prefix` is true, returns `<base_dir>/SHARED`.
-/// If false, generates a unique `<UPPERCASE_GAME><10_RANDOM_DIGITS>` path
-/// avoiding any existing directory name on disk.
-pub fn generate_unique_prefix_path(
-    base_dir: &Path,
-    game_id_or_name: &str,
-    use_shared_prefix: bool,
-) -> PathBuf {
-    if use_shared_prefix {
-        return base_dir.join("SHARED");
-    }
+/// Returns the shared prefix directory path: `<base_dir>/SHARED`.
+pub fn shared_prefix_path(base_dir: &Path) -> PathBuf {
+    base_dir.join("SHARED")
+}
 
-    let mut rng = rand::thread_rng();
-    for _ in 0..10_000 {
-        let random_digits: u64 = rng.gen_range(1_000_000_000..=9_999_999_999);
-        let folder_name = format_prefix_folder_name(game_id_or_name, random_digits);
-        let candidate = base_dir.join(folder_name);
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-
-    // Extreme fallback: use timestamp nanos XOR random
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64)
-        .unwrap_or(42);
-    let random_digits = (nanos % 9_000_000_000) + 1_000_000_000;
-    base_dir.join(format_prefix_folder_name(game_id_or_name, random_digits))
+/// Returns the shared prefix directory path: `<base_dir>/SHARED`.
+pub fn generate_unique_prefix_path(base_dir: &Path, _game_id_or_name: &str) -> PathBuf {
+    shared_prefix_path(base_dir)
 }
 
 /// Resolves the actual WINEPREFIX directory.
@@ -106,22 +89,15 @@ fn canonical_or_normalized(p: &Path) -> PathBuf {
 /// Validates whether a prefix directory is strictly safe to recursively delete.
 ///
 /// Hard guards:
-/// - Rejects if `use_shared_prefix == true` (protecting data of other games).
 /// - Rejects if candidate resolves to `/` or `$HOME`.
 /// - Rejects if candidate resolves to `default_prefix_dir`.
 /// - Rejects if `!is_safe_user_subdir_for_removal(candidate)` (system directories, shallow paths).
 /// - Rejects if another install shares the same canonical or normalized prefix path.
 pub fn validate_prefix_removal<P: AsRef<Path>>(
     candidate: &Path,
-    use_shared_prefix: bool,
     default_prefix_dir: &Path,
     other_prefixes: &[P],
 ) -> Result<(), BackendError> {
-    if use_shared_prefix {
-        return Err(BackendError::Validation(
-            "Cannot delete prefix when shared prefix mode is enabled to protect shared data.".into(),
-        ));
-    }
 
     let cand_norm = canonical_or_normalized(candidate);
     let def_norm = canonical_or_normalized(default_prefix_dir);
@@ -209,6 +185,79 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
     }
     entries.sort_by(|a, b| b.is_shared.cmp(&a.is_shared).then_with(|| a.name.cmp(&b.name)));
     entries
+}
+
+/// Collects all non-`Public` user directories under `pfx/drive_c/users` and `drive_c/users`.
+fn prefix_user_dirs(prefix_dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for users_root in [
+        prefix_dir.join("pfx/drive_c/users"),
+        prefix_dir.join("drive_c/users"),
+    ] {
+        let Ok(entries) = fs::read_dir(&users_root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            if name.to_string_lossy().eq_ignore_ascii_case("Public") {
+                continue;
+            }
+            dirs.push(path);
+        }
+    }
+    dirs
+}
+
+/// Removes ONLY `game_id`'s AppData/Temp directories/files inside `prefix_dir` across all non-`Public` users.
+/// Never touches the prefix itself or other games' data.
+pub fn remove_game_data_in_prefix(prefix_dir: &Path, game_id: &str) -> Result<bool, BackendError> {
+    let subpaths = game_appdata_subpaths(game_id);
+    if subpaths.is_empty() || !prefix_dir.exists() {
+        return Ok(false);
+    }
+
+    let mut removed = false;
+    for user_dir in prefix_user_dirs(prefix_dir) {
+        for rel in subpaths {
+            let target = user_dir.join(rel);
+            if !target.exists() && !target.is_symlink() {
+                continue;
+            }
+            if target.is_dir() && !target.is_symlink() {
+                fs::remove_dir_all(&target).map_err(|e| {
+                    BackendError::Io(format!("Failed to remove {}: {e}", target.display()))
+                })?;
+            } else {
+                fs::remove_file(&target).map_err(|e| {
+                    BackendError::Io(format!("Failed to remove {}: {e}", target.display()))
+                })?;
+            }
+            removed = true;
+        }
+    }
+
+    Ok(removed)
+}
+
+/// Returns the first existing `game_id` AppData path inside `shared_prefix_dir`,
+/// or `shared_prefix_dir` itself if no game-specific data exists yet.
+pub fn resolve_game_prefix_data_path(shared_prefix_dir: &Path, game_id: &str) -> PathBuf {
+    let subpaths = game_appdata_subpaths(game_id);
+    if !subpaths.is_empty() {
+        for user_dir in prefix_user_dirs(shared_prefix_dir) {
+            for rel in subpaths {
+                let candidate = user_dir.join(rel);
+                if candidate.exists() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    shared_prefix_dir.to_path_buf()
 }
 
 /// Returns `true` if `prefix_dir` currently contains at least one AppData/Temp directory for `game_id`.

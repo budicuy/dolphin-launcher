@@ -185,7 +185,6 @@ impl DownloadGameModal {
         game_id: String,
         default_install_dir: &str,
         default_prefix_dir: &str,
-        use_shared_prefix: bool,
         cx: &mut Context<Self>,
     ) {
         self.game_id = game_id.clone();
@@ -195,8 +194,7 @@ impl DownloadGameModal {
         let install_path = default_install_path(&game_id, default_install_dir);
         self.auto_default_install_dir = install_path.clone();
 
-        let prefix_path =
-            resolve_default_prefix_path(&game_id, default_prefix_dir, use_shared_prefix);
+        let prefix_path = resolve_default_prefix_path(default_prefix_dir);
 
         self.install_dir_input.update(cx, |pi, cx| {
             pi.set_path(install_path, cx);

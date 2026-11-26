@@ -406,22 +406,19 @@ impl LinuxBackend {
                 (install_dir_path, exe_path, "0.0.0".to_string(), 0u64)
             };
 
-            let (use_shared_prefix, default_pfx_dir) = {
+            let default_pfx_dir = {
                 let guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                (
-                    guard.global.use_shared_prefix,
-                    PathBuf::from(&guard.global.default_prefix_dir),
-                )
+                if guard.global.default_prefix_dir.trim().is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(guard.global.default_prefix_dir.trim())
+                }
             };
 
-            let prefix_path = if !req.prefix_dir.trim().is_empty() {
-                PathBuf::from(req.prefix_dir.trim())
-            } else {
-                generate_unique_prefix_path(&default_pfx_dir, &game_id, use_shared_prefix)
-            };
+            let prefix_path = hyperx_wine_prefix::shared_prefix_path(&default_pfx_dir);
 
             std::fs::create_dir_all(&prefix_path).map_err(|e| {
                 BackendError::Io(format!(
@@ -678,32 +675,19 @@ impl LinuxBackend {
                     &id,
                 );
 
-                // Collect other prefix paths for hard guard validation
-                let other_prefixes: Vec<PathBuf> = guard
-                    .installs
-                    .iter()
-                    .map(|i| PathBuf::from(&i.settings.prefix_path))
-                    .collect();
+                let default_prefix_dir = if guard.global.default_prefix_dir.trim().is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(guard.global.default_prefix_dir.trim())
+                };
+                let shared_prefix = hyperx_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
-                let default_prefix_dir = PathBuf::from(&guard.global.default_prefix_dir);
-                let use_shared_prefix = guard.global.use_shared_prefix;
-
-                // Handle prefix removal with strict hard guards
-                if opts.delete_prefix {
-                    let target_pfx = Path::new(&target.settings.prefix_path);
-                    match validate_prefix_removal(
-                        target_pfx,
-                        use_shared_prefix,
-                        &default_prefix_dir,
-                        &other_prefixes,
-                    ) {
-                        Ok(()) => {
-                            let _ = std::fs::remove_dir_all(target_pfx);
-                        }
-                        Err(_e) => {
-                            // Hard guard triggered: prefix is shared or unsafe; keep intact on disk
-                        }
-                    }
+                // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
+                if opts.delete_prefix_data {
+                    let _ = hyperx_wine_prefix::remove_game_data_in_prefix(
+                        &shared_prefix,
+                        &target.game_id,
+                    );
                 }
 
                 // Handle game files removal

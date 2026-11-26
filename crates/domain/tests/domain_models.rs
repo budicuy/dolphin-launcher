@@ -166,7 +166,6 @@ fn builtin_catalog_and_new_events_work() {
     assert_eq!(ev_proton, BackendEvent::NativeProtonUpdated(native_status));
 
     let global_settings = GlobalSettings::default();
-    assert!(!global_settings.use_shared_prefix);
     assert!(!global_settings.allow_downloads_while_playing);
     let ev_settings = BackendEvent::GlobalSettingsUpdated(global_settings.clone());
     assert_eq!(ev_settings, BackendEvent::GlobalSettingsUpdated(global_settings));

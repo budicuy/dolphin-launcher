@@ -13,7 +13,7 @@ use hyperx_backend_linux::{
 };
 use hyperx_domain::{
     builtin_catalog_entries, AuthkeyMode, BackendError, BackendEvent, CreateInstallRequest, GameAction,
-    GlobalSettingsPatch, InstallSettingPatch, RunningState, UninstallOptions,
+    InstallSettingPatch, RunningState, UninstallOptions,
 };
 
 fn make_executable(path: &std::path::Path) {
@@ -192,7 +192,7 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
     assert_eq!(details.latest_version.as_deref(), Some("Imported"));
     assert_eq!(details.installed_size_bytes, 3072);
 
-    // Verify prefix directory on disk matches <GAME><10DIGITS>
+    // Verify prefix directory on disk is SHARED
     let prefixes_dir = config.dirs.prefixes_dir();
     let prefix_entries: Vec<_> = fs::read_dir(&prefixes_dir)
         .expect("read prefixes dir")
@@ -200,8 +200,7 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
         .collect();
     assert_eq!(prefix_entries.len(), 1);
     let pfx_name = prefix_entries[0].file_name().to_string_lossy().to_string();
-    assert!(pfx_name.starts_with("GENSHIN"), "Prefix name should start with GENSHIN: {pfx_name}");
-    assert_eq!(pfx_name.len(), 7 + 10, "Prefix name must be GENSHIN + 10 digits");
+    assert_eq!(pfx_name, "SHARED", "Prefix name should be SHARED: {pfx_name}");
 
     // Reconstruct backend to verify persistence from config.json
     let backend2 = LinuxBackend::with_config(config.clone()).expect("reconstruct backend");
@@ -351,16 +350,7 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
     let _ = backend.bootstrap().await.expect("bootstrap");
 
-    // 1. Enable shared prefix
-    backend
-        .update_global_settings(GlobalSettingsPatch {
-            use_shared_prefix: Some(true),
-            ..Default::default()
-        })
-        .await
-        .expect("enable shared prefix");
-
-    // 2. Import both games
+    // 1. Import both games (always uses SHARED prefix)
     let id1 = backend
         .add_install(CreateInstallRequest {
             game_id: "genshin".into(),
@@ -387,29 +377,26 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
         .await
         .expect("add hsr");
 
-    // Verify SHARED directory exists
+    // Verify SHARED directory exists and populate per-game AppData
     let shared_pfx = config.dirs.prefixes_dir().join("SHARED");
     assert!(shared_pfx.exists(), "SHARED prefix directory must exist");
+    let genshin_appdata = shared_pfx.join("pfx/drive_c/users/steamuser/AppData/LocalLow/miHoYo/Genshin Impact");
+    let hsr_appdata = shared_pfx.join("pfx/drive_c/users/steamuser/AppData/LocalLow/Cognosphere/Star Rail");
+    fs::create_dir_all(&genshin_appdata).unwrap();
+    fs::create_dir_all(&hsr_appdata).unwrap();
 
-    // 3. Switch use_shared_prefix to false
-    backend
-        .update_global_settings(GlobalSettingsPatch {
-            use_shared_prefix: Some(false),
-            ..Default::default()
-        })
-        .await
-        .expect("disable shared prefix");
-
-    // 4. Uninstall game 1 with delete_prefix: true
+    // 2. Uninstall game 1 with delete_prefix_data: true
     let opts = UninstallOptions {
         delete_game_files: false,
-        delete_prefix: true,
+        delete_prefix_data: true,
         acknowledged: true,
     };
     backend.remove_install(&id1, opts).await.expect("remove install 1");
 
-    // 5. HARD GUARD: SHARED directory MUST still exist on disk!
+    // 3. HARD GUARD: SHARED directory MUST still exist, genshin AppData MUST be gone, hsr AppData MUST remain!
     assert!(shared_pfx.exists(), "SHARED prefix directory must remain intact on disk!");
+    assert!(!genshin_appdata.exists(), "genshin AppData must be deleted");
+    assert!(hsr_appdata.exists(), "hsr AppData must remain intact");
 
     // Verify hsr is still in library
     let snap = backend.bootstrap().await.expect("bootstrap");
@@ -585,13 +572,6 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
     fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"dummy").unwrap();
 
     let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
-    backend
-        .update_global_settings(hyperx_domain::GlobalSettingsPatch {
-            use_shared_prefix: Some(true),
-            ..Default::default()
-        })
-        .await
-        .expect("enable shared prefix");
     let hsr_id = backend
         .add_install(CreateInstallRequest {
             game_id: "hsr".into(),

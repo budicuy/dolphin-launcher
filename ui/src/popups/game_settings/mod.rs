@@ -56,7 +56,6 @@ pub struct GameSettingsModal {
     pub(crate) env_vars_input: Entity<TextInput>,
     pub(crate) gamescope_args_input: Entity<TextInput>,
     pub(crate) target_fps_input: Entity<TextInput>,
-    pub(crate) prefix_path_input: Entity<PathInput>,
     pub(crate) xxmi_path_input: Entity<PathInput>,
 
     pub(crate) mangohud_toggle: Entity<ToggleSwitch>,
@@ -129,7 +128,6 @@ impl GameSettingsModal {
             ti
         });
 
-        let prefix_path_input = cx.new(|cx| PathInput::new(true, cx));
         let xxmi_path_input = cx.new(|cx| PathInput::new(true, cx));
 
         let mangohud_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -155,18 +153,7 @@ impl GameSettingsModal {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
 
-        let del_prefix = delete_prefix_toggle.clone();
-        cx.observe(&session, move |_, sess, cx| {
-            let use_shared = sess.read(cx).global_settings.use_shared_prefix;
-            del_prefix.update(cx, |t, cx| {
-                if use_shared {
-                    t.checked = false;
-                }
-                t.set_disabled(use_shared, cx);
-            });
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
 
         Self {
             backend,
@@ -199,7 +186,6 @@ impl GameSettingsModal {
             env_vars_input,
             gamescope_args_input,
             target_fps_input,
-            prefix_path_input,
             xxmi_path_input,
 
             mangohud_toggle,
@@ -230,6 +216,23 @@ impl GameSettingsModal {
     }
 
     /// Returns the delete prefix toggle entity (for reactive testing).
+    pub(crate) fn shared_prefix_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
+        let base = &self.session.read(cx).global_settings.default_prefix_dir;
+        hyperx_wine_prefix::shared_prefix_path(std::path::Path::new(base))
+    }
+
+    pub(crate) fn game_prefix_data_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
+        let shared = self.shared_prefix_dir(cx);
+        let game_id = self
+            .library
+            .read(cx)
+            .details
+            .get(&self.ctrl.install_id)
+            .map(|d| d.game_id.as_str())
+            .unwrap_or(self.ctrl.install_id.as_str());
+        hyperx_wine_prefix::resolve_game_prefix_data_path(&shared, game_id)
+    }
+
     pub fn delete_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.delete_prefix_toggle
     }
@@ -317,9 +320,6 @@ impl GameSettingsModal {
         self.target_fps_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.target_fps.to_string(), cx);
         });
-        self.prefix_path_input.update(cx, |pi, cx| {
-            pi.set_path(current_settings.prefix_path, cx);
-        });
         self.xxmi_path_input.update(cx, |pi, cx| {
             pi.set_path(current_settings.xxmi_path, cx);
         });
@@ -347,14 +347,13 @@ impl GameSettingsModal {
         });
 
         // 3. Uninstall toggles reset
-        let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
         self.delete_game_files_toggle.update(cx, |t, cx| {
             t.checked = true;
             cx.notify();
         });
         self.delete_prefix_toggle.update(cx, |t, cx| {
             t.checked = false;
-            t.set_disabled(use_shared_prefix, cx);
+            t.set_disabled(false, cx);
             cx.notify();
         });
         self.ack_toggle.update(cx, |t, cx| {
@@ -369,9 +368,7 @@ impl GameSettingsModal {
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         let mut handles: Vec<FocusHandle> = self.tab_focus_handles.to_vec();
         let tab_controls: Vec<FocusHandle> = match self.ctrl.active_tab {
-            GameSettingTab::General => vec![
-                self.prefix_path_input.read(cx).focus_handle(cx),
-            ],
+            GameSettingTab::General => vec![],
             GameSettingTab::Launch => vec![
                 self.executable_path_input.read(cx).focus_handle(cx),
                 self.launch_args_input.read(cx).focus_handle(cx),

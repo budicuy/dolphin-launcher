@@ -10,7 +10,6 @@ pub struct SetupSubmitInput {
     pub display_name: String,
     pub default_install_dir: String,
     pub default_prefix_dir: String,
-    pub use_shared_prefix: bool,
 }
 
 /// Validated setup output containing the normalized display name and settings patch.
@@ -46,7 +45,6 @@ pub fn validate_and_build_setup_patch(
     let global_settings_patch = GlobalSettingsPatch {
         default_install_dir: (!custom_install_dir.is_empty()).then_some(custom_install_dir),
         default_prefix_dir: (!custom_prefix_dir.is_empty()).then_some(custom_prefix_dir),
-        use_shared_prefix: Some(input.use_shared_prefix),
         setup_completed: Some(true),
         ..Default::default()
     };
@@ -97,7 +95,6 @@ mod tests {
             display_name: "  Trailblazer  ".into(),
             default_install_dir: "  /games/hyperx  ".into(),
             default_prefix_dir: "   ".into(),
-            use_shared_prefix: true,
         };
         let res = validate_and_build_setup_patch(&input).expect("valid setup");
         assert_eq!(res.display_name, "Trailblazer");
@@ -106,7 +103,6 @@ mod tests {
             GlobalSettingsPatch {
                 default_install_dir: Some("/games/hyperx".into()),
                 default_prefix_dir: None,
-                use_shared_prefix: Some(true),
                 setup_completed: Some(true),
                 ..Default::default()
             }

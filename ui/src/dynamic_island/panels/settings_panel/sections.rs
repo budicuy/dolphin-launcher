@@ -243,7 +243,6 @@ impl Render for IslandSettingsPanel {
         }
 
         // 3. Folders / Paths & Storage
-        let is_shared_prefix = self.use_shared_prefix_toggle.read(cx).checked;
         let mut folders_card = div()
             .p(t.scale.space_sm())
             .rounded(t.radius.md)
@@ -301,63 +300,7 @@ impl Render for IslandSettingsPanel {
                             .child("Default Prefix Directory"),
                     )
                     .child(self.default_prefix_dir_input.clone()),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_sm())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child("Shared Wine Prefix"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .child("Use a single common prefix across all Windows games to save disk space."),
-                            ),
-                    )
-                    .child(self.use_shared_prefix_toggle.clone()),
             );
-
-        if is_shared_prefix {
-            folders_card = folders_card.child(
-                div()
-                    .id("island_settings_shared_prefix_warning")
-                    .p(t.scale.space_xs())
-                    .rounded(t.radius.sm)
-                    .bg(t.colors.bg_surface_elevated)
-                    .border_1()
-                    .border_color(t.colors.warning)
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.warning)
-                            .child("Shared Prefix Active"),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child("All games share a common prefix directory. Uninstalling individual games will not delete the shared prefix to protect other installations. Registry and DLL overrides will be shared."),
-                    ),
-            );
-        }
 
         folders_card = folders_card.child({
             let entity_check = cx.entity().clone();
