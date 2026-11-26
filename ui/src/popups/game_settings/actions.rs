@@ -58,6 +58,47 @@ impl GameSettingsModal {
         .detach();
     }
 
+    pub fn retry_optional_packs(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let target_install_id = self.ctrl.install_id.clone();
+        let lib_read = self.library.read(cx);
+        let details_opt = lib_read.details.get(&target_install_id).cloned();
+        let card_opt = lib_read.installs.iter().find(|c| c.id == target_install_id);
+        let Some(game_id) = details_opt
+            .as_ref()
+            .map(|d| d.game_id.clone())
+            .or_else(|| card_opt.map(|c| c.game_id.clone()))
+        else {
+            return;
+        };
+        let install_path = details_opt
+            .as_ref()
+            .map(|d| d.install_path.clone())
+            .unwrap_or_default();
+
+        self.ctrl.packs_generation = self.ctrl.packs_generation.wrapping_add(1);
+        let gen_id = self.ctrl.packs_generation;
+        self.ctrl.is_loading_packs = true;
+        self.ctrl.packs_error = None;
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.resolve_game_preflight(&game_id, &install_path).await });
+        cx.spawn(async move |weak, cx| {
+            let res = task.await.map(|p| p.optional_packages).map_err(|e| e.to_string());
+            let _ = weak.update(cx, |this, cx| {
+                if this.ctrl.apply_preflight_packs(gen_id, &target_install_id, res) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn repair_optional_pack(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
         if self.ctrl.install_id.is_empty() {
             return;

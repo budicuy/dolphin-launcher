@@ -25,6 +25,7 @@ pub struct BootstrapSnapshot {
     pub queue: QueueSnapshot,
     pub native_proton: NativeProtonStatus,
     pub catalog: Vec<GameEntry>,
+    pub install_details: HashMap<InstallId, InstallDetails>,
     pub install_settings: HashMap<InstallId, InstallSettings>,
     pub global_settings: GlobalSettings,
     pub prefixes: Vec<PrefixEntryInfo>,

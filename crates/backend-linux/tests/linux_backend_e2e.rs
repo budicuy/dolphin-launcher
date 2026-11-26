@@ -213,6 +213,17 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
     assert_eq!(snap2.installs[0].display_name, "Genshin Impact");
     assert_eq!(snap2.installs[0].installed_version, "Imported");
     assert_eq!(snap2.active_install_id.as_deref(), Some("genshin"));
+
+    let boot_details = snap2
+        .install_details
+        .get(&install_id)
+        .expect("bootstrap should immediately hydrate install_details on cold start");
+    assert_eq!(boot_details.game_id, "genshin");
+    assert_eq!(
+        boot_details.install_path,
+        game_dir.to_string_lossy().to_string()
+    );
+    assert!(boot_details.selected_optional_packages.is_empty());
 }
 
 #[tokio::test]

@@ -218,6 +218,7 @@ pub struct GameSettingsController {
     pub available_optional_packages: Vec<OptionalPackageInfo>,
     pub installed_optional_packages: HashSet<String>,
     pub is_loading_packs: bool,
+    pub packs_error: Option<String>,
     pub packs_generation: u64,
     pub active_wuwa_quality: String,
     pub pending_quality_download: Option<String>,
@@ -233,6 +234,7 @@ impl Default for GameSettingsController {
             available_optional_packages: Vec::new(),
             installed_optional_packages: HashSet::new(),
             is_loading_packs: false,
+            packs_error: None,
             packs_generation: 0,
             active_wuwa_quality: String::new(),
             pending_quality_download: None,
@@ -257,6 +259,7 @@ impl GameSettingsController {
         self.available_optional_packages.clear();
         self.packs_generation = self.packs_generation.wrapping_add(1);
         self.is_loading_packs = has_details;
+        self.packs_error = None;
         self.pending_quality_download = None;
         self.pending_pack_removal = None;
         self.packs_generation
@@ -273,8 +276,14 @@ impl GameSettingsController {
             return false;
         }
         self.is_loading_packs = false;
-        if let Ok(pkgs) = packages {
-            self.available_optional_packages = pkgs;
+        match packages {
+            Ok(pkgs) => {
+                self.packs_error = None;
+                self.available_optional_packages = pkgs;
+            }
+            Err(err) => {
+                self.packs_error = Some(err);
+            }
         }
         true
     }
@@ -471,5 +480,32 @@ mod tests {
         assert!(!ctrl.is_loading_packs);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Uninstall);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Launch);
+    }
+
+    #[test]
+    fn preflight_packs_error_state_and_recovery() {
+        let mut ctrl = GameSettingsController::default();
+        let g1 =
+            ctrl.begin_sync_for_install("wuwa-1", GameSettingTab::Manage, ["hd".into()], true);
+        assert!(ctrl.is_loading_packs);
+        assert_eq!(ctrl.packs_error, None);
+
+        assert!(ctrl.apply_preflight_packs(g1, "wuwa-1", Err("network timeout".into())));
+        assert!(!ctrl.is_loading_packs);
+        assert_eq!(ctrl.packs_error.as_deref(), Some("network timeout"));
+
+        assert!(ctrl.apply_preflight_packs(
+            g1,
+            "wuwa-1",
+            Ok(vec![OptionalPackageInfo {
+                id: "jp".into(),
+                label: "JP Audio".into(),
+                download_size_bytes: 10,
+                required_disk_bytes: 20,
+            }])
+        ));
+        assert!(!ctrl.is_loading_packs);
+        assert_eq!(ctrl.packs_error, None);
+        assert_eq!(ctrl.available_optional_packages.len(), 1);
     }
 }

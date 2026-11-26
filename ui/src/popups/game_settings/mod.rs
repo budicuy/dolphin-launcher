@@ -271,6 +271,15 @@ impl GameSettingsModal {
 
         let lib_read = self.library.read(cx);
         let details_opt = lib_read.details.get(install_id).cloned();
+        let card_opt = lib_read.installs.iter().find(|c| c.id == install_id);
+        let game_id_opt = details_opt
+            .as_ref()
+            .map(|d| d.game_id.clone())
+            .or_else(|| card_opt.map(|c| c.game_id.clone()));
+        let install_path = details_opt
+            .as_ref()
+            .map(|d| d.install_path.clone())
+            .unwrap_or_default();
         let installed_packs = details_opt
             .as_ref()
             .map(|d| d.selected_optional_packages.clone())
@@ -279,13 +288,11 @@ impl GameSettingsModal {
             install_id,
             initial_tab,
             installed_packs,
-            details_opt.is_some(),
+            game_id_opt.is_some(),
         );
-        if let Some(details) = details_opt {
+        if let Some(game_id) = game_id_opt {
             let backend = Arc::clone(&self.backend);
             let target_install_id = install_id.to_string();
-            let game_id = details.game_id;
-            let install_path = details.install_path;
             let task = cx
                 .background_executor()
                 .spawn(async move { backend.resolve_game_preflight(&game_id, &install_path).await });

@@ -23,6 +23,7 @@ impl LinuxBackend {
                 installs,
                 active_id_opt,
                 install_settings,
+                install_details,
                 global_settings,
                 prefixes,
             ) = {
@@ -35,6 +36,7 @@ impl LinuxBackend {
 
                 let mut installs = Vec::with_capacity(guard.installs.len());
                 let mut settings_map = HashMap::with_capacity(guard.installs.len());
+                let mut details_map = HashMap::with_capacity(guard.installs.len());
                 let cached_latest = inner
                     .latest_versions
                     .lock()
@@ -53,6 +55,9 @@ impl LinuxBackend {
                         inst.id.clone(),
                         inst.settings.to_domain(&inst.id, &inst.executable_path),
                     );
+                    let mut details = inst.to_details(Some(latest));
+                    apply_cached_media_to_details(&mut details, &inner.media_cache);
+                    details_map.insert(inst.id.clone(), details);
                 }
 
                 let mut active_id = guard.selected_install_id.clone();
@@ -70,6 +75,7 @@ impl LinuxBackend {
                     installs,
                     active_id,
                     settings_map,
+                    details_map,
                     global_settings,
                     prefixes,
                 )
@@ -137,6 +143,7 @@ impl LinuxBackend {
                 native_proton,
                 catalog,
                 install_settings,
+                install_details,
                 global_settings,
                 prefixes,
                 connectivity,

@@ -165,6 +165,22 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
         },
         native_proton: NativeProtonStatus::default(),
         catalog: Vec::new(),
+        install_details: HashMap::from([(
+            "fresh-game".into(),
+            InstallDetails {
+                id: "fresh-game".into(),
+                game_id: "fresh-game".into(),
+                display_name: "Fresh Game".into(),
+                version: "1.0.0".into(),
+                latest_version: None,
+                icon_url: None,
+                background_video_path: None,
+                version_synced: true,
+                install_path: "/games/fresh-game".into(),
+                installed_size_bytes: 0,
+                selected_optional_packages: Vec::new(),
+            },
+        )]),
         install_settings: HashMap::new(),
         global_settings: GlobalSettings::default(),
         prefixes: Vec::new(),
@@ -182,9 +198,13 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
     );
 
     assert!(
-        library.details.is_empty(),
+        !library.details.contains_key("stale-game"),
         "expected stale details to be cleared unconditionally on bootstrap, found: {:?}",
         library.details.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        library.details.contains_key("fresh-game"),
+        "expected fresh snapshot install_details to be preserved on bootstrap"
     );
     assert!(
         queue.progress_by_job_id.is_empty(),

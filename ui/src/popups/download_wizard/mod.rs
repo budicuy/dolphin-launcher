@@ -242,6 +242,7 @@ impl DownloadGameModal {
         let generation = self.preflight_generation;
         self.is_loading_preflight = true;
         self.preflight_error = None;
+        cx.notify();
 
         let backend = Arc::clone(&self.backend);
         let game_id = self.game_id.clone();

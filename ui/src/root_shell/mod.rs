@@ -233,30 +233,34 @@ impl RootShell {
         let dl_modal_for_nav = download_game_modal.clone();
         let gs_modal_for_nav = game_settings_modal.clone();
         let sess_for_nav = session.clone();
+        let mut last_popup = navigation.read(cx).popup.clone();
 
         cx.observe(&navigation, move |_this, nav_entity, cx| {
             let nav = nav_entity.read(cx);
-            match &nav.popup {
-                ActivePopup::DownloadGame { game_id } => {
-                    let sess = sess_for_nav.read(cx);
-                    let def_install = sess.global_settings.default_install_dir.clone();
-                    let def_prefix = sess.global_settings.default_prefix_dir.clone();
-                    let gid = game_id.clone();
-                    dl_modal_for_nav.update(cx, |modal, cx| {
-                        modal.set_game(gid, &def_install, &def_prefix, cx);
-                    });
+            if nav.popup != last_popup {
+                last_popup = nav.popup.clone();
+                match &nav.popup {
+                    ActivePopup::DownloadGame { game_id } => {
+                        let sess = sess_for_nav.read(cx);
+                        let def_install = sess.global_settings.default_install_dir.clone();
+                        let def_prefix = sess.global_settings.default_prefix_dir.clone();
+                        let gid = game_id.clone();
+                        dl_modal_for_nav.update(cx, |modal, cx| {
+                            modal.set_game(gid, &def_install, &def_prefix, cx);
+                        });
+                    }
+                    ActivePopup::GameSettings {
+                        install_id,
+                        initial_tab,
+                    } => {
+                        let iid = install_id.clone();
+                        let tab = *initial_tab;
+                        gs_modal_for_nav.update(cx, |modal, cx| {
+                            modal.sync_for_install(&iid, tab, cx);
+                        });
+                    }
+                    ActivePopup::None => {}
                 }
-                ActivePopup::GameSettings {
-                    install_id,
-                    initial_tab,
-                } => {
-                    let iid = install_id.clone();
-                    let tab = *initial_tab;
-                    gs_modal_for_nav.update(cx, |modal, cx| {
-                        modal.sync_for_install(&iid, tab, cx);
-                    });
-                }
-                ActivePopup::None => {}
             }
             cx.notify();
         })
