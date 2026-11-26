@@ -229,16 +229,71 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
 
 fn validate_archive_rel_path(path: &Path) -> Result<(), String> {
     if path.is_absolute() {
-        return Err(format!("Path absolut dalam arsip ditolak: {}", path.display()));
+        return Err(format!("Absolute path rejected in archive: {}", path.display()));
     }
     for comp in path.components() {
         if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
             return Err(format!(
-                "Path traversal dalam arsip ditolak: {}",
+                "Path traversal rejected in archive: {}",
                 path.display()
             ));
         }
     }
+    Ok(())
+}
+
+fn validate_archive_symlink_target(entry_rel_path: &Path, link_target: &Path) -> Result<(), String> {
+    if link_target.is_absolute() {
+        return Err(format!(
+            "Absolute symlink target rejected in archive: {}",
+            link_target.display()
+        ));
+    }
+
+    let mut stack: Vec<&std::ffi::OsStr> = Vec::new();
+    if let Some(parent) = entry_rel_path.parent() {
+        for comp in parent.components() {
+            match comp {
+                Component::Normal(seg) => stack.push(seg),
+                Component::CurDir => {}
+                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                    return Err(format!(
+                        "Path traversal rejected in archive: {}",
+                        entry_rel_path.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    for comp in link_target.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => stack.push(seg),
+            Component::ParentDir => {
+                if stack.pop().is_none() {
+                    return Err(format!(
+                        "Symlink path traversal rejected in archive: {}",
+                        link_target.display()
+                    ));
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(format!(
+                    "Absolute symlink target rejected in archive: {}",
+                    link_target.display()
+                ));
+            }
+        }
+    }
+
+    if stack.is_empty() {
+        return Err(format!(
+            "Symlink path traversal rejected in archive: {}",
+            link_target.display()
+        ));
+    }
+
     Ok(())
 }
 
@@ -268,7 +323,8 @@ fn extract_and_install_atomic(
             .entries()
             .map_err(|e| format!("Failed to read tar entry: {e}"))?;
         for entry_res in entries {
-            let mut entry = entry_res.map_err(|e| format!("Entri tar korup: {e}"))?;
+            let mut entry = entry_res.map_err(|e| format!("Corrupt tar entry: {e}"))?;
+            let entry_type = entry.header().entry_type();
             let rel_path = entry
                 .path()
                 .map_err(|e| format!("Invalid tar entry path: {e}"))?
@@ -278,7 +334,11 @@ fn extract_and_install_atomic(
                 .link_name()
                 .map_err(|e| format!("Invalid tar link: {e}"))?
             {
-                validate_archive_rel_path(&link_name)?;
+                if entry_type.is_symlink() {
+                    validate_archive_symlink_target(&rel_path, &link_name)?;
+                } else {
+                    validate_archive_rel_path(&link_name)?;
+                }
             }
             entry
                 .unpack_in(&staging_dir)
