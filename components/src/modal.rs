@@ -3,10 +3,9 @@ use std::rc::Rc;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, ElementId, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, ease_out_quint,
+    Styled, Window, div, ease_out_quint, svg,
 };
 
-use crate::button::{Button, ButtonSize, ButtonTone};
 use crate::tokens::ThemeExt;
 
 /// Close callback handler type for modals.
@@ -181,12 +180,24 @@ impl RenderOnce for PopupFrame {
 
         if let Some(on_close) = self.on_close {
             header = header.child(
-                Button::new("✕")
-                    .tone(ButtonTone::Ghost)
-                    .size(ButtonSize::Sm)
+                div()
+                    .id("popup_frame_close_btn")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(t.scale.control_height_sm())
+                    .rounded(t.radius.sm)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.colors.bg_surface_hover))
                     .on_click(move |_, window, cx| {
                         on_close(window, cx);
-                    }),
+                    })
+                    .child(
+                        svg()
+                            .path("icons/x.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_secondary),
+                    ),
             );
         }
 
