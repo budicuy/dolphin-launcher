@@ -139,8 +139,6 @@ pub struct PersistedInstallSettings {
     #[serde(default)]
     pub env_vars: String,
     #[serde(default)]
-    pub fps_unlock: bool,
-    #[serde(default)]
     pub gamemode: bool,
     #[serde(default)]
     pub mangohud: bool,
@@ -152,8 +150,6 @@ pub struct PersistedInstallSettings {
     pub resolution: String,
     #[serde(default)]
     pub gamescope_args: String,
-    #[serde(default)]
-    pub target_fps: u32,
     #[serde(default)]
     pub wuwa_quality: String,
 }
@@ -170,8 +166,6 @@ impl PersistedInstallSettings {
             enable_gamemode: self.gamemode,
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
-            fps_unlock: self.fps_unlock,
-            target_fps: self.target_fps,
             wuwa_quality: self.wuwa_quality.clone(),
         }
     }
@@ -180,14 +174,12 @@ impl PersistedInstallSettings {
         Self {
             launch_args: s.launch_args.clone(),
             env_vars: s.env_vars.clone(),
-            fps_unlock: s.fps_unlock,
             gamemode: s.enable_gamemode,
             mangohud: s.enable_mangohud,
             gamescope: s.enable_gamescope,
             prefix_path: s.prefix_path.clone(),
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
-            target_fps: s.target_fps,
             wuwa_quality: s.wuwa_quality.clone(),
         }
     }

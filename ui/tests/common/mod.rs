@@ -190,12 +190,6 @@ impl LauncherBackend for StubBackend {
             if let Some(v) = patch.gamescope_args {
                 settings.gamescope_args = v;
             }
-            if let Some(v) = patch.fps_unlock {
-                settings.fps_unlock = v;
-            }
-            if let Some(v) = patch.target_fps {
-                settings.target_fps = v;
-            }
             settings.clone()
         };
         self.emit(BackendEvent::InstallSettingsUpdated {

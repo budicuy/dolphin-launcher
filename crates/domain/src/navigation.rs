@@ -23,7 +23,6 @@ pub enum ActivePopup {
 pub enum GameSettingTab {
     #[default]
     Launch,
-    Fps,
     Compat,
     Manage,
     Uninstall,

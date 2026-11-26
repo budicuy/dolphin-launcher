@@ -280,7 +280,7 @@ impl LinuxBackend {
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
             )?;
 
-            // Build default environment variables (mangohud, gamemode, fps_unlock/target_fps)
+            // Build default environment variables (mangohud, gamemode)
             // and override with user env_vars
             let mut env_map = BTreeMap::new();
 
@@ -289,14 +289,6 @@ impl LinuxBackend {
             }
             if inst.settings.gamemode {
                 env_map.insert("GAMEMODERUN".to_string(), "1".to_string());
-            }
-            if inst.settings.fps_unlock {
-                env_map.insert("DXVK_FRAME_RATE".to_string(), "0".to_string());
-            } else if inst.settings.target_fps > 0 {
-                env_map.insert(
-                    "DXVK_FRAME_RATE".to_string(),
-                    inst.settings.target_fps.to_string(),
-                );
             }
 
             let user_pairs = parse_env_vars(&inst.settings.env_vars)?;

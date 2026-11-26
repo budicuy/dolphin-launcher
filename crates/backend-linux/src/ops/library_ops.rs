@@ -549,12 +549,6 @@ impl LinuxBackend {
                 if let Some(a) = patch.gamescope_args {
                     inst.settings.gamescope_args = a;
                 }
-                if let Some(b) = patch.fps_unlock {
-                    inst.settings.fps_unlock = b;
-                }
-                if let Some(f) = patch.target_fps {
-                    inst.settings.target_fps = f;
-                }
                 if let Some(q) = patch.wuwa_quality {
                     inst.settings.wuwa_quality =
                         crate::ops::download_ops::normalize_wuwa_quality_tier(&q);

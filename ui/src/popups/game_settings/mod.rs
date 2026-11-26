@@ -1,4 +1,4 @@
-//! Linux GameSettings modal popup with 5 full tabs and gated uninstall.
+//! Linux GameSettings modal popup with 4 full tabs and gated uninstall.
 
 use std::sync::Arc;
 
@@ -21,7 +21,7 @@ use hyperx_game_settings_ctrl::{
 use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 
-/// 5-tab Linux Game Settings modal view.
+/// 4-tab Linux Game Settings modal view.
 pub mod actions;
 pub mod tabs;
 
@@ -32,8 +32,7 @@ pub struct GameSettingsModal {
     pub(crate) library: Entity<LibraryEntity>,
     pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) tab_focus_handles: [FocusHandle; 5],
-    pub(crate) fps_unlock_toggle_focus: FocusHandle,
+    pub(crate) tab_focus_handles: [FocusHandle; 4],
     pub(crate) mangohud_toggle_focus: FocusHandle,
     pub(crate) gamemode_toggle_focus: FocusHandle,
     pub(crate) gamescope_toggle_focus: FocusHandle,
@@ -52,12 +51,10 @@ pub struct GameSettingsModal {
     pub(crate) launch_args_input: Entity<TextInput>,
     pub(crate) env_vars_input: Entity<TextInput>,
     pub(crate) gamescope_args_input: Entity<TextInput>,
-    pub(crate) target_fps_input: Entity<TextInput>,
 
     pub(crate) mangohud_toggle: Entity<ToggleSwitch>,
     pub(crate) gamemode_toggle: Entity<ToggleSwitch>,
     pub(crate) gamescope_toggle: Entity<ToggleSwitch>,
-    pub(crate) fps_unlock_toggle: Entity<ToggleSwitch>,
 
     // Uninstall tab confirmation controls
     pub(crate) delete_game_files_toggle: Entity<ToggleSwitch>,
@@ -100,7 +97,6 @@ impl GameSettingsModal {
 
         let focus_handle = cx.focus_handle();
         let tab_focus_handles = std::array::from_fn(|_| cx.focus_handle());
-        let fps_unlock_toggle_focus = cx.focus_handle();
         let mangohud_toggle_focus = cx.focus_handle();
         let gamemode_toggle_focus = cx.focus_handle();
         let gamescope_toggle_focus = cx.focus_handle();
@@ -133,17 +129,9 @@ impl GameSettingsModal {
             ti
         });
 
-        let target_fps_input = cx.new(|cx| {
-            let mut ti = TextInput::new(cx);
-            ti.placeholder = "144".into();
-            ti
-        });
-
-
         let mangohud_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamemode_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
-        let fps_unlock_toggle = cx.new(|_| ToggleSwitch::new(false));
 
         let delete_game_files_toggle = cx.new(|_| ToggleSwitch::new(true));
         let delete_prefix_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -153,7 +141,6 @@ impl GameSettingsModal {
             &mangohud_toggle,
             &gamemode_toggle,
             &gamescope_toggle,
-            &fps_unlock_toggle,
             &delete_game_files_toggle,
             &delete_prefix_toggle,
             &ack_toggle,
@@ -171,7 +158,6 @@ impl GameSettingsModal {
             ctrl: GameSettingsController::default(),
             focus_handle,
             tab_focus_handles,
-            fps_unlock_toggle_focus,
             mangohud_toggle_focus,
             gamemode_toggle_focus,
             gamescope_toggle_focus,
@@ -189,12 +175,10 @@ impl GameSettingsModal {
             launch_args_input,
             env_vars_input,
             gamescope_args_input,
-            target_fps_input,
 
             mangohud_toggle,
             gamemode_toggle,
             gamescope_toggle,
-            fps_unlock_toggle,
 
             delete_game_files_toggle,
             delete_prefix_toggle,
@@ -237,11 +221,6 @@ impl GameSettingsModal {
 
     pub fn delete_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.delete_prefix_toggle
-    }
-
-    /// Returns the target FPS text input entity (for validation & save testing).
-    pub fn target_fps_input(&self) -> &Entity<TextInput> {
-        &self.target_fps_input
     }
 
     /// Returns the executable path text input entity (for reactive testing).
@@ -334,9 +313,6 @@ impl GameSettingsModal {
         self.gamescope_args_input.update(cx, |ti, cx| {
             ti.set_text(current_settings.gamescope_args, cx);
         });
-        self.target_fps_input.update(cx, |ti, cx| {
-            ti.set_text(current_settings.target_fps.to_string(), cx);
-        });
 
         // 2. Toggles
         self.mangohud_toggle.update(cx, |t, cx| {
@@ -349,10 +325,6 @@ impl GameSettingsModal {
         });
         self.gamescope_toggle.update(cx, |t, cx| {
             t.checked = current_settings.enable_gamescope;
-            cx.notify();
-        });
-        self.fps_unlock_toggle.update(cx, |t, cx| {
-            t.checked = current_settings.fps_unlock;
             cx.notify();
         });
 
@@ -382,10 +354,6 @@ impl GameSettingsModal {
                 self.executable_path_input.read(cx).focus_handle(cx),
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
-            ],
-            GameSettingTab::Fps => vec![
-                self.fps_unlock_toggle_focus.clone(),
-                self.target_fps_input.read(cx).focus_handle(cx),
             ],
             GameSettingTab::Compat => vec![
                 self.mangohud_toggle_focus.clone(),
@@ -553,7 +521,6 @@ impl Render for GameSettingsModal {
         // 2. Active Tab Content
         let tab_content = match active_tab {
             GameSettingTab::Launch => self.render_launch_tab(&t, cx),
-            GameSettingTab::Fps => self.render_fps_tab(&t, window, cx),
             GameSettingTab::Compat => self.render_compat_tab(&t, window, cx),
             GameSettingTab::Manage => self.render_manage_tab(&t, window, cx),
             GameSettingTab::Uninstall => self.render_uninstall_tab(&t, window, cx),

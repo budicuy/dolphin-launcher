@@ -150,69 +150,6 @@ impl GameSettingsModal {
         container
     }
 
-    pub(crate) fn render_fps_tab(
-        &mut self,
-        t: &DesignTokens,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .p(t.scale.space_md())
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .rounded(t.radius.md)
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(t.scale.space_xxs())
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_size(t.typography.body())
-                                            .text_color(t.colors.text_primary)
-                                            .child("Enable Framerate Unlocker"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.xs())
-                                            .text_color(t.colors.text_muted)
-                                            .child("Unlock native 60 FPS cap to high-refresh monitor rate."),
-                                    ),
-                            )
-                            .child(focusable_toggle(
-                                "gs_fps_unlock_toggle",
-                                &self.fps_unlock_toggle_focus,
-                                self.fps_unlock_toggle.clone(),
-                                window,
-                                cx,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_secondary)
-                                    .child("Target Framerate (FPS)"),
-                            )
-                            .child(self.target_fps_input.clone()),
-                    )
-    }
-
     pub(crate) fn render_compat_tab(
         &mut self,
         t: &DesignTokens,
