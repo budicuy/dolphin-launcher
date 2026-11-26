@@ -14,8 +14,6 @@ pub struct InstallSettings {
     pub enable_gamemode: bool,
     pub enable_gamescope: bool,
     pub gamescope_args: String,
-    pub fps_unlock: bool,
-    pub target_fps: u32,
     pub wuwa_quality: String,
 }
 
@@ -30,8 +28,6 @@ pub struct InstallSettingPatch {
     pub enable_gamemode: Option<bool>,
     pub enable_gamescope: Option<bool>,
     pub gamescope_args: Option<String>,
-    pub fps_unlock: Option<bool>,
-    pub target_fps: Option<u32>,
     pub wuwa_quality: Option<String>,
 }
 

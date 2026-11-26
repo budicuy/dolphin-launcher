@@ -315,7 +315,7 @@ mod tests {
                 install_id: "game-1".into(),
                 settings: InstallSettings {
                     install_id: "game-1".into(),
-                    target_fps: 144,
+                    enable_mangohud: true,
                     ..InstallSettings::default()
                 },
             },
@@ -325,8 +325,8 @@ mod tests {
         );
         assert_eq!(target, DispatchTarget::Library);
         assert_eq!(
-            library.settings.get("game-1").map(|s| s.target_fps),
-            Some(144)
+            library.settings.get("game-1").map(|s| s.enable_mangohud),
+            Some(true)
         );
 
         // 8. LibrarySynced pruning

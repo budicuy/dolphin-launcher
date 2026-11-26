@@ -1,4 +1,4 @@
-//! Pure headless Game Settings controller, 5-tab metadata, FPS/args validation,
+//! Pure headless Game Settings controller, 4-tab metadata, args validation,
 //! optional packs tracking, and uninstall confirmation gating (zero GPUI).
 
 use std::collections::HashSet;
@@ -7,10 +7,9 @@ use hyperx_domain::{
     GameSettingTab, InstallSettingPatch, InstallSettings, OptionalPackageInfo, UninstallOptions,
 };
 
-/// Complete canonical list of all 5 Linux GameSettings tabs.
-pub const GAME_SETTING_TABS: [GameSettingTab; 5] = [
+/// Complete canonical list of all 4 Linux GameSettings tabs.
+pub const GAME_SETTING_TABS: [GameSettingTab; 4] = [
     GameSettingTab::Launch,
-    GameSettingTab::Fps,
     GameSettingTab::Compat,
     GameSettingTab::Manage,
     GameSettingTab::Uninstall,
@@ -20,7 +19,6 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 5] = [
 pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
     match tab {
         GameSettingTab::Launch => "Launch",
-        GameSettingTab::Fps => "FPS Unlock",
         GameSettingTab::Compat => "Compatibility",
         GameSettingTab::Manage => "Manage",
         GameSettingTab::Uninstall => "Uninstall",
@@ -104,28 +102,11 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         enable_gamemode: false,
         enable_gamescope: false,
         gamescope_args: String::new(),
-        fps_unlock: false,
-        target_fps: 144,
         wuwa_quality: String::new(),
     }
 }
 
-/// Validates target FPS input when FPS unlock is enabled or a value is supplied.
-pub fn validate_target_fps(
-    raw_fps: &str,
-    fps_unlock_checked: bool,
-) -> Result<Option<u32>, &'static str> {
-    let trimmed = raw_fps.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    match trimmed.parse::<u32>() {
-        Ok(v) if v > 0 || !fps_unlock_checked => Ok(Some(v)),
-        _ => Err("Target FPS must be a number greater than 0."),
-    }
-}
-
-/// Validates form inputs and produces an [`InstallSettingPatch`] ready to persist.
+/// Produces an [`InstallSettingPatch`] from form inputs ready to persist.
 #[allow(clippy::too_many_arguments)]
 pub fn build_install_setting_patch(
     executable_path: &str,
@@ -136,12 +117,9 @@ pub fn build_install_setting_patch(
     enable_gamemode: bool,
     enable_gamescope: bool,
     gamescope_args: &str,
-    fps_unlock: bool,
-    raw_target_fps: &str,
     wuwa_quality: &str,
-) -> Result<InstallSettingPatch, &'static str> {
-    let target_fps = validate_target_fps(raw_target_fps, fps_unlock)?;
-    Ok(InstallSettingPatch {
+) -> InstallSettingPatch {
+    InstallSettingPatch {
         executable_path: Some(executable_path.to_string()),
         launch_args: Some(launch_args.to_string()),
         env_vars: Some(env_vars.to_string()),
@@ -150,10 +128,8 @@ pub fn build_install_setting_patch(
         enable_gamemode: Some(enable_gamemode),
         enable_gamescope: Some(enable_gamescope),
         gamescope_args: Some(gamescope_args.to_string()),
-        fps_unlock: Some(fps_unlock),
-        target_fps,
         wuwa_quality: Some(normalize_wuwa_quality(wuwa_quality).unwrap_or("").to_string()),
-    })
+    }
 }
 
 /// Applies an [`InstallSettingPatch`] in-place to an [`InstallSettings`] record.
@@ -181,12 +157,6 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(ref gsa) = patch.gamescope_args {
         settings.gamescope_args = gsa.clone();
-    }
-    if let Some(fu) = patch.fps_unlock {
-        settings.fps_unlock = fu;
-    }
-    if let Some(tf) = patch.target_fps {
-        settings.target_fps = tf;
     }
     if let Some(ref wq) = patch.wuwa_quality {
         settings.wuwa_quality = wq.clone();
@@ -366,16 +336,14 @@ mod tests {
 
     #[test]
     fn game_setting_tabs_completeness() {
-        assert_eq!(GAME_SETTING_TABS.len(), 5);
+        assert_eq!(GAME_SETTING_TABS.len(), 4);
         assert_eq!(GAME_SETTING_TABS[0], GameSettingTab::Launch);
-        assert_eq!(GAME_SETTING_TABS[1], GameSettingTab::Fps);
-        assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Compat);
-        assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Manage);
-        assert_eq!(GAME_SETTING_TABS[4], GameSettingTab::Uninstall);
+        assert_eq!(GAME_SETTING_TABS[1], GameSettingTab::Compat);
+        assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Manage);
+        assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Uninstall);
 
         for tab in [
             GameSettingTab::Launch,
-            GameSettingTab::Fps,
             GameSettingTab::Compat,
             GameSettingTab::Manage,
             GameSettingTab::Uninstall,
@@ -384,8 +352,8 @@ mod tests {
             assert!(!game_setting_tab_label(tab).is_empty());
         }
 
-        assert_eq!(next_tab_index(0, true), 4);
-        assert_eq!(next_tab_index(4, false), 0);
+        assert_eq!(next_tab_index(0, true), 3);
+        assert_eq!(next_tab_index(3, false), 0);
     }
 
     #[test]
@@ -434,13 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn fps_validation_patch_and_optional_packs_controller() {
-        assert_eq!(validate_target_fps("", true), Ok(None));
-        assert_eq!(validate_target_fps("144", true), Ok(Some(144)));
-        assert_eq!(validate_target_fps("0", false), Ok(Some(0)));
-        assert!(validate_target_fps("0", true).is_err());
-        assert!(validate_target_fps("abc", true).is_err());
-
+    fn patch_and_optional_packs_controller() {
         let patch = build_install_setting_patch(
             "/games/wuwa/game.exe",
             "-dx11",
@@ -450,17 +412,13 @@ mod tests {
             true,
             false,
             "",
-            true,
-            "120",
             "HD",
-        )
-        .expect("valid patch");
+        );
         let mut settings = default_install_settings("wuwa-1");
         apply_install_setting_patch(&mut settings, &patch);
-        assert_eq!(settings.target_fps, 120);
         assert_eq!(settings.wuwa_quality, "hd");
         assert!(settings.enable_mangohud);
-        assert!(settings.fps_unlock);
+        assert!(settings.enable_gamemode);
 
         let mut ctrl = GameSettingsController::default();
         let g1 =

@@ -166,7 +166,7 @@ fn storage_loads_legacy_config_ignoring_removed_runner_fields() {
 }
 
 #[test]
-fn test_legacy_persisted_install_settings_ignores_removed_xxmi_fields() {
+fn test_legacy_persisted_install_settings_ignores_removed_xxmi_and_fps_fields() {
     let legacy_json = r#"{
         "launch_args": "-popupwindow",
         "env_vars": "FOO=1",
@@ -184,10 +184,8 @@ fn test_legacy_persisted_install_settings_ignores_removed_xxmi_fields() {
         serde_json::from_str(legacy_json).expect("legacy PersistedInstallSettings must deserialize");
     assert_eq!(parsed.launch_args, "-popupwindow");
     assert_eq!(parsed.env_vars, "FOO=1");
-    assert!(parsed.fps_unlock);
     assert!(parsed.mangohud);
     assert_eq!(parsed.prefix_path, "/prefixes/TEST");
-    assert_eq!(parsed.target_fps, 120);
     assert_eq!(parsed.wuwa_quality, "");
 }
 

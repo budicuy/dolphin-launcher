@@ -175,9 +175,7 @@ impl GameSettingsModal {
             return;
         }
 
-        let fps_unlock_checked = self.fps_unlock_toggle.read(cx).checked;
-        let raw_fps = self.target_fps_input.read(cx).text().to_string();
-        let patch = match build_install_setting_patch(
+        let patch = build_install_setting_patch(
             self.executable_path_input.read(cx).path(cx),
             self.launch_args_input.read(cx).text(),
             self.env_vars_input.read(cx).text(),
@@ -186,19 +184,8 @@ impl GameSettingsModal {
             self.gamemode_toggle.read(cx).checked,
             self.gamescope_toggle.read(cx).checked,
             self.gamescope_args_input.read(cx).text(),
-            fps_unlock_checked,
-            &raw_fps,
             &self.ctrl.active_wuwa_quality,
-        ) {
-            Ok(patch) => patch,
-            Err(msg) => {
-                self.session.update(cx, |sess, cx| {
-                    sess.push_toast(msg, true);
-                    cx.notify();
-                });
-                return;
-            }
-        };
+        );
 
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();

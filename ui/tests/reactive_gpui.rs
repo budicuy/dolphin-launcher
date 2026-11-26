@@ -462,7 +462,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     "GameSettingsModal must observe DesignTokens"
                 );
 
-                // 7. Important #7: GameSettingsModal::close discards unsaved edits, save_settings trims target_fps
+                // 7. Important #7: GameSettingsModal::close discards unsaved edits, save_settings persists launch_args
                 let orig_launch = cx.update(|cx| {
                     library
                         .read(cx)
@@ -493,27 +493,27 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     "GameSettingsModal::close must discard unsaved edits without persisting"
                 );
 
-                // Now set target_fps with whitespace and explicitly save_settings
+                // Now set launch_args and explicitly save_settings
                 cx.update(|cx| {
                     gs_modal.update(cx, |m, cx| {
-                        m.sync_for_install(&first_install_id, GameSettingTab::Fps, cx);
+                        m.sync_for_install(&first_install_id, GameSettingTab::Launch, cx);
                     });
-                    let fps_input = gs_modal.read(cx).target_fps_input().clone();
-                    fps_input.update(cx, |ti, cx| ti.set_text(" 144 ", cx));
+                    let launch_input = gs_modal.read(cx).launch_args_input().clone();
+                    launch_input.update(cx, |ti, cx| ti.set_text("-high", cx));
                     gs_modal.update(cx, |m, cx| m.save_settings(cx));
                 });
                 cx.background_executor().timer(Duration::from_millis(30)).await;
-                let saved_fps = cx.update(|cx| {
+                let saved_launch = cx.update(|cx| {
                     library
                         .read(cx)
                         .settings
                         .get(&first_install_id)
-                        .map(|s| s.target_fps)
+                        .map(|s| s.launch_args.clone())
                 });
                 assert_eq!(
-                    saved_fps,
-                    Some(144),
-                    "save_settings must trim target_fps before parsing u32"
+                    saved_launch.as_deref(),
+                    Some("-high"),
+                    "save_settings must persist updated launch_args"
                 );
 
                 // 8. SelectDropdown sanity inside GPUI app context

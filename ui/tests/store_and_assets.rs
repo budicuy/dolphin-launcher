@@ -216,7 +216,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
             install_id: "game-1".into(),
             settings: InstallSettings {
                 install_id: "game-1".into(),
-                target_fps: 144,
+                enable_mangohud: true,
                 ..InstallSettings::default()
             },
         },
@@ -226,8 +226,8 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     );
     assert_eq!(target, DispatchTarget::Library);
     assert_eq!(
-        library.settings.get("game-1").map(|s| s.target_fps),
-        Some(144)
+        library.settings.get("game-1").map(|s| s.enable_mangohud),
+        Some(true)
     );
 
     // 8. LibrarySynced pruning removes stale details/settings and updates removed active_install_id
