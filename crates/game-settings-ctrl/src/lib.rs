@@ -173,23 +173,18 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
 }
 
-/// Constructs [`UninstallOptions`] when acknowledgement is confirmed, honoring `use_shared_prefix`.
+/// Constructs [`UninstallOptions`] when acknowledgement is confirmed.
 pub fn build_uninstall_options(
     ack_checked: bool,
     delete_game_files: bool,
-    delete_prefix: bool,
-    use_shared_prefix: bool,
+    delete_prefix_data: bool,
 ) -> Option<UninstallOptions> {
     if !can_confirm_uninstall(ack_checked) {
         return None;
     }
     Some(UninstallOptions {
         delete_game_files,
-        delete_prefix: if use_shared_prefix {
-            false
-        } else {
-            delete_prefix
-        },
+        delete_prefix_data,
         acknowledged: true,
     })
 }
@@ -308,20 +303,20 @@ mod tests {
     fn uninstall_ack_validation() {
         assert!(!can_confirm_uninstall(false));
         assert!(can_confirm_uninstall(true));
-        assert_eq!(build_uninstall_options(false, true, true, false), None);
+        assert_eq!(build_uninstall_options(false, true, true), None);
         assert_eq!(
-            build_uninstall_options(true, true, true, true),
+            build_uninstall_options(true, true, true),
             Some(UninstallOptions {
                 delete_game_files: true,
-                delete_prefix: false,
+                delete_prefix_data: true,
                 acknowledged: true,
             })
         );
         assert_eq!(
-            build_uninstall_options(true, false, true, false),
+            build_uninstall_options(true, false, true),
             Some(UninstallOptions {
                 delete_game_files: false,
-                delete_prefix: true,
+                delete_prefix_data: true,
                 acknowledged: true,
             })
         );

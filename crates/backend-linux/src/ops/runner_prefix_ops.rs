@@ -255,9 +255,6 @@ impl LinuxBackend {
                 if let Some(default_prefix_dir) = patch.default_prefix_dir {
                     guard.global.default_prefix_dir = default_prefix_dir;
                 }
-                if let Some(use_shared_prefix) = patch.use_shared_prefix {
-                    guard.global.use_shared_prefix = use_shared_prefix;
-                }
                 if let Some(allow_downloads_while_playing) = patch.allow_downloads_while_playing {
                     guard.global.allow_downloads_while_playing = allow_downloads_while_playing;
                 }

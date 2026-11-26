@@ -240,12 +240,18 @@ impl LinuxBackend {
                 .parent()
                 .unwrap_or_else(|| Path::new("."))
                 .to_path_buf();
-            let prefix_dir = PathBuf::from(&inst.settings.prefix_path);
-            if prefix_dir.as_os_str().is_empty() {
-                return Err(BackendError::Validation(
-                    "Prefix directory cannot be empty".to_string(),
-                ));
-            }
+            let prefix_dir = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let base = if guard.global.default_prefix_dir.trim().is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(guard.global.default_prefix_dir.trim())
+                };
+                hyperx_wine_prefix::shared_prefix_path(&base)
+            };
             let wineprefix = resolve_effective_wineprefix(&prefix_dir);
 
             let plan = LaunchPlan {

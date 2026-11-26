@@ -3167,6 +3167,7 @@ dependencies = [
  "hyperx-setup-wizard",
  "hyperx-user-profile",
  "hyperx-video-decoder",
+ "hyperx-wine-prefix",
  "image",
  "rust-embed",
  "tempfile",
@@ -3195,7 +3196,6 @@ version = "0.1.0"
 dependencies = [
  "hyperx-domain",
  "hyperx-storage",
- "rand 0.8.8",
  "tempfile",
 ]
 

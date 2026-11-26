@@ -98,7 +98,7 @@ impl GameSettingsModal {
             self.executable_path_input.read(cx).path(cx),
             self.launch_args_input.read(cx).text(),
             self.env_vars_input.read(cx).text(),
-            self.prefix_path_input.read(cx).path(cx),
+            "",
             self.mangohud_toggle.read(cx).checked,
             self.gamemode_toggle.read(cx).checked,
             self.gamescope_toggle.read(cx).checked,
@@ -210,12 +210,10 @@ impl GameSettingsModal {
         if self.ctrl.is_uninstalling {
             return;
         }
-        let use_shared_prefix = self.session.read(cx).global_settings.use_shared_prefix;
         let Some(opts) = build_uninstall_options(
             ack,
             self.delete_game_files_toggle.read(cx).checked,
             self.delete_prefix_toggle.read(cx).checked,
-            use_shared_prefix,
         ) else {
             return;
         };

@@ -16,21 +16,12 @@ fn test_prefix_generation_and_effective_wineprefix() {
     let base_dir = tmp.path().join("prefixes");
     fs::create_dir_all(&base_dir).expect("create base");
 
-    // 1. Shared prefix mode produces <base_dir>/SHARED
-    let shared_path = generate_unique_prefix_path(&base_dir, "hsr", true);
+    // 1. Always produces <base_dir>/SHARED
+    let shared_path = generate_unique_prefix_path(&base_dir, "hsr");
     assert_eq!(shared_path, base_dir.join("SHARED"));
 
-    // 2. Isolated mode produces <UPPERCASE_GAME><10DIGITS>
-    let isolated_path = generate_unique_prefix_path(&base_dir, "genshin", false);
-    let folder_name = isolated_path.file_name().unwrap().to_str().unwrap();
-    assert!(folder_name.starts_with("GENSHIN"));
-    assert_eq!(folder_name.len(), 7 + 10);
-
-    // 3. Collision avoidance: if folder exists, generate_unique_prefix_path finds another
-    fs::create_dir_all(&isolated_path).expect("create collision dir");
-    let non_colliding = generate_unique_prefix_path(&base_dir, "genshin", false);
-    assert_ne!(isolated_path, non_colliding);
-    assert!(!non_colliding.exists());
+    let shared_path_2 = generate_unique_prefix_path(&base_dir, "genshin");
+    assert_eq!(shared_path_2, base_dir.join("SHARED"));
 
     // 4. resolve_effective_wineprefix
     let pfx_test = tmp.path().join("effective_pfx_test");
@@ -52,39 +43,34 @@ fn test_validate_prefix_removal_hard_guards() {
     fs::create_dir_all(&pfx_hsr).expect("create hsr prefix");
     fs::create_dir_all(&pfx_zzz).expect("create zzz prefix");
 
-    // Guard 1: use_shared_prefix == true -> BLOCKED
-    let err = validate_prefix_removal(&pfx_hsr, true, &default_prefix_dir, &[&pfx_zzz])
-        .expect_err("must block when use_shared_prefix is true");
-    assert!(err.to_string().to_lowercase().contains("shared"));
-
-    // Guard 2: another install shares the prefix path -> BLOCKED
+    // Guard 1: another install shares the prefix path -> BLOCKED
     let shared_target = default_prefix_dir.join("SHARED");
-    let err = validate_prefix_removal(&shared_target, false, &default_prefix_dir, &[&shared_target])
+    let err = validate_prefix_removal(&shared_target, &default_prefix_dir, &[&shared_target])
         .expect_err("must block when another install shares path");
     assert!(
         err.to_string().to_lowercase().contains("share")
             || err.to_string().to_lowercase().contains("install")
     );
 
-    // Guard 3: path points to default_prefix_dir -> BLOCKED
-    let err = validate_prefix_removal(&default_prefix_dir, false, &default_prefix_dir, &[&pfx_zzz])
+    // Guard 2: path points to default_prefix_dir -> BLOCKED
+    let err = validate_prefix_removal(&default_prefix_dir, &default_prefix_dir, &[&pfx_zzz])
         .expect_err("must block root default prefix dir");
     assert!(err.to_string().to_lowercase().contains("default"));
 
-    // Guard 4: path points to / or $HOME -> BLOCKED
+    // Guard 3: path points to / or $HOME -> BLOCKED
     let home = std::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/home/user"));
     assert!(
-        validate_prefix_removal(Path::new("/"), false, &default_prefix_dir, &[] as &[&Path])
+        validate_prefix_removal(Path::new("/"), &default_prefix_dir, &[] as &[&Path])
             .is_err()
     );
     assert!(
-        validate_prefix_removal(&home, false, &default_prefix_dir, &[] as &[&Path]).is_err()
+        validate_prefix_removal(&home, &default_prefix_dir, &[] as &[&Path]).is_err()
     );
 
-    // Guard 5: unique isolated prefix -> ALLOWED
-    let ok = validate_prefix_removal(&pfx_hsr, false, &default_prefix_dir, &[&pfx_zzz]);
+    // Guard 4: unique isolated prefix -> ALLOWED
+    let ok = validate_prefix_removal(&pfx_hsr, &default_prefix_dir, &[&pfx_zzz]);
     assert!(ok.is_ok(), "isolated unique prefix removal should be allowed");
 }
 

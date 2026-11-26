@@ -377,7 +377,6 @@ mod tests {
             max_download_speed_kbps: 15_000,
             default_install_dir: "/data/games".into(),
             default_prefix_dir: "/data/prefixes".into(),
-            use_shared_prefix: true,
             ..Default::default()
         };
         assert_eq!(

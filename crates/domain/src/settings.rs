@@ -71,7 +71,6 @@ pub struct GlobalSettings {
     pub max_download_speed_kbps: u64,
     pub default_install_dir: String,
     pub default_prefix_dir: String,
-    pub use_shared_prefix: bool,
     pub allow_downloads_while_playing: bool,
     pub setup_completed: bool,
 }
@@ -93,7 +92,6 @@ impl Default for GlobalSettings {
             max_download_speed_kbps: 0,
             default_install_dir: String::new(),
             default_prefix_dir: String::new(),
-            use_shared_prefix: false,
             allow_downloads_while_playing: false,
             setup_completed: true,
         }
@@ -110,7 +108,6 @@ pub struct GlobalSettingsPatch {
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
-    pub use_shared_prefix: Option<bool>,
     pub allow_downloads_while_playing: Option<bool>,
     pub setup_completed: Option<bool>,
 }

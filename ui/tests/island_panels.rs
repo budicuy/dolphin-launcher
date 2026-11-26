@@ -273,10 +273,8 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
                         hyperx_domain::AfterLaunchAction::ExitLauncher
                     );
 
-                    panel.update(cx, |p, cx| p.set_use_shared_prefix(true, cx));
-                    assert!(panel.read(cx).use_shared_prefix_toggle().read(cx).checked);
-                    panel.update(cx, |p, cx| p.set_use_shared_prefix(false, cx));
-                    assert!(!panel.read(cx).use_shared_prefix_toggle().read(cx).checked);
+                    panel.update(cx, |p, cx| p.set_allow_downloads_while_playing(true, cx));
+                    assert!(panel.read(cx).allow_downloads_while_playing_toggle().read(cx).checked);
 
                     assert!(
                         panel.read(cx).popup_notifications_enabled(cx),

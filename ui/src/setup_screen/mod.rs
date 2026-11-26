@@ -10,7 +10,7 @@ use gpui::{
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SurfaceCard, SurfacePadding,
-    TextInput, ThemeExt, ToggleSwitch, TooltipWrapper,
+    TextInput, ThemeExt, TooltipWrapper,
 };
 use hyperx_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
@@ -55,12 +55,10 @@ pub struct SetupScreen {
     name_input: Entity<TextInput>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
-    use_shared_prefix_toggle: Entity<ToggleSwitch>,
     info_profile: Entity<TooltipWrapper>,
     info_proton: Entity<TooltipWrapper>,
     info_install_dir: Entity<TooltipWrapper>,
     info_prefix_dir: Entity<TooltipWrapper>,
-    info_shared_prefix: Entity<TooltipWrapper>,
     submitting: bool,
     validation_error: Option<String>,
 }
@@ -92,8 +90,6 @@ impl SetupScreen {
             input.set_path(&initial_global.default_prefix_dir, cx);
             input
         });
-        // Default: shared prefix aktif agar hemat ruang disk, user bebas mematikannya.
-        let use_shared_prefix_toggle = cx.new(|_| ToggleSwitch::new(true));
 
         let info_profile = make_setup_info_badge(
             "Atur nama tampilan dan foto profil yang muncul di Dynamic Island.",
@@ -111,10 +107,6 @@ impl SetupScreen {
             "Folder default penyimpanan prefix Wine/Proton (registry, AppData, dan dependensi Windows).",
             cx,
         );
-        let info_shared_prefix = make_setup_info_badge(
-            "Aktif secara default: semua game berbagi satu prefix bersama agar hemat disk. Matikan untuk prefix terpisah per game.",
-            cx,
-        );
 
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
@@ -128,12 +120,10 @@ impl SetupScreen {
             name_input,
             default_install_dir_input,
             default_prefix_dir_input,
-            use_shared_prefix_toggle,
             info_profile,
             info_proton,
             info_install_dir,
             info_prefix_dir,
-            info_shared_prefix,
             submitting: false,
             validation_error: None,
         }
@@ -195,7 +185,6 @@ impl SetupScreen {
             display_name: self.name_input.read(cx).text().to_string(),
             default_install_dir: self.default_install_dir_input.read(cx).path(cx).to_string(),
             default_prefix_dir: self.default_prefix_dir_input.read(cx).path(cx).to_string(),
-            use_shared_prefix: self.use_shared_prefix_toggle.read(cx).checked,
         };
 
         let validated = match validate_and_build_setup_patch(&input) {
@@ -500,29 +489,6 @@ impl Render for SetupScreen {
                                         .child(self.info_prefix_dir.clone()),
                                 )
                                 .child(self.default_prefix_dir_input.clone()),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(t.scale.space_sm())
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(t.scale.space_xs())
-                                        .child(
-                                            div()
-                                                .text_size(t.typography.sm())
-                                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                .text_color(t.colors.text_primary)
-                                                .child("Shared Wine Prefix"),
-                                        )
-                                        .child(self.info_shared_prefix.clone()),
-                                )
-                                .child(self.use_shared_prefix_toggle.clone()),
                         ),
                 ),
             )

@@ -42,7 +42,6 @@ pub struct SettingsSyncDiff {
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
-    pub use_shared_prefix: Option<bool>,
     pub allow_downloads_while_playing: Option<bool>,
 }
 
@@ -55,7 +54,6 @@ impl SettingsSyncDiff {
             || self.max_download_speed_kbps.is_some()
             || self.default_install_dir.is_some()
             || self.default_prefix_dir.is_some()
-            || self.use_shared_prefix.is_some()
             || self.allow_downloads_while_playing.is_some()
     }
 }
@@ -77,8 +75,6 @@ pub fn compute_settings_sync_diff(
             .then(|| next.default_install_dir.clone()),
         default_prefix_dir: (prev.default_prefix_dir != next.default_prefix_dir)
             .then(|| next.default_prefix_dir.clone()),
-        use_shared_prefix: (prev.use_shared_prefix != next.use_shared_prefix)
-            .then_some(next.use_shared_prefix),
         allow_downloads_while_playing: (prev.allow_downloads_while_playing
             != next.allow_downloads_while_playing)
             .then_some(next.allow_downloads_while_playing),
@@ -259,21 +255,6 @@ impl LauncherSettingsState {
         }
     }
 
-    /// Updates `use_shared_prefix` baseline and returns a patch when changed.
-    pub fn set_use_shared_prefix(
-        &mut self,
-        use_shared_prefix: bool,
-    ) -> Option<GlobalSettingsPatch> {
-        if self.last_synced_settings.use_shared_prefix == use_shared_prefix {
-            return None;
-        }
-        self.last_synced_settings.use_shared_prefix = use_shared_prefix;
-        Some(GlobalSettingsPatch {
-            use_shared_prefix: Some(use_shared_prefix),
-            ..Default::default()
-        })
-    }
-
     /// Updates `allow_downloads_while_playing` baseline and returns a patch when changed.
     pub fn set_allow_downloads_while_playing(
         &mut self,
@@ -364,7 +345,6 @@ mod tests {
             max_download_speed_kbps: 25_000,
             default_install_dir: "/games/hyperx".into(),
             default_prefix_dir: "/prefixes/hyperx".into(),
-            use_shared_prefix: true,
             ..GlobalSettings::default()
         };
 
@@ -378,7 +358,6 @@ mod tests {
                 max_download_speed_kbps: Some(25_000),
                 default_install_dir: Some("/games/hyperx".into()),
                 default_prefix_dir: Some("/prefixes/hyperx".into()),
-                use_shared_prefix: Some(true),
                 allow_downloads_while_playing: None,
             }
         );
@@ -460,14 +439,6 @@ mod tests {
             }
         );
 
-        assert_eq!(state.set_use_shared_prefix(false), None);
-        assert_eq!(
-            state.set_use_shared_prefix(true),
-            Some(GlobalSettingsPatch {
-                use_shared_prefix: Some(true),
-                ..Default::default()
-            })
-        );
         assert_eq!(state.set_allow_downloads_while_playing(false), None);
         assert_eq!(
             state.set_allow_downloads_while_playing(true),

@@ -5,9 +5,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hyperx_domain::{
-    format_prefix_folder_name, CreateInstallRequest, DiskSpaceEstimate, GamePreflightInfo,
-};
+use hyperx_domain::{CreateInstallRequest, DiskSpaceEstimate, GamePreflightInfo};
 
 static SUFFIX_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -154,41 +152,18 @@ pub fn default_install_path(game_id: &str, default_install_dir: &str) -> String 
     }
 }
 
-/// Computes the default Wine/Proton prefix directory using an explicit 10-digit suffix when isolated.
-pub fn default_prefix_path(
-    game_id: &str,
-    default_prefix_dir: &str,
-    use_shared_prefix: bool,
-    suffix_digits: u64,
-) -> String {
-    if use_shared_prefix {
-        if default_prefix_dir.is_empty() {
-            "/home/prefixes/SHARED".to_string()
-        } else {
-            format!("{}/SHARED", default_prefix_dir.trim_end_matches('/'))
-        }
+/// Computes the default shared Wine/Proton prefix directory (`<default_prefix_dir>/SHARED`).
+pub fn default_prefix_path(default_prefix_dir: &str) -> String {
+    if default_prefix_dir.is_empty() {
+        "/home/prefixes/SHARED".to_string()
     } else {
-        let folder_name = format_prefix_folder_name(game_id, suffix_digits);
-        if default_prefix_dir.is_empty() {
-            format!("/home/prefixes/{folder_name}")
-        } else {
-            format!("{}/{folder_name}", default_prefix_dir.trim_end_matches('/'))
-        }
+        format!("{}/SHARED", default_prefix_dir.trim_end_matches('/'))
     }
 }
 
-/// Computes the default Wine/Proton prefix directory using a generated 10-digit suffix when isolated.
-pub fn resolve_default_prefix_path(
-    game_id: &str,
-    default_prefix_dir: &str,
-    use_shared_prefix: bool,
-) -> String {
-    default_prefix_path(
-        game_id,
-        default_prefix_dir,
-        use_shared_prefix,
-        generate_10_digit_suffix(),
-    )
+/// Computes the default shared Wine/Proton prefix directory (`<default_prefix_dir>/SHARED`).
+pub fn resolve_default_prefix_path(default_prefix_dir: &str) -> String {
+    default_prefix_path(default_prefix_dir)
 }
 
 /// Returns the default fallback Linux disk space estimate prior to preflight resolution.
@@ -291,12 +266,10 @@ impl DownloadWizardState {
         game_id: impl Into<String>,
         default_install_dir: &str,
         default_prefix_dir: &str,
-        use_shared_prefix: bool,
     ) -> (String, String) {
         let game_id = game_id.into();
         let install_path = default_install_path(&game_id, default_install_dir);
-        let prefix_path =
-            resolve_default_prefix_path(&game_id, default_prefix_dir, use_shared_prefix);
+        let prefix_path = resolve_default_prefix_path(default_prefix_dir);
 
         self.game_id = game_id;
         self.auto_default_install_dir = install_path.clone();
@@ -555,20 +528,13 @@ mod tests {
     fn wizard_paths_preflight_generation_and_optional_packages() {
         assert_eq!(default_install_path("hsr", "/games"), "/games/hsr");
         assert_eq!(default_install_path("hsr", ""), "/home/games/hsr");
-        assert_eq!(
-            default_prefix_path("hsr", "/prefixes", true, 1234567890),
-            "/prefixes/SHARED"
-        );
-        assert_eq!(
-            default_prefix_path("hsr", "/prefixes", false, 1234567890),
-            "/prefixes/HSR1234567890"
-        );
+        assert_eq!(default_prefix_path("/prefixes"), "/prefixes/SHARED");
+        assert_eq!(default_prefix_path(""), "/home/prefixes/SHARED");
 
         let mut wiz = DownloadWizardState::new();
-        let (install_dir, prefix_dir) = wiz.reset_for_game("hsr", "/games/", "/prefixes/", false);
+        let (install_dir, prefix_dir) = wiz.reset_for_game("hsr", "/games/", "/prefixes/");
         assert_eq!(install_dir, "/games/hsr");
-        assert!(prefix_dir.starts_with("/prefixes/HSR"));
-        assert_eq!(prefix_dir.len(), "/prefixes/HSR".len() + 10);
+        assert_eq!(prefix_dir, "/prefixes/SHARED");
 
         let gen1 = wiz.begin_preflight();
         let gen2 = wiz.begin_preflight();
@@ -610,7 +576,7 @@ mod tests {
     #[test]
     fn wizard_submit_validation_and_dropdown_sync() {
         let mut wiz = DownloadWizardState::new();
-        wiz.reset_for_game("wuwa", "/games", "/prefixes", true);
+        wiz.reset_for_game("wuwa", "/games", "/prefixes");
 
         let err = wiz
             .validate_and_build_submit_request(

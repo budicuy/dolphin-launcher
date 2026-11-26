@@ -83,7 +83,11 @@ impl Render for DownloadGameModal {
 
         body = body.child(install_path_row);
 
-        // 3. Prefix Path
+        // 3. Prefix Path (read-only shared prefix)
+        let shared_prefix_display = hyperx_download_wizard::resolve_default_prefix_path(
+            &self.session.read(cx).global_settings.default_prefix_dir,
+        );
+        let shared_prefix_for_btn = shared_prefix_display.clone();
         let prefix_path_row = div()
             .flex()
             .flex_col()
@@ -93,9 +97,38 @@ impl Render for DownloadGameModal {
                     .text_size(t.typography.xs())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.colors.text_secondary)
-                    .child("Wine / Proton Prefix Directory *"),
+                    .child("Wine / Proton Prefix Directory (Managed in Settings)"),
             )
-            .child(self.prefix_dir_input.clone());
+            .child(
+                div()
+                    .p(t.scale.space_sm())
+                    .bg(t.colors.bg_surface)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .rounded(t.radius.md)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_primary)
+                            .child(shared_prefix_display),
+                    )
+                    .child(
+                        Button::secondary("Open Folder")
+                            .id("dl_wizard_open_prefix_btn")
+                            .size(ButtonSize::Sm)
+                            .tone(ButtonTone::Primary)
+                            .on_click(move |_, _, _cx| {
+                                let dir = shared_prefix_for_btn.clone();
+                                let _ = std::fs::create_dir_all(&dir);
+                                let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                            }),
+                    ),
+            );
 
         body = body.child(prefix_path_row);
 

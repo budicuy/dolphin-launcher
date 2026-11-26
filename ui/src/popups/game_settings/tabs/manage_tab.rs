@@ -16,7 +16,7 @@ impl GameSettingsModal {
     ) -> gpui::Div {
         let install_id = self.ctrl.install_id.clone();
         let lib_read = self.library.read(cx);
-                let prefix_dir = self.prefix_path_input.read(cx).path(cx).to_string();
+                let prefix_dir = self.shared_prefix_dir(cx).to_string_lossy().to_string();
                 let install_dir = lib_read
                     .details
                     .get(&install_id)

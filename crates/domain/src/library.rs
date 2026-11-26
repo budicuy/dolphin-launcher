@@ -220,7 +220,7 @@ pub struct CreateInstallRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct UninstallOptions {
     pub delete_game_files: bool,
-    pub delete_prefix: bool,
+    pub delete_prefix_data: bool,
     pub acknowledged: bool,
 }
 

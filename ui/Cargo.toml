@@ -23,6 +23,7 @@ hyperx-dynamic-island = { workspace = true }
 hyperx-home-stage = { workspace = true }
 hyperx-download-wizard = { workspace = true }
 hyperx-game-settings-ctrl = { workspace = true }
+hyperx-wine-prefix = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 chrono = { workspace = true }
