@@ -625,7 +625,30 @@ impl Render for DownloadGameModal {
         let title = if self.game_id.is_empty() {
             "Install Game".to_string()
         } else {
-            format!("Install Game: {}", self.game_id)
+            let catalog_entry = self
+                .library
+                .read(cx)
+                .catalog
+                .iter()
+                .find(|entry| entry.id == self.game_id);
+            let game_title = catalog_entry
+                .map(|entry| entry.title.as_str())
+                .filter(|title| !title.is_empty())
+                .unwrap_or(&self.game_id);
+            let version = self
+                .preflight
+                .as_ref()
+                .map(|info| info.latest_version.as_str())
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    catalog_entry
+                        .map(|entry| entry.latest_version.as_str())
+                        .filter(|v| !v.is_empty())
+                });
+            match version {
+                Some(v) => format!("Install {game_title} - {v}"),
+                None => format!("Install {game_title}"),
+            }
         };
 
         let entity_for_close = cx.entity().clone();

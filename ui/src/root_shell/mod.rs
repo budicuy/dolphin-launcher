@@ -145,6 +145,7 @@ impl RootShell {
         let download_game_modal = cx.new(|cx| {
             DownloadGameModal::new(
                 Arc::clone(&backend),
+                library.clone(),
                 navigation.clone(),
                 session.clone(),
                 cx,

@@ -18,13 +18,14 @@ use hyperx_download_wizard::{
 };
 
 use super::cycle_modal_focus;
-use crate::entities::{NavigationEntity, SessionEntity};
+use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 
 /// Modal view for installing or importing an existing game on Linux.
 pub mod view;
 
 pub struct DownloadGameModal {
     pub(super) backend: Arc<dyn LauncherBackend>,
+    pub(super) library: Entity<LibraryEntity>,
     pub(super) navigation: Entity<NavigationEntity>,
     pub(super) session: Entity<SessionEntity>,
     pub(super) game_id: String,
@@ -56,6 +57,7 @@ impl DownloadGameModal {
     /// Creates a new `DownloadGameModal` allocating all child entities once.
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
+        library: Entity<LibraryEntity>,
         navigation: Entity<NavigationEntity>,
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
@@ -104,6 +106,7 @@ impl DownloadGameModal {
 
         Self {
             backend,
+            library,
             navigation,
             session,
             game_id: String::new(),
