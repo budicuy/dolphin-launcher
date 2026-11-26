@@ -229,7 +229,7 @@ impl Render for IslandSettingsPanel {
         }
 
         // 3. Folders / Paths & Storage
-        let mut folders_card = div()
+        let folders_card = div()
             .p(t.scale.space_sm())
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface)
@@ -287,54 +287,6 @@ impl Render for IslandSettingsPanel {
                     )
                     .child(self.default_prefix_dir_input.clone()),
             );
-
-        folders_card = folders_card.child({
-            let entity_check = cx.entity().clone();
-            div()
-                .pt(t.scale.space_xs())
-                .border_t_1()
-                .border_color(t.colors.border_subtle)
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_xs())
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child("Updates & Video Cache"),
-                        )
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_muted)
-                                .child("Check for game updates and sync official background videos."),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            Button::secondary("Check Updates")
-                                .size(ButtonSize::Sm)
-                                .tone(ButtonTone::Primary)
-                                .on_click(move |_, _, cx| {
-                                    entity_check.update(cx, |this, cx| {
-                                        this.check_all_game_updates(cx);
-                                    });
-                                }),
-                        ),
-                )
-        });
 
         // 4. HyperX-Proton Status & Auto-Updater
         let (native_proton, running_state) = {

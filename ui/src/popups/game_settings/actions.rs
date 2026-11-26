@@ -9,25 +9,6 @@ use hyperx_game_settings_ctrl::{
 use super::GameSettingsModal;
 
 impl GameSettingsModal {
-    pub fn check_updates(&mut self, cx: &mut Context<Self>) {
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { backend.check_game_updates().await });
-        cx.spawn(async move |_, cx| {
-            let res = task.await;
-            session.update(cx, |sess, cx| {
-                match res {
-                    Ok(()) => sess.push_toast("Update & media check completed.", false),
-                    Err(err) => sess.push_toast(format!("Update check failed: {err}"), true),
-                };
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub fn verify_files(&mut self, cx: &mut Context<Self>) {
         if self.ctrl.install_id.is_empty() {
             return;

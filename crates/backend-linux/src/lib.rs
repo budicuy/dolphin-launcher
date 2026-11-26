@@ -22,7 +22,7 @@ pub use state::LinuxBackendInner;
 
 use state::DownloadSlotCoordinator;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -299,10 +299,6 @@ impl LauncherBackend for LinuxBackend {
         install_dir: &str,
     ) -> BackendFuture<Result<hyperx_domain::GamePreflightInfo, BackendError>> {
         self.resolve_game_preflight_impl(game_id, install_dir)
-    }
-
-    fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>> {
-        self.check_game_updates_impl()
     }
 
     fn verify_install(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {

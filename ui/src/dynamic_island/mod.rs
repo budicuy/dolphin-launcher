@@ -1011,8 +1011,8 @@ impl NotificationIsland {
             );
 
         let tabs: [(IslandMenuTab, &'static str, Option<usize>); 2] = [
-            (IslandMenuTab::Downloads, "Unduhan", game_badge.map(|(c, _)| c)),
-            (IslandMenuTab::Settings, "Settingan", None),
+            (IslandMenuTab::Downloads, "Downloads", game_badge.map(|(c, _)| c)),
+            (IslandMenuTab::Settings, "Settings", None),
         ];
 
         let mut tab_bar = div()

@@ -24,7 +24,6 @@ impl GameSettingsModal {
 
                 let entity_install_dir = cx.entity().clone();
                 let entity_prefix_dir = cx.entity().clone();
-                let entity_check_updates = cx.entity().clone();
                 let entity_verify_files = cx.entity().clone();
                 let entity_apply_packs = cx.entity().clone();
 
@@ -181,13 +180,13 @@ impl GameSettingsModal {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_size(t.typography.body())
                                             .text_color(t.colors.text_primary)
-                                            .child("Updates & Integrity"),
+                                            .child("File Integrity"),
                                     )
                                     .child(
                                         div()
                                             .text_size(t.typography.xs())
                                             .text_color(t.colors.text_muted)
-                                            .child("Check latest version/media or verify & repair game files."),
+                                            .child("Verify and repair local game files."),
                                     ),
                             )
                             .child(
@@ -195,16 +194,6 @@ impl GameSettingsModal {
                                     .flex()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(
-                                        Button::secondary("Check Updates")
-                                            .size(ButtonSize::Sm)
-                                            .tone(ButtonTone::Primary)
-                                            .on_click(move |_, _, cx| {
-                                                entity_check_updates.update(cx, |this, cx| {
-                                                    this.check_updates(cx);
-                                                });
-                                            }),
-                                    )
                                     .child(
                                         Button::secondary("Verify / Repair Files")
                                             .size(ButtonSize::Sm)

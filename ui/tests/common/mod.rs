@@ -220,10 +220,6 @@ impl LauncherBackend for StubBackend {
         }))
     }
 
-    fn check_game_updates(&self) -> BackendFuture<Result<(), BackendError>> {
-        ready(Ok(()))
-    }
-
     fn verify_install(&self, _install_id: &str) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }
