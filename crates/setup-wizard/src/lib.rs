@@ -37,7 +37,7 @@ pub fn validate_and_build_setup_patch(
 ) -> Result<SetupValidationResult, String> {
     let display_name = input.display_name.trim().to_string();
     if display_name.is_empty() {
-        return Err("Nama tampilan tidak boleh kosong.".to_string());
+        return Err("Display name cannot be empty.".to_string());
     }
 
     let custom_install_dir = input.default_install_dir.trim().to_string();
@@ -86,7 +86,7 @@ mod tests {
             ..Default::default()
         };
         let err = validate_and_build_setup_patch(&input).unwrap_err();
-        assert_eq!(err, "Nama tampilan tidak boleh kosong.");
+        assert_eq!(err, "Display name cannot be empty.");
     }
 
     #[test]

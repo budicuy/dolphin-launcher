@@ -369,18 +369,18 @@ impl Render for IslandSettingsPanel {
             && native_proton.path.as_deref() == Some("/usr/share/hyperx-proton");
 
         let (proton_badge_text, proton_badge_color) = match &native_proton.operation {
-            ProtonOperationState::Checking => ("Memeriksa", t.colors.accent_primary),
-            ProtonOperationState::Downloading { .. } => ("Mengunduh", t.colors.accent_primary),
-            ProtonOperationState::Verifying => ("Memverifikasi", t.colors.accent_primary),
-            ProtonOperationState::Extracting => ("Mengekstrak", t.colors.accent_primary),
-            ProtonOperationState::Failed(_) => ("Gagal", t.colors.danger),
+            ProtonOperationState::Checking => ("Checking", t.colors.accent_primary),
+            ProtonOperationState::Downloading { .. } => ("Downloading", t.colors.accent_primary),
+            ProtonOperationState::Verifying => ("Verifying", t.colors.accent_primary),
+            ProtonOperationState::Extracting => ("Extracting", t.colors.accent_primary),
+            ProtonOperationState::Failed(_) => ("Failed", t.colors.danger),
             ProtonOperationState::Idle => match native_proton.health {
-                ProtonHealth::Corrupted => ("Perlu Repair", t.colors.danger),
-                ProtonHealth::NotInstalled => ("Belum Terpasang", t.colors.warning),
+                ProtonHealth::Corrupted => ("Needs Repair", t.colors.danger),
+                ProtonHealth::NotInstalled => ("Not Installed", t.colors.warning),
                 ProtonHealth::Healthy if native_proton.update_available => {
-                    ("Update Tersedia", t.colors.accent_primary)
+                    ("Update Available", t.colors.accent_primary)
                 }
-                ProtonHealth::Healthy => ("Aktif", t.colors.success),
+                ProtonHealth::Healthy => ("Active", t.colors.success),
             },
         };
 
@@ -428,14 +428,14 @@ impl Render for IslandSettingsPanel {
             native_proton.latest_version.as_deref(),
         ) {
             (Some(installed), Some(latest)) if native_proton.update_available => {
-                format!("Terpasang: {installed} · Terbaru: {latest}")
+                format!("Installed: {installed} · Latest: {latest}")
             }
             (Some(installed), Some(latest)) => {
-                format!("Versi: {installed} (Terbaru: {latest})")
+                format!("Version: {installed} (Latest: {latest})")
             }
-            (Some(installed), None) => format!("Versi: {installed}"),
-            (None, Some(latest)) => format!("Versi terbaru tersedia: {latest}"),
-            (None, None) => "Belum ada versi terpasang".to_string(),
+            (Some(installed), None) => format!("Version: {installed}"),
+            (None, Some(latest)) => format!("Latest version available: {latest}"),
+            (None, None) => "No version installed yet".to_string(),
         };
         runtime_card = runtime_card.child(
             div()
@@ -449,7 +449,7 @@ impl Render for IslandSettingsPanel {
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child(format!("Lokasi: {path}")),
+                    .child(format!("Location: {path}")),
             );
         }
 
@@ -459,7 +459,7 @@ impl Render for IslandSettingsPanel {
                     .id("island_settings_proton_env_note")
                     .text_size(t.typography.xs())
                     .text_color(t.colors.warning)
-                    .child("Dikelola manual via HYPERX_PROTON_PATH (read-only)."),
+                    .child("Manually managed via HYPERX_PROTON_PATH (read-only)."),
             );
         } else if is_system_managed {
             runtime_card = runtime_card.child(
@@ -467,7 +467,7 @@ impl Render for IslandSettingsPanel {
                     .id("island_settings_proton_system_note")
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child("Menggunakan paket sistem (/usr/share/hyperx-proton). Klik Install/Update untuk versi lokal."),
+                    .child("Using system package (/usr/share/hyperx-proton). Click Install/Update for a local version."),
             );
         }
 
@@ -562,7 +562,7 @@ impl Render for IslandSettingsPanel {
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_secondary)
-                                .child("Mengekstrak HyperX-Proton secara atomik..."),
+                                .child("Extracting HyperX-Proton atomically..."),
                         )
                         .child(
                             div()
@@ -590,7 +590,7 @@ impl Render for IslandSettingsPanel {
             _ if native_proton.health == ProtonHealth::Corrupted => native_proton
                 .issue_detail
                 .clone()
-                .or_else(|| Some("File runtime HyperX-Proton tidak lengkap atau rusak.".to_string())),
+                .or_else(|| Some("HyperX-Proton runtime files are incomplete or corrupted.".to_string())),
             _ => None,
         };
         if let Some(detail) = error_detail {
@@ -677,7 +677,7 @@ impl Render for IslandSettingsPanel {
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child("Tutup game untuk Install/Update/Repair."),
+                    .child("Close the game to Install/Update/Repair."),
             );
         }
 
@@ -699,7 +699,7 @@ impl Render for IslandSettingsPanel {
                     .text_size(t.typography.xs())
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(t.colors.text_primary)
-                    .child("Manajemen Prefix"),
+                    .child("Prefix Management"),
             );
 
         if prefixes.is_empty() {
@@ -707,17 +707,17 @@ impl Render for IslandSettingsPanel {
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child("Belum ada direktori prefix."),
+                    .child("No prefix directories yet."),
             );
         } else {
             for pfx in prefixes {
                 let pfx_for_btn = pfx.clone();
                 let badge = if pfx.is_shared {
-                    format!("Shared ({} game)", pfx.used_by_install_ids.len())
+                    format!("Shared ({} games)", pfx.used_by_install_ids.len())
                 } else if !pfx.used_by_install_ids.is_empty() {
-                    format!("Digunakan ({})", pfx.used_by_install_ids.join(", "))
+                    format!("Used by ({})", pfx.used_by_install_ids.join(", "))
                 } else {
-                    "Tidak terpakai".to_string()
+                    "Unused".to_string()
                 };
                 prefixes_card = prefixes_card.child(
                     div()
@@ -752,7 +752,7 @@ impl Render for IslandSettingsPanel {
                                 ),
                         )
                         .child(
-                            Button::new("Hapus")
+                            Button::new("Delete")
                                 .id(format!("delete_prefix_{}", pfx.name))
                                 .tone(ButtonTone::Danger)
                                 .size(ButtonSize::Sm)
@@ -789,10 +789,10 @@ impl Render for IslandSettingsPanel {
                                     div()
                                         .text_size(t.typography.xs())
                                         .text_color(t.colors.text_secondary)
-                                        .child(format!("Data game: {install_id}")),
+                                        .child(format!("Game data: {install_id}")),
                                 )
                                 .child(
-                                    Button::new("Hapus Data")
+                                    Button::new("Delete Data")
                                         .id(format!("delete_game_pfx_{}_{}", pfx.name, install_id))
                                         .tone(ButtonTone::Secondary)
                                         .size(ButtonSize::Sm)
@@ -839,7 +839,7 @@ impl Render for IslandSettingsPanel {
                             .justify_end()
                             .gap(t.scale.space_xs())
                             .child(
-                                Button::new("Batal")
+                                Button::new("Cancel")
                                     .id("cancel_delete_game_pfx")
                                     .tone(ButtonTone::Ghost)
                                     .size(ButtonSize::Sm)
@@ -849,7 +849,7 @@ impl Render for IslandSettingsPanel {
                                     })),
                             )
                             .child(
-                                Button::new("Ya, Hapus Data Game")
+                                Button::new("Yes, Delete Game Data")
                                     .id("confirm_delete_game_pfx_btn")
                                     .tone(ButtonTone::Danger)
                                     .size(ButtonSize::Sm)
@@ -892,7 +892,7 @@ impl Render for IslandSettingsPanel {
                             .justify_end()
                             .gap(t.scale.space_xs())
                             .child(
-                                Button::new("Batal")
+                                Button::new("Cancel")
                                     .id("cancel_delete_prefix")
                                     .tone(ButtonTone::Ghost)
                                     .size(ButtonSize::Sm)
@@ -902,7 +902,7 @@ impl Render for IslandSettingsPanel {
                                     })),
                             )
                             .child(
-                                Button::new("Ya, Hapus Prefix")
+                                Button::new("Yes, Delete Prefix")
                                     .id("confirm_delete_prefix_btn")
                                     .tone(ButtonTone::Danger)
                                     .size(ButtonSize::Sm)

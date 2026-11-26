@@ -265,7 +265,7 @@ impl IslandSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Gagal memeriksa update HyperX-Proton",
+                        "Failed to check for HyperX-Proton updates",
                         true,
                         Some(err.to_string()),
                         "ui::settings",
@@ -291,7 +291,7 @@ impl IslandSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Gagal memasang/memperbarui HyperX-Proton",
+                        "Failed to install/update HyperX-Proton",
                         true,
                         Some(err.to_string()),
                         "ui::settings",
@@ -317,7 +317,7 @@ impl IslandSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Gagal memperbaiki HyperX-Proton",
+                        "Failed to repair HyperX-Proton",
                         true,
                         Some(err.to_string()),
                         "ui::settings",

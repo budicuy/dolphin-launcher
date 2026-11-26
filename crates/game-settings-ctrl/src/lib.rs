@@ -96,7 +96,7 @@ pub fn validate_target_fps(
     }
     match trimmed.parse::<u32>() {
         Ok(v) if v > 0 || !fps_unlock_checked => Ok(Some(v)),
-        _ => Err("Target FPS harus berupa angka lebih dari 0."),
+        _ => Err("Target FPS must be a number greater than 0."),
     }
 }
 
