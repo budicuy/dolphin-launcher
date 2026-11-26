@@ -21,6 +21,9 @@ pub enum GameDownloadMode {
     FreshInstall,
     Update,
     VerifyRepair,
+    VerifyCoreOnly,
+    PackInstall,
+    PackRepair,
 }
 
 impl GameDownloadMode {
@@ -30,6 +33,9 @@ impl GameDownloadMode {
             Self::FreshInstall => "Fresh Install",
             Self::Update => "Update",
             Self::VerifyRepair => "Verify & Repair",
+            Self::VerifyCoreOnly => "Repair Game Files",
+            Self::PackInstall => "Install Pack",
+            Self::PackRepair => "Repair Pack",
         }
     }
 }
@@ -548,11 +554,69 @@ pub async fn run_game_download_job_with_shared(
         }
     }
 
+    let (manifest_version, merged_components, merged_files) = match mode {
+        GameDownloadMode::FreshInstall | GameDownloadMode::Update | GameDownloadMode::VerifyRepair => {
+            (target_version.clone(), selected_components.to_vec(), managed_files.clone())
+        }
+        GameDownloadMode::VerifyCoreOnly | GameDownloadMode::PackInstall | GameDownloadMode::PackRepair => {
+            let prev = load_managed_manifest(install_dir);
+            let merged_files = if let Some(ref prev_manifest) = prev {
+                let mut seen: HashSet<String> = prev_manifest.managed_files.iter().cloned().collect();
+                let mut files = prev_manifest.managed_files.clone();
+                for file in &managed_files {
+                    if seen.insert(file.clone()) {
+                        files.push(file.clone());
+                    }
+                }
+                files
+            } else {
+                managed_files.clone()
+            };
+
+            let merged_components = match mode {
+                GameDownloadMode::VerifyCoreOnly | GameDownloadMode::PackRepair => prev
+                    .as_ref()
+                    .map(|p| p.selected_components.clone())
+                    .unwrap_or_else(|| selected_components.to_vec()),
+                GameDownloadMode::PackInstall => {
+                    let mut seen: HashSet<String> = HashSet::new();
+                    let mut components = Vec::new();
+                    if let Some(ref prev_manifest) = prev {
+                        for comp in &prev_manifest.selected_components {
+                            if seen.insert(comp.to_ascii_lowercase()) {
+                                components.push(comp.clone());
+                            }
+                        }
+                    }
+                    for comp in selected_components {
+                        if seen.insert(comp.to_ascii_lowercase()) {
+                            components.push(comp.clone());
+                        }
+                    }
+                    components
+                }
+                _ => unreachable!(),
+            };
+
+            let manifest_version = match mode {
+                GameDownloadMode::PackInstall | GameDownloadMode::PackRepair => prev
+                    .as_ref()
+                    .map(|p| p.version.as_str())
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| target_version.clone()),
+                _ => target_version.clone(),
+            };
+
+            (manifest_version, merged_components, merged_files)
+        }
+    };
+
     let manifest = HyperxManagedManifest {
         game_id: game_id.to_string(),
-        version: target_version.clone(),
-        selected_components: selected_components.to_vec(),
-        managed_files: managed_files.clone(),
+        version: manifest_version,
+        selected_components: merged_components,
+        managed_files: merged_files,
     };
     save_managed_manifest(install_dir, &manifest)?;
     let _ = std::fs::remove_file(state_path);

@@ -1,16 +1,15 @@
 use std::sync::Arc;
 
 use gpui::Context;
-use hyperx_domain::{ExternalTarget, InstallSettingPatch};
+use hyperx_domain::{ExternalTarget, InstallSettingPatch, OptionalPackAction, VerifyScope};
 use hyperx_game_settings_ctrl::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
-    resolve_active_wuwa_quality,
 };
 
 use super::GameSettingsModal;
 
 impl GameSettingsModal {
-    pub fn verify_files(&mut self, cx: &mut Context<Self>) {
+    pub fn verify_files(&mut self, scope: VerifyScope, cx: &mut Context<Self>) {
         if self.ctrl.install_id.is_empty() {
             return;
         }
@@ -19,7 +18,7 @@ impl GameSettingsModal {
         let id = self.ctrl.install_id.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { backend.verify_install(&id).await });
+            .spawn(async move { backend.verify_install(&id, scope).await });
         cx.spawn(async move |_, cx| {
             let res = task.await;
             session.update(cx, |sess, cx| {
@@ -33,52 +32,96 @@ impl GameSettingsModal {
         .detach();
     }
 
-    pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
-        self.ctrl.toggle_optional_package(pkg_id);
-        cx.notify();
-    }
-
-    pub fn apply_optional_packages(&mut self, cx: &mut Context<Self>) {
+    pub fn install_optional_pack(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
         if self.ctrl.install_id.is_empty() {
             return;
         }
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
         let id = self.ctrl.install_id.clone();
-        let packages: Vec<String> = self.ctrl.selected_optional_packages.iter().cloned().collect();
-        let applied_set = self.ctrl.selected_optional_packages.clone();
-        let task = cx
-            .background_executor()
-            .spawn(async move { backend.update_optional_packages(&id, packages).await });
-        let library = self.library.clone();
-        let id_for_update = self.ctrl.install_id.clone();
-        cx.spawn(async move |weak, cx| {
+        let pkg = pkg_id.to_string();
+        let task = cx.background_executor().spawn(async move {
+            backend
+                .manage_optional_package(&id, &pkg, OptionalPackAction::Install)
+                .await
+        });
+        cx.spawn(async move |_, cx| {
             let res = task.await;
-            if res.is_ok() {
-                let _ = weak.update(cx, |this, cx| {
-                    this.ctrl.mark_optional_packages_applied(applied_set);
-                    let resolved = resolve_active_wuwa_quality(
-                        &this.ctrl.active_wuwa_quality,
-                        &this.ctrl.installed_optional_packages,
-                    )
-                    .unwrap_or("")
-                    .to_string();
-                    if resolved != this.ctrl.active_wuwa_quality {
-                        this.ctrl.active_wuwa_quality = resolved.clone();
-                        library.update(cx, |lib, cx| {
-                            if let Some(s) = lib.settings.get_mut(&id_for_update) {
-                                s.wuwa_quality = resolved;
-                            }
-                            cx.notify();
-                        });
-                    }
-                    cx.notify();
-                });
-            }
             session.update(cx, |sess, cx| {
                 match res {
-                    Ok(()) => sess.push_toast("Optional packs sync queued.", false),
-                    Err(err) => sess.push_toast(format!("Failed to sync optional packs: {err}"), true),
+                    Ok(()) => sess.push_toast("Optional pack install queued.", false),
+                    Err(err) => sess.push_toast(format!("Failed to install pack: {err}"), true),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn repair_optional_pack(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let id = self.ctrl.install_id.clone();
+        let pkg = pkg_id.to_string();
+        let task = cx.background_executor().spawn(async move {
+            backend
+                .manage_optional_package(&id, &pkg, OptionalPackAction::Repair)
+                .await
+        });
+        cx.spawn(async move |_, cx| {
+            let res = task.await;
+            session.update(cx, |sess, cx| {
+                match res {
+                    Ok(()) => sess.push_toast("Optional pack repair queued.", false),
+                    Err(err) => sess.push_toast(format!("Failed to repair pack: {err}"), true),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn request_remove_optional_pack(
+        &mut self,
+        pkg_id: &str,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.ctrl.pending_pack_removal = Some((pkg_id.to_string(), label.to_string()));
+        cx.notify();
+    }
+
+    pub fn cancel_remove_optional_pack(&mut self, cx: &mut Context<Self>) {
+        self.ctrl.pending_pack_removal = None;
+        cx.notify();
+    }
+
+    pub fn confirm_remove_optional_pack(&mut self, cx: &mut Context<Self>) {
+        let Some((pkg_id, _label)) = self.ctrl.pending_pack_removal.take() else {
+            return;
+        };
+        if self.ctrl.install_id.is_empty() {
+            cx.notify();
+            return;
+        }
+        cx.notify();
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let id = self.ctrl.install_id.clone();
+        let task = cx.background_executor().spawn(async move {
+            backend
+                .manage_optional_package(&id, &pkg_id, OptionalPackAction::Remove)
+                .await
+        });
+        cx.spawn(async move |_, cx| {
+            let res = task.await;
+            session.update(cx, |sess, cx| {
+                match res {
+                    Ok(()) => sess.push_toast("Optional pack removed.", false),
+                    Err(err) => sess.push_toast(format!("Failed to remove pack: {err}"), true),
                 };
                 cx.notify();
             });
@@ -220,10 +263,6 @@ impl GameSettingsModal {
             return;
         }
 
-        let mut pkg_set = self.ctrl.installed_optional_packages.clone();
-        pkg_set.insert(tier.clone());
-        let packages: Vec<String> = pkg_set.iter().cloned().collect();
-
         let prev_quality = self.ctrl.active_wuwa_quality.clone();
         self.ctrl.active_wuwa_quality = tier.clone();
         cx.notify();
@@ -234,10 +273,11 @@ impl GameSettingsModal {
         let id_for_task = self.ctrl.install_id.clone();
         let id_for_update = self.ctrl.install_id.clone();
         let tier_for_update = tier.clone();
-        let tier_for_ctrl = tier.clone();
 
         let task = cx.background_executor().spawn(async move {
-            backend.update_optional_packages(&id_for_task, packages).await?;
+            backend
+                .manage_optional_package(&id_for_task, &tier, OptionalPackAction::Install)
+                .await?;
             let patch = InstallSettingPatch {
                 wuwa_quality: Some(tier),
                 ..Default::default()
@@ -248,11 +288,6 @@ impl GameSettingsModal {
         cx.spawn(async move |weak, cx| {
             match task.await {
                 Ok(()) => {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.ctrl.selected_optional_packages.insert(tier_for_ctrl);
-                        this.ctrl.mark_optional_packages_applied(pkg_set);
-                        cx.notify();
-                    });
                     library.update(cx, |lib, cx| {
                         if let Some(s) = lib.settings.get_mut(&id_for_update) {
                             s.wuwa_quality = tier_for_update;
@@ -363,6 +398,7 @@ impl GameSettingsModal {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.ctrl.is_uninstalling = false;
         self.ctrl.pending_quality_download = None;
+        self.ctrl.pending_pack_removal = None;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();

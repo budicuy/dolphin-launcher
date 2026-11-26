@@ -4,7 +4,8 @@ use std::sync::Arc;
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use hyperx_cdn_kuro::{
-    detect_kuro_local_version, fetch_kuro_media, resolve_kuro_preflight, resolve_kuro_release,
+    detect_kuro_local_version, fetch_kuro_media, resolve_kuro_pack_only, resolve_kuro_preflight,
+    resolve_kuro_release,
 };
 use hyperx_domain::BackendError;
 use hyperx_game_manifest::builtin_game_manifests;
@@ -460,5 +461,100 @@ async fn test_kuro_multipack_deduplicates_overlapping_quality_packs() {
         .unwrap();
     assert_eq!(shared.md5, "uhd_shared");
     assert_eq!(shared.size, 3000);
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_resolve_kuro_pack_only_returns_only_requested_pack_and_not_found() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let common_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "Client/Content/Paks/common.pak", "md5": "common_md5", "size": 1000 }
+            ]
+        }))
+        .unwrap(),
+    );
+    let hd_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "Client/Content/Paks/hd_only.pak", "md5": "hd_md5", "size": 500 }
+            ]
+        }))
+        .unwrap(),
+    );
+    let uhd_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "resource": [
+                { "dest": "Client/Content/Paks/uhd_only.pak", "md5": "uhd_md5", "size": 1500 }
+            ]
+        }))
+        .unwrap(),
+    );
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let common_json = Arc::clone(&common_json);
+            let hd_json = Arc::clone(&hd_json);
+            let uhd_json = Arc::clone(&uhd_json);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let body: &[u8] = if path == "/common/indexFile.json" {
+                    &common_json
+                } else if path == "/hd/indexFile.json" {
+                    &hd_json
+                } else if path == "/uhd/indexFile.json" {
+                    &uhd_json
+                } else {
+                    b""
+                };
+                let resp = if body.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                };
+                let _ = stream.write_all(resp.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.latest_version = Some("3.8.0".into());
+    spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
+
+    let http = default_http_client();
+    let release = resolve_kuro_pack_only(&http, &spec, "hd").await.unwrap();
+    assert_eq!(release.version, "3.8.0");
+    assert_eq!(release.files.len(), 1);
+    assert_eq!(release.files[0].dest, "Client/Content/Paks/hd_only.pak");
+    assert_eq!(release.total_size_bytes, 500);
+
+    let err = resolve_kuro_pack_only(&http, &spec, "unknown")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BackendError::NotFound(_)));
+
     srv.abort();
 }

@@ -307,16 +307,21 @@ impl LauncherBackend for LinuxBackend {
         self.resolve_game_preflight_impl(game_id, install_dir)
     }
 
-    fn verify_install(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
-        self.verify_install_impl(install_id)
-    }
-
-    fn update_optional_packages(
+    fn verify_install(
         &self,
         install_id: &str,
-        package_ids: Vec<String>,
+        scope: hyperx_domain::VerifyScope,
     ) -> BackendFuture<Result<(), BackendError>> {
-        self.update_optional_packages_impl(install_id, package_ids)
+        self.verify_install_impl(install_id, scope)
+    }
+
+    fn manage_optional_package(
+        &self,
+        install_id: &str,
+        package_id: &str,
+        action: hyperx_domain::OptionalPackAction,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.manage_optional_package_impl(install_id, package_id, action)
     }
 
     fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {

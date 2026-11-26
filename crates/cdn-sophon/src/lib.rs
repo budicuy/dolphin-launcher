@@ -498,6 +498,70 @@ pub async fn resolve_sophon_release(
     })
 }
 
+/// Resolves and downloads ONLY the Sophon `.zstd` manifest(s) matching `pack_id` (case-insensitive).
+pub async fn resolve_sophon_pack_only(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+    pack_id: &str,
+) -> Result<SophonResolvedRelease, BackendError> {
+    let data = fetch_sophon_build(http, spec).await?;
+    let preflight = build_preflight_from_data(spec, &data);
+    let wanted = pack_id.trim();
+
+    let matching: Vec<&SophonBuildManifestEntry> = data
+        .manifests
+        .iter()
+        .filter(|m| m.matching_field.eq_ignore_ascii_case(wanted))
+        .collect();
+
+    if matching.is_empty() {
+        return Err(BackendError::NotFound(format!(
+            "Optional pack '{pack_id}' not found for '{}'",
+            spec.game_id
+        )));
+    }
+
+    let mut all_assets = Vec::new();
+    let mut total_dl = 0u64;
+    let mut total_req = 0u64;
+
+    for m in matching {
+        total_dl = total_dl.saturating_add(m.stats.compressed_size.parse::<u64>().unwrap_or(0));
+        total_req = total_req.saturating_add(m.stats.uncompressed_size.parse::<u64>().unwrap_or(0));
+
+        let manifest_url = format!(
+            "{}/{}",
+            m.manifest_download.url_prefix.trim_end_matches('/'),
+            m.manifest.id.trim_start_matches('/')
+        );
+        let raw = download_sophon_manifest_bytes(http, &manifest_url).await?;
+
+        let decompressed = tokio::task::spawn_blocking(move || zstd::stream::decode_all(&raw[..]))
+            .await
+            .map_err(|e| BackendError::Runtime(format!("Sophon zstd task panicked: {e}")))?
+            .map_err(|e| {
+                BackendError::Validation(format!("Failed decompressing Sophon manifest: {e}"))
+            })?;
+
+        let mut parsed = parse_sophon_manifest_protobuf(&decompressed)?;
+        let prefix = m.chunk_download.url_prefix.trim_end_matches('/').to_string();
+        let compressed = m.chunk_download.compression != 0;
+        for a in &mut parsed {
+            a.chunk_url_prefix = prefix.clone();
+            a.compressed = compressed;
+        }
+        all_assets.extend(parsed);
+    }
+
+    Ok(SophonResolvedRelease {
+        version: data.tag,
+        download_size_bytes: total_dl,
+        required_disk_bytes: total_req,
+        assets: all_assets,
+        optional_packages: preflight.optional_packages,
+    })
+}
+
 async fn fetch_json_with_retry<T: serde::de::DeserializeOwned>(
     http: &reqwest::Client,
     url: &str,

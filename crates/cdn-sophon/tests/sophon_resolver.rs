@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use hyperx_cdn_sophon::{
     fetch_hoyo_media, parse_sophon_manifest_protobuf, read_hoyo_config_ini_version,
-    resolve_sophon_preflight, resolve_sophon_release, write_hoyo_config_ini_version,
+    resolve_sophon_pack_only, resolve_sophon_preflight, resolve_sophon_release,
+    write_hoyo_config_ini_version,
 };
 use hyperx_domain::BackendError;
 use hyperx_game_manifest::builtin_game_manifests;
@@ -339,6 +340,151 @@ async fn test_resolve_sophon_release_filters_core_and_selected_optional_audio() 
     srv.abort();
 }
 
+#[tokio::test]
+async fn test_resolve_sophon_pack_only_returns_only_requested_pack_and_not_found() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let game_chunk = build_chunk_msg("g_chunk", "g111", None, 100, 200, "g222");
+    let game_asset = build_asset_msg("Data/core.pck", vec![game_chunk], 0, 200, "g333");
+    let mut game_manifest_raw = Vec::new();
+    push_bytes(&mut game_manifest_raw, 1, &game_asset);
+    let game_manifest_zstd = Arc::new(zstd::stream::encode_all(&game_manifest_raw[..], 3).unwrap());
+
+    let en_chunk = build_chunk_msg("en_chunk", "e111", None, 50, 100, "e222");
+    let en_asset = build_asset_msg("Audio/English(US)/voice.pck", vec![en_chunk], 0, 100, "e333");
+    let mut en_manifest_raw = Vec::new();
+    push_bytes(&mut en_manifest_raw, 1, &en_asset);
+    let en_manifest_zstd = Arc::new(zstd::stream::encode_all(&en_manifest_raw[..], 3).unwrap());
+
+    let base_clone = base.clone();
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let game_manifest_zstd = Arc::clone(&game_manifest_zstd);
+            let en_manifest_zstd = Arc::clone(&en_manifest_zstd);
+            let base = base_clone.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+
+                if path.starts_with("/getGameBranches") {
+                    let body = serde_json::json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {
+                            "game_branches": [{
+                                "game": { "id": "gopR6Cufr3", "biz": "hk4e_global" },
+                                "main": {
+                                    "package_id": "pkg_1",
+                                    "branch": "main",
+                                    "password": "pw",
+                                    "tag": "5.5.0",
+                                    "categories": []
+                                }
+                            }]
+                        }
+                    })
+                    .to_string();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                } else if path.starts_with("/getBuild") {
+                    let body = serde_json::json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {
+                            "build_id": "b1",
+                            "tag": "5.5.0",
+                            "manifests": [
+                                {
+                                    "category_id": "1",
+                                    "category_name": "game",
+                                    "matching_field": "game",
+                                    "manifest": { "id": "game.zstd", "checksum": "", "size": "100" },
+                                    "manifest_download": { "url_prefix": format!("{base}/manifests") },
+                                    "chunk_download": { "url_prefix": format!("{base}/chunks"), "compression": 1 },
+                                    "stats": { "compressed_size": "100", "uncompressed_size": "200" }
+                                },
+                                {
+                                    "category_id": "2",
+                                    "category_name": "en-us",
+                                    "matching_field": "en-us",
+                                    "manifest": { "id": "en-us.zstd", "checksum": "", "size": "50" },
+                                    "manifest_download": { "url_prefix": format!("{base}/manifests") },
+                                    "chunk_download": { "url_prefix": format!("{base}/chunks"), "compression": 1 },
+                                    "stats": { "compressed_size": "50", "uncompressed_size": "100" }
+                                }
+                            ]
+                        }
+                    })
+                    .to_string();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                } else if path == "/manifests/game.zstd" {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        game_manifest_zstd.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&game_manifest_zstd).await;
+                } else if path == "/manifests/en-us.zstd" {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        en_manifest_zstd.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&en_manifest_zstd).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "genshin")
+        .unwrap();
+    spec.endpoint_url = format!("{base}/getGameBranches");
+    spec.secondary_endpoint_url = Some(format!("{base}/getBuild"));
+
+    let http = default_http_client();
+    let release = resolve_sophon_pack_only(&http, &spec, "en-us")
+        .await
+        .unwrap();
+    assert_eq!(release.version, "5.5.0");
+    assert_eq!(release.download_size_bytes, 50);
+    assert_eq!(release.required_disk_bytes, 100);
+    assert_eq!(release.assets.len(), 1);
+    assert_eq!(release.assets[0].relative_path, "Audio/English(US)/voice.pck");
+
+    let err = resolve_sophon_pack_only(&http, &spec, "fr-fr")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, BackendError::NotFound(_)));
+
+    srv.abort();
+}
+
 
 #[tokio::test]
 async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() {
@@ -450,3 +596,4 @@ async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() 
 
     srv.abort();
 }
+

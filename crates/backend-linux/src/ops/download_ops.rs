@@ -1,8 +1,11 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hyperx_backend_api::BackendFuture;
-use hyperx_domain::{BackendError, BackendEvent, JobId, QueueCommand};
+use hyperx_domain::{
+    BackendError, BackendEvent, JobId, OptionalPackAction, QueueCommand, VerifyScope,
+};
 
 use crate::state::{apply_cached_media_to_details, LinuxBackendInner};
 use crate::*;
@@ -33,7 +36,11 @@ impl LinuxBackend {
         })
     }
 
-    pub(crate) fn verify_install_impl(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+    pub(crate) fn verify_install_impl(
+        &self,
+        install_id: &str,
+        scope: VerifyScope,
+    ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
             let inst = {
@@ -56,19 +63,39 @@ impl LinuxBackend {
                     inst.game_id
                 ))
             })?;
-            let selected_components =
-                game_downloader::load_managed_manifest(Path::new(&inst.install_path))
-                    .map(|m| m.selected_components)
-                    .unwrap_or_else(|| {
-                        normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)
-                    });
+
+            let (mode, selected_components) = match scope {
+                VerifyScope::GameFilesOnly => {
+                    (game_downloader::GameDownloadMode::VerifyCoreOnly, Vec::new())
+                }
+                VerifyScope::GameAndOptionalPacks => {
+                    let mut installed =
+                        normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages);
+                    if installed.is_empty()
+                        && let Some(manifest) =
+                            game_downloader::load_managed_manifest(Path::new(&inst.install_path))
+                    {
+                        installed = normalize_optional_packages(
+                            &inst.game_id,
+                            &manifest.selected_components,
+                        );
+                    }
+                    if installed.is_empty() {
+                        return Err(BackendError::Validation(
+                            "Install at least one audio or quality pack before verifying with packs."
+                                .to_string(),
+                        ));
+                    }
+                    (game_downloader::GameDownloadMode::VerifyRepair, installed)
+                }
+            };
 
             spawn_media_sync_task(Arc::clone(&inner), spec.clone());
             spawn_game_download_task(
                 Arc::clone(&inner),
                 install_id,
                 spec,
-                game_downloader::GameDownloadMode::VerifyRepair,
+                mode,
                 selected_components,
             );
             inner.emit(BackendEvent::info_toast(format!(
@@ -79,55 +106,28 @@ impl LinuxBackend {
         })
     }
 
-    pub(crate) fn update_optional_packages_impl(
+    pub(crate) fn manage_optional_package_impl(
         &self,
         install_id: &str,
-        packages: Vec<String>,
+        package_id: &str,
+        action: OptionalPackAction,
     ) -> BackendFuture<Result<(), BackendError>> {
         let install_id = install_id.to_string();
+        let package_id = package_id.to_string();
         self.bridge(move |inner| async move {
-            let (inst, normalized_packages, updated_details, updated_settings) = {
-                let mut guard = inner
+            let inst = {
+                let guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
-                let inst = guard
+                guard
                     .installs
-                    .iter_mut()
+                    .iter()
                     .find(|i| i.id == install_id)
+                    .cloned()
                     .ok_or_else(|| {
                         BackendError::NotFound(format!("Install '{install_id}' not found"))
-                    })?;
-                let normalized = normalize_optional_packages(&inst.game_id, &packages);
-                inst.selected_optional_packages = normalized.clone();
-
-                let mut settings_changed = false;
-                if inst.game_id.eq_ignore_ascii_case("wuwa") {
-                    let current = normalize_wuwa_quality_tier(&inst.settings.wuwa_quality);
-                    let still_present = !current.is_empty()
-                        && normalized.iter().any(|p| p.eq_ignore_ascii_case(&current));
-                    if !still_present {
-                        let fallback = highest_wuwa_quality_in(&normalized);
-                        if inst.settings.wuwa_quality != fallback {
-                            inst.settings.wuwa_quality = fallback;
-                            settings_changed = true;
-                        }
-                    }
-                }
-
-                let inst_clone = inst.clone();
-                inner.store.save_atomic(&guard)?;
-                let latest = inner
-                    .latest_versions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .get(&inst_clone.game_id)
-                    .cloned();
-                let mut details = inst_clone.to_details(latest);
-                apply_cached_media_to_details(&mut details, &inner.media_cache);
-                let updated_settings = settings_changed
-                    .then(|| inst_clone.settings.to_domain(&inst_clone.id, &inst_clone.executable_path));
-                (inst_clone, normalized, details, updated_settings)
+                    })?
             };
 
             let spec = inner.manifest_registry.get(&inst.game_id).cloned().ok_or_else(|| {
@@ -137,25 +137,209 @@ impl LinuxBackend {
                 ))
             })?;
 
-            if let Some(settings) = updated_settings {
-                inner.emit(BackendEvent::InstallSettingsUpdated {
-                    install_id: inst.id.clone(),
-                    settings,
-                });
+            let normalized = normalize_optional_packages(&inst.game_id, &[package_id]);
+            let Some(pkg) = normalized.into_iter().next() else {
+                return Err(BackendError::Validation(
+                    "Invalid optional package id.".to_string(),
+                ));
+            };
+
+            let is_installed = inst
+                .selected_optional_packages
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&pkg));
+
+            match action {
+                OptionalPackAction::Install => {
+                    if is_installed {
+                        inner.emit(BackendEvent::info_toast(format!(
+                            "Optional pack '{}' is already installed for {}",
+                            pkg, inst.display_name
+                        )));
+                        return Ok(());
+                    }
+                    spawn_game_download_task(
+                        Arc::clone(&inner),
+                        install_id,
+                        spec,
+                        game_downloader::GameDownloadMode::PackInstall,
+                        vec![pkg.clone()],
+                    );
+                    inner.emit(BackendEvent::info_toast(format!(
+                        "Queued install for pack '{}' ({})",
+                        pkg, inst.display_name
+                    )));
+                    Ok(())
+                }
+                OptionalPackAction::Repair => {
+                    if !is_installed {
+                        return Err(BackendError::Validation(format!(
+                            "Optional pack '{}' is not installed for {}",
+                            pkg, inst.display_name
+                        )));
+                    }
+                    spawn_game_download_task(
+                        Arc::clone(&inner),
+                        install_id,
+                        spec,
+                        game_downloader::GameDownloadMode::PackRepair,
+                        vec![pkg.clone()],
+                    );
+                    inner.emit(BackendEvent::info_toast(format!(
+                        "Queued repair for pack '{}' ({})",
+                        pkg, inst.display_name
+                    )));
+                    Ok(())
+                }
+                OptionalPackAction::Remove => {
+                    if !is_installed {
+                        return Err(BackendError::Validation(format!(
+                            "Optional pack '{}' is not installed for {}",
+                            pkg, inst.display_name
+                        )));
+                    }
+                    let job_id: JobId = format!("game:{install_id}");
+                    if inner.queue.is_active(&job_id) {
+                        return Err(BackendError::Validation(
+                            "Cannot remove a pack while a download or repair is active for this game."
+                                .to_string(),
+                        ));
+                    }
+
+                    let remaining: Vec<String> = inst
+                        .selected_optional_packages
+                        .iter()
+                        .filter(|p| !p.eq_ignore_ascii_case(&pkg))
+                        .cloned()
+                        .collect();
+
+                    let (pack_files, protected_files): (Vec<String>, HashSet<String>) =
+                        match spec.provider {
+                            hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+                                let pack_plan =
+                                    sophon::resolve_sophon_pack_only(&inner.http, &spec, &pkg)
+                                        .await?;
+                                let protected_plan = sophon::resolve_sophon_release(
+                                    &inner.http,
+                                    &spec,
+                                    &remaining,
+                                )
+                                .await?;
+                                let pack_files = pack_plan
+                                    .assets
+                                    .into_iter()
+                                    .map(|a| a.relative_path)
+                                    .collect();
+                                let protected_files = protected_plan
+                                    .assets
+                                    .into_iter()
+                                    .map(|a| a.relative_path)
+                                    .collect();
+                                (pack_files, protected_files)
+                            }
+                            hyperx_domain::ManifestProviderKind::KuroCdn => {
+                                let pack_plan =
+                                    kuro_cdn::resolve_kuro_pack_only(&inner.http, &spec, &pkg)
+                                        .await?;
+                                let protected_plan =
+                                    kuro_cdn::resolve_kuro_release(&inner.http, &spec, &remaining)
+                                        .await?;
+                                let pack_files =
+                                    pack_plan.files.into_iter().map(|f| f.dest).collect();
+                                let protected_files =
+                                    protected_plan.files.into_iter().map(|f| f.dest).collect();
+                                (pack_files, protected_files)
+                            }
+                        };
+
+                    let install_dir = PathBuf::from(&inst.install_path);
+                    let mut deleted_paths: HashSet<String> = HashSet::new();
+                    for rel in pack_files {
+                        if protected_files.contains(&rel) {
+                            continue;
+                        }
+                        if let Ok(safe_rel) = hyperx_storage::validate_safe_relative_path(&rel) {
+                            let full_path = install_dir.join(safe_rel);
+                            if full_path.exists() {
+                                let _ = std::fs::remove_file(&full_path);
+                                prune_empty_parent_dirs(&full_path, &install_dir);
+                            }
+                            deleted_paths.insert(rel);
+                        }
+                    }
+
+                    if let Some(mut manifest) =
+                        game_downloader::load_managed_manifest(&install_dir)
+                    {
+                        manifest
+                            .selected_components
+                            .retain(|c| !c.eq_ignore_ascii_case(&pkg));
+                        manifest
+                            .managed_files
+                            .retain(|f| !deleted_paths.contains(f));
+                        let _ = game_downloader::save_managed_manifest(&install_dir, &manifest);
+                    }
+
+                    let (updated_details, updated_settings) = {
+                        let mut guard = inner
+                            .schema
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        let inst = guard
+                            .installs
+                            .iter_mut()
+                            .find(|i| i.id == install_id)
+                            .ok_or_else(|| {
+                                BackendError::NotFound(format!("Install '{install_id}' not found"))
+                            })?;
+                        inst.selected_optional_packages = remaining.clone();
+
+                        let mut settings_changed = false;
+                        if inst.game_id.eq_ignore_ascii_case("wuwa") {
+                            let current = normalize_wuwa_quality_tier(&inst.settings.wuwa_quality);
+                            let still_present = !current.is_empty()
+                                && remaining.iter().any(|p| p.eq_ignore_ascii_case(&current));
+                            if !still_present {
+                                let fallback = highest_wuwa_quality_in(&remaining);
+                                if inst.settings.wuwa_quality != fallback {
+                                    inst.settings.wuwa_quality = fallback;
+                                    settings_changed = true;
+                                }
+                            }
+                        }
+
+                        let inst_clone = inst.clone();
+                        inner.store.save_atomic(&guard)?;
+                        let latest = inner
+                            .latest_versions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .get(&inst_clone.game_id)
+                            .cloned();
+                        let mut details = inst_clone.to_details(latest);
+                        apply_cached_media_to_details(&mut details, &inner.media_cache);
+                        let updated_settings = settings_changed.then(|| {
+                            inst_clone
+                                .settings
+                                .to_domain(&inst_clone.id, &inst_clone.executable_path)
+                        });
+                        (details, updated_settings)
+                    };
+
+                    if let Some(settings) = updated_settings {
+                        inner.emit(BackendEvent::InstallSettingsUpdated {
+                            install_id: install_id.clone(),
+                            settings,
+                        });
+                    }
+                    inner.emit(BackendEvent::InstallSelected(updated_details));
+                    inner.emit(BackendEvent::info_toast(format!(
+                        "Removed optional pack '{}' from {}",
+                        pkg, inst.display_name
+                    )));
+                    Ok(())
+                }
             }
-            inner.emit(BackendEvent::InstallSelected(updated_details));
-            spawn_game_download_task(
-                Arc::clone(&inner),
-                install_id,
-                spec,
-                game_downloader::GameDownloadMode::VerifyRepair,
-                normalized_packages,
-            );
-            inner.emit(BackendEvent::info_toast(format!(
-                "Queued optional pack sync for {}",
-                inst.display_name
-            )));
-            Ok(())
         })
     }
 
@@ -523,13 +707,45 @@ fn spawn_game_download_task_with_control(
                     .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id))
             };
 
-            let plan_res = match spec.provider {
-                hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+            let plan_res = match (spec.provider, mode) {
+                (
+                    hyperx_domain::ManifestProviderKind::HoyoverseSophon,
+                    game_downloader::GameDownloadMode::PackInstall
+                    | game_downloader::GameDownloadMode::PackRepair,
+                ) => {
+                    let pkg = selected_components.first().map(String::as_str).unwrap_or("");
+                    sophon::resolve_sophon_pack_only(&inner.http, &spec, pkg)
+                        .await
+                        .map(game_downloader::DownloadPlan::Sophon)
+                }
+                (
+                    hyperx_domain::ManifestProviderKind::KuroCdn,
+                    game_downloader::GameDownloadMode::PackInstall
+                    | game_downloader::GameDownloadMode::PackRepair,
+                ) => {
+                    let pkg = selected_components.first().map(String::as_str).unwrap_or("");
+                    kuro_cdn::resolve_kuro_pack_only(&inner.http, &spec, pkg)
+                        .await
+                        .map(game_downloader::DownloadPlan::Kuro)
+                }
+                (
+                    hyperx_domain::ManifestProviderKind::HoyoverseSophon,
+                    game_downloader::GameDownloadMode::VerifyCoreOnly,
+                ) => sophon::resolve_sophon_release(&inner.http, &spec, &[])
+                    .await
+                    .map(game_downloader::DownloadPlan::Sophon),
+                (
+                    hyperx_domain::ManifestProviderKind::KuroCdn,
+                    game_downloader::GameDownloadMode::VerifyCoreOnly,
+                ) => kuro_cdn::resolve_kuro_release(&inner.http, &spec, &[])
+                    .await
+                    .map(game_downloader::DownloadPlan::Kuro),
+                (hyperx_domain::ManifestProviderKind::HoyoverseSophon, _) => {
                     sophon::resolve_sophon_release(&inner.http, &spec, &selected_components)
                         .await
                         .map(game_downloader::DownloadPlan::Sophon)
                 }
-                hyperx_domain::ManifestProviderKind::KuroCdn => {
+                (hyperx_domain::ManifestProviderKind::KuroCdn, _) => {
                     kuro_cdn::resolve_kuro_release(&inner.http, &spec, &selected_components)
                         .await
                         .map(game_downloader::DownloadPlan::Kuro)
@@ -594,23 +810,54 @@ fn spawn_game_download_task_with_control(
                         .unwrap_or_else(|p| p.into_inner());
                     lv.insert(spec.game_id.clone(), version.clone());
                 }
-                let (cards, selected_details) = {
+                let (cards, selected_details, updated_settings) = {
                     let mut guard = inner
                         .schema
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
+                    let mut updated_settings = None;
                     if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
-                        inst.installed_version = version.clone();
+                        if mode == game_downloader::GameDownloadMode::PackInstall {
+                            let mut combined = inst.selected_optional_packages.clone();
+                            combined.extend(selected_components.iter().cloned());
+                            inst.selected_optional_packages =
+                                normalize_optional_packages(&inst.game_id, &combined);
+                            if inst.game_id.eq_ignore_ascii_case("wuwa")
+                                && inst.settings.wuwa_quality.trim().is_empty()
+                            {
+                                let q = highest_wuwa_quality_in(&inst.selected_optional_packages);
+                                if !q.is_empty() {
+                                    inst.settings.wuwa_quality = q;
+                                    updated_settings = Some(
+                                        inst.settings
+                                            .to_domain(&inst.id, &inst.executable_path),
+                                    );
+                                }
+                            }
+                            if inst.installed_version.trim().is_empty()
+                                || inst.installed_version == "0.0.0"
+                            {
+                                inst.installed_version = version.clone();
+                            }
+                        } else {
+                            inst.installed_version = version.clone();
+                        }
                         inst.installed_size_bytes = size;
                     }
                     let (cards, sel) = inner.sync_cards_and_selected_details(&guard);
                     let _ = inner.store.save_atomic(&guard);
-                    (cards, sel)
+                    (cards, sel, updated_settings)
                 };
                 inner.queue.complete(&job_id, &|ev| inner.emit(ev));
                 let catalog = inner.build_catalog(&cards);
                 inner.emit(BackendEvent::LibrarySynced(cards));
                 inner.emit(BackendEvent::CatalogSynced(catalog));
+                if let Some(settings) = updated_settings {
+                    inner.emit(BackendEvent::InstallSettingsUpdated {
+                        install_id: install_id.clone(),
+                        settings,
+                    });
+                }
                 if let Some(d) = selected_details {
                     inner.emit(BackendEvent::InstallSelected(d));
                 }
@@ -671,6 +918,19 @@ fn spawn_game_download_task_with_control(
         }
         }
     });
+}
+
+pub(crate) fn prune_empty_parent_dirs(file_path: &Path, stop_at: &Path) {
+    let mut cur = file_path.parent();
+    while let Some(dir) = cur {
+        if dir == stop_at || !dir.starts_with(stop_at) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
 }
 
 pub(crate) const LIVE_VERSION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
