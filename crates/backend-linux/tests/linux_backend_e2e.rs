@@ -1453,4 +1453,434 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
     assert_eq!(fs::read(&exe_path).expect("downloaded exe"), exe_bytes);
 }
 
+async fn setup_mock_wuwa_multipack_env(
+    tmp: &tempfile::TempDir,
+    version: &str,
+    exe_bytes: &'static [u8],
+    sd_bytes: &'static [u8],
+    hd_bytes: &'static [u8],
+    uhd_bytes: &'static [u8],
+) -> (MockServer, LinuxBackendConfig) {
+    use md5::{Digest, Md5};
+
+    let exe_md5 = hex::encode(Md5::digest(exe_bytes));
+    let sd_md5 = hex::encode(Md5::digest(sd_bytes));
+    let hd_md5 = hex::encode(Md5::digest(hd_bytes));
+    let uhd_md5 = hex::encode(Md5::digest(uhd_bytes));
+
+    let server = start_mock_server(move |_base_url| {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "/packs/common/indexFile.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "resource": [{
+                        "dest": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+                        "md5": exe_md5,
+                        "size": exe_bytes.len()
+                    }]
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/packs/sd/indexFile.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "resource": [{
+                        "dest": "Client/Content/Paks/sd_pack.pak",
+                        "md5": sd_md5,
+                        "size": sd_bytes.len()
+                    }]
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/packs/hd/indexFile.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "resource": [{
+                        "dest": "Client/Content/Paks/hd_pack.pak",
+                        "md5": hd_md5,
+                        "size": hd_bytes.len()
+                    }]
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/packs/uhd/indexFile.json".into(),
+            (
+                "application/json".into(),
+                serde_json::to_vec(&serde_json::json!({
+                    "resource": [{
+                        "dest": "Client/Content/Paks/uhd_pack.pak",
+                        "md5": uhd_md5,
+                        "size": uhd_bytes.len()
+                    }]
+                }))
+                .unwrap(),
+            ),
+        );
+        routes.insert(
+            "/res/Client/Binaries/Win64/Client-Win64-Shipping.exe".into(),
+            ("application/octet-stream".into(), exe_bytes.to_vec()),
+        );
+        routes.insert(
+            "/res/Client/Content/Paks/sd_pack.pak".into(),
+            ("application/octet-stream".into(), sd_bytes.to_vec()),
+        );
+        routes.insert(
+            "/res/Client/Content/Paks/hd_pack.pak".into(),
+            ("application/octet-stream".into(), hd_bytes.to_vec()),
+        );
+        routes.insert(
+            "/res/Client/Content/Paks/uhd_pack.pak".into(),
+            ("application/octet-stream".into(), uhd_bytes.to_vec()),
+        );
+        routes
+    })
+    .await;
+
+    let config = create_test_config(tmp, &server.base_url);
+    let manifests_dir = config.dirs.manifests_dir();
+    fs::create_dir_all(&manifests_dir).expect("create manifests_dir");
+    fs::write(
+        manifests_dir.join("index.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "github_raw_base": "",
+            "games": ["wuwa.json"]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        manifests_dir.join("wuwa.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "wuwa",
+            "title": "Wuthering Waves",
+            "provider": "kuro_cdn",
+            "app_id": "G153",
+            "branch": "50004_k",
+            "version": version,
+            "executable": "Client/Binaries/Win64/Client-Win64-Shipping.exe",
+            "preset": "wuwa",
+            "endpoint": format!("{}/res", server.base_url),
+            "packs": [format!("{}/packs/common/indexFile.json", server.base_url)]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    (server, config)
+}
+
+#[tokio::test]
+async fn test_e2e_import_existing_verify_on_import_persists_and_syncs_optional_packages() {
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"EXISTING_WUWA_EXE_BYTES";
+    let sd_bytes = b"WUWA_SD_PAK";
+    let hd_bytes = b"WUWA_HD_PAK_CONTENT";
+    let uhd_bytes = b"WUWA_UHD_PAK_CONTENT";
+
+    let (_server, config) =
+        setup_mock_wuwa_multipack_env(&tmp, "3.9.0", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
+            .await;
+
+    let game_dir = tmp.path().join("WuWaImportedVerify");
+    let win64_dir = game_dir.join("Client/Binaries/Win64");
+    fs::create_dir_all(&win64_dir).unwrap();
+    fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let _ = backend.bootstrap().await.expect("bootstrap");
+
+    let install_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: game_dir.to_string_lossy().into_owned(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            verify_on_import: true,
+            selected_optional_packages: vec!["hd".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("import with verify_on_import");
+
+    let details = backend
+        .select_install(&install_id)
+        .await
+        .expect("select imported install");
+    assert_eq!(details.selected_optional_packages, vec!["hd".to_string()]);
+
+    let mut completed = false;
+    for _ in 0..80 {
+        let snap = backend.bootstrap().await.expect("boot poll");
+        if snap
+            .installs
+            .iter()
+            .any(|c| c.id == install_id && c.installed_version == "3.9.0")
+        {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        completed,
+        "verify_on_import must trigger VerifyRepair and update installed_version"
+    );
+
+    assert_eq!(
+        fs::read(game_dir.join("Client/Content/Paks/hd_pack.pak")).expect("hd pack downloaded"),
+        hd_bytes
+    );
+    assert!(!game_dir.join("Client/Content/Paks/sd_pack.pak").exists());
+    assert!(!game_dir.join("Client/Content/Paks/uhd_pack.pak").exists());
+
+    let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&game_dir)
+        .expect(".hyperx-manifest.json written after verify_on_import");
+    assert_eq!(manifest.selected_components, vec!["hd".to_string()]);
+
+    // Reconstruct backend to confirm selected_optional_packages persisted in config.json
+    let backend2 = LinuxBackend::with_config(config).expect("reconstruct backend");
+    let details2 = backend2
+        .select_install(&install_id)
+        .await
+        .expect("select after reload");
+    assert_eq!(details2.selected_optional_packages, vec!["hd".to_string()]);
+}
+
+#[tokio::test]
+async fn test_e2e_import_existing_without_verify_uses_persisted_optional_packages_on_manual_verify() {
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"EXISTING_WUWA_EXE_BYTES";
+    let sd_bytes = b"WUWA_SD_PAK";
+    let hd_bytes = b"WUWA_HD_PAK";
+    let uhd_bytes = b"WUWA_UHD_PAK_BYTES_FOR_MANUAL_VERIFY";
+
+    let (_server, config) =
+        setup_mock_wuwa_multipack_env(&tmp, "3.9.1", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
+            .await;
+
+    let game_dir = tmp.path().join("WuWaImportedNoVerify");
+    let win64_dir = game_dir.join("Client/Binaries/Win64");
+    fs::create_dir_all(&win64_dir).unwrap();
+    fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
+
+    let backend = LinuxBackend::with_config(config.clone()).expect("init backend");
+    let _ = backend.bootstrap().await.expect("bootstrap");
+
+    let install_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: game_dir.to_string_lossy().into_owned(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            verify_on_import: false,
+            selected_optional_packages: vec!["uhd".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("import without verify_on_import");
+
+    let details = backend
+        .select_install(&install_id)
+        .await
+        .expect("select imported install");
+    assert_eq!(details.selected_optional_packages, vec!["uhd".to_string()]);
+    assert!(
+        !game_dir.join(".hyperx-manifest.json").exists(),
+        "manifest must not exist yet when verify_on_import is false"
+    );
+    assert!(
+        !game_dir.join("Client/Content/Paks/uhd_pack.pak").exists(),
+        "optional pack must not be downloaded when verify_on_import is false"
+    );
+
+    // Reload from config.json and run manual verify_install before any .hyperx-manifest.json exists
+    let backend2 = LinuxBackend::with_config(config).expect("reconstruct backend");
+    let details2 = backend2
+        .select_install(&install_id)
+        .await
+        .expect("select persisted install");
+    assert_eq!(details2.selected_optional_packages, vec!["uhd".to_string()]);
+
+    backend2
+        .verify_install(&install_id)
+        .await
+        .expect("manual verify_install succeeds");
+
+    let mut completed = false;
+    for _ in 0..80 {
+        let snap = backend2.bootstrap().await.expect("boot poll");
+        if snap
+            .installs
+            .iter()
+            .any(|c| c.id == install_id && c.installed_version == "3.9.1")
+        {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        completed,
+        "manual verify_install must complete and update installed_version"
+    );
+
+    assert_eq!(
+        fs::read(game_dir.join("Client/Content/Paks/uhd_pack.pak"))
+            .expect("uhd pack downloaded via config.json fallback"),
+        uhd_bytes
+    );
+    assert!(!game_dir.join("Client/Content/Paks/sd_pack.pak").exists());
+    assert!(!game_dir.join("Client/Content/Paks/hd_pack.pak").exists());
+
+    let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&game_dir)
+        .expect(".hyperx-manifest.json written after manual verify");
+    assert_eq!(manifest.selected_components, vec!["uhd".to_string()]);
+}
+
+#[tokio::test]
+async fn test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers() {
+    let tmp = tempdir().expect("tempdir");
+    let exe_bytes = b"WUWA_EXE_NORM";
+    let sd_bytes = b"WUWA_SD_NORM";
+    let hd_bytes = b"WUWA_HD_NORM";
+    let uhd_bytes = b"WUWA_UHD_NORM";
+
+    let (_server, config) =
+        setup_mock_wuwa_multipack_env(&tmp, "3.9.2", exe_bytes, sd_bytes, hd_bytes, uhd_bytes)
+            .await;
+
+    let wuwa_dir = tmp.path().join("WuWaNormalized");
+    let win64_dir = wuwa_dir.join("Client/Binaries/Win64");
+    fs::create_dir_all(&win64_dir).unwrap();
+    fs::write(win64_dir.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
+
+    let wuwa_dir2 = tmp.path().join("WuWaNormalizedHd");
+    let win64_dir2 = wuwa_dir2.join("Client/Binaries/Win64");
+    fs::create_dir_all(&win64_dir2).unwrap();
+    fs::write(win64_dir2.join("Client-Win64-Shipping.exe"), exe_bytes).unwrap();
+
+    let genshin_dir = tmp.path().join("GenshinNormalized");
+    fs::create_dir_all(&genshin_dir).unwrap();
+    fs::write(genshin_dir.join("GenshinImpact.exe"), b"MZ").unwrap();
+
+    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let _ = backend.bootstrap().await.expect("bootstrap");
+
+    // 1. Multiple WuWa tiers (sd, HD, uhd) + duplicate audio + whitespace -> highest tier ("uhd") wins
+    let wuwa_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: wuwa_dir.to_string_lossy().into_owned(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            verify_on_import: true,
+            selected_optional_packages: vec![
+                " sd ".into(),
+                "HD".into(),
+                "uhd".into(),
+                " ja-jp ".into(),
+                "JA-JP".into(),
+                "   ".into(),
+            ],
+            ..Default::default()
+        })
+        .await
+        .expect("import wuwa with conflicting quality tiers");
+
+    let details = backend.select_install(&wuwa_id).await.expect("select wuwa");
+    assert_eq!(
+        details.selected_optional_packages,
+        vec!["ja-jp".to_string(), "uhd".to_string()]
+    );
+
+    let mut completed = false;
+    for _ in 0..80 {
+        let snap = backend.bootstrap().await.expect("boot poll");
+        if snap
+            .installs
+            .iter()
+            .any(|c| c.id == wuwa_id && c.installed_version == "3.9.2")
+        {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(completed, "verify_on_import should complete for normalized WuWa");
+
+    assert_eq!(
+        fs::read(wuwa_dir.join("Client/Content/Paks/uhd_pack.pak"))
+            .expect("only highest tier uhd pack should be downloaded"),
+        uhd_bytes
+    );
+    assert!(!wuwa_dir.join("Client/Content/Paks/hd_pack.pak").exists());
+    assert!(!wuwa_dir.join("Client/Content/Paks/sd_pack.pak").exists());
+
+    let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&wuwa_dir)
+        .expect(".hyperx-manifest.json written");
+    assert_eq!(
+        manifest.selected_components,
+        vec!["ja-jp".to_string(), "uhd".to_string()]
+    );
+
+    // 2. sd + HD -> hd wins (canonical lowercase)
+    let wuwa_id2 = backend
+        .add_install(CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: wuwa_dir2.to_string_lossy().into_owned(),
+            executable_path: String::new(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            verify_on_import: false,
+            selected_optional_packages: vec!["sd".into(), "HD".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("import second wuwa");
+    let details2 = backend.select_install(&wuwa_id2).await.expect("select wuwa2");
+    assert_eq!(details2.selected_optional_packages, vec!["hd".to_string()]);
+
+    // 3. Non-WuWa game deduplicates and trims without stripping non-WuWa packs
+    let genshin_id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "genshin".into(),
+            install_dir: genshin_dir.to_string_lossy().into_owned(),
+            executable_path: "GenshinImpact.exe".into(),
+            prefix_dir: String::new(),
+            existing_install: true,
+            verify_on_import: false,
+            selected_optional_packages: vec![
+                " en-us ".into(),
+                "ja-jp".into(),
+                "en-us".into(),
+                "".into(),
+            ],
+            ..Default::default()
+        })
+        .await
+        .expect("import genshin");
+    let genshin_details = backend
+        .select_install(&genshin_id)
+        .await
+        .expect("select genshin");
+    assert_eq!(
+        genshin_details.selected_optional_packages,
+        vec!["en-us".to_string(), "ja-jp".to_string()]
+    );
+}
+
+
 

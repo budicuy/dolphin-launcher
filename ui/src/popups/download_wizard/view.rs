@@ -160,7 +160,7 @@ impl Render for DownloadGameModal {
                                 div()
                                     .text_size(t.typography.xs())
                                     .text_color(t.colors.text_muted)
-                                    .child("Optional: verify files and sync latest version state right after import."),
+                                    .child("Verify files and sync the latest version (including selected optional packs) right after import."),
                             ),
                     )
                     .child(focusable_toggle(
@@ -235,107 +235,137 @@ impl Render for DownloadGameModal {
             }
         }
 
-        // 5 & 6. Direct download preflight, Optional Audio Packs, Skip Hash, and Disk space estimate
-        if !existing_install {
-            if self.is_loading_preflight {
+        // 5. Preflight status & Optional Packs (Audio / Quality)
+        let is_catalog_game = !self.game_id.is_empty()
+            && self
+                .library
+                .read(cx)
+                .catalog
+                .iter()
+                .any(|entry| entry.id == self.game_id);
+
+        if self.is_loading_preflight {
+            if !existing_install {
                 body = body.child(
                     div()
                         .text_size(t.typography.xs())
                         .text_color(t.colors.text_muted)
                         .child("Fetching game manifest & sizing..."),
                 );
-            } else if let Some(err) = &self.preflight_error {
+            } else if is_catalog_game {
+                body = body.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child("Loading optional packs..."),
+                );
+            }
+        } else if let Some(err) = &self.preflight_error {
+            if !existing_install {
                 body = body.child(
                     div()
                         .text_size(t.typography.xs())
                         .text_color(t.colors.warning)
                         .child(format!("Preflight check unavailable: {err}")),
                 );
-            } else if let Some(pf) = &self.preflight {
-                if !pf.supports_direct_download {
-                    body = body.child(
-                        div()
-                            .p(t.scale.space_sm())
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.warning)
-                            .rounded(t.radius.md)
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.warning)
-                            .child("Direct download is not supported for this game yet. Please enable 'Import Existing Installation' above."),
-                    );
-                }
-
-                if !pf.optional_packages.is_empty() {
-                    let mut packs_box = div()
+            }
+        } else if let Some(pf) = &self.preflight {
+            if !existing_install && !pf.supports_direct_download {
+                body = body.child(
+                    div()
                         .p(t.scale.space_sm())
                         .bg(t.colors.bg_surface)
                         .border_1()
-                        .border_color(t.colors.border_subtle)
+                        .border_color(t.colors.warning)
                         .rounded(t.radius.md)
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_secondary)
-                                .child("Optional Packs (Audio / Quality)"),
-                        );
-
-                    for (idx, pkg) in pf.optional_packages.iter().enumerate() {
-                        let pkg_id = pkg.id.clone();
-                        let is_selected = self.selected_optional_packages.contains(&pkg_id);
-                        packs_box = packs_box.child(
-                            div()
-                                .id(("optional_audio_pack", idx))
-                                .px(t.scale.space_sm())
-                                .py(t.scale.space_xs())
-                                .rounded(t.radius.sm)
-                                .bg(if is_selected {
-                                    t.colors.bg_surface_elevated
-                                } else {
-                                    t.colors.transparent
-                                })
-                                .border_1()
-                                .border_color(if is_selected {
-                                    t.colors.accent_primary
-                                } else {
-                                    t.colors.border_subtle
-                                })
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.toggle_optional_package(&pkg_id, cx);
-                                    }),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .text_color(t.colors.text_primary)
-                                        .child(format!(
-                                            "{} {}",
-                                            if is_selected { "[x]" } else { "[ ]" },
-                                            pkg.label
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .text_color(t.colors.text_muted)
-                                        .child(format_bytes(pkg.download_size_bytes)),
-                                ),
-                        );
-                    }
-
-                    body = body.child(packs_box);
-                }
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.warning)
+                        .child("Direct download is not supported for this game yet. Please enable 'Import Existing Installation' above."),
+                );
             }
+
+            if !pf.optional_packages.is_empty() {
+                let mut packs_box = div()
+                    .p(t.scale.space_sm())
+                    .bg(t.colors.bg_surface)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .rounded(t.radius.md)
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_secondary)
+                            .child("Optional Packs (Audio / Quality)"),
+                    );
+
+                if existing_install {
+                    packs_box = packs_box.child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child("Selected packs will be synced when verifying or updating this installation."),
+                    );
+                }
+
+                for (idx, pkg) in pf.optional_packages.iter().enumerate() {
+                    let pkg_id = pkg.id.clone();
+                    let is_selected = self.selected_optional_packages.contains(&pkg_id);
+                    packs_box = packs_box.child(
+                        div()
+                            .id(("optional_audio_pack", idx))
+                            .px(t.scale.space_sm())
+                            .py(t.scale.space_xs())
+                            .rounded(t.radius.sm)
+                            .bg(if is_selected {
+                                t.colors.bg_surface_elevated
+                            } else {
+                                t.colors.transparent
+                            })
+                            .border_1()
+                            .border_color(if is_selected {
+                                t.colors.accent_primary
+                            } else {
+                                t.colors.border_subtle
+                            })
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.toggle_optional_package(&pkg_id, cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_primary)
+                                    .child(format!(
+                                        "{} {}",
+                                        if is_selected { "[x]" } else { "[ ]" },
+                                        pkg.label
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(format_bytes(pkg.download_size_bytes)),
+                            ),
+                    );
+                }
+
+                body = body.child(packs_box);
+            }
+        }
+
+        // 6. Skip Hash Verification and Disk space estimate (Fresh Install mode only)
+        if !existing_install {
 
             let flags_row = div()
                 .flex()

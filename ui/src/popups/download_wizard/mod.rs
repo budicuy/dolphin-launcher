@@ -14,7 +14,7 @@ use hyperx_download_wizard::{
     compute_disk_estimate_from_preflight, default_disk_estimate, default_install_path,
     effective_download_bytes, effective_required_bytes,
     import_rules::{ImportFormState, build_modal_submit_request, should_reveal_exe_override_on_error},
-    resolve_default_prefix_path,
+    resolve_default_prefix_path, toggle_optional_package_in_set,
 };
 
 use super::cycle_modal_focus;
@@ -73,8 +73,13 @@ impl DownloadGameModal {
 
         let existing_install_toggle = cx.new(|_| ToggleSwitch::new(false));
         let skip_hash_toggle = cx.new(|_| ToggleSwitch::new(false));
+        let verify_on_import_toggle = cx.new(|_| ToggleSwitch::new(true));
 
-        for toggle in [&existing_install_toggle, &skip_hash_toggle] {
+        for toggle in [
+            &existing_install_toggle,
+            &skip_hash_toggle,
+            &verify_on_import_toggle,
+        ] {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
 
@@ -102,7 +107,6 @@ impl DownloadGameModal {
         let verify_on_import_toggle_focus = cx.focus_handle();
         let cancel_button_focus = cx.focus_handle();
         let submit_button_focus = cx.focus_handle();
-        let verify_on_import_toggle = cx.new(|_| ToggleSwitch::new(false));
 
         Self {
             backend,
@@ -220,7 +224,7 @@ impl DownloadGameModal {
             cx.notify();
         });
         self.verify_on_import_toggle.update(cx, |t, cx| {
-            t.checked = false;
+            t.checked = true;
             cx.notify();
         });
         self.import_state.reset();
@@ -285,11 +289,9 @@ impl DownloadGameModal {
         effective_download_bytes(self.preflight.as_ref(), &self.selected_optional_packages)
     }
 
-    /// Toggles selection of an optional audio package.
+    /// Toggles selection of an optional package (audio or quality pack).
     pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
-        if !self.selected_optional_packages.remove(pkg_id) {
-            self.selected_optional_packages.insert(pkg_id.to_string());
-        }
+        toggle_optional_package_in_set(&mut self.selected_optional_packages, pkg_id);
         cx.notify();
     }
 
