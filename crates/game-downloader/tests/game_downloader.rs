@@ -1146,3 +1146,318 @@ async fn test_sophon_telemetry_separates_compressed_net_from_uncompressed_progre
     );
     assert_eq!(collected.last().unwrap().bytes_downloaded, full.len() as u64);
 }
+
+async fn spawn_mock_server(files: HashMap<String, Vec<u8>>) -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let routes = Arc::new(files);
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if let Some(body) = routes.get(path) {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), handle)
+}
+
+#[tokio::test]
+async fn test_sophon_duplicate_chunk_name_at_two_offsets_writes_both() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("genshin");
+    let state_dir = tmp.path().join("downloads");
+
+    let chunk_dup = b"DUP_CHUNK_DATA_1234";
+    let chunk_mid = b"_MIDDLE_";
+    let mut full = Vec::new();
+    full.extend_from_slice(chunk_dup);
+    full.extend_from_slice(chunk_mid);
+    full.extend_from_slice(chunk_dup);
+
+    let mut files = HashMap::new();
+    files.insert("/chunks/dup_chunk".to_string(), chunk_dup.to_vec());
+    files.insert("/chunks/mid_chunk".to_string(), chunk_mid.to_vec());
+    let (base, srv) = spawn_mock_server(files).await;
+
+    let plan = DownloadPlan::Sophon(SophonResolvedRelease {
+        version: "1.0.0".into(),
+        download_size_bytes: full.len() as u64,
+        required_disk_bytes: full.len() as u64,
+        optional_packages: vec![],
+        assets: vec![SophonAssetPlan {
+            relative_path: "Music4.pck".into(),
+            asset_size: full.len() as u64,
+            asset_md5: md5_hex(&full),
+            is_dir: false,
+            chunk_url_prefix: format!("{base}/chunks"),
+            compressed: false,
+            chunks: vec![
+                SophonChunkPlan {
+                    chunk_name: "dup_chunk".into(),
+                    offset: 0,
+                    compressed_size: chunk_dup.len() as u64,
+                    uncompressed_size: chunk_dup.len() as u64,
+                    chunk_compressed_md5: md5_hex(chunk_dup),
+                    chunk_decompressed_md5: md5_hex(chunk_dup),
+                },
+                SophonChunkPlan {
+                    chunk_name: "mid_chunk".into(),
+                    offset: chunk_dup.len() as u64,
+                    compressed_size: chunk_mid.len() as u64,
+                    uncompressed_size: chunk_mid.len() as u64,
+                    chunk_compressed_md5: md5_hex(chunk_mid),
+                    chunk_decompressed_md5: md5_hex(chunk_mid),
+                },
+                SophonChunkPlan {
+                    chunk_name: "dup_chunk".into(),
+                    offset: (chunk_dup.len() + chunk_mid.len()) as u64,
+                    compressed_size: chunk_dup.len() as u64,
+                    uncompressed_size: chunk_dup.len() as u64,
+                    chunk_compressed_md5: md5_hex(chunk_dup),
+                    chunk_decompressed_md5: md5_hex(chunk_dup),
+                },
+            ],
+        }],
+    });
+
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-dup",
+        "genshin",
+        &[],
+        &install_dir,
+        "job-dup",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect("duplicate chunk_name at two offsets must succeed");
+    srv.abort();
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("Music4.pck")).unwrap(), full);
+}
+
+#[tokio::test]
+async fn test_sophon_missing_hxpart_purges_stale_completed_keys() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("genshin");
+    let state_dir = tmp.path().join("downloads");
+    std::fs::create_dir_all(&state_dir).unwrap();
+
+    let chunk_a = b"chunk-a-bytes";
+    let chunk_b = b"chunk-b-bytes";
+    let mut full = Vec::new();
+    full.extend_from_slice(chunk_a);
+    full.extend_from_slice(chunk_b);
+
+    let stale_state = serde_json::json!({
+        "install_id": "inst-stale",
+        "game_id": "genshin",
+        "mode": "FreshInstall",
+        "total_bytes": full.len(),
+        "completed_keys": [
+            "Music4.pck#ca",
+            format!("Music4.pck#cb@{}", chunk_a.len())
+        ],
+        "created_files": [],
+        "part_files": ["Music4.pck.hxpart"]
+    });
+    std::fs::write(
+        state_dir.join("genshin.json"),
+        serde_json::to_vec_pretty(&stale_state).unwrap(),
+    )
+    .unwrap();
+
+    let mut files = HashMap::new();
+    files.insert("/chunks/ca".to_string(), chunk_a.to_vec());
+    files.insert("/chunks/cb".to_string(), chunk_b.to_vec());
+    let (base, srv) = spawn_mock_server(files).await;
+
+    let plan = DownloadPlan::Sophon(SophonResolvedRelease {
+        version: "1.0.0".into(),
+        download_size_bytes: full.len() as u64,
+        required_disk_bytes: full.len() as u64,
+        optional_packages: vec![],
+        assets: vec![SophonAssetPlan {
+            relative_path: "Music4.pck".into(),
+            asset_size: full.len() as u64,
+            asset_md5: md5_hex(&full),
+            is_dir: false,
+            chunk_url_prefix: format!("{base}/chunks"),
+            compressed: false,
+            chunks: vec![
+                SophonChunkPlan {
+                    chunk_name: "ca".into(),
+                    offset: 0,
+                    compressed_size: chunk_a.len() as u64,
+                    uncompressed_size: chunk_a.len() as u64,
+                    chunk_compressed_md5: md5_hex(chunk_a),
+                    chunk_decompressed_md5: md5_hex(chunk_a),
+                },
+                SophonChunkPlan {
+                    chunk_name: "cb".into(),
+                    offset: chunk_a.len() as u64,
+                    compressed_size: chunk_b.len() as u64,
+                    uncompressed_size: chunk_b.len() as u64,
+                    chunk_compressed_md5: md5_hex(chunk_b),
+                    chunk_decompressed_md5: md5_hex(chunk_b),
+                },
+            ],
+        }],
+    });
+
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-stale",
+        "genshin",
+        &[],
+        &install_dir,
+        "job-stale",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect("missing .hxpart must purge stale completed_keys and re-download");
+    srv.abort();
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("Music4.pck")).unwrap(), full);
+}
+
+#[tokio::test]
+async fn test_sophon_final_md5_mismatch_clears_hxpart_and_completed_keys_for_retry() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("genshin");
+    let state_dir = tmp.path().join("downloads");
+
+    let chunk_a = b"retry-chunk-a";
+    let chunk_b = b"retry-chunk-b";
+    let mut full = Vec::new();
+    full.extend_from_slice(chunk_a);
+    full.extend_from_slice(chunk_b);
+
+    let mut files = HashMap::new();
+    files.insert("/chunks/ca".to_string(), chunk_a.to_vec());
+    files.insert("/chunks/cb".to_string(), chunk_b.to_vec());
+    let (base, srv) = spawn_mock_server(files).await;
+
+    let make_plan = |md5: String| {
+        DownloadPlan::Sophon(SophonResolvedRelease {
+            version: "1.0.0".into(),
+            download_size_bytes: full.len() as u64,
+            required_disk_bytes: full.len() as u64,
+            optional_packages: vec![],
+            assets: vec![SophonAssetPlan {
+                relative_path: "Music4.pck".into(),
+                asset_size: full.len() as u64,
+                asset_md5: md5,
+                is_dir: false,
+                chunk_url_prefix: format!("{base}/chunks"),
+                compressed: false,
+                chunks: vec![
+                    SophonChunkPlan {
+                        chunk_name: "ca".into(),
+                        offset: 0,
+                        compressed_size: chunk_a.len() as u64,
+                        uncompressed_size: chunk_a.len() as u64,
+                        chunk_compressed_md5: md5_hex(chunk_a),
+                        chunk_decompressed_md5: md5_hex(chunk_a),
+                    },
+                    SophonChunkPlan {
+                        chunk_name: "cb".into(),
+                        offset: chunk_a.len() as u64,
+                        compressed_size: chunk_b.len() as u64,
+                        uncompressed_size: chunk_b.len() as u64,
+                        chunk_compressed_md5: md5_hex(chunk_b),
+                        chunk_decompressed_md5: md5_hex(chunk_b),
+                    },
+                ],
+            }],
+        })
+    };
+
+    let err = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        make_plan("00000000000000000000000000000000".into()),
+        GameDownloadMode::FreshInstall,
+        "inst-retry",
+        "genshin",
+        &[],
+        &install_dir,
+        "job-retry-1",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect_err("wrong final MD5 must fail");
+    assert!(err.to_string().contains("Final MD5 mismatch"), "unexpected err: {err}");
+    assert!(!install_dir.join("Music4.pck.hxpart").exists());
+
+    let state_path = state_dir.join("genshin.json");
+    if state_path.exists() {
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(persisted["completed_keys"].as_array().unwrap().len(), 0);
+        assert_eq!(persisted["part_files"].as_array().unwrap().len(), 0);
+    }
+
+    let out = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        make_plan(md5_hex(&full)),
+        GameDownloadMode::FreshInstall,
+        "inst-retry",
+        "genshin",
+        &[],
+        &install_dir,
+        "job-retry-2",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .expect("subsequent retry with valid MD5 must succeed");
+    srv.abort();
+
+    assert!(matches!(out, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("Music4.pck")).unwrap(), full);
+}

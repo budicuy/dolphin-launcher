@@ -133,8 +133,15 @@ pub(super) async fn process_sophon_asset(
 
     let part_rel = format!("{}.hxpart", rel.to_string_lossy());
     let part_path = install_dir.join(&part_rel);
+    let key_prefix = format!("{}#", asset.relative_path);
+    let part_usable = tokio::fs::metadata(&part_path)
+        .await
+        .is_ok_and(|m| m.is_file() && m.len() == asset.asset_size);
     {
         let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        if !part_usable {
+            st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
+        }
         st.part_files.insert(part_rel.clone());
     }
 
@@ -158,7 +165,7 @@ pub(super) async fn process_sophon_asset(
         if ctrl.is_cancelled() || ctrl.is_paused() {
             return Ok(None);
         }
-        let key = format!("{}#{}", asset.relative_path, ch.chunk_name);
+        let key = format!("{}#{}@{}", asset.relative_path, ch.chunk_name, ch.offset);
         let already = {
             let st = state.lock().unwrap_or_else(|p| p.into_inner());
             st.completed_keys.contains(&key)
@@ -239,6 +246,9 @@ pub(super) async fn process_sophon_asset(
         .await
     {
         let _ = tokio::fs::remove_file(&part_path).await;
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
+        st.part_files.remove(&part_rel);
         return Err(BackendError::Validation(format!(
             "Final MD5 mismatch for {}",
             asset.relative_path
@@ -251,6 +261,8 @@ pub(super) async fn process_sophon_asset(
 
     let rel_str = rel.to_string_lossy().into_owned();
     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+    st.part_files.remove(&part_rel);
+    st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
     st.created_files.push(rel_str.clone());
     Ok(Some(rel_str))
 }
