@@ -469,7 +469,7 @@ pub(crate) async fn resolve_latest_version_for_spec(
             Ok(sophon::resolve_sophon_preflight(http, spec).await?.latest_version)
         }
         hyperx_domain::ManifestProviderKind::KuroCdn => {
-            Ok(kuro_cdn::resolve_kuro_preflight(http, spec).await?.latest_version)
+            kuro_cdn::resolve_kuro_latest_version(http, spec).await
         }
     }
 }
@@ -934,6 +934,8 @@ pub(crate) fn prune_empty_parent_dirs(file_path: &Path, stop_at: &Path) {
 }
 
 pub(crate) const LIVE_VERSION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const LIVE_MANUAL_VERSION_CHECK_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(15);
 
 pub(crate) async fn resolve_live_version_with_timeout(
     http: &reqwest::Client,

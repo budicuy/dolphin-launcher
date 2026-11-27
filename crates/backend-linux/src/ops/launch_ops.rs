@@ -7,8 +7,9 @@ use hyperx_domain::{
 };
 
 use crate::ops::download_ops::{
-    LIVE_VERSION_CHECK_TIMEOUT, resolve_live_version_with_timeout, resume_job_with_preempt,
-    spawn_game_download_task, spawn_media_sync_task, spawn_refresh_install_size_task,
+    LIVE_MANUAL_VERSION_CHECK_TIMEOUT, LIVE_VERSION_CHECK_TIMEOUT,
+    resolve_live_version_with_timeout, resume_job_with_preempt, spawn_game_download_task,
+    spawn_media_sync_task, spawn_refresh_install_size_task,
 };
 use crate::*;
 
@@ -152,7 +153,7 @@ impl LinuxBackend {
                 let live_ver = resolve_live_version_with_timeout(
                     &inner.http,
                     &spec,
-                    LIVE_VERSION_CHECK_TIMEOUT,
+                    LIVE_MANUAL_VERSION_CHECK_TIMEOUT,
                 )
                 .await
                 .map_err(|err| {
@@ -204,6 +205,14 @@ impl LinuxBackend {
                 }
                 *state = RunningState::Preparing;
             }
+            let initial_connectivity = *inner
+                .connectivity
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.emit(BackendEvent::SessionChanged {
+                connectivity: initial_connectivity,
+                running: RunningState::Preparing,
+            });
             struct LaunchStateResetGuard {
                 inner: Arc<LinuxBackendInner>,
                 armed: bool,
@@ -216,6 +225,15 @@ impl LinuxBackend {
                             .running_state
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner()) = RunningState::Idle;
+                        let connectivity = *self
+                            .inner
+                            .connectivity
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        self.inner.emit(BackendEvent::SessionChanged {
+                            connectivity,
+                            running: RunningState::Idle,
+                        });
                     }
                 }
             }
