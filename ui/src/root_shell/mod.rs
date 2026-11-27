@@ -187,7 +187,7 @@ impl RootShell {
             UiSfxEngine::new(initial_ui_sfx)
         });
         let gamepad_shell = cx.new(|cx| {
-            GamepadShell::new(
+            let mut shell = GamepadShell::new(
                 Arc::clone(&backend),
                 navigation.clone(),
                 library.clone(),
@@ -195,7 +195,9 @@ impl RootShell {
                 session.clone(),
                 Arc::clone(&sfx),
                 cx,
-            )
+            );
+            shell.attach_background_stage(background_stage.clone(), cx);
+            shell
         });
 
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())

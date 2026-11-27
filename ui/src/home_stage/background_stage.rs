@@ -89,6 +89,13 @@ impl BackgroundStage {
         self.retired_frames.len()
     }
 
+    /// Returns the currently decoded video/artwork frame handle for shared-element Hero Banner rendering.
+    pub fn current_frame(&self) -> Option<CachedImageHandle> {
+        self.video_frame
+            .clone()
+            .or_else(|| self.previous_frame.clone())
+    }
+
     fn retire_frame_if_uncached(&mut self, frame: CachedImageHandle) {
         let is_cached_poster = self
             .video_poster_cache

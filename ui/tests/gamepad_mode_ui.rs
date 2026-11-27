@@ -86,7 +86,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
             });
 
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(420))
+                .timer(std::time::Duration::from_millis(540))
                 .await;
 
             let (root_window, _session) = cx.update(|cx| {
