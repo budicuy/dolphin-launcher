@@ -105,16 +105,18 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
         .unwrap();
 
     assert!(final_media.video_path.is_some());
-    assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
+    assert!(final_media.image_path.is_some());
+    assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
 
-    // Callback emitted once video completes
+    // Callback emitted as video and image complete
     let history = updates.lock().unwrap().clone();
-    assert_eq!(history.len(), 1);
+    assert_eq!(history.len(), 2);
     assert!(history[0].video_path.is_some());
+    assert!(history[1].image_path.is_some());
 
     // Calling sync again with unchanged URLs must NOT re-download assets
     cache.sync_media_staged(&http, &spec, |_| {}).await.unwrap();
-    assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
 
     // Pure disk read returns both cached files
     let cached = cache.read_cached("zzz");

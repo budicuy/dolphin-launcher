@@ -11,5 +11,18 @@
   "sophon_build": "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild",
   "media_api": "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo",
   "version_file": "config.ini",
-  "minimal_components": ["game"]
+  "minimal_components": ["game"],
+  "overview": {
+    "publisher": "HoYoverse",
+    "release_date": "2020-09-28",
+    "latest_update": "Version 7.2",
+    "text_languages": ["English", "Indonesian", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)", "Spanish", "French", "German", "Portuguese", "Russian", "Thai", "Vietnamese", "Italian", "Turkish"],
+    "audio_languages": ["English", "Japanese", "Korean", "Chinese"],
+    "links": {
+      "website": "https://genshin.hoyoverse.com",
+      "youtube": "https://www.youtube.com/@GenshinImpact",
+      "discord": "https://discord.com/invite/genshinimpact",
+      "instagram": "https://www.instagram.com/genshinimpact"
+    }
+  }
 }

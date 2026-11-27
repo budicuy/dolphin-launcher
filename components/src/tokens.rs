@@ -31,6 +31,10 @@ impl RootPalette {
     // Translucent Backdrop & Scrim Overlays
     pub const OVERLAY_DIM: Hsla = gpui::hsla(0.66, 0.28, 0.03, 0.74);
     pub const OVERLAY_HERO_SCRIM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.48);
+    pub const OVERLAY_GAMEPAD_SCRIM_BOTTOM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.88);
+    pub const SURFACE_GAMEPAD_SHEET: Hsla = gpui::hsla(0.66, 0.22, 0.07, 0.94);
+    pub const SURFACE_GAMEPAD_DRAWER: Hsla = gpui::hsla(0.66, 0.20, 0.09, 0.96);
+    pub const SURFACE_GAMEPAD_CARD: Hsla = gpui::hsla(0.66, 0.18, 0.12, 0.92);
     pub const TRANSPARENT: Hsla = gpui::hsla(0.0, 0.0, 0.0, 0.0);
 
     // Brand & Semantic Action Accents
@@ -48,12 +52,15 @@ impl RootPalette {
     pub const RADIUS_MD_PX: f32 = 10.0;
     pub const RADIUS_LG_PX: f32 = 14.0;
     pub const RADIUS_XL_PX: f32 = 20.0;
+    pub const RADIUS_CARD_GAMEPAD_PX: f32 = 16.0;
     pub const RADIUS_FULL_PX: f32 = 9999.0;
 
     // Motion Timings
     pub const ANIM_FAST_MS: u64 = 150;
     pub const ANIM_NORMAL_MS: u64 = 250;
     pub const ANIM_SLOW_MS: u64 = 350;
+    pub const ANIM_CARD_MORPH_MS: u64 = 360;
+    pub const ANIM_DRAWER_SLIDE_MS: u64 = 300;
     pub const ANIM_ISLAND_MORPH_MS: u64 = 720;
     pub const ANIM_TOAST_AUTO_HIDE_MS: u64 = 3000;
     pub const ANIM_DOWNLOAD_PEEK_MS: u64 = 2000;
@@ -170,6 +177,13 @@ pub struct ColorTokens {
     pub chart_grid_line: Hsla,
     pub ring_track: Hsla,
     pub ring_fill: Hsla,
+
+    // Gamepad Mode Surfaces & Borders
+    pub bg_gamepad_sheet: Hsla,
+    pub bg_gamepad_drawer: Hsla,
+    pub bg_gamepad_card: Hsla,
+    pub bg_gamepad_scrim_bottom: Hsla,
+    pub border_gamepad_card_focus: Hsla,
 }
 
 impl Default for ColorTokens {
@@ -249,6 +263,12 @@ impl ColorTokens {
             chart_grid_line: RootPalette::HAIRLINE_DIVIDER,
             ring_track: RootPalette::HAIRLINE_STRONG,
             ring_fill: accent,
+
+            bg_gamepad_sheet: RootPalette::SURFACE_GAMEPAD_SHEET,
+            bg_gamepad_drawer: RootPalette::SURFACE_GAMEPAD_DRAWER,
+            bg_gamepad_card: RootPalette::SURFACE_GAMEPAD_CARD,
+            bg_gamepad_scrim_bottom: RootPalette::OVERLAY_GAMEPAD_SCRIM_BOTTOM,
+            border_gamepad_card_focus: with_alpha(accent, 0.90),
         }
     }
 }
@@ -328,6 +348,18 @@ pub struct ScaleTokens {
     pub gamepad_hint_bar_bottom_px: f32,
     pub gamepad_scroll_step_px: f32,
     pub gamepad_pointer_move_threshold_px: f32,
+    pub gamepad_card_width_px: f32,
+    pub gamepad_card_height_px: f32,
+    pub gamepad_card_focused_width_px: f32,
+    pub gamepad_card_focused_height_px: f32,
+    pub gamepad_card_gap_px: f32,
+    pub gamepad_hero_icon_px: f32,
+    pub gamepad_detail_icon_px: f32,
+    pub gamepad_action_icon_btn_px: f32,
+    pub gamepad_settings_drawer_width_px: f32,
+    pub gamepad_downloads_drawer_max_height_px: f32,
+    pub gamepad_topbar_height_px: f32,
+    pub gamepad_detail_sheet_min_height_px: f32,
 }
 
 impl Default for ScaleTokens {
@@ -405,6 +437,18 @@ impl Default for ScaleTokens {
             gamepad_hint_bar_bottom_px: 14.0,
             gamepad_scroll_step_px: 56.0,
             gamepad_pointer_move_threshold_px: 8.0,
+            gamepad_card_width_px: 248.0,
+            gamepad_card_height_px: 155.0,
+            gamepad_card_focused_width_px: 356.0,
+            gamepad_card_focused_height_px: 222.0,
+            gamepad_card_gap_px: 18.0,
+            gamepad_hero_icon_px: 64.0,
+            gamepad_detail_icon_px: 52.0,
+            gamepad_action_icon_btn_px: 44.0,
+            gamepad_settings_drawer_width_px: 420.0,
+            gamepad_downloads_drawer_max_height_px: 460.0,
+            gamepad_topbar_height_px: 56.0,
+            gamepad_detail_sheet_min_height_px: 380.0,
         }
     }
 }
@@ -464,6 +508,54 @@ impl ScaleTokens {
 
     pub const fn gamepad_scroll_step(&self) -> Pixels {
         px(self.gamepad_scroll_step_px)
+    }
+
+    pub const fn gamepad_card_width(&self) -> Pixels {
+        px(self.gamepad_card_width_px)
+    }
+
+    pub const fn gamepad_card_height(&self) -> Pixels {
+        px(self.gamepad_card_height_px)
+    }
+
+    pub const fn gamepad_card_focused_width(&self) -> Pixels {
+        px(self.gamepad_card_focused_width_px)
+    }
+
+    pub const fn gamepad_card_focused_height(&self) -> Pixels {
+        px(self.gamepad_card_focused_height_px)
+    }
+
+    pub const fn gamepad_card_gap(&self) -> Pixels {
+        px(self.gamepad_card_gap_px)
+    }
+
+    pub const fn gamepad_hero_icon(&self) -> Pixels {
+        px(self.gamepad_hero_icon_px)
+    }
+
+    pub const fn gamepad_detail_icon(&self) -> Pixels {
+        px(self.gamepad_detail_icon_px)
+    }
+
+    pub const fn gamepad_action_icon_btn(&self) -> Pixels {
+        px(self.gamepad_action_icon_btn_px)
+    }
+
+    pub const fn gamepad_settings_drawer_width(&self) -> Pixels {
+        px(self.gamepad_settings_drawer_width_px)
+    }
+
+    pub const fn gamepad_downloads_drawer_max_height(&self) -> Pixels {
+        px(self.gamepad_downloads_drawer_max_height_px)
+    }
+
+    pub const fn gamepad_topbar_height(&self) -> Pixels {
+        px(self.gamepad_topbar_height_px)
+    }
+
+    pub const fn gamepad_detail_sheet_min_height(&self) -> Pixels {
+        px(self.gamepad_detail_sheet_min_height_px)
     }
 
     pub const fn icon_sm(&self) -> Pixels {
@@ -701,6 +793,7 @@ pub struct RadiusTokens {
     pub md: Pixels,
     pub lg: Pixels,
     pub xl: Pixels,
+    pub card_gamepad_px: f32,
     pub full: Pixels,
 }
 
@@ -712,8 +805,15 @@ impl Default for RadiusTokens {
             md: px(RootPalette::RADIUS_MD_PX),
             lg: px(RootPalette::RADIUS_LG_PX),
             xl: px(RootPalette::RADIUS_XL_PX),
+            card_gamepad_px: RootPalette::RADIUS_CARD_GAMEPAD_PX,
             full: px(RootPalette::RADIUS_FULL_PX),
         }
+    }
+}
+
+impl RadiusTokens {
+    pub const fn card_gamepad(&self) -> Pixels {
+        px(self.card_gamepad_px)
     }
 }
 
@@ -783,6 +883,8 @@ pub struct MotionTokens {
     pub fast_ms: u64,
     pub normal_ms: u64,
     pub slow_ms: u64,
+    pub card_morph_ms: u64,
+    pub drawer_slide_ms: u64,
     pub island_morph_ms: u64,
     pub toast_auto_hide_ms: u64,
     pub download_peek_ms: u64,
@@ -797,6 +899,8 @@ impl Default for MotionTokens {
             fast_ms: RootPalette::ANIM_FAST_MS,
             normal_ms: RootPalette::ANIM_NORMAL_MS,
             slow_ms: RootPalette::ANIM_SLOW_MS,
+            card_morph_ms: RootPalette::ANIM_CARD_MORPH_MS,
+            drawer_slide_ms: RootPalette::ANIM_DRAWER_SLIDE_MS,
             island_morph_ms: RootPalette::ANIM_ISLAND_MORPH_MS,
             toast_auto_hide_ms: RootPalette::ANIM_TOAST_AUTO_HIDE_MS,
             download_peek_ms: RootPalette::ANIM_DOWNLOAD_PEEK_MS,
@@ -818,6 +922,14 @@ impl MotionTokens {
 
     pub const fn slow(&self) -> Duration {
         Duration::from_millis(self.slow_ms)
+    }
+
+    pub const fn card_morph(&self) -> Duration {
+        Duration::from_millis(self.card_morph_ms)
+    }
+
+    pub const fn drawer_slide(&self) -> Duration {
+        Duration::from_millis(self.drawer_slide_ms)
     }
 
     pub const fn island_morph(&self) -> Duration {
@@ -1060,5 +1172,19 @@ mod tests {
         assert_eq!(t.scale.island_chart_height(), px(112.0));
         assert_eq!(t.scale.island_backdrop_blur(), px(16.0));
         assert_eq!(t.scale.avatar_sm(), px(26.0));
+    }
+
+    #[test]
+    fn gamepad_mode_tokens_expose_expected_geometry_and_motion() {
+        let t = DesignTokens::default();
+        assert_eq!(t.radius.card_gamepad_px, 16.0);
+        assert_eq!(t.radius.card_gamepad(), px(16.0));
+        assert_eq!(t.scale.gamepad_card_width_px, 248.0);
+        assert_eq!(t.scale.gamepad_card_focused_width_px, 356.0);
+        assert_eq!(t.scale.gamepad_card_height_px, 155.0);
+        assert_eq!(t.scale.gamepad_card_focused_height_px, 222.0);
+        assert_eq!(t.scale.gamepad_settings_drawer_width_px, 420.0);
+        assert_eq!(t.motion.card_morph(), Duration::from_millis(360));
+        assert_eq!(t.motion.drawer_slide(), Duration::from_millis(300));
     }
 }

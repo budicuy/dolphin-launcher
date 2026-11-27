@@ -734,7 +734,7 @@ impl Render for IslandDownloadsPanel {
                     .border_color(t.colors.border_subtle)
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child("No active or queued downloads. Select a game from the sidebar to install."),
+                    .child("Select a game from your library to install or update."),
             );
         }
 

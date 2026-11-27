@@ -218,6 +218,7 @@ fn preflight_and_media_asset_info_construct() {
         pack_index_urls: vec![],
         media_image_url: None,
         media_video_url: None,
+        overview: hyperx_domain::GameOverviewMetadata::default(),
     };
     assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
 

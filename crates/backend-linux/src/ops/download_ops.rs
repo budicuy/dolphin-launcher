@@ -575,6 +575,10 @@ pub(crate) fn spawn_media_sync_task(
                         .video_path
                         .as_ref()
                         .map(|p| p.to_string_lossy().into_owned()),
+                    poster_image_path: cached
+                        .image_path
+                        .as_ref()
+                        .map(|p| p.to_string_lossy().into_owned()),
                 });
             })
             .await;

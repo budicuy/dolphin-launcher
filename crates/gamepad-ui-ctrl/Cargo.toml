@@ -1,0 +1,10 @@
+[package]
+name = "hyperx-gamepad-ui-ctrl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+hyperx-domain = { workspace = true }
+hyperx-gamepad = { workspace = true }
+hyperx-ui-sfx = { workspace = true }

@@ -2,6 +2,26 @@
 
 use crate::navigation::{GameId, InstallId};
 
+/// Official external links for a game.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GameOfficialLinks {
+    pub website: Option<String>,
+    pub youtube: Option<String>,
+    pub discord: Option<String>,
+    pub instagram: Option<String>,
+}
+
+/// Rich overview metadata for a game's Detail Overview tab.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GameOverviewMetadata {
+    pub publisher: Option<String>,
+    pub release_date: Option<String>,
+    pub latest_update: Option<String>,
+    pub text_languages: Vec<String>,
+    pub audio_languages: Vec<String>,
+    pub links: GameOfficialLinks,
+}
+
 /// Entry in the game catalog / manifests drawer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GameEntry {
@@ -10,6 +30,8 @@ pub struct GameEntry {
     pub description: String,
     pub icon_url: Option<String>,
     pub background_video_path: Option<String>,
+    pub poster_image_path: Option<String>,
+    pub overview: GameOverviewMetadata,
     pub latest_version: String,
     pub installed: bool,
     pub download_size_bytes: u64,
@@ -24,6 +46,7 @@ pub struct InstallCard {
     pub display_name: String,
     pub icon_path: Option<String>,
     pub background_video_path: Option<String>,
+    pub poster_image_path: Option<String>,
     pub installed_version: String,
     pub latest_version: String,
     pub sort_order: u16,
@@ -40,6 +63,7 @@ impl InstallCard {
             display_name: display_name.into(),
             icon_path: None,
             background_video_path: None,
+            poster_image_path: None,
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
@@ -225,6 +249,7 @@ pub struct GameManifestSpec {
     pub pack_index_urls: Vec<String>,
     pub media_image_url: Option<String>,
     pub media_video_url: Option<String>,
+    pub overview: GameOverviewMetadata,
 }
 
 /// Optional downloadable component (e.g., voice-over audio pack).

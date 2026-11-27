@@ -1,6 +1,6 @@
 //! Builtin game catalog seeds and constructors.
 
-use crate::library::GameEntry;
+use crate::library::{GameEntry, GameOverviewMetadata};
 
 /// Built-in catalog seed definition with static metadata and asset paths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub fn builtin_catalog_entries() -> Vec<GameEntry> {
             description: seed.description.to_string(),
             icon_url: Some(seed.icon.to_string()),
             background_video_path: None,
+            poster_image_path: None,
+            overview: GameOverviewMetadata::default(),
             latest_version: seed.latest_version.to_string(),
             installed: false,
             download_size_bytes: seed.download_size_bytes,

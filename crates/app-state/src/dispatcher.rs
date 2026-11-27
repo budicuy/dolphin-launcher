@@ -61,6 +61,7 @@ pub fn dispatch_backend_event_sync(
         BackendEvent::MediaCacheUpdated {
             game_id,
             video_path,
+            poster_image_path,
         } => {
             if let Some(ref vid) = video_path {
                 for card in &mut library.installs {
@@ -76,6 +77,18 @@ pub fn dispatch_backend_event_sync(
                 for entry in &mut library.catalog {
                     if entry.id == game_id {
                         entry.background_video_path = Some(vid.clone());
+                    }
+                }
+            }
+            if let Some(ref poster) = poster_image_path {
+                for card in &mut library.installs {
+                    if card.game_id == game_id {
+                        card.poster_image_path = Some(poster.clone());
+                    }
+                }
+                for entry in &mut library.catalog {
+                    if entry.id == game_id {
+                        entry.poster_image_path = Some(poster.clone());
                     }
                 }
             }
@@ -136,6 +149,7 @@ mod tests {
             display_name: "Game 1".into(),
             icon_path: None,
             background_video_path: None,
+            poster_image_path: None,
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
@@ -270,6 +284,8 @@ mod tests {
                 description: "Desc".into(),
                 icon_url: None,
                 background_video_path: None,
+                poster_image_path: None,
+                overview: hyperx_domain::GameOverviewMetadata::default(),
                 latest_version: "1.0.0".into(),
                 installed: true,
                 download_size_bytes: 0,
@@ -286,6 +302,7 @@ mod tests {
             BackendEvent::MediaCacheUpdated {
                 game_id: "g1".into(),
                 video_path: Some("/tmp/bg.mp4".into()),
+                poster_image_path: Some("/tmp/poster.jpg".into()),
             },
             &mut library,
             &mut queue,
@@ -295,6 +312,10 @@ mod tests {
         assert_eq!(
             library.installs[0].background_video_path.as_deref(),
             Some("/tmp/bg.mp4")
+        );
+        assert_eq!(
+            library.installs[0].poster_image_path.as_deref(),
+            Some("/tmp/poster.jpg")
         );
         assert_eq!(
             library
@@ -308,6 +329,10 @@ mod tests {
         assert_eq!(
             library.catalog[0].background_video_path.as_deref(),
             Some("/tmp/bg.mp4")
+        );
+        assert_eq!(
+            library.catalog[0].poster_image_path.as_deref(),
+            Some("/tmp/poster.jpg")
         );
 
         let target = dispatch_backend_event_sync(
@@ -336,6 +361,7 @@ mod tests {
             display_name: "Game 2".into(),
             icon_path: None,
             background_video_path: None,
+            poster_image_path: None,
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 1,
