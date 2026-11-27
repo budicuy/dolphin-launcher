@@ -57,7 +57,9 @@ pub fn render_top_bar(
                         .child(
                             svg()
                                 .path("icons/download.svg")
-                                .size(t.scale.icon_md()),
+                                .size(t.scale.icon_md())
+                                .text_color(t.colors.text_primary)
+                                .hover(|s| s.text_color(t.colors.accent_primary)),
                         )
                         .when(active_download_count > 0, |this| {
                             this.child(

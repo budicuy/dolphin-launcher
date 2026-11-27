@@ -77,6 +77,27 @@ pub fn render_game_icon_badge(
     bg_color: Hsla,
     t: &DesignTokens,
 ) -> Div {
+    render_game_icon_badge_with_grayscale(
+        icon_path,
+        box_size,
+        outer_radius,
+        fallback_size,
+        bg_color,
+        false,
+        t,
+    )
+}
+
+/// Renders a bordered rounded icon frame with optional grayscale desaturation for uninstalled games.
+pub fn render_game_icon_badge_with_grayscale(
+    icon_path: Option<&str>,
+    box_size: Pixels,
+    outer_radius: Pixels,
+    fallback_size: Pixels,
+    bg_color: Hsla,
+    grayscale: bool,
+    t: &DesignTokens,
+) -> Div {
     div()
         .size(box_size)
         .flex_shrink_0()
@@ -88,10 +109,47 @@ pub fn render_game_icon_badge(
         .flex()
         .items_center()
         .justify_center()
-        .child(render_game_icon(
+        .child(render_game_icon_with_grayscale(
             icon_path,
             fallback_size,
             inner_corner_radius(outer_radius, t.scale.border_thin()),
+            grayscale,
             t,
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn render_game_icon_badge_with_grayscale_constructs_for_installed_and_uninstalled() {
+        let t = DesignTokens::default();
+        let _color_badge = render_game_icon_badge_with_grayscale(
+            None,
+            t.scale.icon_lg(),
+            t.radius.md,
+            t.scale.icon_sm(),
+            t.colors.bg_surface_elevated,
+            false,
+            &t,
+        );
+        let _gray_badge = render_game_icon_badge_with_grayscale(
+            None,
+            t.scale.icon_lg(),
+            t.radius.md,
+            t.scale.icon_sm(),
+            t.colors.bg_surface_elevated,
+            true,
+            &t,
+        );
+        let _default_badge = render_game_icon_badge(
+            None,
+            t.scale.icon_lg(),
+            t.radius.md,
+            t.scale.icon_sm(),
+            t.colors.bg_surface_elevated,
+            &t,
+        );
+    }
 }
