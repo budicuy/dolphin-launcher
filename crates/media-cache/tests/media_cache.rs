@@ -13,7 +13,7 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
 
     // Pure disk read when empty
     let empty = cache.read_cached("zzz");
-    assert!(empty.video_path.is_none());
+    assert!(empty.image_path.is_none());
 
     let asset_hits = Arc::new(AtomicUsize::new(0));
     let asset_hits_srv = Arc::clone(&asset_hits);
@@ -47,8 +47,7 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
                             "game_info_list": [{
                                 "game": { "id": "U5hbdsT9W7" },
                                 "backgrounds": [{
-                                    "background": { "url": format!("http://{addr}/bg.webp") },
-                                    "video": { "url": format!("http://{addr}/bg.webm") }
+                                    "background": { "url": format!("http://{addr}/bg.webp") }
                                 }]
                             }]
                         }
@@ -63,15 +62,6 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
                 } else if path == "/bg.webp" {
                     asset_hits_srv.fetch_add(1, Ordering::SeqCst);
                     let body = b"FAKE_WEBP_IMAGE";
-                    let hdr = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    );
-                    let _ = sock.write_all(hdr.as_bytes()).await;
-                    let _ = sock.write_all(body).await;
-                } else if path == "/bg.webm" {
-                    asset_hits_srv.fetch_add(1, Ordering::SeqCst);
-                    let body = b"FAKE_WEBM_VIDEO";
                     let hdr = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -104,31 +94,84 @@ async fn test_read_cached_never_hits_network_and_sync_skips_unchanged_urls() {
         .await
         .unwrap();
 
-    assert!(final_media.video_path.is_some());
     assert!(final_media.image_path.is_some());
-    assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
 
-    // Callback emitted as video and image complete
     let history = updates.lock().unwrap().clone();
-    assert_eq!(history.len(), 2);
-    assert!(history[0].video_path.is_some());
-    assert!(history[1].image_path.is_some());
+    assert_eq!(history.len(), 1);
+    assert!(history[0].image_path.is_some());
 
     // Calling sync again with unchanged URLs must NOT re-download assets
     cache.sync_media_staged(&http, &spec, |_| {}).await.unwrap();
-    assert_eq!(asset_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(asset_hits.load(Ordering::SeqCst), 1);
 
-    // Pure disk read returns both cached files
+    // Pure disk read returns cached image
     let cached = cache.read_cached("zzz");
     assert_eq!(cached, final_media);
 
     srv.abort();
 }
 
+#[test]
+fn media_json_with_unknown_legacy_keys_still_loads_image() {
+    let tmp = tempdir().unwrap();
+    let game_dir = tmp.path().join("wuwa");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    let img_path = game_dir.join("background_image.webp");
+    std::fs::write(&img_path, b"WEBP_BYTES").unwrap();
+    std::fs::write(
+        game_dir.join("media.json"),
+        r#"{
+            "legacy_media_url": "https://example.com/old_media.mp4",
+            "legacy_media_file": "old_media.mp4",
+            "image_url": "https://example.com/bg.webp",
+            "image_file": "background_image.webp"
+        }"#,
+    )
+    .unwrap();
+
+    let cache = MediaCacheService::new(tmp.path().to_path_buf());
+    let cached = cache.read_cached("wuwa");
+    assert_eq!(cached.image_path, Some(img_path));
+}
+
+#[test]
+fn prune_stale_files_keeps_active_image_metadata_and_hxpart() {
+    let tmp = tempdir().unwrap();
+    let game_dir = tmp.path().join("hsr");
+    std::fs::create_dir_all(&game_dir).unwrap();
+
+    std::fs::write(
+        game_dir.join("media.json"),
+        r#"{"image_url":"https://example.com/bg.webp","image_file":"background_image.webp"}"#,
+    )
+    .unwrap();
+    std::fs::write(game_dir.join("background_image.webp"), b"IMG").unwrap();
+    std::fs::write(game_dir.join("background_image.webp.hxpart"), b"PART").unwrap();
+    std::fs::write(game_dir.join("old_media.mp4"), b"MP4").unwrap();
+    std::fs::write(game_dir.join("old_media.webm"), b"WEBM").unwrap();
+    std::fs::write(game_dir.join("old_thumb.jpg"), b"JPG").unwrap();
+
+    let cache = MediaCacheService::new(tmp.path().to_path_buf());
+    let removed = cache.prune_stale_files("hsr");
+    assert_eq!(removed, 3);
+
+    assert!(game_dir.join("media.json").is_file());
+    assert!(game_dir.join("background_image.webp").is_file());
+    assert!(game_dir.join("background_image.webp.hxpart").is_file());
+    assert!(!game_dir.join("old_media.mp4").exists());
+    assert!(!game_dir.join("old_media.webm").exists());
+    assert!(!game_dir.join("old_thumb.jpg").exists());
+}
+
 #[tokio::test]
-async fn test_sync_media_falls_back_cleanly_when_video_url_missing_or_404() {
+async fn sync_media_staged_downloads_new_image_and_prunes_stale_files() {
     let tmp = tempdir().unwrap();
     let cache = MediaCacheService::new(tmp.path().to_path_buf());
+    let game_dir = tmp.path().join("genshin");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::write(game_dir.join("old_media.mp4"), b"OLD_MP4").unwrap();
+    std::fs::write(game_dir.join("old_thumb.jpg"), b"OLD_THUMB").unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -158,8 +201,7 @@ async fn test_sync_media_falls_back_cleanly_when_video_url_missing_or_404() {
                             "game_info_list": [{
                                 "game": { "id": "gopR6Cufr3" },
                                 "backgrounds": [{
-                                    "background": { "url": format!("http://{addr}/bg.webp") },
-                                    "video": { "url": format!("http://{addr}/missing.webm") }
+                                    "background": { "url": format!("http://{addr}/bg.webp") }
                                 }]
                             }]
                         }
@@ -172,7 +214,7 @@ async fn test_sync_media_falls_back_cleanly_when_video_url_missing_or_404() {
                     let _ = sock.write_all(hdr.as_bytes()).await;
                     let _ = sock.write_all(&body).await;
                 } else if path == "/bg.webp" {
-                    let body = b"OK_IMG";
+                    let body = b"NEW_WEBP";
                     let hdr = format!(
                         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                         body.len()
@@ -198,108 +240,11 @@ async fn test_sync_media_falls_back_cleanly_when_video_url_missing_or_404() {
         .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
         .await
         .unwrap();
-    assert!(res.video_path.is_none());
-    assert!(!tmp.path().join("genshin/background_video.webm.hxpart").exists());
-
-    srv.abort();
-}
-
-
-#[tokio::test]
-async fn sync_media_staged_caches_image_fallback_and_switches_between_video_and_image() {
-    let tmp = tempfile::tempdir().unwrap();
-    let cache = MediaCacheService::new(tmp.path().to_path_buf());
-
-    let mode = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
-    let mode_srv = mode.clone();
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let base = format!("http://127.0.0.1:{}", addr.port());
-    let base_srv = base.clone();
-
-    let srv = tokio::spawn(async move {
-        loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
-                break;
-            };
-            let mode = mode_srv.clone();
-            let base = base_srv.clone();
-            tokio::spawn(async move {
-                use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let mut buf = [0u8; 4096];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let path = req.split_whitespace().nth(1).unwrap_or("");
-                let m = mode.load(std::sync::atomic::Ordering::SeqCst);
-
-                let (ctype, body): (&str, Vec<u8>) = if path.starts_with("/basicInfo") {
-                    let json = if m == 0 {
-                        format!(
-                            r#"{{"retcode":0,"data":{{"game_info_list":[{{"game":{{"id":"gopR6Cufr3"}},"backgrounds":[{{"background":{{"url":"{base}/bg.webp"}},"video":{{"url":""}}}}]}}]}}}}"#
-                        )
-                    } else {
-                        format!(
-                            r#"{{"retcode":0,"data":{{"game_info_list":[{{"game":{{"id":"gopR6Cufr3"}},"backgrounds":[{{"background":{{"url":"{base}/bg.webp"}},"video":{{"url":"{base}/bg.webm"}}}}]}}]}}}}"#
-                        )
-                    };
-                    ("application/json", json.into_bytes())
-                } else if path == "/bg.webp" {
-                    ("image/webp", b"FAKEWEBP".to_vec())
-                } else if path == "/bg.webm" {
-                    ("video/webm", b"FAKEWEBM".to_vec())
-                } else {
-                    let _ = sock
-                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                        .await;
-                    return;
-                };
-
-                let hdr = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    body.len()
-                );
-                let _ = sock.write_all(hdr.as_bytes()).await;
-                let _ = sock.write_all(&body).await;
-            });
-        }
-    });
-
-    let mut spec = builtin_game_manifests()
-        .into_iter()
-        .find(|s| s.game_id == "genshin")
-        .unwrap();
-    spec.media_endpoint_url = Some(format!("{base}/basicInfo"));
-
-    // Phase 1: image-only fallback (Genshin)
-    let res1 = cache
-        .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
-        .await
-        .unwrap();
-    let expected_img = tmp.path().join("genshin/background_image.webp");
-    assert_eq!(res1.video_path.as_deref(), Some(expected_img.as_path()));
+    let expected_img = game_dir.join("background_image.webp");
+    assert_eq!(res.image_path.as_deref(), Some(expected_img.as_path()));
     assert!(expected_img.is_file());
-    assert_eq!(cache.read_cached("genshin").video_path.as_deref(), Some(expected_img.as_path()));
-
-    // Phase 2: switch from image to video
-    mode.store(1, std::sync::atomic::Ordering::SeqCst);
-    let res2 = cache
-        .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
-        .await
-        .unwrap();
-    let expected_vid = tmp.path().join("genshin/background_video.webm");
-    assert_eq!(res2.video_path.as_deref(), Some(expected_vid.as_path()));
-    assert!(expected_vid.is_file());
-    assert_eq!(cache.read_cached("genshin").video_path.as_deref(), Some(expected_vid.as_path()));
-
-    // Phase 3: switch from video back to image -> stale video removed
-    mode.store(0, std::sync::atomic::Ordering::SeqCst);
-    let res3 = cache
-        .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
-        .await
-        .unwrap();
-    assert_eq!(res3.video_path.as_deref(), Some(expected_img.as_path()));
-    assert!(!expected_vid.exists(), "stale video must be removed when switching to image");
+    assert!(!game_dir.join("old_media.mp4").exists());
+    assert!(!game_dir.join("old_thumb.jpg").exists());
 
     srv.abort();
 }

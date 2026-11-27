@@ -15,11 +15,11 @@ use crate::fs_ops::atomic_write_bytes;
 /// Time-to-live for Proton catalog update checks (6 hours).
 pub const METADATA_SYNC_TTL_SECS: u64 = 6 * 3600;
 
-/// Time-to-live for re-checking background video URLs when the video file already exists on disk (24 hours).
+/// Time-to-live for re-checking background image URLs when the image file already exists on disk (24 hours).
 pub const MEDIA_SYNC_TTL_SECS: u64 = 24 * 3600;
 
-/// Brief yield before starting background network/disk sync so first-frame UI render and
-/// active video decoding get uncontended CPU/I/O priority at launch.
+/// Brief yield before starting background network/disk sync so first-frame UI render gets
+/// uncontended CPU/I/O priority at launch.
 pub const POST_RENDER_SYNC_DELAY: Duration = Duration::from_millis(120);
 
 /// Persisted timestamps of the last successful background startup syncs.
@@ -63,10 +63,10 @@ impl StartupSyncCache {
             .unwrap_or(0)
     }
 
-    /// Returns `true` if `game_id` background video is missing on disk or its sync timestamp
+    /// Returns `true` if `game_id` background image is missing on disk or its sync timestamp
     /// is older than [`MEDIA_SYNC_TTL_SECS`].
-    pub fn should_sync_media(&self, game_id: &str, has_cached_video: bool, now_s: u64) -> bool {
-        if !has_cached_video {
+    pub fn should_sync_media(&self, game_id: &str, has_cached_image: bool, now_s: u64) -> bool {
+        if !has_cached_image {
             return true;
         }
         is_stale(
@@ -161,7 +161,7 @@ mod tests {
         let reloaded = StartupSyncCache::load(tmp.path());
         // Within TTL -> skipped
         assert!(!reloaded.should_sync_media("wuwa", true, now + 3600));
-        // Missing video on disk -> always sync even within TTL
+        // Missing image on disk -> always sync even within TTL
         assert!(reloaded.should_sync_media("wuwa", false, now + 60));
 
         // Past TTL -> stale

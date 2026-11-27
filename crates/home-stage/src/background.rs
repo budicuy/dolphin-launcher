@@ -1,26 +1,26 @@
-//! Non-GPUI background stage video transition state and bounded poster LRU eviction tracker.
+//! Non-GPUI background stage image transition state and bounded LRU eviction tracker.
 
 use std::collections::{HashMap, VecDeque};
 
-/// Maximum number of decoded first-frame video posters retained in memory.
-pub const MAX_VIDEO_POSTER_CACHE: usize = 8;
+/// Maximum number of decoded background images retained in memory.
+pub const MAX_BACKGROUND_IMAGE_CACHE: usize = 12;
 
-/// Non-GPUI LRU eviction tracker and value store for cached background video posters.
+/// Non-GPUI LRU eviction tracker and value store for cached background images.
 #[derive(Debug, Clone)]
-pub struct PosterLruCache<V> {
+pub struct ImageLruCache<V> {
     capacity: usize,
     order: VecDeque<String>,
     entries: HashMap<String, V>,
 }
 
-impl<V> Default for PosterLruCache<V> {
+impl<V> Default for ImageLruCache<V> {
     fn default() -> Self {
-        Self::new(MAX_VIDEO_POSTER_CACHE)
+        Self::new(MAX_BACKGROUND_IMAGE_CACHE)
     }
 }
 
-impl<V> PosterLruCache<V> {
-    /// Creates an empty poster LRU cache bounded by `capacity`.
+impl<V> ImageLruCache<V> {
+    /// Creates an empty image LRU cache bounded by `capacity`.
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
@@ -105,167 +105,89 @@ impl<V> PosterLruCache<V> {
     }
 }
 
-/// Action returned when switching the active background video path.
+/// Action returned when switching the active background image path.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VideoChangeAction {
+pub enum BackgroundChangeAction {
     NoChange,
-    ApplyCachedPoster {
-        video_path: String,
-        generation: u64,
-        start_loop: bool,
+    ApplyCachedImage {
+        image_path: String,
     },
-    DecodeVideo {
-        video_path: String,
+    DecodeImage {
+        image_path: String,
         generation: u64,
-        poster_only: bool,
     },
     Cleared,
 }
 
-/// Action returned when toggling background pause state.
+/// Non-GPUI state machine for background image generation and crossfade transition IDs.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PauseChangeAction {
-    NoChange,
-    PausedWithCachedPoster {
-        video_path: String,
-    },
-    PausedDecodePoster {
-        video_path: String,
-        generation: u64,
-    },
-    PausedHoldFrame,
-    ResumeLoop {
-        video_path: String,
-        generation: u64,
-    },
-    PausedIdle,
-}
-
-/// Non-GPUI state machine for background video generation, crossfade transition IDs, and pause state.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BackgroundVideoState {
-    video_path: Option<String>,
+pub struct BackgroundImageState {
+    image_path: Option<String>,
     transition_id: u64,
-    video_generation: u64,
-    paused: bool,
+    generation: u64,
 }
 
-impl Default for BackgroundVideoState {
+impl Default for BackgroundImageState {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl BackgroundVideoState {
+impl BackgroundImageState {
+    /// Creates an idle background image state starting at `transition_id = 1` and `generation = 0`.
     pub fn new() -> Self {
         Self {
-            video_path: None,
+            image_path: None,
             transition_id: 1,
-            video_generation: 0,
-            paused: false,
+            generation: 0,
         }
     }
 
-    pub fn video_path(&self) -> Option<&str> {
-        self.video_path.as_deref()
+    pub fn image_path(&self) -> Option<&str> {
+        self.image_path.as_deref()
     }
 
     pub fn transition_id(&self) -> u64 {
         self.transition_id
     }
 
-    pub fn video_generation(&self) -> u64 {
-        self.video_generation
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
-    pub fn is_paused(&self) -> bool {
-        self.paused
-    }
-
-    /// Advances `transition_id` once a new first frame / cached poster becomes active.
+    /// Advances `transition_id` once a newly decoded or cached image becomes active.
     pub fn advance_transition(&mut self) -> u64 {
         self.transition_id = self.transition_id.wrapping_add(1);
         self.transition_id
     }
 
-    /// Processes a background video selection change without touching GPUI or filesystem directly.
-    pub fn begin_video_change(
+    /// Processes a background image selection change without touching GPUI or filesystem directly.
+    pub fn begin_image_change(
         &mut self,
-        video_path: Option<String>,
+        image_path: Option<String>,
         path_is_file: bool,
-        has_cached_poster: bool,
-    ) -> VideoChangeAction {
-        if self.video_path == video_path {
-            return VideoChangeAction::NoChange;
+        has_cached_image: bool,
+    ) -> BackgroundChangeAction {
+        if self.image_path == image_path {
+            return BackgroundChangeAction::NoChange;
         }
 
-        self.video_path = video_path.clone();
-        self.video_generation = self.video_generation.wrapping_add(1);
+        self.image_path = image_path.clone();
+        self.generation = self.generation.wrapping_add(1);
 
-        match video_path {
-            Some(vp) if path_is_file => {
-                if has_cached_poster {
+        match image_path {
+            Some(path) if path_is_file => {
+                if has_cached_image {
                     self.transition_id = self.transition_id.wrapping_add(1);
-                    VideoChangeAction::ApplyCachedPoster {
-                        video_path: vp,
-                        generation: self.video_generation,
-                        start_loop: !self.paused,
-                    }
+                    BackgroundChangeAction::ApplyCachedImage { image_path: path }
                 } else {
-                    VideoChangeAction::DecodeVideo {
-                        video_path: vp,
-                        generation: self.video_generation,
-                        poster_only: self.paused,
+                    BackgroundChangeAction::DecodeImage {
+                        image_path: path,
+                        generation: self.generation,
                     }
                 }
             }
-            _ => VideoChangeAction::Cleared,
-        }
-    }
-
-    /// Processes a pause/resume request without touching GPUI or filesystem directly.
-    pub fn set_paused(
-        &mut self,
-        paused: bool,
-        path_is_file: bool,
-        has_video_frame: bool,
-        has_cached_poster: bool,
-    ) -> PauseChangeAction {
-        if self.paused == paused {
-            return PauseChangeAction::NoChange;
-        }
-
-        self.paused = paused;
-        self.video_generation = self.video_generation.wrapping_add(1);
-
-        if paused {
-            if !has_video_frame
-                && let Some(vp) = self.video_path.clone()
-                && path_is_file
-            {
-                if has_cached_poster {
-                    self.transition_id = self.transition_id.wrapping_add(1);
-                    PauseChangeAction::PausedWithCachedPoster { video_path: vp }
-                } else {
-                    PauseChangeAction::PausedDecodePoster {
-                        video_path: vp,
-                        generation: self.video_generation,
-                    }
-                }
-            } else if has_video_frame {
-                PauseChangeAction::PausedHoldFrame
-            } else {
-                PauseChangeAction::PausedIdle
-            }
-        } else if let Some(vp) = self.video_path.clone()
-            && path_is_file
-        {
-            PauseChangeAction::ResumeLoop {
-                video_path: vp,
-                generation: self.video_generation,
-            }
-        } else {
-            PauseChangeAction::NoChange
+            _ => BackgroundChangeAction::Cleared,
         }
     }
 }
@@ -275,85 +197,93 @@ mod tests {
     use super::*;
 
     #[test]
-    fn poster_lru_cache_evicts_least_recently_used_beyond_max_capacity() {
-        assert_eq!(MAX_VIDEO_POSTER_CACHE, 8);
-        let mut cache = PosterLruCache::default();
+    fn image_lru_cache_evicts_least_recently_used_beyond_max_capacity() {
+        assert_eq!(MAX_BACKGROUND_IMAGE_CACHE, 12);
+        let mut cache = ImageLruCache::default();
 
-        for idx in 0..MAX_VIDEO_POSTER_CACHE {
-            let evicted = cache.insert(format!("video_{idx}.webm"), idx);
+        for idx in 0..MAX_BACKGROUND_IMAGE_CACHE {
+            let evicted = cache.insert(format!("image_{idx}.webp"), idx);
             assert_eq!(evicted, None);
         }
-        assert_eq!(cache.len(), 8);
+        assert_eq!(cache.len(), 12);
 
-        // Touch video_0 so video_1 becomes the least recently used entry
-        assert_eq!(cache.get("video_0.webm"), Some(&0));
+        // Touch image_0 so image_1 becomes the least recently used entry
+        assert_eq!(cache.get("image_0.webp"), Some(&0));
 
         let evicted = cache
-            .insert("video_8.webm".to_string(), 8)
-            .expect("9th insert must evict LRU");
-        assert_eq!(evicted, ("video_1.webm".to_string(), 1));
-        assert!(!cache.contains_key("video_1.webm"));
-        assert!(cache.contains_key("video_0.webm"));
-        assert!(cache.contains_key("video_8.webm"));
-        assert_eq!(cache.len(), 8);
+            .insert("image_12.webp".to_string(), 12)
+            .expect("13th insert must evict LRU");
+        assert_eq!(evicted, ("image_1.webp".to_string(), 1));
+        assert!(!cache.contains_key("image_1.webp"));
+        assert!(cache.contains_key("image_0.webp"));
+        assert!(cache.contains_key("image_12.webp"));
+        assert_eq!(cache.len(), 12);
 
         // Re-inserting existing key updates value and promotes to MRU without evicting
-        let reinsert_evicted = cache.insert("video_2.webm".to_string(), 200);
+        let reinsert_evicted = cache.insert("image_2.webp".to_string(), 200);
         assert_eq!(reinsert_evicted, None);
-        assert_eq!(cache.peek("video_2.webm"), Some(&200));
-        assert_eq!(cache.keys_lru_order().last().copied(), Some("video_2.webm"));
+        assert_eq!(cache.peek("image_2.webp"), Some(&200));
+        assert_eq!(cache.keys_lru_order().last().copied(), Some("image_2.webp"));
     }
 
     #[test]
-    fn background_video_state_handles_missing_cached_and_paused_transitions() {
-        let mut state = BackgroundVideoState::new();
-        let initial_transition = state.transition_id();
-        assert_eq!(initial_transition, 1);
-        assert!(!state.is_paused());
+    fn background_image_state_handles_same_cached_uncached_and_missing_transitions() {
+        let mut state = BackgroundImageState::new();
+        assert_eq!(state.transition_id(), 1);
+        assert_eq!(state.generation(), 0);
+        assert_eq!(state.image_path(), None);
 
-        // Missing file clears active frame without advancing transition_id, while retaining video_path
-        let missing = state.begin_video_change(Some("/missing.webm".into()), false, false);
-        assert_eq!(missing, VideoChangeAction::Cleared);
-        assert_eq!(state.video_path(), Some("/missing.webm"));
-        assert_eq!(state.transition_id(), initial_transition);
+        // Same None path -> NoChange
+        assert_eq!(
+            state.begin_image_change(None, false, false),
+            BackgroundChangeAction::NoChange
+        );
+        assert_eq!(state.generation(), 0);
 
-        // Cached poster advances transition_id immediately
-        let cached = state.begin_video_change(Some("/cached.webm".into()), true, true);
+        // Missing file clears active frame without advancing transition_id, while retaining image_path
+        let missing = state.begin_image_change(Some("/missing.webp".into()), false, false);
+        assert_eq!(missing, BackgroundChangeAction::Cleared);
+        assert_eq!(state.image_path(), Some("/missing.webp"));
+        assert_eq!(state.transition_id(), 1);
+        assert_eq!(state.generation(), 1);
+
+        // Same path again -> NoChange
+        assert_eq!(
+            state.begin_image_change(Some("/missing.webp".into()), true, true),
+            BackgroundChangeAction::NoChange
+        );
+
+        // Cached image advances transition_id immediately
+        let cached = state.begin_image_change(Some("/cached.webp".into()), true, true);
         assert_eq!(
             cached,
-            VideoChangeAction::ApplyCachedPoster {
-                video_path: "/cached.webm".into(),
-                generation: state.video_generation(),
-                start_loop: true,
+            BackgroundChangeAction::ApplyCachedImage {
+                image_path: "/cached.webp".into(),
             }
         );
-        assert_eq!(state.transition_id(), initial_transition + 1);
+        assert_eq!(state.transition_id(), 2);
+        assert_eq!(state.generation(), 2);
 
-        // Pausing when frame exists holds frame without decoding
-        let paused = state.set_paused(true, true, true, true);
-        assert_eq!(paused, PauseChangeAction::PausedHoldFrame);
-        assert!(state.is_paused());
-
-        // Switching to uncached video while paused requests poster_only decode
-        let uncached_paused =
-            state.begin_video_change(Some("/uncached.webm".into()), true, false);
+        // Uncached image advances generation, keeps transition_id unchanged until decode finishes
+        let uncached = state.begin_image_change(Some("/uncached.webp".into()), true, false);
         assert_eq!(
-            uncached_paused,
-            VideoChangeAction::DecodeVideo {
-                video_path: "/uncached.webm".into(),
-                generation: state.video_generation(),
-                poster_only: true,
+            uncached,
+            BackgroundChangeAction::DecodeImage {
+                image_path: "/uncached.webp".into(),
+                generation: 3,
             }
         );
+        assert_eq!(state.transition_id(), 2);
+        assert_eq!(state.generation(), 3);
 
-        // Resuming starts live loop
-        let resumed = state.set_paused(false, true, true, false);
-        assert_eq!(
-            resumed,
-            PauseChangeAction::ResumeLoop {
-                video_path: "/uncached.webm".into(),
-                generation: state.video_generation(),
-            }
-        );
+        // Advancing transition_id once decode completes
+        assert_eq!(state.advance_transition(), 3);
+        assert_eq!(state.transition_id(), 3);
+
+        // Clearing back to None
+        let cleared = state.begin_image_change(None, false, false);
+        assert_eq!(cleared, BackgroundChangeAction::Cleared);
+        assert_eq!(state.image_path(), None);
+        assert_eq!(state.generation(), 4);
     }
 }

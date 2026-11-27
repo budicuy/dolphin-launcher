@@ -29,8 +29,7 @@ pub struct GameEntry {
     pub title: String,
     pub description: String,
     pub icon_url: Option<String>,
-    pub background_video_path: Option<String>,
-    pub poster_image_path: Option<String>,
+    pub background_image_path: Option<String>,
     pub overview: GameOverviewMetadata,
     pub latest_version: String,
     pub installed: bool,
@@ -45,8 +44,7 @@ pub struct InstallCard {
     pub game_id: GameId,
     pub display_name: String,
     pub icon_path: Option<String>,
-    pub background_video_path: Option<String>,
-    pub poster_image_path: Option<String>,
+    pub background_image_path: Option<String>,
     pub installed_version: String,
     pub latest_version: String,
     pub sort_order: u16,
@@ -62,8 +60,7 @@ impl InstallCard {
             game_id: id,
             display_name: display_name.into(),
             icon_path: None,
-            background_video_path: None,
-            poster_image_path: None,
+            background_image_path: None,
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
@@ -80,7 +77,7 @@ pub struct InstallDetails {
     pub version: String,
     pub latest_version: Option<String>,
     pub icon_url: Option<String>,
-    pub background_video_path: Option<String>,
+    pub background_image_path: Option<String>,
     pub version_synced: bool,
     pub install_path: String,
     pub installed_size_bytes: u64,
@@ -248,7 +245,6 @@ pub struct GameManifestSpec {
     pub latest_version: Option<String>,
     pub pack_index_urls: Vec<String>,
     pub media_image_url: Option<String>,
-    pub media_video_url: Option<String>,
     pub overview: GameOverviewMetadata,
 }
 
@@ -278,7 +274,6 @@ pub struct GamePreflightInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MediaAssetInfo {
     pub image_url: Option<String>,
-    pub video_url: Option<String>,
     pub icon_url: Option<String>,
 }
 

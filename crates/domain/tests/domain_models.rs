@@ -216,16 +216,30 @@ fn preflight_and_media_asset_info_construct() {
         version_marker_file: None,
         latest_version: Some("3.8.0".into()),
         pack_index_urls: vec![],
-        media_image_url: None,
-        media_video_url: None,
+        media_image_url: Some("https://example.com/bg.webp".into()),
         overview: hyperx_domain::GameOverviewMetadata::default(),
     };
     assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
+    assert_eq!(
+        spec.media_image_url.as_deref(),
+        Some("https://example.com/bg.webp")
+    );
 
     let media = MediaAssetInfo {
-        image_url: None,
-        video_url: Some("https://example.com/bg.webm".into()),
+        image_url: Some("https://example.com/bg.webp".into()),
         icon_url: None,
     };
-    assert!(media.video_url.is_some());
+    assert!(media.image_url.is_some());
+
+    let ev = BackendEvent::MediaCacheUpdated {
+        game_id: "wuwa".into(),
+        background_image_path: Some("/cache/media/wuwa/background_image.webp".into()),
+    };
+    assert_eq!(
+        ev,
+        BackendEvent::MediaCacheUpdated {
+            game_id: "wuwa".into(),
+            background_image_path: Some("/cache/media/wuwa/background_image.webp".into()),
+        }
+    );
 }

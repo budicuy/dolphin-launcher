@@ -19,8 +19,6 @@ const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
 struct LocalManifestMedia {
     #[serde(default)]
     pub image: Option<String>,
-    #[serde(default)]
-    pub video: Option<String>,
 }
 
 /// Official external links inside a local `<game>.json` manifest file.
@@ -103,10 +101,7 @@ impl TryFrom<LocalManifestFile> for GameManifestSpec {
                 )))
             }
         };
-        let (media_image_url, media_video_url) = match m.media {
-            Some(media) => (media.image, media.video),
-            None => (None, None),
-        };
+        let media_image_url = m.media.and_then(|media| media.image);
         let preset_id = if m.preset.trim().is_empty() {
             m.id.clone()
         } else {
@@ -132,7 +127,6 @@ impl TryFrom<LocalManifestFile> for GameManifestSpec {
             latest_version: m.version,
             pack_index_urls: m.packs,
             media_image_url,
-            media_video_url,
             overview: match m.overview {
                 Some(ov) => GameOverviewMetadata {
                     publisher: ov.publisher,
@@ -251,5 +245,27 @@ mod tests {
             serde_json::from_str(minimal_json).expect("minimal manifest without overview");
         let spec = GameManifestSpec::try_from(parsed).expect("try_from minimal manifest");
         assert_eq!(spec.overview, hyperx_domain::GameOverviewMetadata::default());
+
+        // Legacy manifest with extra unknown keys in `media` must still parse cleanly.
+        let legacy_media_json = r#"{
+            "id": "legacy_test",
+            "title": "Legacy Test",
+            "provider": "kuro",
+            "app_id": "G153",
+            "executable": "game.exe",
+            "endpoint": "https://example.invalid",
+            "media": {
+                "image": "https://example.invalid/bg.webp",
+                "legacy_extra": "https://example.invalid/old.mp4"
+            }
+        }"#;
+        let legacy_parsed: LocalManifestFile =
+            serde_json::from_str(legacy_media_json).expect("legacy manifest with extra media key");
+        let legacy_spec =
+            GameManifestSpec::try_from(legacy_parsed).expect("try_from legacy manifest");
+        assert_eq!(
+            legacy_spec.media_image_url.as_deref(),
+            Some("https://example.invalid/bg.webp")
+        );
     }
 }

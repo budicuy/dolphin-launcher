@@ -18,7 +18,6 @@ members = [
     "crates/user-profile",
     "crates/app-state",
     "crates/game-focus",
-    "crates/video-decoder",
     "crates/setup-wizard",
     "crates/launcher-settings",
     "crates/dynamic-island",
@@ -57,7 +56,6 @@ hyperx-notifications = { path = "crates/notifications" }
 hyperx-user-profile = { path = "crates/user-profile" }
 hyperx-app-state = { path = "crates/app-state" }
 hyperx-game-focus = { path = "crates/game-focus" }
-hyperx-video-decoder = { path = "crates/video-decoder" }
 hyperx-setup-wizard = { path = "crates/setup-wizard" }
 hyperx-launcher-settings = { path = "crates/launcher-settings" }
 hyperx-dynamic-island = { path = "crates/dynamic-island" }

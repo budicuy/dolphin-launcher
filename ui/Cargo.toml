@@ -16,7 +16,6 @@ hyperx-notifications = { workspace = true }
 hyperx-user-profile = { workspace = true }
 hyperx-app-state = { workspace = true }
 hyperx-game-focus = { workspace = true }
-hyperx-video-decoder = { workspace = true }
 hyperx-setup-wizard = { workspace = true }
 hyperx-launcher-settings = { workspace = true }
 hyperx-dynamic-island = { workspace = true }

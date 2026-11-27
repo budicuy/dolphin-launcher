@@ -1,16 +1,11 @@
-//! Game Focus coordinator pausing background video decoding, UI clock ticks,
-//! and download queue activity while a game session is active.
+//! Game Focus coordinator pausing UI clock ticks and download queue activity
+//! while a game session is active.
 
 use hyperx_domain::RunningState;
 
 /// Returns `true` when a game session is preparing, launching, or running.
 pub fn is_game_focus_active(running_state: RunningState) -> bool {
     running_state != RunningState::Idle
-}
-
-/// Returns `true` when background video playback should be paused to save CPU/RAM/VRAM.
-pub fn should_pause_background_video(running_state: RunningState) -> bool {
-    is_game_focus_active(running_state)
 }
 
 /// Returns `true` when periodic 1-second UI clock redraws should be skipped.
@@ -90,9 +85,8 @@ mod tests {
     }
 
     #[test]
-    fn policy_helpers_gate_video_clock_and_queue_by_running_state() {
+    fn policy_helpers_gate_clock_and_queue_by_running_state() {
         assert!(!is_game_focus_active(RunningState::Idle));
-        assert!(!should_pause_background_video(RunningState::Idle));
         assert!(!should_pause_clock_ticks(RunningState::Idle));
         assert!(!should_pause_queue_downloads(RunningState::Idle, false));
         assert!(!should_pause_queue_downloads(RunningState::Idle, true));
@@ -103,7 +97,6 @@ mod tests {
             RunningState::Running,
         ] {
             assert!(is_game_focus_active(active));
-            assert!(should_pause_background_video(active));
             assert!(should_pause_clock_ticks(active));
             assert!(should_pause_queue_downloads(active, false));
             assert!(!should_pause_queue_downloads(active, true));

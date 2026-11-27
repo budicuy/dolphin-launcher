@@ -333,8 +333,8 @@ async fn test_resolve_sophon_release_filters_core_and_selected_optional_audio() 
     // Media fetch
     let media = fetch_hoyo_media(&http, &spec).await.unwrap();
     assert_eq!(
-        media.video_url.as_deref(),
-        Some(format!("{base}/bg.webm").as_str())
+        media.image_url.as_deref(),
+        Some(format!("{base}/bg.webp").as_str())
     );
 
     srv.abort();
@@ -487,7 +487,7 @@ async fn test_resolve_sophon_pack_only_returns_only_requested_pack_and_not_found
 
 
 #[tokio::test]
-async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() {
+async fn fetch_hoyo_media_parses_background_and_theme_fallback() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base = format!("http://127.0.0.1:{}", addr.port());
@@ -514,14 +514,12 @@ async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() 
                                         "id": "1",
                                         "type": "BACKGROUND_TYPE_UNSPECIFIED",
                                         "background": { "url": "https://launcher-webstatic.hoyoverse.com/genshin_bg_0.webp" },
-                                        "video": { "url": "", "size": 0 },
                                         "icon": { "url": "https://launcher-webstatic.hoyoverse.com/genshin_icon.png" }
                                     },
                                     {
                                         "id": "2",
                                         "type": "BACKGROUND_TYPE_UNSPECIFIED",
                                         "background": { "url": "https://launcher-webstatic.hoyoverse.com/genshin_bg_1.webp" },
-                                        "video": { "url": "", "size": 0 },
                                         "icon": { "url": "" }
                                     }
                                 ]
@@ -533,16 +531,15 @@ async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() 
                         "retcode": 0,
                         "data": {
                             "game_info_list": [{
-                                "game": { "id": "multi_vid" },
+                                "game": { "id": "theme_fallback" },
                                 "backgrounds": [
                                     {
-                                        "background": { "url": "https://example.com/bg0.webp" },
-                                        "video": { "url": "" },
+                                        "background": { "url": "" },
+                                        "theme": { "url": "https://example.com/theme_bg.webp" },
                                         "icon": { "url": "" }
                                     },
                                     {
                                         "background": { "url": "" },
-                                        "video": { "url": "https://example.com/bg1.webm" },
                                         "icon": { "url": "https://example.com/icon1.png" }
                                     }
                                 ]
@@ -568,7 +565,6 @@ async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() 
     genshin_spec.media_endpoint_url = Some(format!("{base}/getAllGameBasicInfo"));
 
     let genshin_media = fetch_hoyo_media(&http, &genshin_spec).await.unwrap();
-    assert_eq!(genshin_media.video_url, None);
     assert_eq!(
         genshin_media.image_url.as_deref(),
         Some("https://launcher-webstatic.hoyoverse.com/genshin_bg_0.webp")
@@ -578,19 +574,15 @@ async fn fetch_hoyo_media_parses_genshin_image_fallback_and_multi_entry_video() 
         Some("https://launcher-webstatic.hoyoverse.com/genshin_icon.png")
     );
 
-    let mut multi_spec = genshin_spec;
-    multi_spec.global_app_id = "multi_vid".into();
-    let multi_media = fetch_hoyo_media(&http, &multi_spec).await.unwrap();
+    let mut theme_spec = genshin_spec;
+    theme_spec.global_app_id = "theme_fallback".into();
+    let theme_media = fetch_hoyo_media(&http, &theme_spec).await.unwrap();
     assert_eq!(
-        multi_media.video_url.as_deref(),
-        Some("https://example.com/bg1.webm")
+        theme_media.image_url.as_deref(),
+        Some("https://example.com/theme_bg.webp")
     );
     assert_eq!(
-        multi_media.image_url.as_deref(),
-        Some("https://example.com/bg0.webp")
-    );
-    assert_eq!(
-        multi_media.icon_url.as_deref(),
+        theme_media.icon_url.as_deref(),
         Some("https://example.com/icon1.png")
     );
 

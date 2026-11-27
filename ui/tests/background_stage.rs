@@ -1,10 +1,15 @@
-//! Unit and GPUI headless tests for `BackgroundStage` and `video_decoder`.
+//! Unit and GPUI headless tests for image-only `BackgroundStage`, `poster_cache`, and `game-focus`.
 
-use gpui::{AppContext, QuitMode};
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{AppContext, Context, IntoElement, QuitMode, Render, Window};
 use hyperx_components::tokens::DesignTokens;
 use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::home_stage::background_stage::BackgroundStage;
-use hyperx_video_decoder::{ensure_embedded_ffmpeg, resolve_ffmpeg_binary};
+use hyperx_ui::gamepad_mode::poster_cache::load_poster_blocking;
+use hyperx_ui::home_stage::background_stage::{BackgroundStage, MAX_BACKGROUND_IMAGE_CACHE};
 
 fn create_temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -17,87 +22,15 @@ fn create_temp_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
-#[test]
-fn resolve_ffmpeg_binary_ignores_host_path_and_respects_local_precedence() {
-    let root = create_temp_dir("ffmpeg_prio");
-    let exe_dir = root.join("exe");
-    let exe_bin_dir = exe_dir.join("bin");
-    let data_dir = root.join("data");
-    let tools_dir = data_dir.join("tools");
-    let path_dir = root.join("usr_bin");
-
-    std::fs::create_dir_all(&exe_bin_dir).unwrap();
-    std::fs::create_dir_all(&tools_dir).unwrap();
-    std::fs::create_dir_all(&path_dir).unwrap();
-
-    let p_path = path_dir.join("ffmpeg");
-    let p_tools = tools_dir.join("ffmpeg");
-    let p_exe_bin = exe_bin_dir.join("ffmpeg");
-    let p_exe = exe_dir.join("ffmpeg");
-
-    // Host $PATH must never be used.
-    std::fs::write(&p_path, b"path").unwrap();
-    assert_eq!(
-        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
-        None
-    );
-
-    std::fs::write(&p_tools, b"tools").unwrap();
-    assert_eq!(
-        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
-        Some(p_tools.clone())
-    );
-
-    std::fs::write(&p_exe_bin, b"exe_bin").unwrap();
-    assert_eq!(
-        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
-        Some(p_exe_bin.clone())
-    );
-
-    std::fs::write(&p_exe, b"exe").unwrap();
-    assert_eq!(
-        resolve_ffmpeg_binary(Some(&exe_dir), Some(&data_dir)),
-        Some(p_exe)
-    );
-
-    let _ = std::fs::remove_dir_all(&root);
+fn write_solid_png(path: &std::path::Path, width: u32, height: u32, rgba: [u8; 4]) {
+    let img = image::RgbaImage::from_pixel(width, height, image::Rgba(rgba));
+    img.save(path).expect("save solid png");
 }
 
 #[test]
-fn embedded_ffmpeg_extracts_atomically_reuses_and_runs() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let root = create_temp_dir("ffmpeg_embed");
-    let tools_dir = root.join("tools");
-
-    let first_path = ensure_embedded_ffmpeg(&tools_dir).expect("extract embedded ffmpeg");
-    assert!(first_path.is_file(), "extracted ffmpeg must exist");
-    let file_name = first_path.file_name().unwrap().to_string_lossy();
-    assert!(
-        file_name.starts_with("ffmpeg-"),
-        "extracted binary must be versioned by hash: {file_name}"
-    );
-    let mode = std::fs::metadata(&first_path).unwrap().permissions().mode();
-    assert_ne!(mode & 0o111, 0, "extracted ffmpeg must be executable");
-
-    let second_path = ensure_embedded_ffmpeg(&tools_dir).expect("reuse embedded ffmpeg");
-    assert_eq!(first_path, second_path);
-
-    let output = std::process::Command::new(&first_path)
-        .arg("-version")
-        .output()
-        .expect("run embedded ffmpeg -version");
-    assert!(output.status.success(), "embedded ffmpeg -version must succeed");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("ffmpeg version"), "unexpected -version output: {stdout}");
-
-    let _ = std::fs::remove_dir_all(&root);
-}
-
-#[test]
-fn background_stage_pure_video_handles_missing_video_without_glitch_transition() {
-    let temp_dir = create_temp_dir("pure_video_bg");
-    let missing_video = temp_dir.join("nonexistent.webm").to_string_lossy().to_string();
+fn background_stage_handles_missing_image_without_glitch_transition() {
+    let temp_dir = create_temp_dir("missing_image_bg");
+    let missing_img = temp_dir.join("nonexistent.webp").to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
         .with_assets(HyperxAssetSource)
@@ -108,34 +41,28 @@ fn background_stage_pure_video_handles_missing_video_without_glitch_transition()
 
         let initial_transition_id = stage.read(cx).transition_id();
         stage.update(cx, |s, cx| {
-            s.set_background_video(Some(missing_video.clone()), cx);
+            s.set_background_image(Some(missing_img.clone()), cx);
         });
 
         let stage_check = stage.clone();
         cx.spawn(async move |cx| {
             cx.update(|cx| {
                 stage_check.read_with(cx, |s, _| {
-                    assert_eq!(s.video_path(), Some(missing_video.as_str()));
+                    assert_eq!(s.image_path(), Some(missing_img.as_str()));
                     assert!(
-                        !s.has_video_frame(),
-                        "missing video must leave video_frame None (renders clean gradient)"
+                        !s.has_active_image(),
+                        "missing image must leave active_image None (renders clean gradient)"
                     );
                     assert!(
-                        !s.has_previous_frame(),
-                        "missing video must not hold a stale previous_frame"
+                        !s.has_previous_image(),
+                        "missing image must not hold a stale previous_image"
                     );
                     assert_eq!(
                         s.transition_id(),
                         initial_transition_id,
-                        "transition_id must not advance until an actual video frame is ready"
+                        "transition_id must not advance when image is missing"
                     );
                 });
-                assert!(!stage_check.read(cx).is_paused());
-                stage_check.update(cx, |s, cx| s.set_paused(true, cx));
-                assert!(stage_check.read(cx).is_paused());
-                assert!(!stage_check.read(cx).has_previous_frame());
-                stage_check.update(cx, |s, cx| s.set_paused(false, cx));
-                assert!(!stage_check.read(cx).is_paused());
                 cx.quit();
             });
         })
@@ -146,17 +73,276 @@ fn background_stage_pure_video_handles_missing_video_without_glitch_transition()
 }
 
 #[test]
+fn background_stage_decodes_static_png_caches_and_crossfades_cleanly() {
+    struct TestHost {
+        stage: gpui::Entity<BackgroundStage>,
+    }
+
+    impl Render for TestHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.stage.clone()
+        }
+    }
+
+    let temp_dir = create_temp_dir("image_crossfade_lru");
+    let png_a = temp_dir.join("a.png");
+    let png_b = temp_dir.join("b.png");
+    write_solid_png(&png_a, 8, 8, [255, 64, 64, 255]);
+    write_solid_png(&png_b, 8, 8, [64, 128, 255, 255]);
+    let path_a = png_a.to_string_lossy().to_string();
+    let path_b = png_b.to_string_lossy().to_string();
+
+    let extra_paths: Vec<String> = (0..=MAX_BACKGROUND_IMAGE_CACHE)
+        .map(|i| {
+            let p = temp_dir.join(format!("extra_{i}.png"));
+            write_solid_png(&p, 4, 4, [i as u8 * 15, 200, 100, 255]);
+            p.to_string_lossy().to_string()
+        })
+        .collect();
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(BackgroundStage::new);
+        let stage_for_host = stage.clone();
+        let window = cx
+            .open_window(Default::default(), move |_window, cx| {
+                cx.new(|cx| {
+                    cx.observe(&stage_for_host, |_, _, cx| cx.notify()).detach();
+                    TestHost {
+                        stage: stage_for_host,
+                    }
+                })
+            })
+            .expect("open headless window");
+        let any_window: gpui::AnyWindowHandle = window.into();
+
+        let stage_async = stage.clone();
+        cx.spawn(async move |cx| {
+            let t0 = cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    let t0 = s.transition_id();
+                    s.set_background_image(Some(path_a.clone()), cx);
+                    t0
+                })
+            });
+
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+
+            let handle_a = cx.update(|cx| {
+                let arena = cx
+                    .update_window(any_window, |_, win, app| win.draw(app))
+                    .expect("draw A");
+                arena.clear(cx);
+                let s = stage_async.read(cx);
+                assert!(s.has_active_image(), "PNG A must decode into active_image");
+                assert!(s.transition_id() > t0, "transition_id must advance for PNG A");
+                s.current_image().expect("current_image A")
+            });
+
+            // Switch to uncached PNG B: must hold A in previous_image during decode, then crossfade.
+            let t_before_b = cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    let tid = s.transition_id();
+                    s.set_background_image(Some(path_b.clone()), cx);
+                    assert!(
+                        s.has_previous_image(),
+                        "previous_image (A) must be held during async decode of B to avoid flash"
+                    );
+                    assert!(!s.has_active_image());
+                    tid
+                })
+            });
+
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+
+            cx.update(|cx| {
+                let arena = cx
+                    .update_window(any_window, |_, win, app| win.draw(app))
+                    .expect("draw B");
+                arena.clear(cx);
+                let s = stage_async.read(cx);
+                assert!(s.has_active_image(), "PNG B must be active");
+                assert!(s.has_previous_image(), "PNG A must remain underneath during 520ms crossfade");
+                assert!(s.transition_id() > t_before_b);
+            });
+
+            // Wait for 520ms crossfade + 40ms cleanup timer (~620ms).
+            cx.background_executor().timer(Duration::from_millis(620)).await;
+
+            cx.update(|cx| {
+                assert!(
+                    !stage_async.read(cx).has_previous_image(),
+                    "previous_image must auto-clear after crossfade cleanup"
+                );
+            });
+
+            // Switch back to cached PNG A: instant LRU hit without async decode!
+            let t_before_cached_a = cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    let tid = s.transition_id();
+                    s.set_background_image(Some(path_a.clone()), cx);
+                    assert!(s.has_active_image(), "cached A must be immediately active");
+                    assert!(s.has_previous_image(), "B must be held in previous_image for crossfade");
+                    assert!(s.transition_id() > tid, "cached LRU hit must advance transition_id immediately");
+                    let cur = s.current_image().expect("cached current_image A");
+                    assert!(Arc::ptr_eq(&cur, &handle_a), "cached A must reuse exact RenderImage handle");
+                    tid
+                })
+            });
+            assert!(t_before_cached_a > 0);
+
+            cx.background_executor().timer(Duration::from_millis(620)).await;
+            cx.update(|cx| {
+                assert!(!stage_async.read(cx).has_previous_image());
+            });
+
+            // Overflow the 12-entry LRU cache to verify evicted uploaded frames enter retired_frames and drain on render().
+            for extra in &extra_paths {
+                cx.update(|cx| {
+                    stage_async.update(cx, |s, cx| {
+                        s.set_background_image(Some(extra.clone()), cx);
+                    });
+                });
+                for _ in 0..30 {
+                    let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                    if ready {
+                        break;
+                    }
+                    cx.background_executor().timer(Duration::from_millis(10)).await;
+                }
+                cx.update(|cx| {
+                    let arena = cx
+                        .update_window(any_window, |_, win, app| win.draw(app))
+                        .expect("draw extra");
+                    arena.clear(cx);
+                });
+            }
+
+            cx.update(|cx| {
+                assert_eq!(
+                    stage_async.read(cx).retired_frames_len(),
+                    0,
+                    "render() must drain retired_frames via window.drop_image()"
+                );
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn background_stage_toggles_detail_focus_dim_cleanly() {
+    struct TestHost {
+        stage: gpui::Entity<BackgroundStage>,
+    }
+
+    impl Render for TestHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.stage.clone()
+        }
+    }
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(BackgroundStage::new);
+        let stage_for_host = stage.clone();
+        let window = cx
+            .open_window(Default::default(), move |_window, cx| {
+                cx.new(|cx| {
+                    cx.observe(&stage_for_host, |_, _, cx| cx.notify()).detach();
+                    TestHost {
+                        stage: stage_for_host,
+                    }
+                })
+            })
+            .expect("open headless window");
+        let any_window: gpui::AnyWindowHandle = window.into();
+
+        let stage_async = stage.clone();
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                assert!(!stage_async.read(cx).is_detail_focus_active());
+
+                stage_async.update(cx, |s, cx| s.set_detail_focus(true, cx));
+                assert!(stage_async.read(cx).is_detail_focus_active());
+                let arena = cx
+                    .update_window(any_window, |_, win, app| win.draw(app))
+                    .expect("draw with detail focus active");
+                arena.clear(cx);
+
+                stage_async.update(cx, |s, cx| s.set_detail_focus(false, cx));
+                assert!(!stage_async.read(cx).is_detail_focus_active());
+                let arena = cx
+                    .update_window(any_window, |_, win, app| win.draw(app))
+                    .expect("draw with detail focus cleared");
+                arena.clear(cx);
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn poster_cache_returns_none_for_missing_or_corrupt_image_and_resizes_valid_png() {
+    let temp_dir = create_temp_dir("poster_cache");
+    let missing = temp_dir.join("missing.webp");
+    let corrupt = temp_dir.join("corrupt.png");
+    let valid_large = temp_dir.join("large.png");
+
+    std::fs::write(&corrupt, b"not a valid png image").unwrap();
+    write_solid_png(&valid_large, 1440, 900, [10, 20, 30, 255]);
+
+    assert!(load_poster_blocking(None).is_none());
+    assert!(load_poster_blocking(Some(missing)).is_none());
+    assert!(load_poster_blocking(Some(corrupt)).is_none());
+
+    let handle = load_poster_blocking(Some(valid_large)).expect("valid PNG must decode");
+    let size = handle.size(0);
+    assert!(
+        u32::from(size.width) <= 720,
+        "poster width must be capped to <= 720px (got {:?})",
+        size.width
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
 fn game_focus_controller_transitions() {
     use hyperx_domain::RunningState;
     use hyperx_game_focus::{
-        GameFocusController, is_game_focus_active, should_pause_background_video,
-        should_pause_clock_ticks,
+        GameFocusController, is_game_focus_active, should_pause_clock_ticks,
+        should_pause_queue_downloads,
     };
 
     assert!(!is_game_focus_active(RunningState::Idle));
     assert!(is_game_focus_active(RunningState::Preparing));
-    assert!(should_pause_background_video(RunningState::Launching));
     assert!(should_pause_clock_ticks(RunningState::Running));
+    assert!(should_pause_queue_downloads(RunningState::Launching, false));
+    assert!(!should_pause_queue_downloads(RunningState::Launching, true));
 
     let mut ctrl = GameFocusController::new();
     assert!(!ctrl.is_active());
@@ -166,147 +352,6 @@ fn game_focus_controller_transitions() {
     assert_eq!(ctrl.sync_running_state(RunningState::Running), None);
     assert_eq!(ctrl.sync_running_state(RunningState::Idle), Some(false));
     assert!(!ctrl.is_active());
-}
-
-#[test]
-fn background_stage_decodes_single_static_poster_when_paused_and_uncached() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
-
-    struct CountingTestSource {
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl VideoFrameSource for CountingTestSource {
-        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let px = image::RgbaImage::from_pixel(2, 2, image::Rgba([32, 128, 255, 255]));
-            Ok(Some(Arc::new(gpui::RenderImage::new(vec![
-                image::Frame::new(px),
-            ]))))
-        }
-    }
-
-    let temp_dir = create_temp_dir("paused_poster");
-    let video_a = temp_dir.join("game_a.webm");
-    let video_b = temp_dir.join("game_b.webm");
-    std::fs::write(&video_a, b"dummy video a").unwrap();
-    std::fs::write(&video_b, b"dummy video b").unwrap();
-    let video_a_str = video_a.to_string_lossy().to_string();
-    let video_b_str = video_b.to_string_lossy().to_string();
-
-    let calls_a = Arc::new(AtomicUsize::new(0));
-    let calls_b = Arc::new(AtomicUsize::new(0));
-    let calls_a_factory = Arc::clone(&calls_a);
-    let calls_b_factory = Arc::clone(&calls_b);
-    let video_b_match = video_b_str.clone();
-
-    let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
-        .with_quit_mode(QuitMode::Explicit);
-    app.run(move |cx| {
-        cx.set_global(DesignTokens::default());
-        let stage = cx.new(|cx| {
-            let mut st = BackgroundStage::new(cx);
-            st.set_frame_source_factory(Arc::new(move |path| {
-                let calls = if path.to_string_lossy() == video_b_match {
-                    Arc::clone(&calls_b_factory)
-                } else {
-                    Arc::clone(&calls_a_factory)
-                };
-                Ok(Box::new(CountingTestSource { calls }))
-            }));
-            st
-        });
-
-        let stage_async = stage.clone();
-        let va = video_a_str.clone();
-        let vb = video_b_str.clone();
-        let calls_a_check = Arc::clone(&calls_a);
-        let calls_b_check = Arc::clone(&calls_b);
-
-        cx.spawn(async move |cx| {
-            // Case 1: Set paused BEFORE background video arrives (Show Launcher mid-game)
-            let t0 = cx.update(|cx| {
-                stage_async.update(cx, |s, cx| {
-                    let t0 = s.transition_id();
-                    s.set_paused(true, cx);
-                    s.set_background_video(Some(va.clone()), cx);
-                    t0
-                })
-            });
-
-            for _ in 0..25 {
-                let ready = cx.update(|cx| stage_async.read(cx).has_video_frame());
-                if ready {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(15)).await;
-            }
-            cx.background_executor().timer(Duration::from_millis(30)).await;
-
-            cx.update(|cx| {
-                stage_async.read_with(cx, |s, _| {
-                    assert!(s.is_paused(), "GameFocus paused flag must stay true");
-                    assert!(
-                        s.has_video_frame(),
-                        "paused BackgroundStage must decode 1 static poster frame when uncached"
-                    );
-                    assert!(
-                        s.transition_id() > t0,
-                        "transition_id must advance once the poster frame renders"
-                    );
-                });
-            });
-            assert_eq!(
-                calls_a_check.load(Ordering::SeqCst),
-                1,
-                "poster-only fetch for game A must stop after 1 frame and drop decoder immediately"
-            );
-
-            // Case 2: Race condition — set_background_video right before set_paused(true) in same turn
-            let t1 = cx.update(|cx| {
-                stage_async.update(cx, |s, cx| {
-                    s.set_paused(false, cx);
-                    let t1 = s.transition_id();
-                    s.set_background_video(Some(vb.clone()), cx);
-                    s.set_paused(true, cx);
-                    t1
-                })
-            });
-
-            for _ in 0..25 {
-                let ready = cx.update(|cx| stage_async.read(cx).has_video_frame());
-                if ready {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(15)).await;
-            }
-            cx.background_executor().timer(Duration::from_millis(30)).await;
-
-            cx.update(|cx| {
-                stage_async.read_with(cx, |s, _| {
-                    assert!(s.is_paused());
-                    assert!(
-                        s.has_video_frame(),
-                        "racing set_paused(true) right after set_background_video must still show static poster"
-                    );
-                    assert!(s.transition_id() > t1);
-                });
-                cx.quit();
-            });
-            assert_eq!(
-                calls_b_check.load(Ordering::SeqCst),
-                1,
-                "game B racing poster fetch must decode exactly 1 frame and stop"
-            );
-        })
-        .detach();
-    });
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
 }
 
 #[test]
@@ -343,274 +388,70 @@ fn ui_shell_views_have_no_infinite_repeat_animations() {
 }
 
 #[test]
-fn background_stage_does_not_leak_frames_when_occluded_without_render() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
-
-    struct UnlimitedTestSource {
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl VideoFrameSource for UnlimitedTestSource {
-        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            let px = image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255]));
-            Ok(Some(Arc::new(gpui::RenderImage::new(vec![
-                image::Frame::new(px),
-            ]))))
-        }
-    }
-
-    let temp_dir = create_temp_dir("occluded_no_leak");
-    let video = temp_dir.join("loop.mp4");
-    std::fs::write(&video, b"dummy video").unwrap();
-    let video_str = video.to_string_lossy().to_string();
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let calls_factory = Arc::clone(&calls);
+fn background_stage_holds_active_image_across_rapid_uncached_switches() {
+    let temp_dir = create_temp_dir("rapid_uncached");
+    let png_a = temp_dir.join("a.png");
+    let png_b = temp_dir.join("b.png");
+    let png_c = temp_dir.join("c.png");
+    write_solid_png(&png_a, 8, 8, [255, 0, 0, 255]);
+    write_solid_png(&png_b, 8, 8, [0, 255, 0, 255]);
+    write_solid_png(&png_c, 8, 8, [0, 0, 255, 255]);
+    let path_a = png_a.to_string_lossy().to_string();
+    let path_b = png_b.to_string_lossy().to_string();
+    let path_c = png_c.to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
-        let stage = cx.new(|cx| {
-            let mut st = BackgroundStage::new(cx);
-            st.set_frame_source_factory(Arc::new(move |_| {
-                Ok(Box::new(UnlimitedTestSource {
-                    calls: Arc::clone(&calls_factory),
-                }))
-            }));
-            st
-        });
-
+        let stage = cx.new(BackgroundStage::new);
         let stage_async = stage.clone();
-        let calls_check = Arc::clone(&calls);
+
         cx.spawn(async move |cx| {
             cx.update(|cx| {
                 stage_async.update(cx, |s, cx| {
-                    s.set_background_video(Some(video_str.clone()), cx);
+                    s.set_background_image(Some(path_a.clone()), cx);
                 });
             });
 
-            // Wait ~180ms without ever invoking `render()` (simulates occluded Wayland window)
-            cx.background_executor().timer(Duration::from_millis(180)).await;
-
-            cx.update(|cx| {
-                stage_async.read_with(cx, |s, _| {
-                    assert!(s.has_video_frame(), "first frame must be decoded");
-                    assert_eq!(
-                        s.retired_frames_len(),
-                        0,
-                        "unrendered frames must never accumulate in retired_frames"
-                    );
-                });
-                assert!(
-                    calls_check.load(Ordering::SeqCst) <= 5,
-                    "decoder must pause via render backpressure (bounded by 2-frame pre-decode buffer) when window is occluded"
-                );
-                // Cleanly stop the background loop before quitting
-                stage_async.update(cx, |s, cx| s.set_paused(true, cx));
-                cx.quit();
-            });
-        })
-        .detach();
-    });
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-}
-
-
-#[test]
-fn background_stage_decodes_static_png_without_spawning_ffmpeg() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    let temp_dir = std::env::temp_dir().join(format!(
-        "hx_bg_static_img_{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&temp_dir).unwrap();
-    let img_path = temp_dir.join("background_image.png");
-    let png_bytes: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-    std::fs::write(&img_path, png_bytes).unwrap();
-
-    let factory_calls = Arc::new(AtomicUsize::new(0));
-    let factory_calls_clone = Arc::clone(&factory_calls);
-    let img_path_str = img_path.to_string_lossy().into_owned();
-
-    gpui_platform::application().run(move |cx| {
-        let stage = cx.new(|cx| {
-            let mut s = BackgroundStage::new(cx);
-            s.set_frame_source_factory(Arc::new(move |_| {
-                factory_calls_clone.fetch_add(1, Ordering::SeqCst);
-                Err("ffmpeg must not be spawned for static images".into())
-            }));
-            s
-        });
-
-        stage.update(cx, |s, cx| {
-            s.set_background_video(Some(img_path_str.clone()), cx);
-        });
-
-        let stage_async = stage.clone();
-        let calls_check = Arc::clone(&factory_calls);
-        cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_millis(80)).await;
-            cx.update(|cx| {
-                stage_async.read_with(cx, |s, _| {
-                    assert!(s.has_video_frame(), "static image must decode into video_frame");
-                });
-                assert_eq!(
-                    calls_check.load(Ordering::SeqCst),
-                    0,
-                    "frame_source_factory (ffmpeg) must not be called for static images"
-                );
-                cx.quit();
-            });
-        })
-        .detach();
-    });
-
-    let _ = std::fs::remove_dir_all(&temp_dir);
-}
-
-#[test]
-fn background_stage_presents_rapid_frames_without_50ms_polling_stall() {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-    use gpui::{Context, IntoElement, Render, Window};
-    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
-
-    struct FiveFrameSource {
-        frames: Vec<Arc<gpui::RenderImage>>,
-        idx: usize,
-    }
-
-    impl VideoFrameSource for FiveFrameSource {
-        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
-            if self.idx >= self.frames.len() {
-                // Hold stream open briefly so the stage doesn't clear video_frame on EOF.
-                std::thread::sleep(Duration::from_millis(300));
-                return Ok(None);
-            }
-            let frame = Arc::clone(&self.frames[self.idx]);
-            self.idx += 1;
-            Ok(Some(frame))
-        }
-    }
-
-    struct TestHost {
-        stage: gpui::Entity<BackgroundStage>,
-        renders: Arc<AtomicUsize>,
-    }
-
-    impl Render for TestHost {
-        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-            self.renders.fetch_add(1, Ordering::SeqCst);
-            self.stage.clone()
-        }
-    }
-
-    let temp_dir = create_temp_dir("rapid_frames");
-    let video = temp_dir.join("fast.mp4");
-    std::fs::write(&video, b"dummy fast video").unwrap();
-    let video_str = video.to_string_lossy().to_string();
-
-    let frames: Vec<Arc<gpui::RenderImage>> = (0..5)
-        .map(|i| {
-            let px = image::RgbaImage::from_pixel(2, 2, image::Rgba([64 + i * 20, 192, 255, 255]));
-            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(px)]))
-        })
-        .collect();
-    let fifth_frame = Arc::clone(&frames[4]);
-    let frames_for_factory = frames.clone();
-    let renders = Arc::new(AtomicUsize::new(0));
-
-    let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
-        .with_quit_mode(QuitMode::Explicit);
-    app.run(move |cx| {
-        cx.set_global(DesignTokens::default());
-        let stage = cx.new(|cx| {
-            let mut st = BackgroundStage::new(cx);
-            st.set_frame_source_factory(Arc::new(move |_| {
-                Ok(Box::new(FiveFrameSource {
-                    frames: frames_for_factory.clone(),
-                    idx: 0,
-                }))
-            }));
-            st
-        });
-
-        let renders_host = Arc::clone(&renders);
-        let stage_for_host = stage.clone();
-        let window = cx
-            .open_window(Default::default(), move |_window, cx| {
-                cx.new(|cx| {
-                    cx.observe(&stage_for_host, |_, _, cx| cx.notify()).detach();
-                    TestHost {
-                        stage: stage_for_host,
-                        renders: renders_host,
-                    }
-                })
-            })
-            .expect("open headless window");
-
-        let start = Instant::now();
-        stage.update(cx, |s, cx| {
-            s.set_background_video(Some(video_str.clone()), cx);
-        });
-
-        let stage_async = stage.clone();
-        let renders_check = Arc::clone(&renders);
-        let any_window: gpui::AnyWindowHandle = window.into();
-        cx.spawn(async move |cx| {
-            let mut elapsed = Duration::ZERO;
-            let mut reached_fifth = false;
-            for _ in 0..40 {
-                cx.background_executor().timer(Duration::from_millis(5)).await;
-                let is_fifth = cx.update(|cx| {
-                    let arena = cx
-                        .update_window(any_window, |_, win, app| win.draw(app))
-                        .expect("headless draw succeeds");
-                    arena.clear(cx);
-                    stage_async
-                        .read(cx)
-                        .current_frame()
-                        .is_some_and(|f| Arc::ptr_eq(&f, &fifth_frame))
-                });
-                if is_fifth {
-                    elapsed = start.elapsed();
-                    reached_fifth = true;
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                if ready {
                     break;
                 }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
             }
-            assert!(reached_fifth, "stage.current_frame() must reach the 5th distinct frame");
-            assert!(
-                renders_check.load(Ordering::SeqCst) >= 5,
-                "at least 5 renders must occur to present all 5 frames (got {})",
-                renders_check.load(Ordering::SeqCst)
-            );
-            assert!(
-                elapsed < Duration::from_millis(200),
-                "5 frames must be presented in well under 200ms without 50ms polling stall (took {elapsed:?})"
-            );
+
+            let handle_a = cx.update(|cx| stage_async.read(cx).current_image().expect("A ready"));
+
+            // Rapidly switch A -> B (uncached) -> C (uncached) before B finishes decoding.
             cx.update(|cx| {
-                stage_async.update(cx, |s, cx| s.set_paused(true, cx));
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_image(Some(path_b.clone()), cx);
+                    assert!(s.has_previous_image(), "A must be held while B decodes");
+                    s.set_background_image(Some(path_c.clone()), cx);
+                    assert!(
+                        s.has_previous_image(),
+                        "A must STILL be held when switching to C while B was decoding (no empty flash)"
+                    );
+                    let cur = s.current_image().expect("current_image falls back to held A");
+                    assert!(Arc::ptr_eq(&cur, &handle_a));
+                });
+            });
+
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+
+            cx.update(|cx| {
+                let s = stage_async.read(cx);
+                assert!(s.has_active_image(), "C must decode into active_image");
+                assert_eq!(s.image_path(), Some(path_c.as_str()));
                 cx.quit();
             });
         })
@@ -621,51 +462,32 @@ fn background_stage_presents_rapid_frames_without_50ms_polling_stall() {
 }
 
 #[test]
-fn background_stage_auto_clears_previous_frame_after_crossfade() {
-    use std::sync::Arc;
-    use std::time::Duration;
-    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
-
-    struct SingleFrameSource;
-
-    impl VideoFrameSource for SingleFrameSource {
-        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
-            let px = image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 100, 50, 255]));
-            Ok(Some(Arc::new(gpui::RenderImage::new(vec![
-                image::Frame::new(px),
-            ]))))
-        }
-    }
-
-    let temp_dir = create_temp_dir("auto_clear_prev");
-    let video_a = temp_dir.join("a.mp4");
-    let video_b = temp_dir.join("b.mp4");
-    std::fs::write(&video_a, b"dummy a").unwrap();
-    std::fs::write(&video_b, b"dummy b").unwrap();
-    let video_a_str = video_a.to_string_lossy().to_string();
-    let video_b_str = video_b.to_string_lossy().to_string();
+fn background_stage_clears_previous_image_on_corrupt_decode() {
+    let temp_dir = create_temp_dir("corrupt_decode");
+    let png_a = temp_dir.join("a.png");
+    let corrupt_b = temp_dir.join("corrupt_b.png");
+    write_solid_png(&png_a, 8, 8, [255, 128, 0, 255]);
+    std::fs::write(&corrupt_b, b"corrupt image bytes").unwrap();
+    let path_a = png_a.to_string_lossy().to_string();
+    let path_b = corrupt_b.to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
         .with_assets(HyperxAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
-        let stage = cx.new(|cx| {
-            let mut st = BackgroundStage::new(cx);
-            st.set_frame_source_factory(Arc::new(|_| Ok(Box::new(SingleFrameSource))));
-            st
-        });
-
+        let stage = cx.new(BackgroundStage::new);
         let stage_async = stage.clone();
+
         cx.spawn(async move |cx| {
             cx.update(|cx| {
                 stage_async.update(cx, |s, cx| {
-                    s.set_background_video(Some(video_a_str.clone()), cx);
+                    s.set_background_image(Some(path_a.clone()), cx);
                 });
             });
 
-            for _ in 0..25 {
-                let ready = cx.update(|cx| stage_async.read(cx).has_video_frame());
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
                 if ready {
                     break;
                 }
@@ -674,40 +496,20 @@ fn background_stage_auto_clears_previous_frame_after_crossfade() {
 
             cx.update(|cx| {
                 stage_async.update(cx, |s, cx| {
-                    s.set_background_video(Some(video_b_str.clone()), cx);
-                    assert!(
-                        s.has_previous_frame(),
-                        "has_previous_frame() must be true right after switching from video A to video B"
-                    );
+                    s.set_background_image(Some(path_b.clone()), cx);
                 });
             });
 
-            // Wait for 520ms crossfade + 40ms buffer (~620ms total).
-            cx.background_executor().timer(Duration::from_millis(620)).await;
+            // Wait briefly for corrupt decode task to finish and clear previous_image.
+            cx.background_executor().timer(Duration::from_millis(50)).await;
 
             cx.update(|cx| {
+                let s = stage_async.read(cx);
+                assert!(!s.has_active_image(), "corrupt decode must leave active_image None");
                 assert!(
-                    !stage_async.read(cx).has_previous_frame(),
-                    "has_previous_frame() must become false after crossfade cleanup timer fires"
+                    !s.has_previous_image(),
+                    "corrupt decode must clear previous_image so stale artwork is not stuck"
                 );
-                // Switch back to cached video A (ApplyCachedPoster path).
-                stage_async.update(cx, |s, cx| {
-                    s.set_background_video(Some(video_a_str.clone()), cx);
-                    assert!(
-                        s.has_previous_frame(),
-                        "has_previous_frame() must be true right after switching back to cached video A"
-                    );
-                });
-            });
-
-            cx.background_executor().timer(Duration::from_millis(620)).await;
-
-            cx.update(|cx| {
-                assert!(
-                    !stage_async.read(cx).has_previous_frame(),
-                    "has_previous_frame() must become false after cached ApplyCachedPoster crossfade cleanup timer fires"
-                );
-                stage_async.update(cx, |s, cx| s.set_paused(true, cx));
                 cx.quit();
             });
         })
@@ -715,4 +517,141 @@ fn background_stage_auto_clears_previous_frame_after_crossfade() {
     });
 
     let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn gamepad_shell_clears_detail_focus_on_drawer_open_and_install_removal() {
+    use common::StubBackend;
+    use gpui::{Focusable, WindowOptions};
+    use hyperx_backend_api::LauncherBackend;
+    use hyperx_gamepad::GamepadCommand;
+    use hyperx_gamepad_ui_ctrl::GamepadSurface;
+    use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+    use hyperx_ui::gamepad_mode::GamepadShell;
+    use hyperx_ui_sfx::UiSfxEngine;
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+    gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx| {
+            cx.spawn(async move |cx| {
+                let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+                let (shell_win, stage, library) = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let navigation = cx.new(|_| NavigationEntity::default());
+                    let library = cx.new(|_| {
+                        let mut lib = LibraryEntity::default();
+                        lib.apply_bootstrap(&snapshot);
+                        lib
+                    });
+                    let queue = cx.new(|_| QueueUiEntity::default());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let stage = cx.new(BackgroundStage::new);
+                    let stage_w = stage.clone();
+                    let lib_w = library.clone();
+                    let backend_w = Arc::clone(&backend);
+
+                    let shell_win = cx
+                        .open_window(WindowOptions::default(), move |_window, cx| {
+                            cx.new(|cx| {
+                                let mut s = GamepadShell::new(
+                                    backend_w,
+                                    navigation,
+                                    lib_w,
+                                    queue,
+                                    session,
+                                    Arc::new(UiSfxEngine::noop()),
+                                    cx,
+                                );
+                                s.attach_background_stage(stage_w, cx);
+                                s
+                            })
+                        })
+                        .expect("open GamepadShell window");
+
+                    // 1. Enter Detail -> detail_focus_active becomes true
+                    shell_win
+                        .update(cx, |shell, window, cx| {
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                            assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        })
+                        .unwrap();
+                    assert!(stage.read(cx).is_detail_focus_active());
+
+                    (shell_win, stage, library)
+                });
+
+                // Wait for Expanding morph (480ms) to finish before opening SettingsDrawer.
+                cx.background_executor().timer(Duration::from_millis(540)).await;
+
+                cx.update(|cx| {
+                    // 2. Open SettingsDrawer from Detail via "m" keystroke -> detail_focus_active must clear immediately
+                    let shell_entity = shell_win.entity(cx).unwrap();
+                    let any_win: gpui::AnyWindowHandle = shell_win.into();
+                    shell_win
+                        .update(cx, |shell, window, cx| {
+                            shell.focus_handle(cx).focus(window, cx);
+                        })
+                        .unwrap();
+                    let arena = cx
+                        .update_window(any_win, |_, window, cx| {
+                            let arena = window.draw(cx);
+                            window.dispatch_event(
+                                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                                    keystroke: gpui::Keystroke::parse("m").unwrap(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                }),
+                                cx,
+                            );
+                            arena
+                        })
+                        .unwrap();
+                    arena.clear(cx);
+                    assert_eq!(shell_entity.read(cx).active_surface(), GamepadSurface::SettingsDrawer);
+                    assert!(
+                        !stage.read(cx).is_detail_focus_active(),
+                        "opening drawer from Detail must clear Layer 0 detail focus dim"
+                    );
+
+                    // Close drawer back to Home
+                    shell_win
+                        .update(cx, |shell, window, cx| {
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                            assert_eq!(shell.active_surface(), GamepadSurface::Home);
+                        })
+                        .unwrap();
+                });
+
+                cx.background_executor().timer(Duration::from_millis(540)).await;
+
+                cx.update(|cx| {
+                    // 3. Re-enter Detail, then remove active install -> detail_focus_active must clear
+                    shell_win
+                        .update(cx, |shell, window, cx| {
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                            assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        })
+                        .unwrap();
+                    assert!(stage.read(cx).is_detail_focus_active());
+
+                    library.update(cx, |lib, cx| {
+                        lib.installs.retain(|i| i.id != "genshin");
+                        cx.notify();
+                    });
+                });
+
+                cx.background_executor().timer(Duration::from_millis(20)).await;
+
+                cx.update(|cx| {
+                    assert!(
+                        !stage.read(cx).is_detail_focus_active(),
+                        "removing opened install must clear Layer 0 detail focus dim"
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
 }
