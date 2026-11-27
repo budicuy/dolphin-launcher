@@ -108,7 +108,20 @@ debug = 0
 
 [profile.release]
 opt-level = 3
-lto = "fat"
+lto = "thin"
 panic = "abort"
 strip = true
+codegen-units = 16
+
+# Ultra-fast release profile for daily testing and experiments (sccache-friendly, no LTO)
+[profile.release-fast]
+inherits = "release"
+opt-level = 2
+lto = false
+incremental = false
+
+# Maximum-optimization distribution profile (slow single-threaded fat LTO)
+[profile.dist]
+inherits = "release"
+lto = "fat"
 codegen-units = 1
