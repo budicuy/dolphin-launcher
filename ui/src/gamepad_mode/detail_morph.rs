@@ -1,19 +1,20 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Entity, ImageSource, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div,
-    ease_out_quint, img, linear_color_stop, linear_gradient, point, relative, svg,
+    div, ease_out_quint, img, linear_color_stop, linear_gradient, point, relative, svg, Animation,
+    AnimationExt, AnyElement, BoxShadow, Entity, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::ButtonType;
+use hyperx_domain::{ButtonTone, ButtonType};
 use hyperx_gamepad_ui_ctrl::{CardMorphPhase, GamepadDetailTab};
+use hyperx_home_stage::PrimaryButtonPresentation;
 
 use crate::assets::CachedImageHandle;
 use crate::popups::game_settings::GameSettingsModal;
 use crate::render_game_icon_badge;
 
 use super::home_carousel::CardRect;
-use super::overview_tab::{OverviewViewModel, render_overview_tab};
+use super::overview_tab::{render_overview_tab, OverviewViewModel};
 
 pub struct DetailMorphProps<'a> {
     pub phase: CardMorphPhase,
@@ -29,6 +30,9 @@ pub struct DetailMorphProps<'a> {
     /// Static card poster fallback when live video frame hasn't arrived yet.
     pub poster_image: Option<CachedImageHandle>,
     pub button_type: ButtonType,
+    pub is_installed: bool,
+    pub cta_presentation: PrimaryButtonPresentation,
+    pub show_hide_to_tray: bool,
     pub version_label: &'a str,
     pub size_label: &'a str,
     pub status_label: &'a str,
@@ -37,9 +41,12 @@ pub struct DetailMorphProps<'a> {
     pub game_settings_modal: &'a Entity<GameSettingsModal>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_detail_morph(
     props: DetailMorphProps<'_>,
     on_primary_cta: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_import_game: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_hide_to_tray: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_verify_repair: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_open_folder: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_open_settings: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -52,21 +59,6 @@ pub fn render_detail_morph(
         CardMorphPhase::Expanding | CardMorphPhase::Collapsing
     );
 
-    let cta_label = match props.button_type {
-        ButtonType::Launch => "Play",
-        ButtonType::Update => "Update Game",
-        ButtonType::Download => "Download",
-        ButtonType::Resume => "Resume",
-        ButtonType::Pause => "Pause",
-        ButtonType::Queued => "Queued",
-    };
-    let cta_icon = match props.button_type {
-        ButtonType::Launch => "icons/play.svg",
-        ButtonType::Update => "icons/refresh.svg",
-        ButtonType::Download | ButtonType::Resume => "icons/download.svg",
-        ButtonType::Pause => "icons/pause.svg",
-        ButtonType::Queued => "icons/clock.svg",
-    };
     let status_color = match props.button_type {
         ButtonType::Launch => t.colors.success,
         ButtonType::Update | ButtonType::Resume => t.colors.warning,
@@ -74,28 +66,29 @@ pub fn render_detail_morph(
         ButtonType::Download | ButtonType::Queued => t.colors.text_secondary,
     };
 
-    let tab_content: AnyElement = if props.active_tab == GamepadDetailTab::Overview {
-        div()
-            .id("gamepad-detail-overview-scroll")
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(render_overview_tab(
-                props.title,
-                props.description,
-                props.overview_vm,
-                t,
-            ))
-            .into_any_element()
-    } else {
-        div()
-            .size_full()
-            .flex_1()
-            .min_h_0()
-            .child(props.game_settings_modal.clone())
-            .into_any_element()
-    };
+    let tab_content: AnyElement =
+        if !props.is_installed || props.active_tab == GamepadDetailTab::Overview {
+            div()
+                .id("gamepad-detail-overview-scroll")
+                .w_full()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(render_overview_tab(
+                    props.title,
+                    props.description,
+                    props.overview_vm,
+                    t,
+                ))
+                .into_any_element()
+        } else {
+            div()
+                .size_full()
+                .flex_1()
+                .min_h_0()
+                .child(props.game_settings_modal.clone())
+                .into_any_element()
+        };
 
     let origin = props.origin_rect;
     let viewport_w = props.viewport_w.max(origin.width);
@@ -234,7 +227,7 @@ pub fn render_detail_morph(
                 .items_center()
                 .justify_between()
                 .gap(t.scale.space_md())
-                // Left: Wide glowing Play CTA + inline metadata (Version, Install Size, green Status)
+                // Left: Primary CTA (+ optional Hide to Tray or Import) + inline metadata
                 .child(
                     div()
                         .flex()
@@ -242,33 +235,204 @@ pub fn render_detail_morph(
                         .gap(t.scale.space_xl())
                         .child(
                             div()
-                                .id("gamepad-detail-primary-cta")
-                                .cursor_pointer()
-                                .min_w(t.scale.hud_action_btn_min_width())
-                                .px(t.scale.space_xl())
-                                .py(t.scale.space_md())
-                                .rounded(t.radius.md)
-                                .bg(t.colors.accent_primary)
-                                .shadow(cta_glow)
-                                .hover(|s| s.bg(t.colors.accent_hover))
                                 .flex()
                                 .items_center()
-                                .justify_center()
                                 .gap(t.scale.space_sm())
-                                .on_click(move |_, window, cx| on_primary_cta(window, cx))
-                                .child(
-                                    svg()
-                                        .path(cta_icon)
-                                        .size(t.scale.icon_sm())
-                                        .text_color(t.colors.text_on_accent),
-                                )
-                                .child(
+                                .child(if props.is_installed {
+                                    let (cta_bg, cta_hover, cta_fg, use_glow) =
+                                        match props.cta_presentation.tone {
+                                            ButtonTone::Danger => (
+                                                t.colors.danger,
+                                                t.colors.danger_hover,
+                                                t.colors.text_on_accent,
+                                                false,
+                                            ),
+                                            ButtonTone::Green => (
+                                                t.colors.action_update,
+                                                t.colors.action_update,
+                                                t.colors.text_on_accent,
+                                                false,
+                                            ),
+                                            ButtonTone::Blue => (
+                                                t.colors.action_download,
+                                                t.colors.action_download,
+                                                t.colors.text_on_accent,
+                                                false,
+                                            ),
+                                            ButtonTone::Amber => (
+                                                t.colors.action_resume,
+                                                t.colors.action_resume,
+                                                t.colors.text_on_accent,
+                                                false,
+                                            ),
+                                            ButtonTone::Yellow => (
+                                                t.colors.action_pause,
+                                                t.colors.action_pause,
+                                                t.colors.text_on_bright,
+                                                false,
+                                            ),
+                                            ButtonTone::Muted => (
+                                                t.colors.action_queued,
+                                                t.colors.action_queued,
+                                                t.colors.text_on_accent,
+                                                false,
+                                            ),
+                                            ButtonTone::Primary
+                                            | ButtonTone::Secondary
+                                            | ButtonTone::Ghost => (
+                                                t.colors.accent_primary,
+                                                t.colors.accent_hover,
+                                                t.colors.text_on_accent,
+                                                true,
+                                            ),
+                                        };
                                     div()
-                                        .text_base()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(t.colors.text_on_accent)
-                                        .child(cta_label),
-                                ),
+                                        .id("gamepad-detail-primary-cta")
+                                        .min_w(t.scale.hud_action_btn_min_width())
+                                        .px(t.scale.space_xl())
+                                        .py(t.scale.space_md())
+                                        .rounded(t.radius.md)
+                                        .bg(cta_bg)
+                                        .when(use_glow, |d| d.shadow(cta_glow.clone()))
+                                        .when(!props.cta_presentation.disabled && !is_animating, |d| {
+                                            d.cursor_pointer()
+                                                .hover(move |s| s.bg(cta_hover))
+                                                .on_click(move |_, window, cx| {
+                                                    on_primary_cta(window, cx)
+                                                })
+                                        })
+                                        .when(props.cta_presentation.disabled, |d| d.opacity(0.65))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(t.scale.space_sm())
+                                        .child(
+                                            svg()
+                                                .path(props.cta_presentation.icon_path)
+                                                .size(t.scale.icon_sm())
+                                                .text_color(cta_fg),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(cta_fg)
+                                                .child(props.cta_presentation.label.clone()),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id("gamepad-detail-install-cta")
+                                        .min_w(t.scale.hud_action_btn_min_width())
+                                        .px(t.scale.space_xl())
+                                        .py(t.scale.space_md())
+                                        .rounded(t.radius.md)
+                                        .bg(t.colors.accent_primary)
+                                        .shadow(cta_glow)
+                                        .when(!is_animating, |d| {
+                                            d.cursor_pointer()
+                                                .hover(|s| s.bg(t.colors.accent_hover))
+                                                .on_click(move |_, window, cx| {
+                                                    on_primary_cta(window, cx)
+                                                })
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(t.scale.space_sm())
+                                        .child(
+                                            svg()
+                                                .path("icons/download.svg")
+                                                .size(t.scale.icon_sm())
+                                                .text_color(t.colors.text_on_accent),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_base()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(t.colors.text_on_accent)
+                                                .child("Install"),
+                                        )
+                                        .into_any_element()
+                                })
+                                .when(props.is_installed && props.show_hide_to_tray, |this| {
+                                    this.child(
+                                        div()
+                                            .id("gamepad-detail-hide-to-tray-btn")
+                                            .px(t.scale.space_lg())
+                                            .py(t.scale.space_md())
+                                            .rounded(t.radius.md)
+                                            .bg(t.colors.bg_surface_elevated)
+                                            .border_1()
+                                            .border_color(t.colors.border_subtle)
+                                            .when(!is_animating, |d| {
+                                                d.cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(t.colors.bg_surface_hover)
+                                                            .border_color(t.colors.accent_primary)
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        on_hide_to_tray(window, cx)
+                                                    })
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(t.scale.space_sm())
+                                            .child(
+                                                svg()
+                                                    .path("icons/tray.svg")
+                                                    .size(t.scale.icon_sm())
+                                                    .text_color(t.colors.text_primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .child("Hide to Tray"),
+                                            ),
+                                    )
+                                })
+                                .when(!props.is_installed, |this| {
+                                    this.child(
+                                        div()
+                                            .id("gamepad-detail-import-btn")
+                                            .px(t.scale.space_lg())
+                                            .py(t.scale.space_md())
+                                            .rounded(t.radius.md)
+                                            .bg(t.colors.bg_surface_elevated)
+                                            .border_1()
+                                            .border_color(t.colors.border_subtle)
+                                            .when(!is_animating, |d| {
+                                                d.cursor_pointer()
+                                                    .hover(|s| {
+                                                        s.bg(t.colors.bg_surface_hover)
+                                                            .border_color(t.colors.accent_primary)
+                                                    })
+                                                    .on_click(move |_, window, cx| {
+                                                        on_import_game(window, cx)
+                                                    })
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(t.scale.space_sm())
+                                            .child(
+                                                svg()
+                                                    .path("icons/folder.svg")
+                                                    .size(t.scale.icon_sm())
+                                                    .text_color(t.colors.text_primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .child("Import"),
+                                            ),
+                                    )
+                                }),
                         )
                         .child(render_inline_meta(
                             "VERSION",
@@ -289,33 +453,38 @@ pub fn render_detail_morph(
                             t,
                         )),
                 )
-                // Right: 3 square SVG icon buttons (Verify shield, Open Folder, Settings gear)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_sm())
-                        .child(render_square_icon_btn(
-                            "gamepad-detail-verify-btn",
-                            "icons/shield-check.svg",
-                            on_verify_repair,
-                            t,
-                        ))
-                        .child(render_square_icon_btn(
-                            "gamepad-detail-folder-btn",
-                            "icons/folder.svg",
-                            on_open_folder,
-                            t,
-                        ))
-                        .child(render_square_icon_btn(
-                            "gamepad-detail-settings-btn",
-                            "icons/settings.svg",
-                            on_open_settings,
-                            t,
-                        )),
-                ),
+                // Right: 3 square SVG icon buttons (Verify shield, Open Folder, Settings gear) — installed only
+                .when(props.is_installed, |this| {
+                    this.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_sm())
+                            .child(render_square_icon_btn(
+                                "gamepad-detail-verify-btn",
+                                "icons/shield-check.svg",
+                                !is_animating,
+                                on_verify_repair,
+                                t,
+                            ))
+                            .child(render_square_icon_btn(
+                                "gamepad-detail-folder-btn",
+                                "icons/folder.svg",
+                                !is_animating,
+                                on_open_folder,
+                                t,
+                            ))
+                            .child(render_square_icon_btn(
+                                "gamepad-detail-settings-btn",
+                                "icons/settings.svg",
+                                !is_animating,
+                                on_open_settings,
+                                t,
+                            )),
+                    )
+                }),
         )
-        // Centered 6 pill tabs (frosted active pill matching Screenshot 1)
+        // Centered pill tabs (all 6 when installed, OVERVIEW-only when uninstalled)
         .child(
             div()
                 .w_full()
@@ -323,40 +492,51 @@ pub fn render_detail_morph(
                 .items_center()
                 .justify_center()
                 .gap(t.scale.space_xs())
-                .children(GamepadDetailTab::ALL.into_iter().map(|tab| {
-                    let is_active = tab == props.active_tab;
-                    let on_tab = on_select_tab.clone();
-                    div()
-                        .id(("gamepad-detail-tab", tab as usize))
-                        .cursor_pointer()
-                        .px(t.scale.space_lg())
-                        .py(t.scale.space_xs())
-                        .rounded(t.radius.full)
-                        .bg(if is_active {
-                            t.colors.bg_surface_elevated
-                        } else {
-                            t.colors.transparent
-                        })
-                        .border_1()
-                        .border_color(if is_active {
-                            t.colors.border_strong
-                        } else {
-                            t.colors.transparent
-                        })
-                        .hover(|s| s.bg(t.colors.bg_surface_hover))
-                        .on_click(move |_, window, cx| on_tab(tab, window, cx))
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(if is_active {
-                                    t.colors.text_primary
-                                } else {
-                                    t.colors.text_muted
-                                })
-                                .child(tab.label()),
-                        )
-                })),
+                .children(
+                    if props.is_installed {
+                        GamepadDetailTab::ALL.as_slice()
+                    } else {
+                        &[GamepadDetailTab::Overview]
+                    }
+                    .iter()
+                    .copied()
+                    .map(|tab| {
+                        let is_active = !props.is_installed || tab == props.active_tab;
+                        let on_tab = on_select_tab.clone();
+                        div()
+                            .id(("gamepad-detail-tab", tab as usize))
+                            .px(t.scale.space_lg())
+                            .py(t.scale.space_xs())
+                            .rounded(t.radius.full)
+                            .bg(if is_active {
+                                t.colors.bg_surface_elevated
+                            } else {
+                                t.colors.transparent
+                            })
+                            .border_1()
+                            .border_color(if is_active {
+                                t.colors.border_strong
+                            } else {
+                                t.colors.transparent
+                            })
+                            .when(!is_animating, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(t.colors.bg_surface_hover))
+                                    .on_click(move |_, window, cx| on_tab(tab, window, cx))
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if is_active {
+                                        t.colors.text_primary
+                                    } else {
+                                        t.colors.text_muted
+                                    })
+                                    .child(tab.label()),
+                            )
+                    }),
+                ),
         )
         // Tab Content
         .child(tab_content);
@@ -455,25 +635,28 @@ fn render_inline_meta(
 fn render_square_icon_btn(
     id: &'static str,
     icon_path: &'static str,
+    interactive: bool,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
     div()
         .id(id)
-        .cursor_pointer()
         .size(t.scale.gamepad_action_icon_btn())
         .rounded(t.radius.md)
         .bg(t.colors.bg_surface)
         .border_1()
         .border_color(t.colors.border_subtle)
-        .hover(|s| {
-            s.bg(t.colors.bg_surface_hover)
-                .border_color(t.colors.accent_primary)
+        .when(interactive, |d| {
+            d.cursor_pointer()
+                .hover(|s| {
+                    s.bg(t.colors.bg_surface_hover)
+                        .border_color(t.colors.accent_primary)
+                })
+                .on_click(move |_, window, cx| on_click(window, cx))
         })
         .flex()
         .items_center()
         .justify_center()
-        .on_click(move |_, window, cx| on_click(window, cx))
         .child(
             svg()
                 .path(icon_path)

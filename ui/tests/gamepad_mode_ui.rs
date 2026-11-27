@@ -69,6 +69,31 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                             cx
                         ));
                         assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
+                        // Anti-spam lock: Confirm and Back must be blocked during Expanding morph
+                        assert!(!shell.dispatch_gamepad_command(
+                            GamepadCommand::Confirm,
+                            window,
+                            cx
+                        ));
+                        assert!(!shell.dispatch_gamepad_command(
+                            GamepadCommand::Back,
+                            window,
+                            cx
+                        ));
+                    })
+                    .expect("gamepad mode command dispatch succeeds");
+
+                (root_window, session)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            let root_window = cx.update(|cx| {
+                let (rw, session) = root_window;
+                rw
+                    .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
                             GamepadCommand::NextTab,
                             window,
@@ -80,9 +105,8 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                             cx
                         ));
                     })
-                    .expect("gamepad mode command dispatch succeeds");
-
-                (root_window, session)
+                    .expect("gamepad mode command dispatch after morph succeeds");
+                (rw, session)
             });
 
             cx.background_executor()

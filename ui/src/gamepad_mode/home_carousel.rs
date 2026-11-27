@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div,
-    ease_out_quint, img, linear_color_stop, linear_gradient, point, svg,
+    div, ease_out_quint, img, linear_color_stop, linear_gradient, point, Animation,
+    AnimationExt, AnyElement, BoxShadow, ImageSource, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use hyperx_components::tokens::DesignTokens;
 
@@ -23,6 +23,7 @@ pub struct CarouselCardItem {
     pub description: String,
     pub icon_path: Option<String>,
     pub poster_image: Option<CachedImageHandle>,
+    pub is_installed: bool,
 }
 
 /// Computes the horizontal scroll offset (`px`) of the carousel track so the focused card glides
@@ -92,7 +93,6 @@ pub fn render_home_carousel(
     morph_hidden_card_idx: Option<usize>,
     home_hidden_for_detail: bool,
     on_select_card: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
-    on_open_add_game: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
     let focused_item = items.get(focused_index);
@@ -166,7 +166,11 @@ pub fn render_home_carousel(
                 .bg(t.colors.bg_gamepad_card)
                 .border_2()
                 .border_color(if is_focused {
-                    t.colors.border_gamepad_card_focus
+                    if item.is_installed {
+                        t.colors.border_gamepad_card_focus
+                    } else {
+                        t.colors.border_strong
+                    }
                 } else {
                     t.colors.border_subtle
                 })
@@ -183,7 +187,18 @@ pub fn render_home_carousel(
                             .inset_0()
                             .size_full()
                             .rounded(t.radius.card_gamepad())
-                            .object_fit(ObjectFit::Cover),
+                            .object_fit(ObjectFit::Cover)
+                            .when(!item.is_installed, |d| d.opacity(0.38)),
+                    )
+                })
+                .when(!item.is_installed, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .rounded(t.radius.card_gamepad())
+                            .bg(t.colors.bg_overlay_dim)
+                            .opacity(0.45),
                     )
                 })
                 .child(
@@ -203,13 +218,15 @@ pub fn render_home_carousel(
                         .flex()
                         .items_center()
                         .gap(t.scale.space_sm())
-                        .child(render_game_icon_badge(
-                            item.icon_path.as_deref(),
-                            icon_size,
-                            t.radius.md,
-                            t.scale.icon_sm(),
-                            t.colors.bg_surface_elevated,
-                            t,
+                        .child(div().when(!item.is_installed, |d| d.opacity(0.45)).child(
+                            render_game_icon_badge(
+                                item.icon_path.as_deref(),
+                                icon_size,
+                                t.radius.md,
+                                t.scale.icon_sm(),
+                                t.colors.bg_surface_elevated,
+                                t,
+                            ),
                         ))
                         .child(
                             div()
@@ -219,7 +236,11 @@ pub fn render_home_carousel(
                                 .when(!is_focused, |d| {
                                     d.text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
                                 })
-                                .text_color(t.colors.text_primary)
+                                .text_color(if item.is_installed {
+                                    t.colors.text_primary
+                                } else {
+                                    t.colors.text_muted
+                                })
                                 .truncate()
                                 .child(item.title.clone()),
                         ),
@@ -239,78 +260,7 @@ pub fn render_home_carousel(
             } else {
                 card.into_any_element()
             }
-        }))
-        .child({
-            let is_focused = focused_index >= items.len();
-            let was_focused = prev_focused_index >= items.len();
-            let from_w = if was_focused { focused_w } else { unfocused_w };
-            let to_w = if is_focused { focused_w } else { unfocused_w };
-            let from_h = if was_focused { focused_h } else { unfocused_h };
-            let to_h = if is_focused { focused_h } else { unfocused_h };
-            let should_animate = focus_anim_gen > 0 && (is_focused != was_focused);
-
-            let add_card = div()
-                .id("gamepad-carousel-add-card")
-                .cursor_pointer()
-                .w(t.scale.pixels(to_w))
-                .h(t.scale.pixels(to_h))
-                .flex_shrink_0()
-                .rounded(t.radius.card_gamepad())
-                .bg(t.colors.bg_hud_pill)
-                .border_2()
-                .border_color(if is_focused {
-                    t.colors.border_gamepad_card_focus
-                } else {
-                    t.colors.border_strong
-                })
-                .when(is_focused, |d| d.shadow(focus_shadow.clone()))
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(t.scale.space_sm())
-                .on_click(move |_, window, cx| on_open_add_game(window, cx))
-                .child(
-                    div()
-                        .size(t.scale.gamepad_add_icon_box())
-                        .rounded(t.radius.md)
-                        .bg(t.colors.accent_soft)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            svg()
-                                .path("icons/plus.svg")
-                                .size(t.scale.icon_md())
-                                .text_color(t.colors.accent_primary),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_secondary)
-                        .child("Add / Import Game"),
-                );
-
-            if should_animate {
-                add_card
-                    .with_animation(
-                        ("gp-add-card-focus", focus_anim_gen),
-                        Animation::new(focus_dur).with_easing(ease_out_quint()),
-                        move |this, delta| {
-                            let w = from_w + (to_w - from_w) * delta;
-                            let h = from_h + (to_h - from_h) * delta;
-                            this.w(gpui::Pixels::from(w)).h(gpui::Pixels::from(h))
-                        },
-                    )
-                    .into_any_element()
-            } else {
-                add_card.into_any_element()
-            }
-        });
+        }));
 
     let track_el: AnyElement = if track_should_slide {
         track_base
@@ -361,11 +311,11 @@ pub fn render_home_carousel(
                 .flex_col()
                 .gap(t.scale.space_lg())
                 // Hero Caption aligned cleanly at left margin
-                .child(
-                    div()
-                        .px(t.scale.space_xxl())
-                        .child(render_hero_caption(focused_item, focus_anim_gen, t)),
-                )
+                .child(div().px(t.scale.space_xxl()).child(render_hero_caption(
+                    focused_item,
+                    focus_anim_gen,
+                    t,
+                )))
                 // Full-bleed carousel viewport allowing cards to slide smoothly off left/right screen edges
                 .child(div().w_full().overflow_hidden().child(track_el)),
         );

@@ -7,11 +7,10 @@ use gpui::{
 use hyperx_components::tokens::DesignTokens;
 
 /// Renders the top status bar for Gamepad Mode with a subtle top black shadow gradient scrim.
-/// Top-left is 100% empty/open artwork; top-right holds frosted Downloads chip, Settings chip, and clean live HH:MM clock.
+/// Top-left is 100% empty/open artwork; top-right holds an icon-only Downloads button and clean live HH:MM clock.
 pub fn render_top_bar(
     active_download_count: usize,
     on_toggle_downloads: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-    on_toggle_settings: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
     let time_str = Local::now().format("%H:%M").to_string();
@@ -51,29 +50,14 @@ pub fn render_top_bar(
                         .flex()
                         .items_center()
                         .gap(t.scale.space_xs())
-                        .px(t.scale.space_md())
-                        .py(t.scale.space_xs())
-                        .rounded(t.radius.full)
-                        .bg(t.colors.bg_hud_pill)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .hover(|s| {
-                            s.bg(t.colors.bg_surface_hover)
-                                .border_color(t.colors.accent_primary)
-                        })
+                        .p(t.scale.space_xs())
+                        .text_color(t.colors.text_primary)
+                        .hover(|s| s.text_color(t.colors.accent_primary))
                         .on_click(move |_, window, cx| on_toggle_downloads(window, cx))
                         .child(
                             svg()
                                 .path("icons/download.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(t.colors.text_primary),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child("Downloads"),
+                                .size(t.scale.icon_md()),
                         )
                         .when(active_download_count > 0, |this| {
                             this.child(
@@ -87,38 +71,6 @@ pub fn render_top_bar(
                                     .child(active_download_count.to_string()),
                             )
                         }),
-                )
-                .child(
-                    div()
-                        .id("gamepad-top-settings-chip")
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .px(t.scale.space_md())
-                        .py(t.scale.space_xs())
-                        .rounded(t.radius.full)
-                        .bg(t.colors.bg_hud_pill)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .hover(|s| {
-                            s.bg(t.colors.bg_surface_hover)
-                                .border_color(t.colors.accent_primary)
-                        })
-                        .on_click(move |_, window, cx| on_toggle_settings(window, cx))
-                        .child(
-                            svg()
-                                .path("icons/settings.svg")
-                                .size(t.scale.icon_sm())
-                                .text_color(t.colors.text_primary),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child("Settings"),
-                        ),
                 )
                 .child(
                     div()

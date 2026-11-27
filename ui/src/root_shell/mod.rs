@@ -197,6 +197,7 @@ impl RootShell {
                 cx,
             );
             shell.attach_background_stage(background_stage.clone(), cx);
+            shell.attach_download_modal(download_game_modal.clone(), cx);
             shell
         });
 
@@ -669,7 +670,14 @@ impl RootShell {
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
             ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
-                self.focus_handle.focus(window, cx);
+                if self.is_gamepad_mode_ui(cx) {
+                    self.gamepad_shell
+                        .read(cx)
+                        .focus_handle(cx)
+                        .focus(window, cx);
+                } else {
+                    self.focus_handle.focus(window, cx);
+                }
             }
         }
     }
@@ -745,8 +753,12 @@ impl Render for RootShell {
             .active_inactive_input_focus_handles(cx)
             .into_iter()
             .any(|h| h.is_focused(window));
+        let transfer_to_gamepad = self.is_gamepad_mode_ui(cx)
+            && current_overlay == ActiveOverlay::None
+            && self.focus_handle.is_focused(window);
         if current_overlay != self.last_active_overlay
             || stale_input_focus
+            || transfer_to_gamepad
             || window.focused(cx).is_none()
         {
             self.last_active_overlay = current_overlay.clone();
@@ -783,6 +795,9 @@ impl Render for RootShell {
             }))
             // Layer 7 Dynamic Island Esc priority (dropdown -> expanded island -> underlying modals)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if crate::gamepad::set_input_mode(hyperx_gamepad::InputMode::Pointer, None, cx) {
+                    cx.notify();
+                }
                 if event.keystroke.key == "escape" {
                     let dismissed_dropdown = this
                         .notification_island
