@@ -68,6 +68,7 @@ impl RootPalette {
     pub const ANIM_COPIED_FEEDBACK_MS: u64 = 1500;
     pub const ANIM_CARET_BLINK_MS: u64 = 500;
     pub const ANIM_PROGRESS_THROTTLE_MS: u64 = 80;
+    pub const ANIM_BG_CROSSFADE_MS: u64 = 520;
 
     // Opacity Constants
     pub const OPACITY_HOVER_SUBTLE: f32 = 0.90;
@@ -947,6 +948,7 @@ pub struct MotionTokens {
     pub copied_feedback_ms: u64,
     pub caret_blink_ms: u64,
     pub progress_throttle_ms: u64,
+    pub bg_crossfade_ms: u64,
 }
 
 impl Default for MotionTokens {
@@ -964,6 +966,7 @@ impl Default for MotionTokens {
             copied_feedback_ms: RootPalette::ANIM_COPIED_FEEDBACK_MS,
             caret_blink_ms: RootPalette::ANIM_CARET_BLINK_MS,
             progress_throttle_ms: RootPalette::ANIM_PROGRESS_THROTTLE_MS,
+            bg_crossfade_ms: RootPalette::ANIM_BG_CROSSFADE_MS,
         }
     }
 }
@@ -987,6 +990,10 @@ impl MotionTokens {
 
     pub const fn card_morph(&self) -> Duration {
         Duration::from_millis(self.card_morph_ms)
+    }
+
+    pub const fn bg_crossfade(&self) -> Duration {
+        Duration::from_millis(self.bg_crossfade_ms)
     }
 
     pub const fn drawer_slide(&self) -> Duration {
@@ -1137,6 +1144,14 @@ mod tests {
         assert_eq!(t.scale.sidebar_width_px, 64.0);
         assert!(t.typography.body_px > 0.0);
         assert!(t.motion.fast_ms < t.motion.normal_ms);
+    }
+
+    #[test]
+    fn motion_tokens_exposes_bg_crossfade_duration() {
+        assert_eq!(
+            DesignTokens::default().motion.bg_crossfade(),
+            Duration::from_millis(520)
+        );
     }
 
     #[test]

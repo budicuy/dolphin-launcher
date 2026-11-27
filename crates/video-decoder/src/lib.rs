@@ -1,10 +1,12 @@
 //! Minimal ffmpeg sidecar decoder for looping background videos into raw BGRA frames.
 
+use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -49,10 +51,38 @@ impl RawBgraFrame {
     }
 }
 
+/// Cloneable, thread-safe handle to immediately terminate the sidecar `ffmpeg` process.
+#[derive(Clone, Default)]
+pub struct FfmpegKillHandle {
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+impl FfmpegKillHandle {
+    /// Terminates the sidecar `ffmpeg` process immediately if still running,
+    /// and spawns a lightweight reaper thread to wait on it.
+    pub fn kill_now(&self) {
+        let mut guard = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+    }
+}
+
 /// Trait abstracting a frame-by-frame video decoder for background rendering and testing.
 pub trait VideoFrameSource: Send + 'static {
     /// Decodes and returns the next BGRA frame, or `Ok(None)` when the stream ends.
     fn next_frame(&mut self) -> Result<Option<RawBgraFrame>, String>;
+
+    /// Returns an optional handle to immediately kill the underlying decoder process.
+    fn kill_handle(&self) -> Option<FfmpegKillHandle> {
+        None
+    }
 }
 
 /// Reads a single raw BGRA frame of `width x height` from `reader`.
@@ -196,9 +226,36 @@ pub fn find_ffmpeg_binary() -> Option<PathBuf> {
     ensure_embedded_ffmpeg(&tools_dir).ok()
 }
 
+/// Builds the `ffmpeg` CLI arguments for 1080p native-FPS looped BGRA decoding.
+pub fn build_ffmpeg_args(video_path: &Path) -> Vec<OsString> {
+    let vf_filter = format!(
+        "scale={}:{}:force_original_aspect_ratio=increase:flags=fast_bilinear,crop={}:{}",
+        VIDEO_FRAME_WIDTH, VIDEO_FRAME_HEIGHT, VIDEO_FRAME_WIDTH, VIDEO_FRAME_HEIGHT
+    );
+    vec![
+        OsString::from("-nostdin"),
+        OsString::from("-loglevel"),
+        OsString::from("error"),
+        OsString::from("-threads"),
+        OsString::from("4"),
+        OsString::from("-re"),
+        OsString::from("-stream_loop"),
+        OsString::from("-1"),
+        OsString::from("-i"),
+        video_path.as_os_str().to_os_string(),
+        OsString::from("-vf"),
+        OsString::from(vf_filter),
+        OsString::from("-f"),
+        OsString::from("rawvideo"),
+        OsString::from("-pix_fmt"),
+        OsString::from("bgra"),
+        OsString::from("-"),
+    ]
+}
+
 /// Sidecar `ffmpeg` process streaming looped raw BGRA frames over stdout.
 pub struct FfmpegSidecarDecoder {
-    child: Option<Child>,
+    child: Arc<Mutex<Option<Child>>>,
     stdout: BufReader<ChildStdout>,
     width: u32,
     height: u32,
@@ -207,27 +264,8 @@ pub struct FfmpegSidecarDecoder {
 impl FfmpegSidecarDecoder {
     /// Spawns a looped `ffmpeg` decoder outputting `1920x1080` BGRA frames at native frame rate.
     pub fn spawn(ffmpeg_bin: &Path, video_path: &Path) -> Result<Self, String> {
-        let vf_filter = format!(
-            "scale={}:{}:force_original_aspect_ratio=increase,crop={}:{}",
-            VIDEO_FRAME_WIDTH, VIDEO_FRAME_HEIGHT, VIDEO_FRAME_WIDTH, VIDEO_FRAME_HEIGHT
-        );
-
         let mut child = Command::new(ffmpeg_bin)
-            .arg("-nostdin")
-            .arg("-loglevel")
-            .arg("error")
-            .arg("-re")
-            .arg("-stream_loop")
-            .arg("-1")
-            .arg("-i")
-            .arg(video_path)
-            .arg("-vf")
-            .arg(&vf_filter)
-            .arg("-f")
-            .arg("rawvideo")
-            .arg("-pix_fmt")
-            .arg("bgra")
-            .arg("-")
+            .args(build_ffmpeg_args(video_path))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -242,11 +280,18 @@ impl FfmpegSidecarDecoder {
             .ok_or_else(|| "video frame dimensions overflow".to_string())?;
 
         Ok(Self {
-            child: Some(child),
+            child: Arc::new(Mutex::new(Some(child))),
             stdout: BufReader::with_capacity(byte_len, stdout),
             width: VIDEO_FRAME_WIDTH,
             height: VIDEO_FRAME_HEIGHT,
         })
+    }
+
+    /// Returns a cloneable, thread-safe handle to immediately terminate this sidecar process.
+    pub fn kill_handle(&self) -> FfmpegKillHandle {
+        FfmpegKillHandle {
+            child: Arc::clone(&self.child),
+        }
     }
 }
 
@@ -254,16 +299,15 @@ impl VideoFrameSource for FfmpegSidecarDecoder {
     fn next_frame(&mut self) -> Result<Option<RawBgraFrame>, String> {
         read_raw_bgra_frame(&mut self.stdout, self.width, self.height)
     }
+
+    fn kill_handle(&self) -> Option<FfmpegKillHandle> {
+        Some(self.kill_handle())
+    }
 }
 
 impl Drop for FfmpegSidecarDecoder {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
+        self.kill_handle().kill_now();
     }
 }
 
@@ -382,5 +426,41 @@ mod tests {
         // Second call reuses existing binary idempotently
         let second = ensure_embedded_ffmpeg(tools_dir.path()).expect("reuse extracted ffmpeg");
         assert_eq!(second, extracted);
+    }
+
+    #[test]
+    fn build_ffmpeg_args_keeps_1080p_native_fps_with_fast_bilinear_and_threads() {
+        let args = build_ffmpeg_args(Path::new("/tmp/test.mp4"));
+        let expected: Vec<OsString> = vec![
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-threads",
+            "4",
+            "-re",
+            "-stream_loop",
+            "-1",
+            "-i",
+            "/tmp/test.mp4",
+            "-vf",
+            "scale=1920:1080:force_original_aspect_ratio=increase:flags=fast_bilinear,crop=1920:1080",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "bgra",
+            "-",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(args, expected);
+    }
+
+    #[test]
+    fn kill_handle_is_idempotent_when_empty() {
+        let handle = FfmpegKillHandle::default();
+        let cloned = handle.clone();
+        handle.kill_now();
+        cloned.kill_now();
     }
 }

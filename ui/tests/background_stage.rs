@@ -407,10 +407,9 @@ fn background_stage_does_not_leak_frames_when_occluded_without_render() {
                         "unrendered frames must never accumulate in retired_frames"
                     );
                 });
-                assert_eq!(
-                    calls_check.load(Ordering::SeqCst),
-                    1,
-                    "decoder must pause after 1 frame via render backpressure when window is occluded"
+                assert!(
+                    calls_check.load(Ordering::SeqCst) <= 5,
+                    "decoder must pause via render backpressure (bounded by 2-frame pre-decode buffer) when window is occluded"
                 );
                 // Cleanly stop the background loop before quitting
                 stage_async.update(cx, |s, cx| s.set_paused(true, cx));
@@ -479,6 +478,236 @@ fn background_stage_decodes_static_png_without_spawning_ffmpeg() {
                     0,
                     "frame_source_factory (ffmpeg) must not be called for static images"
                 );
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn background_stage_presents_rapid_frames_without_50ms_polling_stall() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+    use gpui::{Context, IntoElement, Render, Window};
+    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
+
+    struct FiveFrameSource {
+        frames: Vec<Arc<gpui::RenderImage>>,
+        idx: usize,
+    }
+
+    impl VideoFrameSource for FiveFrameSource {
+        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
+            if self.idx >= self.frames.len() {
+                // Hold stream open briefly so the stage doesn't clear video_frame on EOF.
+                std::thread::sleep(Duration::from_millis(300));
+                return Ok(None);
+            }
+            let frame = Arc::clone(&self.frames[self.idx]);
+            self.idx += 1;
+            Ok(Some(frame))
+        }
+    }
+
+    struct TestHost {
+        stage: gpui::Entity<BackgroundStage>,
+        renders: Arc<AtomicUsize>,
+    }
+
+    impl Render for TestHost {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            self.renders.fetch_add(1, Ordering::SeqCst);
+            self.stage.clone()
+        }
+    }
+
+    let temp_dir = create_temp_dir("rapid_frames");
+    let video = temp_dir.join("fast.mp4");
+    std::fs::write(&video, b"dummy fast video").unwrap();
+    let video_str = video.to_string_lossy().to_string();
+
+    let frames: Vec<Arc<gpui::RenderImage>> = (0..5)
+        .map(|i| {
+            let px = image::RgbaImage::from_pixel(2, 2, image::Rgba([64 + i * 20, 192, 255, 255]));
+            Arc::new(gpui::RenderImage::new(vec![image::Frame::new(px)]))
+        })
+        .collect();
+    let fifth_frame = Arc::clone(&frames[4]);
+    let frames_for_factory = frames.clone();
+    let renders = Arc::new(AtomicUsize::new(0));
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(|cx| {
+            let mut st = BackgroundStage::new(cx);
+            st.set_frame_source_factory(Arc::new(move |_| {
+                Ok(Box::new(FiveFrameSource {
+                    frames: frames_for_factory.clone(),
+                    idx: 0,
+                }))
+            }));
+            st
+        });
+
+        let renders_host = Arc::clone(&renders);
+        let stage_for_host = stage.clone();
+        let window = cx
+            .open_window(Default::default(), move |_window, cx| {
+                cx.new(|cx| {
+                    cx.observe(&stage_for_host, |_, _, cx| cx.notify()).detach();
+                    TestHost {
+                        stage: stage_for_host,
+                        renders: renders_host,
+                    }
+                })
+            })
+            .expect("open headless window");
+
+        let start = Instant::now();
+        stage.update(cx, |s, cx| {
+            s.set_background_video(Some(video_str.clone()), cx);
+        });
+
+        let stage_async = stage.clone();
+        let renders_check = Arc::clone(&renders);
+        let any_window: gpui::AnyWindowHandle = window.into();
+        cx.spawn(async move |cx| {
+            let mut elapsed = Duration::ZERO;
+            let mut reached_fifth = false;
+            for _ in 0..40 {
+                cx.background_executor().timer(Duration::from_millis(5)).await;
+                let is_fifth = cx.update(|cx| {
+                    let arena = cx
+                        .update_window(any_window, |_, win, app| win.draw(app))
+                        .expect("headless draw succeeds");
+                    arena.clear(cx);
+                    stage_async
+                        .read(cx)
+                        .current_frame()
+                        .is_some_and(|f| Arc::ptr_eq(&f, &fifth_frame))
+                });
+                if is_fifth {
+                    elapsed = start.elapsed();
+                    reached_fifth = true;
+                    break;
+                }
+            }
+            assert!(reached_fifth, "stage.current_frame() must reach the 5th distinct frame");
+            assert!(
+                renders_check.load(Ordering::SeqCst) >= 5,
+                "at least 5 renders must occur to present all 5 frames (got {})",
+                renders_check.load(Ordering::SeqCst)
+            );
+            assert!(
+                elapsed < Duration::from_millis(200),
+                "5 frames must be presented in well under 200ms without 50ms polling stall (took {elapsed:?})"
+            );
+            cx.update(|cx| {
+                stage_async.update(cx, |s, cx| s.set_paused(true, cx));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn background_stage_auto_clears_previous_frame_after_crossfade() {
+    use std::sync::Arc;
+    use std::time::Duration;
+    use hyperx_ui::home_stage::video_surface::VideoFrameSource;
+
+    struct SingleFrameSource;
+
+    impl VideoFrameSource for SingleFrameSource {
+        fn next_frame(&mut self) -> Result<Option<Arc<gpui::RenderImage>>, String> {
+            let px = image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 100, 50, 255]));
+            Ok(Some(Arc::new(gpui::RenderImage::new(vec![
+                image::Frame::new(px),
+            ]))))
+        }
+    }
+
+    let temp_dir = create_temp_dir("auto_clear_prev");
+    let video_a = temp_dir.join("a.mp4");
+    let video_b = temp_dir.join("b.mp4");
+    std::fs::write(&video_a, b"dummy a").unwrap();
+    std::fs::write(&video_b, b"dummy b").unwrap();
+    let video_a_str = video_a.to_string_lossy().to_string();
+    let video_b_str = video_b.to_string_lossy().to_string();
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(|cx| {
+            let mut st = BackgroundStage::new(cx);
+            st.set_frame_source_factory(Arc::new(|_| Ok(Box::new(SingleFrameSource))));
+            st
+        });
+
+        let stage_async = stage.clone();
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_video(Some(video_a_str.clone()), cx);
+                });
+            });
+
+            for _ in 0..25 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_video_frame());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+
+            cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_video(Some(video_b_str.clone()), cx);
+                    assert!(
+                        s.has_previous_frame(),
+                        "has_previous_frame() must be true right after switching from video A to video B"
+                    );
+                });
+            });
+
+            // Wait for 520ms crossfade + 40ms buffer (~620ms total).
+            cx.background_executor().timer(Duration::from_millis(620)).await;
+
+            cx.update(|cx| {
+                assert!(
+                    !stage_async.read(cx).has_previous_frame(),
+                    "has_previous_frame() must become false after crossfade cleanup timer fires"
+                );
+                // Switch back to cached video A (ApplyCachedPoster path).
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_video(Some(video_a_str.clone()), cx);
+                    assert!(
+                        s.has_previous_frame(),
+                        "has_previous_frame() must be true right after switching back to cached video A"
+                    );
+                });
+            });
+
+            cx.background_executor().timer(Duration::from_millis(620)).await;
+
+            cx.update(|cx| {
+                assert!(
+                    !stage_async.read(cx).has_previous_frame(),
+                    "has_previous_frame() must become false after cached ApplyCachedPoster crossfade cleanup timer fires"
+                );
+                stage_async.update(cx, |s, cx| s.set_paused(true, cx));
                 cx.quit();
             });
         })

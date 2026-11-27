@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
-    ParentElement, Render, Styled, Window, div, img, linear_color_stop, linear_gradient,
+    ParentElement, Render, Styled, Task, Window, div, ease_out_quint, img, linear_color_stop,
+    linear_gradient,
 };
 use hyperx_components::ThemeExt;
 use hyperx_components::tokens::DesignTokens;
@@ -18,7 +19,9 @@ use hyperx_home_stage::background::{
 };
 
 use crate::assets::CachedImageHandle;
-use crate::home_stage::video_surface::{VideoFrameSource, spawn_ffmpeg_render_source};
+use crate::home_stage::video_surface::{
+    FfmpegKillHandle, VideoFrameSource, spawn_ffmpeg_render_source,
+};
 
 /// Factory producing a frame source for a background video path (defaulting to the embedded `ffmpeg` sidecar).
 pub type FrameSourceFactory =
@@ -59,6 +62,11 @@ pub struct BackgroundStage {
     uploaded_frames: HashSet<usize>,
     retired_frames: Vec<CachedImageHandle>,
     frame_presented: Arc<AtomicBool>,
+    present_wake_tx: Option<async_channel::Sender<()>>,
+    active_kill_handle: Option<FfmpegKillHandle>,
+    video_task: Option<Task<()>>,
+    crossfade_cleanup_task: Option<Task<()>>,
+    spawn_debounce: Duration,
     frame_source_factory: FrameSourceFactory,
 }
 
@@ -75,6 +83,11 @@ impl BackgroundStage {
             uploaded_frames: HashSet::new(),
             retired_frames: Vec::new(),
             frame_presented: Arc::new(AtomicBool::new(true)),
+            present_wake_tx: None,
+            active_kill_handle: None,
+            video_task: None,
+            crossfade_cleanup_task: None,
+            spawn_debounce: Duration::from_millis(65),
             frame_source_factory: default_frame_source_factory(),
         }
     }
@@ -82,6 +95,35 @@ impl BackgroundStage {
     /// Overrides the frame source factory (intended for deterministic headless tests).
     pub fn set_frame_source_factory(&mut self, factory: FrameSourceFactory) {
         self.frame_source_factory = factory;
+        self.spawn_debounce = Duration::ZERO;
+    }
+
+    fn stop_active_decoder(&mut self) {
+        self.present_wake_tx = None;
+        self.video_task = None;
+        if let Some(kh) = self.active_kill_handle.take() {
+            kh.kill_now();
+        }
+    }
+
+    fn schedule_crossfade_cleanup(&mut self, cx: &mut Context<Self>) {
+        self.crossfade_cleanup_task = None;
+        if self.previous_frame.is_none() {
+            return;
+        }
+        let expected_transition = self.state.transition_id();
+        let delay = cx.tokens().motion.bg_crossfade() + Duration::from_millis(40);
+        self.crossfade_cleanup_task = Some(cx.spawn(async move |entity, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = entity.update(cx, |this, cx| {
+                if this.state.transition_id() == expected_transition
+                    && let Some(prev) = this.previous_frame.take()
+                {
+                    this.retire_frame_if_uncached(prev);
+                    cx.notify();
+                }
+            });
+        }));
     }
 
     /// Returns the number of GPU-uploaded frames queued for `window.drop_image` on next render.
@@ -122,6 +164,8 @@ impl BackgroundStage {
         if self.state.video_path() == video_path.as_deref() {
             return;
         }
+        self.stop_active_decoder();
+        self.crossfade_cleanup_task = None;
 
         if let Some(prev) = self.previous_frame.take() {
             self.retire_frame_if_uncached(prev);
@@ -141,6 +185,7 @@ impl BackgroundStage {
                 start_loop,
             } => {
                 self.video_frame = self.video_poster_cache.get(&video_path).cloned();
+                self.schedule_crossfade_cleanup(cx);
                 if start_loop {
                     self.start_video_loop(video_path, generation, false, cx);
                 }
@@ -150,6 +195,31 @@ impl BackgroundStage {
                 generation,
                 poster_only,
             } => {
+                if !is_static_image_path(Path::new(&video_path))
+                    && let Some(poster_thumb) =
+                        Path::new(&video_path).parent().map(|p| p.join("poster_thumb.jpg"))
+                    && poster_thumb.is_file()
+                {
+                    cx.spawn(async move |entity, cx| {
+                        let decoded = cx
+                            .background_executor()
+                            .spawn(async move { decode_static_image_to_render(&poster_thumb) })
+                            .await;
+                        if let Ok(poster) = decoded {
+                            let _ = entity.update(cx, |this, cx| {
+                                if this.state.video_generation() == generation
+                                    && this.video_frame.is_none()
+                                {
+                                    this.video_frame = Some(poster);
+                                    this.state.advance_transition();
+                                    this.schedule_crossfade_cleanup(cx);
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    })
+                    .detach();
+                }
                 self.start_video_loop(video_path, generation, poster_only, cx);
             }
             VideoChangeAction::Cleared => {
@@ -181,6 +251,8 @@ impl BackgroundStage {
         match action {
             PauseChangeAction::NoChange => return,
             PauseChangeAction::PausedWithCachedPoster { video_path } => {
+                self.stop_active_decoder();
+                self.crossfade_cleanup_task = None;
                 if let Some(prev) = self.previous_frame.take() {
                     self.retire_frame_if_uncached(prev);
                 }
@@ -190,12 +262,16 @@ impl BackgroundStage {
                 video_path,
                 generation,
             } => {
+                self.stop_active_decoder();
+                self.crossfade_cleanup_task = None;
                 if let Some(prev) = self.previous_frame.take() {
                     self.retire_frame_if_uncached(prev);
                 }
                 self.start_video_loop(video_path, generation, true, cx);
             }
             PauseChangeAction::PausedHoldFrame | PauseChangeAction::PausedIdle => {
+                self.stop_active_decoder();
+                self.crossfade_cleanup_task = None;
                 if let Some(prev) = self.previous_frame.take() {
                     self.retire_frame_if_uncached(prev);
                 }
@@ -204,6 +280,7 @@ impl BackgroundStage {
                 video_path,
                 generation,
             } => {
+                self.stop_active_decoder();
                 self.start_video_loop(video_path, generation, false, cx);
             }
         }
@@ -243,6 +320,7 @@ impl BackgroundStage {
         poster_only: bool,
         cx: &mut Context<Self>,
     ) {
+        self.stop_active_decoder();
         if is_static_image_path(Path::new(&video_path)) {
             cx.spawn(async move |entity, cx| {
                 let vp_for_decode = video_path.clone();
@@ -257,12 +335,21 @@ impl BackgroundStage {
                     }
                     match decoded {
                         Ok(frame) => {
-                            this.video_poster_cache
-                                .insert(video_path, Arc::clone(&frame));
-                            this.video_frame = Some(frame);
+                            if let Some((_old_key, old_poster)) = this
+                                .video_poster_cache
+                                .insert(video_path, Arc::clone(&frame))
+                            {
+                                this.retire_frame_if_uncached(old_poster);
+                            }
+                            if let Some(old_frame) = this.video_frame.replace(frame) {
+                                this.retire_frame_if_uncached(old_frame);
+                            }
+                            this.schedule_crossfade_cleanup(cx);
                         }
                         Err(_) => {
-                            this.video_frame = None;
+                            if let Some(old_frame) = this.video_frame.take() {
+                                this.retire_frame_if_uncached(old_frame);
+                            }
                         }
                     }
                     cx.notify();
@@ -276,7 +363,27 @@ impl BackgroundStage {
         let frame_presented = Arc::clone(&self.frame_presented);
         frame_presented.store(true, Ordering::Release);
 
-        cx.spawn(async move |entity, cx| {
+        let (wake_tx, wake_rx) = async_channel::bounded::<()>(1);
+        self.present_wake_tx = Some(wake_tx);
+
+        let should_debounce = !poster_only
+            && self.spawn_debounce > Duration::ZERO
+            && (self.video_frame.is_some() || self.previous_frame.is_some());
+        let debounce = self.spawn_debounce;
+
+        self.video_task = Some(cx.spawn(async move |entity, cx| {
+            if should_debounce {
+                cx.background_executor().timer(debounce).await;
+                let still_valid = entity
+                    .read_with(cx, |this, _| {
+                        this.state.video_generation() == generation && !this.state.is_paused()
+                    })
+                    .unwrap_or(false);
+                if !still_valid {
+                    return;
+                }
+            }
+
             let vp_for_spawn = video_path.clone();
             let decoder_res = cx
                 .background_executor()
@@ -286,15 +393,55 @@ impl BackgroundStage {
             let Ok(mut decoder) = decoder_res else {
                 let _ = entity.update(cx, |this, cx| {
                     if this.state.video_generation() == generation {
-                        this.video_frame = None;
+                        if let Some(old) = this.video_frame.take() {
+                            this.retire_frame_if_uncached(old);
+                        }
                         cx.notify();
                     }
                 });
                 return;
             };
 
+            let kill_handle = decoder.kill_handle();
+            let stored = entity
+                .update(cx, |this, _| {
+                    if this.state.video_generation() == generation
+                        && (poster_only || !this.state.is_paused())
+                    {
+                        this.active_kill_handle = kill_handle.clone();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !stored {
+                if let Some(kh) = kill_handle {
+                    kh.kill_now();
+                }
+                return;
+            }
+
+            let (frame_tx, frame_rx) = async_channel::bounded::<CachedImageHandle>(2);
+            let reader_res = std::thread::Builder::new()
+                .name("hyperx-video-reader".into())
+                .spawn(move || {
+                    while let Ok(Some(frame)) = decoder.next_frame() {
+                        if frame_tx.send_blocking(frame).is_err() || poster_only {
+                            break;
+                        }
+                    }
+                });
+            if reader_res.is_err() {
+                return;
+            }
+
             let mut cached_poster = false;
             loop {
+                let Ok(frame) = frame_rx.recv().await else {
+                    break;
+                };
+
                 let keep_going = entity
                     .read_with(cx, |this, _| {
                         this.state.video_generation() == generation
@@ -307,76 +454,59 @@ impl BackgroundStage {
 
                 // Backpressure when the window is occluded / on another Wayland workspace:
                 // wait until `render()` actually presents the last decoded frame before
-                // pulling the next 1080p BGRA frame from ffmpeg.
-                if !poster_only && !frame_presented.load(Ordering::Acquire) {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(50))
-                        .await;
-                    continue;
+                // pulling the next 1080p BGRA frame from the pre-decode buffer.
+                if !poster_only
+                    && !frame_presented.load(Ordering::Acquire)
+                    && wake_rx.recv().await.is_err()
+                {
+                    break;
                 }
 
-                let (dec, frame_res) = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let res = decoder.next_frame();
-                        (decoder, res)
-                    })
-                    .await;
-                decoder = dec;
-
-                match frame_res {
-                    Ok(Some(frame)) => {
-                        let vp_key = video_path.clone();
-                        let updated = entity
-                            .update(cx, |this, cx| {
-                                if this.state.video_generation() == generation
-                                    && (poster_only || !this.state.is_paused())
+                let vp_key = video_path.clone();
+                let updated = entity
+                    .update(cx, |this, cx| {
+                        if this.state.video_generation() == generation
+                            && (poster_only || !this.state.is_paused())
+                        {
+                            let is_first_frame = this.video_frame.is_none();
+                            if !cached_poster {
+                                if let Some((_old_key, old_poster)) = this
+                                    .video_poster_cache
+                                    .insert(vp_key, Arc::clone(&frame))
                                 {
-                                    let is_first_frame = this.video_frame.is_none();
-                                    if !cached_poster {
-                                        if let Some((_old_key, old_poster)) = this
-                                            .video_poster_cache
-                                            .insert(vp_key, Arc::clone(&frame))
-                                        {
-                                            this.retire_frame_if_uncached(old_poster);
-                                        }
-                                        cached_poster = true;
-                                    }
-                                    if is_first_frame {
-                                        this.state.advance_transition();
-                                    }
-                                    if let Some(old_frame) = this.video_frame.replace(frame) {
-                                        this.retire_frame_if_uncached(old_frame);
-                                    }
-                                    if !poster_only {
-                                        this.frame_presented.store(false, Ordering::Release);
-                                    }
-                                    cx.notify();
-                                    true
-                                } else {
-                                    false
+                                    this.retire_frame_if_uncached(old_poster);
                                 }
-                            })
-                            .unwrap_or(false);
-                        if !updated || poster_only {
-                            break;
-                        }
-                    }
-                    Ok(None) | Err(_) => {
-                        let _ = entity.update(cx, |this, cx| {
-                            if this.state.video_generation() == generation {
-                                if let Some(old_frame) = this.video_frame.take() {
-                                    this.retire_frame_if_uncached(old_frame);
-                                }
-                                cx.notify();
+                                cached_poster = true;
                             }
-                        });
-                        break;
-                    }
+                            if is_first_frame {
+                                this.state.advance_transition();
+                                this.schedule_crossfade_cleanup(cx);
+                            }
+                            if let Some(old_frame) = this.video_frame.replace(frame) {
+                                this.retire_frame_if_uncached(old_frame);
+                            }
+                            if !poster_only {
+                                this.frame_presented.store(false, Ordering::Release);
+                                while wake_rx.try_recv().is_ok() {}
+                            }
+                            cx.notify();
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if !updated || poster_only {
+                    break;
                 }
             }
-        })
-        .detach();
+        }));
+    }
+}
+
+impl Drop for BackgroundStage {
+    fn drop(&mut self) {
+        self.stop_active_decoder();
     }
 }
 
@@ -386,6 +516,9 @@ impl Render for BackgroundStage {
             let _ = window.drop_image(retired);
         }
         self.frame_presented.store(true, Ordering::Release);
+        if let Some(ref tx) = self.present_wake_tx {
+            let _ = tx.try_send(());
+        }
         let t = *cx.tokens();
 
         let mut root = div()
@@ -417,7 +550,7 @@ impl Render for BackgroundStage {
             self.uploaded_frames
                 .insert(Arc::as_ptr(&video_handle) as usize);
             let anim_id = ElementId::NamedInteger("bg_crossfade".into(), self.state.transition_id());
-            let duration = t.motion.normal();
+            let duration = t.motion.bg_crossfade();
             let video_layer = div()
                 .id("background_video_layer")
                 .size_full()
@@ -426,7 +559,7 @@ impl Render for BackgroundStage {
                 .child(img(ImageSource::Render(video_handle)).size_full())
                 .with_animation(
                     anim_id,
-                    Animation::new(duration),
+                    Animation::new(duration).with_easing(ease_out_quint()),
                     move |el, delta| el.opacity(delta),
                 );
             root = root.child(video_layer);
