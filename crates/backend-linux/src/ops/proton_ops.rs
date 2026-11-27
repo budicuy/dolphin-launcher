@@ -27,7 +27,7 @@ pub const DEFAULT_PROTON_MANIFEST_URL: &str =
 #[allow(dead_code)]
 pub(crate) struct ProtonReleaseManifest {
     #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
+    pub schema_version: u8,
     pub version: String,
     #[serde(default)]
     pub tag: String,
@@ -45,7 +45,7 @@ pub(crate) struct ProtonReleaseManifest {
     pub release_notes: String,
 }
 
-fn default_schema_version() -> u32 {
+fn default_schema_version() -> u8 {
     1
 }
 

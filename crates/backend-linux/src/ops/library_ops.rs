@@ -438,7 +438,7 @@ impl LinuxBackend {
                     display_name: display_name.clone(),
                     icon_path,
                     installed_version: detected_version,
-                    sort_order: guard.installs.len(),
+                    sort_order: u16::try_from(guard.installs.len()).unwrap_or(u16::MAX),
                     install_path: install_dir_path.to_string_lossy().to_string(),
                     executable_path: exe_path.to_string_lossy().to_string(),
                     installed_size_bytes,
@@ -536,12 +536,12 @@ impl LinuxBackend {
 
                 for inst in &mut guard.installs {
                     if let Some(pos) = ordered_ids.iter().position(|id| id == &inst.id) {
-                        inst.sort_order = pos;
+                        inst.sort_order = u16::try_from(pos).unwrap_or(u16::MAX);
                     }
                 }
                 guard.installs.sort_by_key(|i| i.sort_order);
                 for (idx, inst) in guard.installs.iter_mut().enumerate() {
-                    inst.sort_order = idx;
+                    inst.sort_order = u16::try_from(idx).unwrap_or(u16::MAX);
                 }
                 inner.store.save_atomic(&guard)?;
 
@@ -596,9 +596,9 @@ impl LinuxBackend {
                 if let Some(a) = patch.gamescope_args {
                     inst.settings.gamescope_args = a;
                 }
-                if let Some(q) = patch.wuwa_quality {
+                if let Some(opt_tier) = patch.wuwa_quality {
                     inst.settings.wuwa_quality =
-                        crate::ops::download_ops::normalize_wuwa_quality_tier(&q);
+                        opt_tier.map(|t| t.as_str().to_string()).unwrap_or_default();
                 }
                 if let Some(gb) = patch.shader_cache_size_gb {
                     inst.settings.shader_cache_size_gb =
@@ -713,7 +713,7 @@ impl LinuxBackend {
 
                 // Maintain sort_order and selected_install_id consistency
                 for (idx, inst) in guard.installs.iter_mut().enumerate() {
-                    inst.sort_order = idx;
+                    inst.sort_order = u16::try_from(idx).unwrap_or(u16::MAX);
                 }
 
                 if guard.selected_install_id.as_deref() == Some(&id) {

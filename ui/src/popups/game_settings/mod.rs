@@ -140,11 +140,9 @@ impl GameSettingsModal {
                 }
                 if let Some(settings) = lib.settings.get(&id) {
                     let resolved = resolve_active_wuwa_quality(
-                        &settings.wuwa_quality,
+                        settings.wuwa_quality,
                         &this.ctrl.installed_optional_packages,
-                    )
-                    .unwrap_or("")
-                    .to_string();
+                    );
                     this.ctrl.active_wuwa_quality = resolved;
                 }
             }
@@ -422,11 +420,9 @@ impl GameSettingsModal {
             .unwrap_or_else(|| default_install_settings(install_id));
 
         self.ctrl.active_wuwa_quality = hyperx_game_settings_ctrl::resolve_active_wuwa_quality(
-            &current_settings.wuwa_quality,
+            current_settings.wuwa_quality,
             &self.ctrl.installed_optional_packages,
-        )
-        .unwrap_or("")
-        .to_string();
+        );
         self.ctrl.pending_quality_download = None;
         self.ctrl.active_shader_cache_size_gb =
             hyperx_domain::normalize_shader_cache_size_gb(current_settings.shader_cache_size_gb);
@@ -917,13 +913,13 @@ impl Render for GameSettingsModal {
                     .p(t.scale.space_lg())
                     .child(dialog),
             );
-        } else if let Some(pending_tier) = self.ctrl.pending_quality_download.clone() {
-            let tier_upper = pending_tier.to_uppercase();
+        } else if let Some(pending_tier) = self.ctrl.pending_quality_download {
+            let tier_upper = pending_tier.label();
             let size_str = self
                 .ctrl
                 .available_optional_packages
                 .iter()
-                .find(|p| p.id.eq_ignore_ascii_case(&pending_tier))
+                .find(|p| p.id.eq_ignore_ascii_case(pending_tier.as_str()))
                 .map(|p| hyperx_app_state::format_bytes(p.download_size_bytes));
             let msg = if let Some(sz) = size_str {
                 format!(

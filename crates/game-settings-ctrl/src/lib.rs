@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use hyperx_domain::{
     DEFAULT_SHADER_CACHE_SIZE_GB, GameSettingTab, InstallSettingPatch, InstallSettings,
     OptionalPackageInfo, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo, UninstallOptions,
-    normalize_shader_cache_size_gb,
+    WuwaQualityTier, normalize_shader_cache_size_gb,
 };
 
 /// Complete canonical list of all 5 Linux GameSettings tabs.
@@ -64,33 +64,31 @@ pub fn next_focus_index(current: Option<usize>, count: usize, reverse: bool) -> 
     }
 }
 
-/// Normalizes a WuWa quality tier string (`sd`, `hd`, `uhd`, case-insensitive).
-pub fn normalize_wuwa_quality(raw: &str) -> Option<&'static str> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "sd" => Some("sd"),
-        "hd" => Some("hd"),
-        "uhd" => Some("uhd"),
-        _ => None,
-    }
-}
-
 /// Resolves the active WuWa quality tier from `wuwa_quality` and `installed_packages`.
-/// If `wuwa_quality` is valid and either `installed_packages` is empty or contains it, returns it.
-/// Otherwise falls back to the highest installed tier (`uhd` > `hd` > `sd`), or `None`.
+/// If `wuwa_quality` is `Some(q)` and either `installed_packages` is empty or contains it, returns it.
+/// Otherwise falls back to the highest installed tier (`Uhd` > `Hd` > `Sd`), or `None`.
 pub fn resolve_active_wuwa_quality(
-    wuwa_quality: &str,
+    wuwa_quality: Option<WuwaQualityTier>,
     installed_packages: &HashSet<String>,
-) -> Option<&'static str> {
-    if let Some(q) = normalize_wuwa_quality(wuwa_quality)
+) -> Option<WuwaQualityTier> {
+    if let Some(q) = wuwa_quality
         && (installed_packages.is_empty()
-            || installed_packages.iter().any(|p| p.eq_ignore_ascii_case(q)))
+            || installed_packages
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(q.as_str())))
     {
         return Some(q);
     }
-    ["uhd", "hd", "sd"].into_iter().find(|&tier| {
+    [
+        WuwaQualityTier::Uhd,
+        WuwaQualityTier::Hd,
+        WuwaQualityTier::Sd,
+    ]
+    .into_iter()
+    .find(|&tier| {
         installed_packages
             .iter()
-            .any(|p| p.eq_ignore_ascii_case(tier))
+            .any(|p| p.eq_ignore_ascii_case(tier.as_str()))
     })
 }
 
@@ -133,7 +131,7 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         enable_gamemode: false,
         enable_gamescope: false,
         gamescope_args: String::new(),
-        wuwa_quality: String::new(),
+        wuwa_quality: None,
         shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
     }
 }
@@ -149,7 +147,7 @@ pub fn build_install_setting_patch(
     enable_gamemode: bool,
     enable_gamescope: bool,
     gamescope_args: &str,
-    wuwa_quality: &str,
+    wuwa_quality: Option<WuwaQualityTier>,
     shader_cache_size_gb: u8,
 ) -> InstallSettingPatch {
     InstallSettingPatch {
@@ -161,7 +159,7 @@ pub fn build_install_setting_patch(
         enable_gamemode: Some(enable_gamemode),
         enable_gamescope: Some(enable_gamescope),
         gamescope_args: Some(gamescope_args.to_string()),
-        wuwa_quality: Some(normalize_wuwa_quality(wuwa_quality).unwrap_or("").to_string()),
+        wuwa_quality: Some(wuwa_quality),
         shader_cache_size_gb: Some(normalize_shader_cache_size_gb(shader_cache_size_gb)),
     }
 }
@@ -192,8 +190,8 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     if let Some(ref gsa) = patch.gamescope_args {
         settings.gamescope_args = gsa.clone();
     }
-    if let Some(ref wq) = patch.wuwa_quality {
-        settings.wuwa_quality = wq.clone();
+    if let Some(wq) = patch.wuwa_quality {
+        settings.wuwa_quality = wq;
     }
     if let Some(sc) = patch.shader_cache_size_gb {
         settings.shader_cache_size_gb = normalize_shader_cache_size_gb(sc);
@@ -227,8 +225,8 @@ pub struct GameSettingsController {
     pub is_loading_packs: bool,
     pub packs_error: Option<String>,
     pub packs_generation: u64,
-    pub active_wuwa_quality: String,
-    pub pending_quality_download: Option<String>,
+    pub active_wuwa_quality: Option<WuwaQualityTier>,
+    pub pending_quality_download: Option<WuwaQualityTier>,
     pub pending_pack_removal: Option<(String, String)>,
     pub active_shader_cache_size_gb: u8,
     pub shader_cache_info: Option<ShaderCacheInfo>,
@@ -250,7 +248,7 @@ impl Default for GameSettingsController {
             is_loading_packs: false,
             packs_error: None,
             packs_generation: 0,
-            active_wuwa_quality: String::new(),
+            active_wuwa_quality: None,
             pending_quality_download: None,
             pending_pack_removal: None,
             active_shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
@@ -489,24 +487,27 @@ mod tests {
 
     #[test]
     fn resolve_active_wuwa_quality_handles_active_and_fallback_tiers() {
-        assert_eq!(normalize_wuwa_quality(" HD "), Some("hd"));
-        assert_eq!(normalize_wuwa_quality("unknown"), None);
-
         let empty = HashSet::new();
-        assert_eq!(resolve_active_wuwa_quality("hd", &empty), Some("hd"));
-        assert_eq!(resolve_active_wuwa_quality("", &empty), None);
+        assert_eq!(
+            resolve_active_wuwa_quality(Some(WuwaQualityTier::Hd), &empty),
+            Some(WuwaQualityTier::Hd)
+        );
+        assert_eq!(resolve_active_wuwa_quality(None, &empty), None);
 
         let both = HashSet::from(["hd".to_string(), "uhd".to_string()]);
-        assert_eq!(resolve_active_wuwa_quality("hd", &both), Some("hd"));
+        assert_eq!(
+            resolve_active_wuwa_quality(Some(WuwaQualityTier::Hd), &both),
+            Some(WuwaQualityTier::Hd)
+        );
 
         let only_sd_hd = HashSet::from(["sd".to_string(), "hd".to_string()]);
         assert_eq!(
-            resolve_active_wuwa_quality("uhd", &only_sd_hd),
-            Some("hd")
+            resolve_active_wuwa_quality(Some(WuwaQualityTier::Uhd), &only_sd_hd),
+            Some(WuwaQualityTier::Hd)
         );
         assert_eq!(
-            resolve_active_wuwa_quality("", &only_sd_hd),
-            Some("hd")
+            resolve_active_wuwa_quality(None, &only_sd_hd),
+            Some(WuwaQualityTier::Hd)
         );
     }
 
@@ -521,12 +522,12 @@ mod tests {
             true,
             false,
             "",
-            "HD",
+            Some(WuwaQualityTier::Hd),
             2,
         );
         let mut settings = default_install_settings("wuwa-1");
         apply_install_setting_patch(&mut settings, &patch);
-        assert_eq!(settings.wuwa_quality, "hd");
+        assert_eq!(settings.wuwa_quality, Some(WuwaQualityTier::Hd));
         assert!(settings.enable_mangohud);
         assert!(settings.enable_gamemode);
 
@@ -646,7 +647,7 @@ mod tests {
             false,
             false,
             "",
-            "",
+            None,
             100,
         );
         let mut settings = default_install_settings("wuwa-1");
@@ -663,7 +664,7 @@ mod tests {
             false,
             false,
             "",
-            "",
+            None,
             99,
         );
         apply_install_setting_patch(&mut settings, &patch_invalid);

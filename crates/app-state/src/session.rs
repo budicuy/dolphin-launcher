@@ -67,7 +67,7 @@ impl SessionState {
     }
 
     /// Returns the unread notification badge count.
-    pub fn unread_count(&self) -> usize {
+    pub fn unread_count(&self) -> u16 {
         self.notifications.unread_count()
     }
 

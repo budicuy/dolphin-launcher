@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use hyperx_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
@@ -77,7 +77,7 @@ pub(super) async fn process_kuro_file(
             let rel_str = rel.to_string_lossy().into_owned();
             let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
             st.completed_keys.insert(file_plan.dest.clone());
-            st.created_files.push(rel_str.clone());
+            st.created_files.push(PathBuf::from(&rel_str));
             return Ok(Some(rel_str));
         }
         let _ = tokio::fs::remove_file(&part_path).await;
@@ -230,6 +230,6 @@ pub(super) async fn process_kuro_file(
     let rel_str = rel.to_string_lossy().into_owned();
     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
     st.completed_keys.insert(file_plan.dest.clone());
-    st.created_files.push(rel_str.clone());
+    st.created_files.push(PathBuf::from(&rel_str));
     Ok(Some(rel_str))
 }

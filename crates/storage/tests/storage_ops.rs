@@ -199,10 +199,10 @@ fn test_wuwa_quality_persisted_legacy_default_and_roundtrip() {
         serde_json::from_str(legacy_json).expect("legacy config without wuwa_quality");
     assert_eq!(parsed.wuwa_quality, "");
     let domain = parsed.to_domain("wuwa-1", "Wuthering Waves.exe");
-    assert_eq!(domain.wuwa_quality, "");
+    assert_eq!(domain.wuwa_quality, None);
 
     let mut updated = domain;
-    updated.wuwa_quality = "hd".to_string();
+    updated.wuwa_quality = Some(hyperx_domain::WuwaQualityTier::Hd);
     let persisted = hyperx_storage::PersistedInstallSettings::from_domain(&updated);
     let serialized = serde_json::to_string(&persisted).expect("serialize");
     let reloaded: hyperx_storage::PersistedInstallSettings =
@@ -212,6 +212,6 @@ fn test_wuwa_quality_persisted_legacy_default_and_roundtrip() {
         reloaded
             .to_domain("wuwa-1", "Wuthering Waves.exe")
             .wuwa_quality,
-        "hd"
+        Some(hyperx_domain::WuwaQualityTier::Hd)
     );
 }

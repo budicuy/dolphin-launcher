@@ -6,12 +6,13 @@ use serde::{Deserialize, Serialize};
 
 use hyperx_domain::{
     AfterLaunchAction, BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings,
+    WuwaQualityTier, is_version_synced,
 };
 
 use crate::fs_ops::atomic_write_bytes;
 use crate::paths::LinuxDirs;
 
-fn default_schema_version() -> u32 {
+fn default_schema_version() -> u8 {
     1
 }
 
@@ -19,7 +20,7 @@ fn default_locale() -> String {
     "en_US".into()
 }
 
-fn default_download_workers() -> u32 {
+fn default_download_workers() -> u8 {
     6
 }
 
@@ -68,7 +69,7 @@ pub struct PersistedGlobalSettings {
     #[serde(default = "default_locale", alias = "language")]
     pub locale: String,
     #[serde(default = "default_download_workers")]
-    pub download_workers: u32,
+    pub download_workers: u8,
     #[serde(default)]
     pub max_download_speed_kbps: u64,
     #[serde(default)]
@@ -189,7 +190,7 @@ impl PersistedInstallSettings {
             enable_gamemode: self.gamemode,
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
-            wuwa_quality: self.wuwa_quality.clone(),
+            wuwa_quality: WuwaQualityTier::from_str_lossy(&self.wuwa_quality),
             shader_cache_size_gb: hyperx_domain::normalize_shader_cache_size_gb(
                 self.shader_cache_size_gb,
             ),
@@ -206,7 +207,10 @@ impl PersistedInstallSettings {
             prefix_path: s.prefix_path.clone(),
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
-            wuwa_quality: s.wuwa_quality.clone(),
+            wuwa_quality: s
+                .wuwa_quality
+                .map(|q| q.as_str().to_string())
+                .unwrap_or_default(),
             shader_cache_size_gb: hyperx_domain::normalize_shader_cache_size_gb(
                 s.shader_cache_size_gb,
             ),
@@ -225,7 +229,7 @@ pub struct PersistedInstall {
     #[serde(default)]
     pub installed_version: String,
     #[serde(default)]
-    pub sort_order: usize,
+    pub sort_order: u16,
     pub install_path: String,
     #[serde(default)]
     pub executable_path: String,
@@ -252,10 +256,7 @@ impl PersistedInstall {
     }
 
     pub fn to_details(&self, latest_version: Option<String>) -> InstallDetails {
-        let trimmed = self.installed_version.trim();
-        let version_synced = !trimmed.is_empty()
-            && !trimmed.eq_ignore_ascii_case("imported")
-            && !trimmed.eq_ignore_ascii_case("unknown");
+        let version_synced = is_version_synced(&self.installed_version);
         InstallDetails {
             id: self.id.clone(),
             game_id: self.game_id.clone(),
@@ -276,7 +277,7 @@ impl PersistedInstall {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigFileSchema {
     #[serde(default = "default_schema_version")]
-    pub schema_version: u32,
+    pub schema_version: u8,
     #[serde(default)]
     pub global: PersistedGlobalSettings,
     #[serde(default)]
@@ -529,5 +530,64 @@ mod tests {
         assert!(recovered.recovered_from_backup);
         assert_eq!(recovered.schema.global.default_install_dir, "/tmp/games");
         assert!(store.corrupt_path().exists());
+    }
+
+    #[test]
+    fn legacy_config_json_deserializes_cleanly() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "global": {
+                "download_workers": 6
+            },
+            "installs": [
+                {
+                    "id": "inst-1",
+                    "game_id": "wuwa",
+                    "display_name": "Wuthering Waves",
+                    "installed_version": "2.0.0",
+                    "sort_order": 2,
+                    "install_path": "/games/wuwa",
+                    "settings": {
+                        "wuwa_quality": ""
+                    }
+                },
+                {
+                    "id": "inst-2",
+                    "game_id": "wuwa",
+                    "display_name": "Wuthering Waves SD",
+                    "installed_version": "Imported",
+                    "sort_order": 3,
+                    "install_path": "/games/wuwa-sd",
+                    "settings": {
+                        "wuwa_quality": "sd"
+                    }
+                }
+            ]
+        }"#;
+
+        let parsed: ConfigFileSchema =
+            serde_json::from_str(legacy_json).expect("deserialize legacy config.json");
+        assert_eq!(parsed.schema_version, 1);
+        assert_eq!(parsed.global.download_workers, 6);
+        assert_eq!(parsed.installs.len(), 2);
+
+        assert_eq!(parsed.installs[0].sort_order, 2);
+        assert_eq!(
+            parsed.installs[0]
+                .settings
+                .to_domain("inst-1", "/exe")
+                .wuwa_quality,
+            None
+        );
+        assert!(parsed.installs[0].to_details(None).version_synced);
+
+        assert_eq!(parsed.installs[1].sort_order, 3);
+        let domain_sd = parsed.installs[1].settings.to_domain("inst-2", "/exe");
+        assert_eq!(domain_sd.wuwa_quality, Some(WuwaQualityTier::Sd));
+        assert_eq!(
+            PersistedInstallSettings::from_domain(&domain_sd).wuwa_quality,
+            "sd"
+        );
+        assert!(!parsed.installs[1].to_details(None).version_synced);
     }
 }

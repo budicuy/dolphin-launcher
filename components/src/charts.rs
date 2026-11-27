@@ -123,8 +123,10 @@ impl ChartGeometry {
             } else {
                 0.0
             };
-            let net_ratio = (sample.net_bps as f32 / max_bytes_per_sec as f32).clamp(0.0, 1.0);
-            let disk_ratio = (sample.disk_bps as f32 / max_bytes_per_sec as f32).clamp(0.0, 1.0);
+            let net_ratio =
+                (sample.net_bps as f64 / max_bytes_per_sec as f64).clamp(0.0, 1.0) as f32;
+            let disk_ratio =
+                (sample.disk_bps as f64 / max_bytes_per_sec as f64).clamp(0.0, 1.0) as f32;
 
             let net_y = (height - net_ratio * height).clamp(0.0, height);
             let disk_y = (height - disk_ratio * height).clamp(0.0, height);
@@ -583,5 +585,31 @@ impl RenderOnce for SpeedChartCanvas {
         } else {
             container
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chart_geometry_preserves_precision_above_16mb_s() {
+        let samples = vec![
+            TelemetrySample {
+                net_bps: 500_000_000,
+                disk_bps: 250_000_000,
+            },
+            TelemetrySample {
+                net_bps: 1_000_000_000,
+                disk_bps: 999_999_900,
+            },
+        ];
+
+        let geom = ChartGeometry::from_samples(&samples, 100.0, 100.0);
+        assert_eq!(geom.max_bytes_per_sec, 1_000_000_000);
+        assert!((geom.net_points[0].1 - 50.0).abs() < 1e-4);
+        assert!((geom.disk_points[0].1 - 75.0).abs() < 1e-4);
+        assert!((geom.net_points[1].1 - 0.0).abs() < 1e-4);
+        assert!(geom.disk_points[1].1 > 0.0);
     }
 }

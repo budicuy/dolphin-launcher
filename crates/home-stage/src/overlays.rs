@@ -8,11 +8,11 @@ use hyperx_domain::{
 };
 
 /// Clamps a normalized progress fraction to integer percentage `0..=100`.
-pub fn clamped_percent(fraction: f32) -> u32 {
+pub fn clamped_percent(fraction: f32) -> u8 {
     if fraction.is_nan() {
         return 0;
     }
-    (fraction.clamp(0.0, 1.0) * 100.0).round() as u32
+    (fraction.clamp(0.0, 1.0) * 100.0).round() as u8
 }
 
 /// Formats the installation version badge string, omitting the 'v' prefix for non-numeric labels such as "Imported".
@@ -440,6 +440,7 @@ mod tests {
         assert_eq!(clamped_percent(-0.2), 0);
         assert_eq!(clamped_percent(0.0), 0);
         assert_eq!(clamped_percent(0.346), 35);
+        assert_eq!(clamped_percent(0.996), 100);
         assert_eq!(clamped_percent(1.0), 100);
         assert_eq!(clamped_percent(1.8), 100);
     }

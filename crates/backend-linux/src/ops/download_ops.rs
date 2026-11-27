@@ -296,9 +296,11 @@ impl LinuxBackend {
 
                         let mut settings_changed = false;
                         if inst.game_id.eq_ignore_ascii_case("wuwa") {
-                            let current = normalize_wuwa_quality_tier(&inst.settings.wuwa_quality);
-                            let still_present = !current.is_empty()
-                                && remaining.iter().any(|p| p.eq_ignore_ascii_case(&current));
+                            let current =
+                                hyperx_domain::WuwaQualityTier::from_str_lossy(&inst.settings.wuwa_quality);
+                            let still_present = current.is_some_and(|tier| {
+                                remaining.iter().any(|p| p.eq_ignore_ascii_case(tier.as_str()))
+                            });
                             if !still_present {
                                 let fallback = highest_wuwa_quality_in(&remaining);
                                 if inst.settings.wuwa_quality != fallback {
@@ -381,15 +383,6 @@ impl LinuxBackend {
             }
             res
         })
-    }
-}
-
-pub(crate) fn normalize_wuwa_quality_tier(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "sd" => "sd".to_string(),
-        "hd" => "hd".to_string(),
-        "uhd" => "uhd".to_string(),
-        _ => String::new(),
     }
 }
 

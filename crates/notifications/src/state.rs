@@ -33,7 +33,7 @@ pub struct ToastNotification {
 pub struct NotificationState {
     pub active_toasts: Vec<ToastNotification>,
     pub notification_history: Vec<ToastNotification>,
-    pub unread_count: usize,
+    pub unread_count: u16,
     pub popup_notifications_enabled: bool,
     pub log_dir_path: PathBuf,
     file_logger: Option<SessionFileLogger>,
@@ -207,7 +207,7 @@ impl NotificationState {
     }
 
     /// Returns the number of unread notifications.
-    pub fn unread_count(&self) -> usize {
+    pub fn unread_count(&self) -> u16 {
         self.unread_count
     }
 
@@ -217,7 +217,7 @@ impl NotificationState {
             && self
                 .notification_history
                 .iter()
-                .take(self.unread_count)
+                .take(usize::from(self.unread_count))
                 .any(|item| item.is_error)
     }
 

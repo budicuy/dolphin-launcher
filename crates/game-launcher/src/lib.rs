@@ -31,7 +31,7 @@ pub const REQUIRED_PROTON_RUNTIME_FILES: &[&str] = &[
 
 #[derive(Debug, Clone, Deserialize)]
 struct HyperxNativeManifest {
-    schema_version: u32,
+    schema_version: u8,
     runner_mode: String,
     requires_steamrt: bool,
     #[serde(default)]
@@ -780,9 +780,9 @@ pub struct PersistedSessionInfo {
     pub install_id: String,
     pub session_token: String,
     pub pgid: Option<u32>,
-    pub wineprefix: String,
-    pub proton_path: String,
-    pub executable: String,
+    pub wineprefix: PathBuf,
+    pub proton_path: PathBuf,
+    pub executable: PathBuf,
 }
 
 impl PersistedSessionInfo {
@@ -824,9 +824,10 @@ pub fn collect_descendants(root_pid: u32, pid_ppid_pairs: &[(u32, u32)]) -> Vec<
 /// Returns true if a `/proc/<pid>/environ` NUL-delimited byte slice belongs to `info`.
 pub fn environ_matches_session(environ_bytes: &[u8], info: &PersistedSessionInfo) -> bool {
     let token_entry = format!("HYPERX_SESSION_ID={}", info.session_token);
-    let prefix_entry = (!info.wineprefix.is_empty()).then(|| format!("WINEPREFIX={}", info.wineprefix));
+    let prefix_str = info.wineprefix.to_string_lossy();
+    let prefix_entry = (!prefix_str.is_empty()).then(|| format!("WINEPREFIX={prefix_str}"));
     let compat_entry =
-        (!info.wineprefix.is_empty()).then(|| format!("STEAM_COMPAT_DATA_PATH={}", info.wineprefix));
+        (!prefix_str.is_empty()).then(|| format!("STEAM_COMPAT_DATA_PATH={prefix_str}"));
 
     for entry in environ_bytes.split(|&b| b == 0) {
         let Ok(s) = std::str::from_utf8(entry) else {
@@ -1240,9 +1241,9 @@ fn spawn_and_track_game_inner(
                     install_id,
                     session_token,
                     pgid: child.id(),
-                    wineprefix: plan.wineprefix.to_string_lossy().to_string(),
-                    proton_path: plan.proton_path.to_string_lossy().to_string(),
-                    executable: plan.executable.to_string_lossy().to_string(),
+                    wineprefix: plan.wineprefix.clone(),
+                    proton_path: plan.proton_path.clone(),
+                    executable: plan.executable.clone(),
                 };
                 info.save_to_file(&session_file);
                 on_event(BackendEvent::SessionChanged {
@@ -1328,9 +1329,9 @@ fn spawn_and_track_game_inner(
             install_id,
             session_token,
             pgid,
-            wineprefix: plan.wineprefix.to_string_lossy().to_string(),
-            proton_path: plan.proton_path.to_string_lossy().to_string(),
-            executable: plan.executable.to_string_lossy().to_string(),
+            wineprefix: plan.wineprefix.clone(),
+            proton_path: plan.proton_path.clone(),
+            executable: plan.executable.clone(),
         };
         session_info.save_to_file(&session_file);
         let session_file_for_task = session_file.clone();

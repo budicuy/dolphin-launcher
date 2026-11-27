@@ -32,9 +32,9 @@ async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
         install_id: "hsr".to_string(),
         session_token: token,
         pgid: Some(child.id()),
-        wineprefix: tmp.path().join("pfx").to_string_lossy().to_string(),
-        proton_path: String::new(),
-        executable: "/tmp/StarRail.exe".to_string(),
+        wineprefix: tmp.path().join("pfx"),
+        proton_path: std::path::PathBuf::new(),
+        executable: std::path::PathBuf::from("/tmp/StarRail.exe"),
     };
     info.save_to_file(&session_file);
     assert!(is_session_alive(&info));

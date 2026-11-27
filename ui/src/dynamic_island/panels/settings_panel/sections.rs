@@ -478,11 +478,11 @@ impl Render for IslandSettingsPanel {
                 speed_bps,
             } => {
                 let ratio = if *total_bytes > 0 {
-                    (*bytes_downloaded as f32 / *total_bytes as f32).clamp(0.0, 1.0)
+                    (*bytes_downloaded as f64 / *total_bytes as f64).clamp(0.0, 1.0) as f32
                 } else {
                     0.0
                 };
-                let pct = (ratio * 100.0).round() as u32;
+                let pct = (ratio * 100.0).round() as u8;
                 let mb_done = *bytes_downloaded as f64 / (1024.0 * 1024.0);
                 let mb_total = *total_bytes as f64 / (1024.0 * 1024.0);
                 let mb_speed = *speed_bps as f64 / (1024.0 * 1024.0);

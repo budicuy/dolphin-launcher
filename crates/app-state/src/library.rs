@@ -143,7 +143,7 @@ mod tests {
     fn make_card(
         id: &str,
         game_id: &str,
-        sort_order: usize,
+        sort_order: u16,
         icon_path: Option<&str>,
     ) -> InstallCard {
         InstallCard {

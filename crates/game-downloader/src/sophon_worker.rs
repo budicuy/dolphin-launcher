@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +12,15 @@ use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use super::disk_and_hash::file_matches_size_and_md5_with_progress;
 use super::pool_and_limiter::SharedRateLimiter;
 use super::{PersistedDownloadState, ProgressTracker};
+
+pub const MAX_PREALLOC_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) fn capped_prealloc_capacity(content_length: Option<u64>) -> usize {
+    content_length
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0)
+        .min(MAX_PREALLOC_BYTES)
+}
 
 #[allow(dead_code)]
 pub(super) async fn download_bytes_cancellable(
@@ -51,7 +60,7 @@ pub(super) async fn download_bytes_cancellable(
             }
         };
 
-        let mut buf = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
+        let mut buf = Vec::with_capacity(capped_prealloc_capacity(resp.content_length()));
         let mut stream_err = None;
         loop {
             if ctrl.is_paused() || ctrl.is_cancelled() {
@@ -263,6 +272,6 @@ pub(super) async fn process_sophon_asset(
     let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
     st.part_files.remove(&part_rel);
     st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
-    st.created_files.push(rel_str.clone());
+    st.created_files.push(PathBuf::from(&rel_str));
     Ok(Some(rel_str))
 }

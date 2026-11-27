@@ -2,7 +2,7 @@
 //! `.hyperx-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
 
 use std::collections::{HashSet, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -66,7 +66,7 @@ impl DownloadPlan {
 pub struct PersistedDownloadState {
     pub install_id: String,
     pub game_id: String,
-    pub install_dir: String,
+    pub install_dir: PathBuf,
     pub target_version: String,
     pub mode: GameDownloadMode,
     #[serde(default)]
@@ -74,7 +74,7 @@ pub struct PersistedDownloadState {
     #[serde(default)]
     pub completed_keys: HashSet<String>,
     #[serde(default)]
-    pub created_files: Vec<String>,
+    pub created_files: Vec<PathBuf>,
     #[serde(default)]
     pub part_files: HashSet<String>,
 }
@@ -305,7 +305,7 @@ impl ProgressTracker {
         let progress = if self.total_bytes == 0 {
             0.0
         } else {
-            (downloaded as f32 / self.total_bytes as f32).clamp(0.0, 1.0)
+            (downloaded as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
         };
         (self.on_event)(BackendEvent::JobProgress(JobProgressSample {
             job_id: self.job_id.clone(),
@@ -352,7 +352,7 @@ pub async fn run_game_download_job(
     ctrl: Arc<JobControl>,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<DownloadJobOutcome, BackendError> {
-    let worker_pool = Arc::new(WorkerPool::new(concurrency));
+    let worker_pool = Arc::new(WorkerPool::new(concurrency.clamp(1, 8) as u8));
     let rate_limiter = Arc::new(SharedRateLimiter::new(speed_limit_kbps));
     run_game_download_job_with_shared(
         http,
@@ -393,7 +393,7 @@ pub async fn run_game_download_job_with_shared(
         let empty = PersistedDownloadState {
             install_id: install_id.to_string(),
             game_id: game_id.to_string(),
-            install_dir: install_dir.to_string_lossy().into_owned(),
+            install_dir: install_dir.to_path_buf(),
             target_version: plan.version().to_string(),
             mode,
             selected_components: selected_components.to_vec(),
@@ -417,7 +417,7 @@ pub async fn run_game_download_job_with_shared(
         .unwrap_or_else(|| PersistedDownloadState {
             install_id: install_id.to_string(),
             game_id: game_id.to_string(),
-            install_dir: install_dir.to_string_lossy().into_owned(),
+            install_dir: install_dir.to_path_buf(),
             target_version: plan.version().to_string(),
             mode,
             selected_components: selected_components.to_vec(),
@@ -627,4 +627,69 @@ pub async fn run_game_download_job_with_shared(
         version: target_version,
         managed_files,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sophon_worker::{MAX_PREALLOC_BYTES, capped_prealloc_capacity};
+
+    #[test]
+    fn progress_tracker_preserves_f64_precision_above_16mb() {
+        let total_50gb: u64 = 50 * 1024 * 1024 * 1024;
+        let last_progress = Arc::new(Mutex::new(None::<f32>));
+        let last_progress_cb = Arc::clone(&last_progress);
+        let tracker = ProgressTracker::new(
+            "job-50gb".to_string(),
+            total_50gb,
+            Arc::new(move |ev| {
+                if let BackendEvent::JobProgress(sample) = ev {
+                    *last_progress_cb.lock().unwrap() = Some(sample.progress);
+                }
+            }),
+        );
+
+        tracker.add_disk_write_and_done(total_50gb / 2 + 1024 * 1024);
+        tracker.maybe_emit(true);
+
+        let emitted = last_progress.lock().unwrap().expect("progress emitted");
+        let expected = ((total_50gb / 2 + 1024 * 1024) as f64 / total_50gb as f64) as f32;
+        assert!((emitted - expected).abs() < 1e-6);
+        assert!(emitted > 0.5);
+    }
+
+    #[test]
+    fn persisted_download_state_json_round_trip() {
+        let raw_json = r#"{
+            "install_id": "hsr-1",
+            "game_id": "hsr",
+            "install_dir": "/games/hsr",
+            "target_version": "2.0.0",
+            "mode": "FreshInstall",
+            "selected_components": ["core"],
+            "completed_keys": ["k1"],
+            "created_files": ["a.pck", "Sub/b.bin"],
+            "part_files": ["a.pck.hxpart"]
+        }"#;
+
+        let parsed: PersistedDownloadState =
+            serde_json::from_str(raw_json).expect("deserialize legacy string paths");
+        assert_eq!(parsed.install_dir, PathBuf::from("/games/hsr"));
+        assert_eq!(
+            parsed.created_files,
+            vec![PathBuf::from("a.pck"), PathBuf::from("Sub/b.bin")]
+        );
+
+        let reserialized = serde_json::to_value(&parsed).expect("serialize to json");
+        assert_eq!(reserialized["install_dir"], "/games/hsr");
+        assert_eq!(reserialized["created_files"][0], "a.pck");
+        assert_eq!(reserialized["created_files"][1], "Sub/b.bin");
+    }
+
+    #[test]
+    fn capped_prealloc_capacity_bounds_large_content_length() {
+        assert_eq!(capped_prealloc_capacity(Some(u64::MAX)), MAX_PREALLOC_BYTES);
+        assert_eq!(capped_prealloc_capacity(Some(4096)), 4096);
+        assert_eq!(capped_prealloc_capacity(None), 0);
+    }
 }

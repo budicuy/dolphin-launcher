@@ -874,7 +874,7 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
         serde_json::to_vec(&hyperx_backend_linux::game_downloader::PersistedDownloadState {
             install_id: "wuwa".into(),
             game_id: "wuwa".into(),
-            install_dir: tmp.path().join("wuwa").to_string_lossy().into_owned(),
+            install_dir: tmp.path().join("wuwa"),
             target_version: "3.7.1".into(),
             mode: hyperx_backend_linux::game_downloader::GameDownloadMode::FreshInstall,
             selected_components: vec![],
@@ -1410,7 +1410,7 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
         serde_json::to_vec(&hyperx_backend_linux::game_downloader::PersistedDownloadState {
             install_id: "wuwa".into(),
             game_id: "wuwa".into(),
-            install_dir: game_dir.to_string_lossy().into_owned(),
+            install_dir: game_dir.to_path_buf(),
             target_version: "3.8.0".into(),
             mode: hyperx_backend_linux::game_downloader::GameDownloadMode::VerifyRepair,
             selected_components: vec![],
@@ -1779,14 +1779,17 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
 
     let snap = backend.bootstrap().await.expect("bootstrap");
     let settings = snap.install_settings.get(&wuwa_id).expect("wuwa settings");
-    assert_eq!(settings.wuwa_quality, "uhd");
+    assert_eq!(
+        settings.wuwa_quality,
+        Some(hyperx_domain::WuwaQualityTier::Uhd)
+    );
 
     // Switch active quality to "hd"
     backend
         .update_install_setting(
             &wuwa_id,
             InstallSettingPatch {
-                wuwa_quality: Some("hd".into()),
+                wuwa_quality: Some(Some(hyperx_domain::WuwaQualityTier::Hd)),
                 ..Default::default()
             },
         )
@@ -1798,7 +1801,10 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
         .install_settings
         .get(&wuwa_id)
         .expect("wuwa settings after switch");
-    assert_eq!(settings_after_switch.wuwa_quality, "hd");
+    assert_eq!(
+        settings_after_switch.wuwa_quality,
+        Some(hyperx_domain::WuwaQualityTier::Hd)
+    );
 
     // Remove "hd" pack -> should automatically fall back to "uhd"
     backend
@@ -1811,7 +1817,10 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
         .install_settings
         .get(&wuwa_id)
         .expect("wuwa settings after remove");
-    assert_eq!(settings_after_remove.wuwa_quality, "uhd");
+    assert_eq!(
+        settings_after_remove.wuwa_quality,
+        Some(hyperx_domain::WuwaQualityTier::Uhd)
+    );
 }
 
 #[tokio::test]
@@ -2012,7 +2021,10 @@ async fn test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_defaul
     );
     let snap = backend.bootstrap().await.expect("bootstrap");
     let settings = snap.install_settings.get(&wuwa_id).expect("wuwa settings");
-    assert_eq!(settings.wuwa_quality, "uhd");
+    assert_eq!(
+        settings.wuwa_quality,
+        Some(hyperx_domain::WuwaQualityTier::Uhd)
+    );
 
     let mut completed = false;
     for _ in 0..80 {
@@ -2078,7 +2090,10 @@ async fn test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_defaul
     );
     let snap2 = backend.bootstrap().await.expect("bootstrap2");
     let settings2 = snap2.install_settings.get(&wuwa_id2).expect("wuwa2 settings");
-    assert_eq!(settings2.wuwa_quality, "hd");
+    assert_eq!(
+        settings2.wuwa_quality,
+        Some(hyperx_domain::WuwaQualityTier::Hd)
+    );
 
     // 3. Non-WuWa game deduplicates and trims without stripping non-WuWa packs
     let genshin_id = backend
