@@ -366,6 +366,10 @@ pub struct ScaleTokens {
     pub gamepad_card_icon_px: f32,
     pub gamepad_card_icon_focused_px: f32,
     pub gamepad_add_icon_box_px: f32,
+    pub gamepad_guide_bar_height_px: f32,
+    pub gamepad_top_scrim_height_px: f32,
+    pub gamepad_handle_width_px: f32,
+    pub gamepad_downloads_full_max_height_px: f32,
 }
 
 impl Default for ScaleTokens {
@@ -460,6 +464,10 @@ impl Default for ScaleTokens {
             gamepad_card_icon_px: 26.0,
             gamepad_card_icon_focused_px: 32.0,
             gamepad_add_icon_box_px: 46.0,
+            gamepad_guide_bar_height_px: 42.0,
+            gamepad_top_scrim_height_px: 120.0,
+            gamepad_handle_width_px: 44.0,
+            gamepad_downloads_full_max_height_px: 580.0,
         }
     }
 }
@@ -587,6 +595,22 @@ impl ScaleTokens {
 
     pub const fn gamepad_add_icon_box(&self) -> Pixels {
         px(self.gamepad_add_icon_box_px)
+    }
+
+    pub const fn gamepad_guide_bar_height(&self) -> Pixels {
+        px(self.gamepad_guide_bar_height_px)
+    }
+
+    pub const fn gamepad_top_scrim_height(&self) -> Pixels {
+        px(self.gamepad_top_scrim_height_px)
+    }
+
+    pub const fn gamepad_handle_width(&self) -> Pixels {
+        px(self.gamepad_handle_width_px)
+    }
+
+    pub const fn gamepad_downloads_full_max_height(&self) -> Pixels {
+        px(self.gamepad_downloads_full_max_height_px)
     }
 
     pub const fn icon_sm(&self) -> Pixels {

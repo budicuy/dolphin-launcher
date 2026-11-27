@@ -25,7 +25,18 @@ pub struct CarouselCardItem {
     pub poster_image: Option<CachedImageHandle>,
 }
 
-/// Computes deterministic bottom-anchored card rectangle for the focused card to anchor the Shared-Element Morph.
+/// Computes the horizontal scroll offset (`px`) of the carousel track so the focused card glides
+/// into the prime left-anchor focal slot while earlier cards smoothly slide past the left edge.
+pub fn carousel_track_offset(focused_idx: usize, t: &DesignTokens) -> f32 {
+    if focused_idx == 0 {
+        return 0.0;
+    }
+    let step = f32::from(t.scale.gamepad_card_width()) + f32::from(t.scale.gamepad_card_gap());
+    (focused_idx as f32 * step - 44.0).max(0.0)
+}
+
+/// Computes deterministic bottom-anchored on-screen card rectangle for the focused card
+/// (accounting for the live horizontal track offset and bottom controller guide bar).
 pub fn carousel_card_rect_in_viewport(
     card_idx: usize,
     focused_idx: usize,
@@ -38,9 +49,10 @@ pub fn carousel_card_rect_in_viewport(
     let unfocused_h = f32::from(t.scale.gamepad_card_height());
     let gap = f32::from(t.scale.gamepad_card_gap());
     let pad_x = f32::from(t.scale.space_xxl());
-    let pad_bottom = f32::from(t.scale.space_xxl());
+    let pad_bottom = f32::from(t.scale.space_xl()) + f32::from(t.scale.gamepad_guide_bar_height());
+    let track_offset = carousel_track_offset(focused_idx, t);
 
-    let mut x = pad_x;
+    let mut x = pad_x - track_offset;
     for i in 0..card_idx {
         let w = if i == focused_idx {
             focused_w
@@ -59,7 +71,7 @@ pub fn carousel_card_rect_in_viewport(
     let y = (viewport_height - pad_bottom - height).max(0.0);
 
     CardRect {
-        x,
+        x: x.max(0.0),
         y,
         width,
         height,
@@ -85,10 +97,16 @@ pub fn render_home_carousel(
 ) -> AnyElement {
     let focused_item = items.get(focused_index);
     let focus_dur = t.motion.card_focus();
+    let track_dur = t.motion.card_morph();
     let unfocused_w = f32::from(t.scale.gamepad_card_width());
     let unfocused_h = f32::from(t.scale.gamepad_card_height());
     let focused_w = f32::from(t.scale.gamepad_card_focused_width());
     let focused_h = f32::from(t.scale.gamepad_card_focused_height());
+
+    let prev_track_offset = carousel_track_offset(prev_focused_index, t);
+    let next_track_offset = carousel_track_offset(focused_index, t);
+    let track_should_slide =
+        focus_anim_gen > 0 && (prev_track_offset - next_track_offset).abs() > 0.5;
 
     let focus_shadow = vec![BoxShadow {
         color: t.colors.accent_glow.into(),
@@ -106,15 +124,220 @@ pub fn render_home_carousel(
         inset: false,
     }];
 
+    // Sliding horizontal track (can glide smoothly off left & right screen edges!)
+    let track_base = div()
+        .id("gamepad-carousel-track")
+        .pl(t.scale.space_xxl())
+        .pr(t.scale.space_xxl())
+        .h(t.scale.gamepad_card_focused_height())
+        .flex()
+        .items_end()
+        .gap(t.scale.gamepad_card_gap())
+        .when(!track_should_slide, |this| {
+            this.ml(gpui::Pixels::from(-next_track_offset))
+        })
+        .children(items.iter().enumerate().map(|(idx, item)| {
+            let is_focused = idx == focused_index;
+            let was_focused = idx == prev_focused_index;
+            let on_select = on_select_card.clone();
+
+            let from_w = if was_focused { focused_w } else { unfocused_w };
+            let to_w = if is_focused { focused_w } else { unfocused_w };
+            let from_h = if was_focused { focused_h } else { unfocused_h };
+            let to_h = if is_focused { focused_h } else { unfocused_h };
+            let should_animate = focus_anim_gen > 0 && (is_focused != was_focused);
+
+            let icon_size = if is_focused {
+                t.scale.gamepad_card_icon_focused()
+            } else {
+                t.scale.gamepad_card_icon()
+            };
+
+            let card = div()
+                .id(("gamepad-carousel-card", idx))
+                .cursor_pointer()
+                .when(morph_hidden_card_idx == Some(idx), |d| d.opacity(0.0))
+                .w(t.scale.pixels(to_w))
+                .h(t.scale.pixels(to_h))
+                .flex_shrink_0()
+                .relative()
+                .rounded(t.radius.card_gamepad())
+                .overflow_hidden()
+                .bg(t.colors.bg_gamepad_card)
+                .border_2()
+                .border_color(if is_focused {
+                    t.colors.border_gamepad_card_focus
+                } else {
+                    t.colors.border_subtle
+                })
+                .shadow(if is_focused {
+                    focus_shadow.clone()
+                } else {
+                    card_shadow_idle.clone()
+                })
+                .on_click(move |_, window, cx| on_select(idx, window, cx))
+                .when_some(item.poster_image.clone(), |this, handle| {
+                    this.child(
+                        img(ImageSource::Render(handle))
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .rounded(t.radius.card_gamepad())
+                            .object_fit(ObjectFit::Cover),
+                    )
+                })
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .pt(t.scale.space_xxl())
+                        .pb(t.scale.space_md())
+                        .px(t.scale.space_md())
+                        .bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(t.colors.transparent, 0.0),
+                            linear_color_stop(t.colors.bg_canvas, 1.0),
+                        ))
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_sm())
+                        .child(render_game_icon_badge(
+                            item.icon_path.as_deref(),
+                            icon_size,
+                            t.radius.md,
+                            t.scale.icon_sm(),
+                            t.colors.bg_surface_elevated,
+                            t,
+                        ))
+                        .child(
+                            div()
+                                .when(is_focused, |d| {
+                                    d.text_base().font_weight(gpui::FontWeight::BOLD)
+                                })
+                                .when(!is_focused, |d| {
+                                    d.text_sm().font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
+                                .text_color(t.colors.text_primary)
+                                .truncate()
+                                .child(item.title.clone()),
+                        ),
+                );
+
+            if should_animate {
+                card.with_animation(
+                    ("gp-card-focus", idx * 1024 + (focus_anim_gen % 1024)),
+                    Animation::new(focus_dur).with_easing(ease_out_quint()),
+                    move |this, delta| {
+                        let w = from_w + (to_w - from_w) * delta;
+                        let h = from_h + (to_h - from_h) * delta;
+                        this.w(gpui::Pixels::from(w)).h(gpui::Pixels::from(h))
+                    },
+                )
+                .into_any_element()
+            } else {
+                card.into_any_element()
+            }
+        }))
+        .child({
+            let is_focused = focused_index >= items.len();
+            let was_focused = prev_focused_index >= items.len();
+            let from_w = if was_focused { focused_w } else { unfocused_w };
+            let to_w = if is_focused { focused_w } else { unfocused_w };
+            let from_h = if was_focused { focused_h } else { unfocused_h };
+            let to_h = if is_focused { focused_h } else { unfocused_h };
+            let should_animate = focus_anim_gen > 0 && (is_focused != was_focused);
+
+            let add_card = div()
+                .id("gamepad-carousel-add-card")
+                .cursor_pointer()
+                .w(t.scale.pixels(to_w))
+                .h(t.scale.pixels(to_h))
+                .flex_shrink_0()
+                .rounded(t.radius.card_gamepad())
+                .bg(t.colors.bg_hud_pill)
+                .border_2()
+                .border_color(if is_focused {
+                    t.colors.border_gamepad_card_focus
+                } else {
+                    t.colors.border_strong
+                })
+                .when(is_focused, |d| d.shadow(focus_shadow.clone()))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(t.scale.space_sm())
+                .on_click(move |_, window, cx| on_open_add_game(window, cx))
+                .child(
+                    div()
+                        .size(t.scale.gamepad_add_icon_box())
+                        .rounded(t.radius.md)
+                        .bg(t.colors.accent_soft)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            svg()
+                                .path("icons/plus.svg")
+                                .size(t.scale.icon_md())
+                                .text_color(t.colors.accent_primary),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_secondary)
+                        .child("Add / Import Game"),
+                );
+
+            if should_animate {
+                add_card
+                    .with_animation(
+                        ("gp-add-card-focus", focus_anim_gen),
+                        Animation::new(focus_dur).with_easing(ease_out_quint()),
+                        move |this, delta| {
+                            let w = from_w + (to_w - from_w) * delta;
+                            let h = from_h + (to_h - from_h) * delta;
+                            this.w(gpui::Pixels::from(w)).h(gpui::Pixels::from(h))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                add_card.into_any_element()
+            }
+        });
+
+    let track_el: AnyElement = if track_should_slide {
+        track_base
+            .with_animation(
+                ("gp-carousel-track", focus_anim_gen),
+                Animation::new(track_dur).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let cur_offset =
+                        prev_track_offset + (next_track_offset - prev_track_offset) * delta;
+                    this.ml(gpui::Pixels::from(-cur_offset))
+                },
+            )
+            .into_any_element()
+    } else {
+        track_base.into_any_element()
+    };
+
     let content = div()
         .w_full()
         .flex_1()
         .relative()
+        .overflow_hidden()
         .flex()
         .flex_col()
         .justify_end()
         .when(home_hidden_for_detail, |this| this.opacity(0.0))
-        // Cinematic bottom vignette scrim so hero title & description read crisply over bright artwork
+        // Cinematic bottom vignette scrim behind Hero Caption & Carousel
         .child(
             div()
                 .absolute()
@@ -132,204 +355,19 @@ pub fn render_home_carousel(
             div()
                 .w_full()
                 .relative()
-                .px(t.scale.space_xxl())
-                .pb(t.scale.space_xxl())
+                .pb(t.scale.space_xl())
+                .mb(t.scale.gamepad_guide_bar_height())
                 .flex()
                 .flex_col()
                 .gap(t.scale.space_lg())
-                // Hero Caption: 64x64 icon + Game Title + short description ONLY (smooth crossfade on focus change)
-                .child(render_hero_caption(focused_item, focus_anim_gen, t))
-                // Single horizontal row of 16:10 Wide Poster Cards + Add/Import card at end
+                // Hero Caption aligned cleanly at left margin
                 .child(
                     div()
-                        .w_full()
-                        .h(t.scale.gamepad_card_focused_height())
-                        .flex()
-                        .items_end()
-                        .gap(t.scale.gamepad_card_gap())
-                        .children(items.iter().enumerate().map(|(idx, item)| {
-                            let is_focused = idx == focused_index;
-                            let was_focused = idx == prev_focused_index;
-                            let on_select = on_select_card.clone();
-
-                            let from_w = if was_focused { focused_w } else { unfocused_w };
-                            let to_w = if is_focused { focused_w } else { unfocused_w };
-                            let from_h = if was_focused { focused_h } else { unfocused_h };
-                            let to_h = if is_focused { focused_h } else { unfocused_h };
-                            let should_animate =
-                                focus_anim_gen > 0 && (is_focused != was_focused);
-
-                            let icon_size = if is_focused {
-                                t.scale.gamepad_card_icon_focused()
-                            } else {
-                                t.scale.gamepad_card_icon()
-                            };
-
-                            let card = div()
-                                .id(("gamepad-carousel-card", idx))
-                                .cursor_pointer()
-                                .when(morph_hidden_card_idx == Some(idx), |d| d.opacity(0.0))
-                                .w(t.scale.pixels(to_w))
-                                .h(t.scale.pixels(to_h))
-                                .flex_shrink_0()
-                                .relative()
-                                .rounded(t.radius.card_gamepad())
-                                .overflow_hidden()
-                                .bg(t.colors.bg_gamepad_card)
-                                .border_2()
-                                .border_color(if is_focused {
-                                    t.colors.border_gamepad_card_focus
-                                } else {
-                                    t.colors.border_subtle
-                                })
-                                .shadow(if is_focused {
-                                    focus_shadow.clone()
-                                } else {
-                                    card_shadow_idle.clone()
-                                })
-                                .on_click(move |_, window, cx| on_select(idx, window, cx))
-                                // Full-bleed poster artwork decoded to GPU RenderImage
-                                .when_some(item.poster_image.clone(), |this, handle| {
-                                    this.child(
-                                        img(ImageSource::Render(handle))
-                                            .absolute()
-                                            .inset_0()
-                                            .size_full()
-                                            .rounded(t.radius.card_gamepad())
-                                            .object_fit(ObjectFit::Cover),
-                                    )
-                                })
-                                // Smooth transparent-to-dark bottom gradient + small game icon + title ONLY
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .right_0()
-                                        .bottom_0()
-                                        .pt(t.scale.space_xxl())
-                                        .pb(t.scale.space_md())
-                                        .px(t.scale.space_md())
-                                        .bg(linear_gradient(
-                                            180.0,
-                                            linear_color_stop(t.colors.transparent, 0.0),
-                                            linear_color_stop(t.colors.bg_canvas, 1.0),
-                                        ))
-                                        .flex()
-                                        .items_center()
-                                        .gap(t.scale.space_sm())
-                                        .child(render_game_icon_badge(
-                                            item.icon_path.as_deref(),
-                                            icon_size,
-                                            t.radius.md,
-                                            t.scale.icon_sm(),
-                                            t.colors.bg_surface_elevated,
-                                            t,
-                                        ))
-                                        .child(
-                                            div()
-                                                .when(is_focused, |d| {
-                                                    d.text_base()
-                                                        .font_weight(gpui::FontWeight::BOLD)
-                                                })
-                                                .when(!is_focused, |d| {
-                                                    d.text_sm()
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                })
-                                                .text_color(t.colors.text_primary)
-                                                .truncate()
-                                                .child(item.title.clone()),
-                                        ),
-                                );
-
-                            if should_animate {
-                                card.with_animation(
-                                    ("gp-card-focus", idx * 1024 + (focus_anim_gen % 1024)),
-                                    Animation::new(focus_dur).with_easing(ease_out_quint()),
-                                    move |this, delta| {
-                                        let w = from_w + (to_w - from_w) * delta;
-                                        let h = from_h + (to_h - from_h) * delta;
-                                        this.w(gpui::Pixels::from(w)).h(gpui::Pixels::from(h))
-                                    },
-                                )
-                                .into_any_element()
-                            } else {
-                                card.into_any_element()
-                            }
-                        }))
-                        // + Add / Import Game card at end (matches unfocused card height 155px, grows smoothly if focused)
-                        .child({
-                            let is_focused = focused_index >= items.len();
-                            let was_focused = prev_focused_index >= items.len();
-                            let from_w = if was_focused { focused_w } else { unfocused_w };
-                            let to_w = if is_focused { focused_w } else { unfocused_w };
-                            let from_h = if was_focused { focused_h } else { unfocused_h };
-                            let to_h = if is_focused { focused_h } else { unfocused_h };
-                            let should_animate =
-                                focus_anim_gen > 0 && (is_focused != was_focused);
-
-                            let add_card = div()
-                                .id("gamepad-carousel-add-card")
-                                .cursor_pointer()
-                                .w(t.scale.pixels(to_w))
-                                .h(t.scale.pixels(to_h))
-                                .flex_shrink_0()
-                                .rounded(t.radius.card_gamepad())
-                                .bg(t.colors.bg_hud_pill)
-                                .border_2()
-                                .border_color(if is_focused {
-                                    t.colors.border_gamepad_card_focus
-                                } else {
-                                    t.colors.border_strong
-                                })
-                                .when(is_focused, |d| d.shadow(focus_shadow.clone()))
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap(t.scale.space_sm())
-                                .on_click(move |_, window, cx| on_open_add_game(window, cx))
-                                .child(
-                                    div()
-                                        .size(t.scale.gamepad_add_icon_box())
-                                        .rounded(t.radius.md)
-                                        .bg(t.colors.accent_soft)
-                                        .border_1()
-                                        .border_color(t.colors.border_subtle)
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            svg()
-                                                .path("icons/plus.svg")
-                                                .size(t.scale.icon_md())
-                                                .text_color(t.colors.accent_primary),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.colors.text_secondary)
-                                        .child("Add / Import Game"),
-                                );
-
-                            if should_animate {
-                                add_card
-                                    .with_animation(
-                                        ("gp-add-card-focus", focus_anim_gen),
-                                        Animation::new(focus_dur).with_easing(ease_out_quint()),
-                                        move |this, delta| {
-                                            let w = from_w + (to_w - from_w) * delta;
-                                            let h = from_h + (to_h - from_h) * delta;
-                                            this.w(gpui::Pixels::from(w)).h(gpui::Pixels::from(h))
-                                        },
-                                    )
-                                    .into_any_element()
-                            } else {
-                                add_card.into_any_element()
-                            }
-                        }),
-                ),
+                        .px(t.scale.space_xxl())
+                        .child(render_hero_caption(focused_item, focus_anim_gen, t)),
+                )
+                // Full-bleed carousel viewport allowing cards to slide smoothly off left/right screen edges
+                .child(div().w_full().overflow_hidden().child(track_el)),
         );
 
     content.into_any_element()
@@ -437,5 +475,9 @@ mod tests {
         assert_eq!(rect.height, 222.0);
         assert!(rect.x >= 0.0);
         assert!(rect.y >= 0.0);
+
+        assert_eq!(carousel_track_offset(0, &t), 0.0);
+        assert!(carousel_track_offset(1, &t) > 200.0);
+        assert!(carousel_track_offset(2, &t) > carousel_track_offset(1, &t));
     }
 }

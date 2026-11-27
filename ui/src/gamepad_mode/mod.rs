@@ -1,5 +1,6 @@
 pub mod detail_morph;
 pub mod drawers;
+pub mod guide_bar;
 pub mod home_carousel;
 pub mod overview_tab;
 pub mod poster_cache;
@@ -36,6 +37,7 @@ use crate::popups::game_settings::GameSettingsModal;
 
 use self::detail_morph::{DetailMorphProps, render_detail_morph};
 use self::drawers::{render_downloads_drawer, render_settings_drawer};
+use self::guide_bar::render_controller_guide_bar;
 use self::home_carousel::{
     CarouselCardItem, carousel_card_rect_in_viewport, render_home_carousel,
 };
@@ -818,6 +820,33 @@ impl Render for GamepadShell {
                         settings_btn_entity.update(cx, |this, cx| {
                             let res = this.controller.toggle_settings_drawer(true);
                             this.open_drawer_anim();
+                            this.play_sfx(res.sfx);
+                            cx.notify();
+                        });
+                    },
+                    &t,
+                )),
+        );
+
+        let guide_settings_entity = cx.entity().clone();
+        // Persistent bottom console controller guide bar (visible on both Home & Detail, beneath Drawers)
+        root = root.child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .child(render_controller_guide_bar(
+                    surface,
+                    move |_, cx| {
+                        guide_settings_entity.update(cx, |this, cx| {
+                            let open = this.controller.surface() != GamepadSurface::SettingsDrawer;
+                            let res = this.controller.toggle_settings_drawer(open);
+                            if open {
+                                this.open_drawer_anim();
+                            } else {
+                                this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                            }
                             this.play_sfx(res.sfx);
                             cx.notify();
                         });
