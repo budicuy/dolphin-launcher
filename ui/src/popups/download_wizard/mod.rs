@@ -74,9 +74,20 @@ pub struct DownloadGameModal {
     pub(super) body_scroll: ScrollHandle,
     pub(super) edit_state: TwoStageEditState,
     pub(super) gamepad_focus: Option<DownloadFocusTarget>,
+    pub(super) pending_existing_install_mode: Option<bool>,
 }
 
 impl DownloadGameModal {
+    /// Sets whether the modal is in "Import existing installation" (`true`) or "Install" (`false`) mode.
+    pub fn set_existing_install_mode(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.pending_existing_install_mode = Some(enabled);
+        self.existing_install_toggle.update(cx, |t, cx| {
+            t.checked = enabled;
+            cx.notify();
+        });
+        cx.notify();
+    }
+
     /// Creates a new `DownloadGameModal` allocating all child entities once.
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
@@ -162,6 +173,7 @@ impl DownloadGameModal {
             body_scroll: ScrollHandle::new(),
             edit_state: TwoStageEditState::default(),
             gamepad_focus: None,
+            pending_existing_install_mode: None,
         }
     }
 
@@ -249,8 +261,9 @@ impl DownloadGameModal {
             pi.set_path("", cx);
         });
 
+        let existing = self.pending_existing_install_mode.take().unwrap_or(false);
         self.existing_install_toggle.update(cx, |t, cx| {
-            t.checked = false;
+            t.checked = existing;
             cx.notify();
         });
         self.skip_hash_toggle.update(cx, |t, cx| {

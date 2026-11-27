@@ -118,12 +118,25 @@ impl GamepadActionResult {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct GamepadUiController {
     surface: GamepadSurface,
     morph_phase: CardMorphPhase,
     focused_index: usize,
     active_detail_tab: GamepadDetailTab,
+    opened_is_installed: bool,
+}
+
+impl Default for GamepadUiController {
+    fn default() -> Self {
+        Self {
+            surface: GamepadSurface::default(),
+            morph_phase: CardMorphPhase::default(),
+            focused_index: 0,
+            active_detail_tab: GamepadDetailTab::default(),
+            opened_is_installed: true,
+        }
+    }
 }
 
 impl GamepadUiController {
@@ -143,12 +156,26 @@ impl GamepadUiController {
         self.focused_index
     }
 
-    pub fn is_add_card_focused(&self, game_count: usize) -> bool {
-        self.focused_index >= game_count
-    }
-
     pub fn active_detail_tab(&self) -> GamepadDetailTab {
         self.active_detail_tab
+    }
+
+    pub fn opened_is_installed(&self) -> bool {
+        self.opened_is_installed
+    }
+
+    pub fn set_opened_is_installed(&mut self, installed: bool) {
+        self.opened_is_installed = installed;
+        if !installed {
+            self.active_detail_tab = GamepadDetailTab::Overview;
+        }
+    }
+
+    fn is_morphing(&self) -> bool {
+        matches!(
+            self.morph_phase,
+            CardMorphPhase::Expanding | CardMorphPhase::Collapsing
+        )
     }
 
     pub fn sync_game_count(&mut self, game_count: usize, opened_install_still_exists: bool) {
@@ -156,15 +183,17 @@ impl GamepadUiController {
             self.surface = GamepadSurface::Home;
             self.morph_phase = CardMorphPhase::Closed;
             self.active_detail_tab = GamepadDetailTab::Overview;
+            self.opened_is_installed = true;
         }
-        // Valid indices are 0..=game_count (where `game_count` is the `+ Add / Import Game` card).
-        if self.focused_index > game_count {
-            self.focused_index = game_count;
+        // Valid indices are 0..game_count (clamped to game_count.saturating_sub(1)).
+        let max_idx = game_count.saturating_sub(1);
+        if self.focused_index > max_idx {
+            self.focused_index = max_idx;
         }
     }
 
     pub fn set_focused_index(&mut self, idx: usize, game_count: usize) -> Option<UiSfxKind> {
-        let clamped = idx.min(game_count);
+        let clamped = idx.min(game_count.saturating_sub(1));
         if clamped != self.focused_index {
             self.focused_index = clamped;
             Some(UiSfxKind::Move)
@@ -174,16 +203,22 @@ impl GamepadUiController {
     }
 
     pub fn enter_detail(&mut self, game_count: usize) -> GamepadActionResult {
-        if self.is_add_card_focused(game_count) {
-            return GamepadActionResult::with_sfx(
-                GamepadUiEffect::OpenAddGameModal,
-                UiSfxKind::Confirm,
-            );
+        self.enter_detail_for(game_count, true)
+    }
+
+    pub fn enter_detail_for(
+        &mut self,
+        card_count: usize,
+        is_installed: bool,
+    ) -> GamepadActionResult {
+        if self.is_morphing() || card_count == 0 || self.focused_index >= card_count {
+            return GamepadActionResult::none();
         }
         let card_idx = self.focused_index;
         self.surface = GamepadSurface::Detail;
         self.morph_phase = CardMorphPhase::Expanding;
         self.active_detail_tab = GamepadDetailTab::Overview;
+        self.opened_is_installed = is_installed;
         GamepadActionResult::with_sfx(
             GamepadUiEffect::EnterDetail { card_idx },
             UiSfxKind::Confirm,
@@ -191,7 +226,7 @@ impl GamepadUiController {
     }
 
     pub fn begin_collapse_detail(&mut self) -> GamepadActionResult {
-        if self.surface != GamepadSurface::Detail {
+        if self.surface != GamepadSurface::Detail || self.is_morphing() {
             return GamepadActionResult::none();
         }
         self.morph_phase = CardMorphPhase::Collapsing;
@@ -213,6 +248,9 @@ impl GamepadUiController {
     }
 
     pub fn set_detail_tab(&mut self, tab: GamepadDetailTab) -> Option<UiSfxKind> {
+        if !self.opened_is_installed && tab != GamepadDetailTab::Overview {
+            return None;
+        }
         if self.active_detail_tab != tab {
             self.active_detail_tab = tab;
             Some(UiSfxKind::Move)
@@ -270,6 +308,9 @@ impl GamepadUiController {
         game_count: usize,
         embedded_capturing_back: bool,
     ) -> GamepadActionResult {
+        if self.is_morphing() {
+            return GamepadActionResult::none();
+        }
         match self.surface {
             GamepadSurface::Home => match cmd {
                 GamepadCommand::Navigate(Direction::Left) => {
@@ -281,7 +322,10 @@ impl GamepadUiController {
                     }
                 }
                 GamepadCommand::Navigate(Direction::Right) => {
-                    let next_idx = self.focused_index.saturating_add(1).min(game_count);
+                    let next_idx = self
+                        .focused_index
+                        .saturating_add(1)
+                        .min(game_count.saturating_sub(1));
                     if let Some(sfx) = self.set_focused_index(next_idx, game_count) {
                         GamepadActionResult::with_sfx(GamepadUiEffect::SelectCard(next_idx), sfx)
                     } else {
@@ -314,6 +358,9 @@ impl GamepadUiController {
 
                 match cmd {
                     GamepadCommand::NextTab => {
+                        if !self.opened_is_installed {
+                            return GamepadActionResult::none();
+                        }
                         let next_tab = self.active_detail_tab.next();
                         let sfx = self.set_detail_tab(next_tab);
                         GamepadActionResult {
@@ -322,6 +369,9 @@ impl GamepadUiController {
                         }
                     }
                     GamepadCommand::PrevTab => {
+                        if !self.opened_is_installed {
+                            return GamepadActionResult::none();
+                        }
                         let prev_tab = self.active_detail_tab.prev();
                         let sfx = self.set_detail_tab(prev_tab);
                         GamepadActionResult {
@@ -336,7 +386,8 @@ impl GamepadUiController {
                         }
                     }
                     GamepadCommand::OpenContextMenu
-                        if self.active_detail_tab == GamepadDetailTab::Overview =>
+                        if self.active_detail_tab == GamepadDetailTab::Overview
+                            && self.opened_is_installed =>
                     {
                         GamepadActionResult::with_sfx(
                             GamepadUiEffect::OpenGameFolder,
@@ -384,22 +435,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_library_focuses_add_card_and_confirm_opens_add_modal() {
+    fn empty_library_clamps_focus_and_confirm_returns_none() {
         let mut ctrl = GamepadUiController::new();
         ctrl.sync_game_count(0, true);
         assert_eq!(ctrl.focused_index(), 0);
-        assert!(ctrl.is_add_card_focused(0));
 
         let res = ctrl.handle_command(GamepadCommand::Confirm, 0, false);
-        assert_eq!(res.effect, GamepadUiEffect::OpenAddGameModal);
-        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(res, GamepadActionResult::none());
         assert_eq!(ctrl.surface(), GamepadSurface::Home);
     }
 
     #[test]
     fn carousel_navigation_clamps_bounds_and_emits_move_sfx_only_on_change() {
         let mut ctrl = GamepadUiController::new();
-        let game_count = 2; // indices 0, 1 = games; index 2 = + Add / Import Game
+        let game_count = 2; // indices 0, 1 = games (no Add card)
 
         // Left at 0 clamps and emits no SFX
         let res = ctrl.handle_command(GamepadCommand::Navigate(Direction::Left), game_count, false);
@@ -407,21 +456,79 @@ mod tests {
         assert_eq!(res.sfx, None);
         assert_eq!(ctrl.focused_index(), 0);
 
-        // Right -> 1, 2
+        // Right -> 1
         let res = ctrl.handle_command(GamepadCommand::Navigate(Direction::Right), game_count, false);
         assert_eq!(res.effect, GamepadUiEffect::SelectCard(1));
         assert_eq!(res.sfx, Some(UiSfxKind::Move));
 
-        let res = ctrl.handle_command(GamepadCommand::Navigate(Direction::Right), game_count, false);
-        assert_eq!(res.effect, GamepadUiEffect::SelectCard(2));
-        assert_eq!(res.sfx, Some(UiSfxKind::Move));
-        assert!(ctrl.is_add_card_focused(game_count));
-
-        // Right at 2 clamps and emits no SFX
+        // Right at 1 (card_count - 1) clamps and emits no SFX
         let res = ctrl.handle_command(GamepadCommand::Navigate(Direction::Right), game_count, false);
         assert_eq!(res.effect, GamepadUiEffect::None);
         assert_eq!(res.sfx, None);
-        assert_eq!(ctrl.focused_index(), 2);
+        assert_eq!(ctrl.focused_index(), 1);
+    }
+
+    #[test]
+    fn morph_anti_spam_blocks_confirm_while_expanding_and_back_while_collapsing() {
+        let mut ctrl = GamepadUiController::new();
+        let res = ctrl.handle_command(GamepadCommand::Confirm, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::EnterDetail { card_idx: 0 });
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Expanding);
+
+        // Pressing Confirm (or Back) while Expanding must be ignored (blocks accidental Play spam)
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::Confirm, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::Back, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(ctrl.enter_detail(2), GamepadActionResult::none());
+        assert_eq!(ctrl.begin_collapse_detail(), GamepadActionResult::none());
+
+        ctrl.finish_morph_animation();
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+
+        // Begin collapse -> Collapsing
+        let res = ctrl.handle_command(GamepadCommand::Back, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CollapseDetail);
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Collapsing);
+
+        // Pressing Back (or Confirm) while Collapsing must be ignored (blocks B spam)
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::Back, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::Confirm, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(ctrl.begin_collapse_detail(), GamepadActionResult::none());
+    }
+
+    #[test]
+    fn uninstalled_game_detail_locks_tabs_to_overview_with_no_sfx() {
+        let mut ctrl = GamepadUiController::new();
+        let res = ctrl.enter_detail_for(2, false);
+        assert_eq!(res.effect, GamepadUiEffect::EnterDetail { card_idx: 0 });
+        assert!(!ctrl.opened_is_installed());
+        ctrl.finish_morph_animation();
+
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::NextTab, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::PrevTab, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(ctrl.set_detail_tab(GamepadDetailTab::Launch), None);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Overview);
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false),
+            GamepadActionResult::none()
+        );
     }
 
     #[test]
@@ -495,7 +602,7 @@ mod tests {
         ctrl.sync_game_count(1, false);
         assert_eq!(ctrl.surface(), GamepadSurface::Home);
         assert_eq!(ctrl.morph_phase(), CardMorphPhase::Closed);
-        assert_eq!(ctrl.focused_index(), 1);
+        assert_eq!(ctrl.focused_index(), 0);
     }
 
     #[test]
