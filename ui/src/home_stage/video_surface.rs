@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gpui::RenderImage;
 pub use hyperx_video_decoder::{
-    FfmpegSidecarDecoder, RawBgraFrame, VIDEO_FRAME_HEIGHT, VIDEO_FRAME_WIDTH,
+    FfmpegKillHandle, FfmpegSidecarDecoder, RawBgraFrame, VIDEO_FRAME_HEIGHT, VIDEO_FRAME_WIDTH,
     VideoFrameSource as RawVideoFrameSource, find_ffmpeg_binary,
 };
 
@@ -21,6 +21,11 @@ pub fn render_image_from_bgra(frame: RawBgraFrame) -> Result<Arc<RenderImage>, S
 pub trait VideoFrameSource: Send + 'static {
     /// Decodes and returns the next GPU render image, or `Ok(None)` when the stream ends.
     fn next_frame(&mut self) -> Result<Option<Arc<RenderImage>>, String>;
+
+    /// Returns an optional handle to immediately kill the underlying decoder process.
+    fn kill_handle(&self) -> Option<FfmpegKillHandle> {
+        None
+    }
 }
 
 /// Adapter wrapping any [`RawVideoFrameSource`] (such as [`FfmpegSidecarDecoder`]) into [`VideoFrameSource`].
@@ -41,6 +46,10 @@ impl<S: RawVideoFrameSource> VideoFrameSource for BgraRenderSource<S> {
             Some(raw) => render_image_from_bgra(raw).map(Some),
             None => Ok(None),
         }
+    }
+
+    fn kill_handle(&self) -> Option<FfmpegKillHandle> {
+        self.inner.kill_handle()
     }
 }
 
