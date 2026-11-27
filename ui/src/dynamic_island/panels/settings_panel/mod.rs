@@ -22,6 +22,8 @@ pub mod sections;
 /// Focusable control target within [`IslandSettingsPanel`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingsPanelFocusTarget {
+    GamepadModeUi,
+    UiSoundEffects,
     AccentSwatch(usize),
     AfterLaunchOption(usize),
     PopupNotifOn,
@@ -54,6 +56,8 @@ pub struct IslandSettingsPanel {
     pub(super) default_install_dir_input: Entity<PathInput>,
     pub(super) default_prefix_dir_input: Entity<PathInput>,
     pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
+    pub(super) gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
+    pub(super) ui_sound_effects_toggle: Entity<ToggleSwitch>,
     pub(super) focused_target: Option<usize>,
     pub(super) text_edit: TwoStageEditState,
 }
@@ -91,11 +95,31 @@ impl IslandSettingsPanel {
 
         let allow_downloads_while_playing_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.allow_downloads_while_playing));
+        let gamepad_mode_ui_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.gamepad_mode_ui));
+        let ui_sound_effects_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.ui_sound_effects));
 
         cx.observe(&allow_downloads_while_playing_toggle, |this, toggle, cx| {
             let checked = toggle.read(cx).checked;
             if checked != this.state.last_synced_settings().allow_downloads_while_playing {
                 this.set_allow_downloads_while_playing(checked, cx);
+            }
+        })
+        .detach();
+
+        cx.observe(&gamepad_mode_ui_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.state.last_synced_settings().gamepad_mode_ui {
+                this.set_gamepad_mode_ui(checked, cx);
+            }
+        })
+        .detach();
+
+        cx.observe(&ui_sound_effects_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.state.last_synced_settings().ui_sound_effects {
+                this.set_ui_sound_effects(checked, cx);
             }
         })
         .detach();
@@ -117,6 +141,8 @@ impl IslandSettingsPanel {
             default_install_dir_input,
             default_prefix_dir_input,
             allow_downloads_while_playing_toggle,
+            gamepad_mode_ui_toggle,
+            ui_sound_effects_toggle,
             focused_target: None,
             text_edit: TwoStageEditState::default(),
         }
@@ -125,6 +151,18 @@ impl IslandSettingsPanel {
     /// Returns `true` while a settings text input is in two-stage gamepad edit mode.
     pub fn is_editing_text(&self) -> bool {
         self.text_edit.is_editing()
+    }
+
+    /// Dismisses any active inline confirmation banner or text edit state, returning `true` if handled.
+    pub fn dismiss_back_capture(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.cancel_inline_confirmation(cx) {
+            return true;
+        }
+        if self.text_edit.exit() {
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     /// Returns `true` when an inline destructive confirmation banner is open.
@@ -178,7 +216,10 @@ impl IslandSettingsPanel {
             ];
         }
 
-        let mut targets = Vec::new();
+        let mut targets = vec![
+            SettingsPanelFocusTarget::GamepadModeUi,
+            SettingsPanelFocusTarget::UiSoundEffects,
+        ];
         for idx in 0..DesignTokens::PRESET_ACCENTS.len() {
             targets.push(SettingsPanelFocusTarget::AccentSwatch(idx));
         }
@@ -327,6 +368,22 @@ impl IslandSettingsPanel {
                 });
                 self.set_allow_downloads_while_playing(next, cx);
             }
+            SettingsPanelFocusTarget::GamepadModeUi => {
+                let next = !self.gamepad_mode_ui_toggle.read(cx).checked;
+                self.gamepad_mode_ui_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_gamepad_mode_ui(next, cx);
+            }
+            SettingsPanelFocusTarget::UiSoundEffects => {
+                let next = !self.ui_sound_effects_toggle.read(cx).checked;
+                self.ui_sound_effects_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_ui_sound_effects(next, cx);
+            }
             SettingsPanelFocusTarget::InstallDirText => {
                 self.text_edit.enter();
                 self.default_install_dir_input
@@ -464,6 +521,18 @@ impl IslandSettingsPanel {
         if let Some(allow_downloads) = diff.allow_downloads_while_playing {
             self.allow_downloads_while_playing_toggle.update(cx, |t, cx| {
                 t.checked = allow_downloads;
+                cx.notify();
+            });
+        }
+        if let Some(gamepad_mode) = diff.gamepad_mode_ui {
+            self.gamepad_mode_ui_toggle.update(cx, |t, cx| {
+                t.checked = gamepad_mode;
+                cx.notify();
+            });
+        }
+        if let Some(ui_sfx) = diff.ui_sound_effects {
+            self.ui_sound_effects_toggle.update(cx, |t, cx| {
+                t.checked = ui_sfx;
                 cx.notify();
             });
         }
@@ -669,6 +738,62 @@ impl IslandSettingsPanel {
         cx.notify();
     }
 
+    /// Updates and persists `gamepad_mode_ui` to the backend.
+    pub fn set_gamepad_mode_ui(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_gamepad_mode_ui(enabled) else {
+            return;
+        };
+        self.gamepad_mode_ui_toggle.update(cx, |t, cx| {
+            t.checked = enabled;
+            cx.notify();
+        });
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update Gamepad Mode UI setting",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Updates and persists `ui_sound_effects` to the backend.
+    pub fn set_ui_sound_effects(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_ui_sound_effects(enabled) else {
+            return;
+        };
+        self.ui_sound_effects_toggle.update(cx, |t, cx| {
+            t.checked = enabled;
+            cx.notify();
+        });
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update UI sound effects setting",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Returns the download-while-playing toggle entity (for reactive testing).
     pub fn allow_downloads_while_playing_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.allow_downloads_while_playing_toggle
@@ -697,5 +822,20 @@ impl IslandSettingsPanel {
             self.default_install_dir_input.focus_handle(cx),
             self.default_prefix_dir_input.focus_handle(cx),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_focus_targets_include_gamepad_mode_and_ui_sfx() {
+        let targets = [
+            SettingsPanelFocusTarget::GamepadModeUi,
+            SettingsPanelFocusTarget::UiSoundEffects,
+        ];
+        assert!(targets.contains(&SettingsPanelFocusTarget::GamepadModeUi));
+        assert!(targets.contains(&SettingsPanelFocusTarget::UiSoundEffects));
     }
 }

@@ -475,6 +475,7 @@ mod tests {
             display_name: name.into(),
             icon_path: None,
             background_video_path: None,
+            poster_image_path: None,
             installed_version: installed_version.into(),
             latest_version: latest_version.into(),
             sort_order: 0,

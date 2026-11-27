@@ -1,0 +1,8 @@
+[package]
+name = "hyperx-ui-sfx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rodio = { workspace = true }

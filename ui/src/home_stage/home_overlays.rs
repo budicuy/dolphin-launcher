@@ -933,6 +933,7 @@ impl Render for HomeOverlaysView {
                 installed_version: "0.0.0".to_string(),
                 latest_version: cat_entry.latest_version.clone(),
                 icon_path: cat_entry.icon_url.clone(),
+                poster_image_path: None,
                 background_video_path: cat_entry.background_video_path.clone(),
                 sort_order: 0,
             };

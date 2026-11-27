@@ -74,6 +74,14 @@ pub struct PersistedGlobalSettings {
     pub max_download_speed_kbps: u64,
     #[serde(default)]
     pub setup_completed: bool,
+    #[serde(default)]
+    pub gamepad_mode_ui: bool,
+    #[serde(default = "default_ui_sound_effects")]
+    pub ui_sound_effects: bool,
+}
+
+fn default_ui_sound_effects() -> bool {
+    true
 }
 
 impl Default for PersistedGlobalSettings {
@@ -88,6 +96,8 @@ impl Default for PersistedGlobalSettings {
             download_workers: default_download_workers(),
             max_download_speed_kbps: 0,
             setup_completed: false,
+            gamepad_mode_ui: false,
+            ui_sound_effects: true,
         }
     }
 }
@@ -104,6 +114,8 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             download_workers: s.download_workers,
             max_download_speed_kbps: s.max_download_speed_kbps,
             setup_completed: s.setup_completed,
+            gamepad_mode_ui: s.gamepad_mode_ui,
+            ui_sound_effects: s.ui_sound_effects,
         }
     }
 }
@@ -128,6 +140,8 @@ impl PersistedGlobalSettings {
             default_prefix_dir: self.default_prefix_dir.clone(),
             allow_downloads_while_playing: self.allow_downloads_while_playing,
             setup_completed: self.setup_completed,
+            gamepad_mode_ui: self.gamepad_mode_ui,
+            ui_sound_effects: self.ui_sound_effects,
         }
     }
 }
@@ -249,6 +263,7 @@ impl PersistedInstall {
             display_name: self.display_name.clone(),
             icon_path: self.icon_path.clone(),
             background_video_path: None,
+            poster_image_path: None,
             installed_version: self.installed_version.clone(),
             latest_version: latest_version.to_string(),
             sort_order: self.sort_order,

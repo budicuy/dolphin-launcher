@@ -95,6 +95,9 @@ impl LinuxBackendInner {
             if let Some(vid) = cached.video_path {
                 entry.background_video_path = Some(vid.to_string_lossy().into_owned());
             }
+            if let Some(img) = cached.image_path {
+                entry.poster_image_path = Some(img.to_string_lossy().into_owned());
+            }
         }
         catalog
     }
@@ -114,6 +117,7 @@ pub(crate) fn build_catalog_for_cards(
             if let Some(ref icon) = spec.icon_url {
                 existing.icon_url = Some(icon.clone());
             }
+            existing.overview = spec.overview.clone();
         } else {
             catalog.push(hyperx_domain::GameEntry {
                 id: spec.game_id.clone(),
@@ -124,6 +128,8 @@ pub(crate) fn build_catalog_for_cards(
                     .unwrap_or_else(|| "Custom game manifest.".to_string()),
                 icon_url: spec.icon_url.clone(),
                 background_video_path: None,
+                poster_image_path: None,
+                overview: spec.overview.clone(),
                 latest_version: String::new(),
                 installed: false,
                 download_size_bytes: 0,
@@ -145,6 +151,9 @@ pub(crate) fn apply_cached_media_to_card(
     if let Some(vid) = cached.video_path {
         card.background_video_path = Some(vid.to_string_lossy().into_owned());
     }
+    if let Some(img) = cached.image_path {
+        card.poster_image_path = Some(img.to_string_lossy().into_owned());
+    }
 }
 
 pub(crate) fn apply_cached_media_to_details(
@@ -154,6 +163,31 @@ pub(crate) fn apply_cached_media_to_details(
     let cached = cache.read_cached(&details.game_id);
     if let Some(vid) = cached.video_path {
         details.background_video_path = Some(vid.to_string_lossy().into_owned());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_catalog_for_cards_populates_manifest_overview_metadata() {
+        let reg = game_manifest::GameManifestRegistry::from_builtin();
+        let catalog = build_catalog_for_cards(&[], &reg);
+        for id in ["wuwa", "genshin", "hsr", "zzz"] {
+            let entry = catalog
+                .iter()
+                .find(|e| e.id == id)
+                .unwrap_or_else(|| panic!("missing catalog entry {id}"));
+            assert!(
+                entry.overview.publisher.is_some(),
+                "{id} should have overview.publisher"
+            );
+            assert!(
+                entry.overview.links.website.is_some(),
+                "{id} should have overview.links.website"
+            );
+        }
     }
 }
 

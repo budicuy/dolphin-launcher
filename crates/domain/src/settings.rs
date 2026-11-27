@@ -198,6 +198,8 @@ pub struct GlobalSettings {
     pub default_prefix_dir: String,
     pub allow_downloads_while_playing: bool,
     pub setup_completed: bool,
+    pub gamepad_mode_ui: bool,
+    pub ui_sound_effects: bool,
 }
 
 impl GlobalSettings {
@@ -218,6 +220,8 @@ impl Default for GlobalSettings {
             default_prefix_dir: String::new(),
             allow_downloads_while_playing: false,
             setup_completed: true,
+            gamepad_mode_ui: false,
+            ui_sound_effects: true,
         }
     }
 }
@@ -233,6 +237,8 @@ pub struct GlobalSettingsPatch {
     pub default_prefix_dir: Option<String>,
     pub allow_downloads_while_playing: Option<bool>,
     pub setup_completed: Option<bool>,
+    pub gamepad_mode_ui: Option<bool>,
+    pub ui_sound_effects: Option<bool>,
 }
 
 /// Health state of the local `HyperX-Proton` installation.

@@ -953,12 +953,92 @@ impl Render for IslandSettingsPanel {
             );
         }
 
+        let interface_audio_card = div()
+            .p(t.scale.space_sm())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.colors.text_muted)
+                    .child("INTERFACE & AUDIO"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Gamepad Mode UI"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Full-screen console carousel layout"),
+                            ),
+                    )
+                    .child(focus_ring_wrap(
+                        self.gamepad_mode_ui_toggle.clone(),
+                        self.is_target_focused(&SettingsPanelFocusTarget::GamepadModeUi, cx),
+                        &t,
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("UI Sound Effects"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Navigation and confirmation audio cues"),
+                            ),
+                    )
+                    .child(focus_ring_wrap(
+                        self.ui_sound_effects_toggle.clone(),
+                        self.is_target_focused(&SettingsPanelFocusTarget::UiSoundEffects, cx),
+                        &t,
+                    )),
+            );
+
         div()
             .id("island_settings_panel")
             .w_full()
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
+            .child(interface_audio_card)
             .child(appearance_card)
             .child(downloads_card)
             .child(folders_card)

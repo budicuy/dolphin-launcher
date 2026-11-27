@@ -95,6 +95,7 @@ pub enum BackendEvent {
     MediaCacheUpdated {
         game_id: String,
         video_path: Option<String>,
+        poster_image_path: Option<String>,
     },
     SessionChanged {
         connectivity: ConnectivityStatus,

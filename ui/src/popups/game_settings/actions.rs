@@ -501,7 +501,11 @@ impl GameSettingsModal {
     }
 
     pub fn focus_targets_for_active_tab(&self, cx: &App) -> Vec<SettingsFocusTarget> {
-        let mut targets = vec![SettingsFocusTarget::Tab(self.ctrl.active_tab)];
+        let mut targets = if self.embedded_mode {
+            Vec::new()
+        } else {
+            vec![SettingsFocusTarget::Tab(self.ctrl.active_tab)]
+        };
         match self.ctrl.active_tab {
             GameSettingTab::Launch => {
                 targets.push(SettingsFocusTarget::ExecutableText);
@@ -554,7 +558,9 @@ impl GameSettingsModal {
                 targets.push(SettingsFocusTarget::ConfirmUninstall);
             }
         }
-        targets.push(SettingsFocusTarget::Close);
+        if !self.embedded_mode {
+            targets.push(SettingsFocusTarget::Close);
+        }
         targets.push(SettingsFocusTarget::Save);
         targets
     }
@@ -614,6 +620,9 @@ impl GameSettingsModal {
 
         match cmd {
             GamepadCommand::PrevTab | GamepadCommand::NextTab => {
+                if self.embedded_mode {
+                    return false;
+                }
                 let prev = matches!(cmd, GamepadCommand::PrevTab);
                 let next_tab = self.ctrl.step_tab(prev);
                 if next_tab == GameSettingTab::Shader {
@@ -731,6 +740,9 @@ impl GameSettingsModal {
                     self.focus_handle.focus(window, cx);
                     cx.notify();
                     return true;
+                }
+                if self.embedded_mode {
+                    return false;
                 }
                 self.close(cx);
                 true

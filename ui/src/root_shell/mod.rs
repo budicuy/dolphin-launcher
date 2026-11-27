@@ -15,6 +15,8 @@ use hyperx_game_focus::GameFocusController;
 use hyperx_gamepad::{
     Direction, GamepadCommand, GamepadFocusGate, GamepadServiceEvent, InputMode,
 };
+use hyperx_gamepad_ui_ctrl::GamepadSurface;
+use hyperx_ui_sfx::UiSfxEngine;
 
 use crate::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
 use crate::entities::{
@@ -25,6 +27,7 @@ use crate::gamepad::{
     GamepadHintContext, GamepadInputMode, build_gamepad_hints, current_input_mode, set_input_mode,
     should_switch_to_pointer,
 };
+use crate::gamepad_mode::GamepadShell;
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
 use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
 use crate::setup_screen::SetupScreen;
@@ -54,6 +57,8 @@ pub struct RootShell {
     game_settings_modal: Entity<GameSettingsModal>,
     dialog_overlay: Entity<DialogOverlay>,
     setup_screen: Entity<SetupScreen>,
+    gamepad_shell: Entity<GamepadShell>,
+    _sfx: Arc<UiSfxEngine>,
     gamepad_gate: Arc<GamepadFocusGate>,
     gamepad_task: Option<Task<()>>,
 }
@@ -175,6 +180,24 @@ impl RootShell {
 
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
+        let initial_ui_sfx = session.read(cx).global_settings.ui_sound_effects;
+        let sfx = Arc::new(if cfg!(test) {
+            UiSfxEngine::noop()
+        } else {
+            UiSfxEngine::new(initial_ui_sfx)
+        });
+        let gamepad_shell = cx.new(|cx| {
+            GamepadShell::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                library.clone(),
+                queue.clone(),
+                session.clone(),
+                Arc::clone(&sfx),
+                cx,
+            )
+        });
+
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<GamepadInputMode>(|_, cx| cx.notify())
@@ -218,17 +241,34 @@ impl RootShell {
         })
         .detach();
 
-        // 1b. Observe session transitions (`running_state`, `setup_completed`) to toggle Game Focus
-        // on BackgroundStage and re-render RootShell layers when shell-level session state changes.
+        // 1b. Observe session transitions (`running_state`, `setup_completed`, `gamepad_mode_ui`, `ui_sound_effects`)
+        // to toggle Game Focus on BackgroundStage and re-render RootShell layers when shell-level session state changes.
         let bg_stage_for_focus = background_stage.clone();
-        let (mut last_setup_completed, mut last_running_state) = {
+        let gamepad_shell_for_sess = gamepad_shell.clone();
+        let sfx_for_sess = Arc::clone(&sfx);
+        let (
+            mut last_setup_completed,
+            mut last_running_state,
+            mut last_gamepad_mode_ui,
+            mut last_ui_sfx,
+        ) = {
             let sess = session.read(cx);
-            (sess.global_settings.setup_completed, sess.running_state)
+            (
+                sess.global_settings.setup_completed,
+                sess.running_state,
+                sess.global_settings.gamepad_mode_ui,
+                sess.global_settings.ui_sound_effects,
+            )
         };
         cx.observe(&session, move |this, sess_entity, cx| {
-            let (setup_completed, running_state) = {
+            let (setup_completed, running_state, gamepad_mode_ui, ui_sfx) = {
                 let sess = sess_entity.read(cx);
-                (sess.global_settings.setup_completed, sess.running_state)
+                (
+                    sess.global_settings.setup_completed,
+                    sess.running_state,
+                    sess.global_settings.gamepad_mode_ui,
+                    sess.global_settings.ui_sound_effects,
+                )
             };
             if let Some(focus_active) = game_focus.sync_running_state(running_state) {
                 this.gamepad_gate.set_game_focus_active(focus_active);
@@ -236,7 +276,19 @@ impl RootShell {
                     stage.set_paused(focus_active, cx);
                 });
             }
-            if setup_completed != last_setup_completed || running_state != last_running_state {
+            if ui_sfx != last_ui_sfx {
+                last_ui_sfx = ui_sfx;
+                sfx_for_sess.set_enabled(ui_sfx);
+            }
+            let gamepad_toggled = gamepad_mode_ui != last_gamepad_mode_ui;
+            if gamepad_toggled {
+                last_gamepad_mode_ui = gamepad_mode_ui;
+                gamepad_shell_for_sess.update(cx, |shell, cx| shell.reset_overlays(cx));
+            }
+            if setup_completed != last_setup_completed
+                || running_state != last_running_state
+                || gamepad_toggled
+            {
                 last_setup_completed = setup_completed;
                 last_running_state = running_state;
                 cx.notify();
@@ -304,6 +356,8 @@ impl RootShell {
             game_settings_modal,
             dialog_overlay,
             setup_screen,
+            gamepad_shell,
+            _sfx: sfx,
             gamepad_gate,
             gamepad_task: None,
         }
@@ -385,6 +439,16 @@ impl RootShell {
         }));
     }
 
+    /// Returns whether Gamepad Mode UI is currently enabled in global settings.
+    pub fn is_gamepad_mode_ui(&self, cx: &App) -> bool {
+        self._session.read(cx).global_settings.gamepad_mode_ui
+    }
+
+    /// Returns the active surface of `GamepadShell`.
+    pub fn gamepad_shell_surface(&self, cx: &App) -> GamepadSurface {
+        self.gamepad_shell.read(cx).active_surface()
+    }
+
     /// Dispatches a high-level `GamepadCommand` through the active Z-stack layer.
     pub fn dispatch_gamepad_command(
         &mut self,
@@ -404,6 +468,25 @@ impl RootShell {
             return self
                 .setup_screen
                 .update(cx, |s, cx| s.handle_gamepad_command(cmd, window, cx));
+        }
+
+        if self.is_gamepad_mode_ui(cx) {
+            if !self.navigation.read(cx).dialog_queue.is_empty() {
+                return self
+                    .dialog_overlay
+                    .update(cx, |dlg, cx| dlg.handle_gamepad_command(cmd, window, cx));
+            }
+            if matches!(
+                self.navigation.read(cx).popup,
+                ActivePopup::DownloadGame { .. }
+            ) {
+                return self
+                    .download_game_modal
+                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+            }
+            return self
+                .gamepad_shell
+                .update(cx, |g, cx| g.handle_gamepad_command(cmd, window, cx));
         }
 
         if self.notification_island.read(cx).is_expanded(cx) {
@@ -497,7 +580,7 @@ impl RootShell {
     }
 
     fn build_hint_bar(&self, cx: &App) -> Option<AnyElement> {
-        if current_input_mode(cx) != InputMode::Gamepad {
+        if self.is_gamepad_mode_ui(cx) || current_input_mode(cx) != InputMode::Gamepad {
             return None;
         }
 
@@ -719,6 +802,17 @@ impl Render for RootShell {
             // Global keyboard dismiss dispatcher
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
+                    if this.is_gamepad_mode_ui(cx) {
+                        let nav = this.navigation.read(cx);
+                        let has_top_modal = !nav.dialog_queue.is_empty()
+                            || matches!(nav.popup, ActivePopup::DownloadGame { .. });
+                        if !has_top_modal
+                            && this.gamepad_shell.update(cx, |g, cx| g.handle_escape(cx))
+                        {
+                            cx.stop_propagation();
+                            return;
+                        }
+                    }
                     this.navigation.update(cx, |nav, cx| {
                         nav.dismiss_top_layer();
                         cx.notify();
@@ -741,6 +835,23 @@ impl Render for RootShell {
                 .bg(glass_tint)
                 .child(div().size_full().bg(glass_glow).opacity(0.30));
             root = root.child(glass_overlay);
+        }
+
+        if self.is_gamepad_mode_ui(cx) {
+            // Gamepad Mode UI replaces Classic HomeOverlays + Sidebar + DynamicIsland + InstallContextMenu
+            root = root.child(self.gamepad_shell.clone());
+
+            // Layer 5: DownloadGameModal (still rendered on top in Gamepad Mode)
+            if matches!(&active_popup, ActivePopup::DownloadGame { .. }) {
+                root = root.child(self.download_game_modal.clone());
+            }
+
+            // Layer 6: Dialog Overlay
+            if has_dialog {
+                root = root.child(self.dialog_overlay.clone());
+            }
+
+            return root.into_any_element();
         }
 
         // Layer 1: HomeStage

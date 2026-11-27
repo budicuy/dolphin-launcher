@@ -289,6 +289,12 @@ impl LinuxBackend {
                 if let Some(setup_completed) = patch.setup_completed {
                     guard.global.setup_completed = setup_completed;
                 }
+                if let Some(gamepad_mode_ui) = patch.gamepad_mode_ui {
+                    guard.global.gamepad_mode_ui = gamepad_mode_ui;
+                }
+                if let Some(ui_sound_effects) = patch.ui_sound_effects {
+                    guard.global.ui_sound_effects = ui_sound_effects;
+                }
 
                 inner.store.save_atomic(&guard)?;
                 (guard.global.to_domain(), prev_prefix_dir, prev_setup_completed)
@@ -478,5 +484,40 @@ impl LinuxBackend {
                 exists: false,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LinuxBackend, LinuxBackendConfig};
+    use hyperx_backend_api::LauncherBackend;
+
+    #[test]
+    fn update_global_settings_persists_gamepad_mode_ui_and_ui_sound_effects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let dirs = hyperx_storage::LinuxDirs {
+            config_dir: dir.path().join("config"),
+            data_dir: dir.path().join("data"),
+            cache_dir: dir.path().join("cache"),
+        };
+        let config = LinuxBackendConfig::with_dirs(dirs);
+        let backend = LinuxBackend::with_config(config.clone()).expect("backend");
+
+        rt.block_on(backend.update_global_settings(GlobalSettingsPatch {
+            gamepad_mode_ui: Some(true),
+            ui_sound_effects: Some(false),
+            ..Default::default()
+        }))
+        .expect("update_global_settings");
+
+        let reloaded = LinuxBackend::with_config(config).expect("reloaded backend");
+        let snap = rt.block_on(reloaded.bootstrap()).expect("bootstrap");
+        assert!(snap.global_settings.gamepad_mode_ui);
+        assert!(!snap.global_settings.ui_sound_effects);
     }
 }

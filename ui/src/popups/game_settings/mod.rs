@@ -95,6 +95,7 @@ pub struct GameSettingsModal {
     pub(crate) edit_state: TwoStageEditState,
     pub(crate) confirm_overlay_confirm_selected: bool,
     pub(crate) gamepad_focus: Option<SettingsFocusTarget>,
+    pub(crate) embedded_mode: bool,
 
     // Inputs & toggles allocated once in `new()`
     pub(crate) executable_path_input: Entity<PathInput>,
@@ -276,6 +277,7 @@ impl GameSettingsModal {
             edit_state: TwoStageEditState::default(),
             confirm_overlay_confirm_selected: false,
             gamepad_focus: None,
+            embedded_mode: false,
 
             executable_path_input,
             launch_args_input,
@@ -686,25 +688,6 @@ impl Render for GameSettingsModal {
             .track_scroll(&self.body_scroll)
             .child(tab_content);
 
-        body = body.child(scrollable_tab_content);
-
-        // Footer buttons
-        let entity_close = cx.entity().clone();
-        let close_btn = focusable_button(
-            "game_settings_close_btn",
-            &self.close_button_focus,
-            Button::secondary("Close")
-                .size(ButtonSize::Sm)
-                .tone(ButtonTone::Ghost),
-            window,
-            cx,
-            move |_window, cx| {
-                entity_close.update(cx, |this, cx| {
-                    this.close(cx);
-                });
-            },
-        );
-
         let entity_save = cx.entity().clone();
         let save_btn = focusable_button(
             "game_settings_save_btn",
@@ -720,89 +703,143 @@ impl Render for GameSettingsModal {
                 });
             },
         );
-
-        let close_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Close, cx);
         let save_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Save, cx);
 
-        let footer = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(t.scale.space_sm())
-            .w_full()
-            .child(
-                div()
-                    .rounded(t.radius.md)
-                    .border_2()
-                    .border_color(if close_gp_focused {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.transparent
-                    })
-                    .child(close_btn),
-            )
-            .child(
-                div()
-                    .rounded(t.radius.md)
-                    .border_2()
-                    .border_color(if save_gp_focused {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.transparent
-                    })
-                    .child(save_btn),
-            );
-
-        let entity_frame_close = cx.entity().clone();
-        let entity_backdrop_close = cx.entity().clone();
-
-        let modal_title = if !installed_version.is_empty()
-            && !installed_version.eq_ignore_ascii_case("unknown")
-        {
-            format!("Game Settings - {} - {}", display_name, installed_version)
+        let mut root = if self.embedded_mode {
+            let mut embedded_root = div()
+                .id("game_settings_embedded_root")
+                .relative()
+                .size_full()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_md())
+                .track_focus(&self.focus_handle)
+                .key_context("game_settings_modal")
+                .child(scrollable_tab_content);
+            if matches!(active_tab, GameSettingTab::Launch | GameSettingTab::Compat) {
+                embedded_root = embedded_root.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .pt(t.scale.space_xs())
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(if save_gp_focused {
+                                    t.colors.border_focus
+                                } else {
+                                    t.colors.transparent
+                                })
+                                .child(save_btn),
+                        ),
+                );
+            }
+            embedded_root
         } else {
-            format!("Game Settings - {}", display_name)
-        };
-        let frame = PopupFrame::new(modal_title, body)
-            .footer(footer)
-            .max_width(t.scale.modal_wide_max_width())
-            .on_close(move |_window, cx| {
-                entity_frame_close.update(cx, |this, cx| {
-                    this.close(cx);
-                });
-            });
+            body = body.child(scrollable_tab_content);
 
-        let mut root = div()
-            .id("game_settings_modal_root")
-            .absolute()
-            .inset_0()
-            .size_full()
-            .track_focus(&self.focus_handle)
-            .key_context("game_settings_modal")
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" {
-                    if this.ctrl.pending_shader_clear {
-                        this.cancel_clear_shader_cache(cx);
-                    } else if this.ctrl.pending_pack_removal.is_some() {
-                        this.cancel_remove_optional_pack(cx);
-                    } else if this.ctrl.pending_quality_download.is_some() {
-                        this.cancel_wuwa_quality_download(cx);
-                    } else {
-                        this.close(cx);
-                    }
-                    cx.stop_propagation();
-                } else if event.keystroke.key == "tab" {
-                    this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .child(
-                ModalBackdrop::new(frame).on_close(move |_window, cx| {
-                    entity_backdrop_close.update(cx, |this, cx| {
+            let entity_close = cx.entity().clone();
+            let close_btn = focusable_button(
+                "game_settings_close_btn",
+                &self.close_button_focus,
+                Button::secondary("Close")
+                    .size(ButtonSize::Sm)
+                    .tone(ButtonTone::Ghost),
+                window,
+                cx,
+                move |_window, cx| {
+                    entity_close.update(cx, |this, cx| {
                         this.close(cx);
                     });
-                }),
+                },
             );
+            let close_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Close, cx);
+
+            let footer = div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(t.scale.space_sm())
+                .w_full()
+                .child(
+                    div()
+                        .rounded(t.radius.md)
+                        .border_2()
+                        .border_color(if close_gp_focused {
+                            t.colors.border_focus
+                        } else {
+                            t.colors.transparent
+                        })
+                        .child(close_btn),
+                )
+                .child(
+                    div()
+                        .rounded(t.radius.md)
+                        .border_2()
+                        .border_color(if save_gp_focused {
+                            t.colors.border_focus
+                        } else {
+                            t.colors.transparent
+                        })
+                        .child(save_btn),
+                );
+
+            let entity_frame_close = cx.entity().clone();
+            let entity_backdrop_close = cx.entity().clone();
+
+            let modal_title = if !installed_version.is_empty()
+                && !installed_version.eq_ignore_ascii_case("unknown")
+            {
+                format!("Game Settings - {} - {}", display_name, installed_version)
+            } else {
+                format!("Game Settings - {}", display_name)
+            };
+            let frame = PopupFrame::new(modal_title, body)
+                .footer(footer)
+                .max_width(t.scale.modal_wide_max_width())
+                .on_close(move |_window, cx| {
+                    entity_frame_close.update(cx, |this, cx| {
+                        this.close(cx);
+                    });
+                });
+
+            div()
+                .id("game_settings_modal_root")
+                .absolute()
+                .inset_0()
+                .size_full()
+                .track_focus(&self.focus_handle)
+                .key_context("game_settings_modal")
+                .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" {
+                        if this.ctrl.pending_shader_clear {
+                            this.cancel_clear_shader_cache(cx);
+                        } else if this.ctrl.pending_pack_removal.is_some() {
+                            this.cancel_remove_optional_pack(cx);
+                        } else if this.ctrl.pending_quality_download.is_some() {
+                            this.cancel_wuwa_quality_download(cx);
+                        } else {
+                            this.close(cx);
+                        }
+                        cx.stop_propagation();
+                    } else if event.keystroke.key == "tab" {
+                        this.cycle_focus(event.keystroke.modifiers.shift, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    ModalBackdrop::new(frame).on_close(move |_window, cx| {
+                        entity_backdrop_close.update(cx, |this, cx| {
+                            this.close(cx);
+                        });
+                    }),
+                )
+        };
 
         if self.ctrl.pending_shader_clear {
             let size_mb = self
@@ -1153,6 +1190,153 @@ fn make_info_tooltip(
     })
 }
 
+impl GameSettingsModal {
+    /// Enables or disables embedded sheet mode (used inside Gamepad Mode Detail Sheet).
+    pub fn set_embedded_mode(&mut self, embedded: bool, cx: &mut Context<Self>) {
+        if self.embedded_mode != embedded {
+            self.embedded_mode = embedded;
+            self.gamepad_focus = None;
+            cx.notify();
+        }
+    }
+
+    /// Switches the active settings tab programmatically.
+    pub fn set_active_tab(&mut self, tab: GameSettingTab, cx: &mut Context<Self>) {
+        self.ctrl.select_tab(tab);
+        if tab == GameSettingTab::Shader {
+            self.refresh_shader_cache_info(cx);
+        }
+        self.edit_state.reset();
+        self.body_scroll
+            .set_offset(gpui::Point::new(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+        self.gamepad_focus = None;
+        cx.notify();
+    }
+
+    /// Returns `true` when Back/Escape should be consumed by text editing or an inline overlay.
+    pub fn is_capturing_back(&self) -> bool {
+        Self::compute_is_capturing_back(&self.edit_state, &self.ctrl)
+    }
+
+    /// Dismisses any active confirmation overlay or text edit state, returning `true` if handled.
+    pub fn dismiss_back_capture(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.ctrl.pending_shader_clear {
+            self.cancel_clear_shader_cache(cx);
+            return true;
+        }
+        if self.ctrl.pending_pack_removal.is_some() {
+            self.cancel_remove_optional_pack(cx);
+            return true;
+        }
+        if self.ctrl.pending_quality_download.is_some() {
+            self.cancel_wuwa_quality_download(cx);
+            return true;
+        }
+        if self.edit_state.exit() {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Triggers file verification/repair for the currently loaded install.
+    pub fn trigger_verify_repair(
+        &mut self,
+        scope: hyperx_domain::VerifyScope,
+        cx: &mut Context<Self>,
+    ) {
+        self.verify_files(scope, cx);
+    }
+
+    /// Opens the install directory of the currently loaded game in the system file manager.
+    pub fn trigger_open_install_dir(&mut self, cx: &mut Context<Self>) {
+        let id = self.ctrl.install_id.clone();
+        if let Some(path) = self
+            .library
+            .read(cx)
+            .details
+            .get(&id)
+            .map(|d| d.install_path.clone())
+            .filter(|p| !p.trim().is_empty())
+        {
+            self.open_directory(path, cx);
+        }
+    }
+
+    pub(crate) fn compute_is_capturing_back(
+        edit_state: &TwoStageEditState,
+        ctrl: &GameSettingsController,
+    ) -> bool {
+        edit_state.is_editing()
+            || ctrl.pending_shader_clear
+            || ctrl.pending_quality_download.is_some()
+            || ctrl.pending_pack_removal.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn compute_focus_targets(
+        ctrl: &GameSettingsController,
+        embedded_mode: bool,
+    ) -> Vec<SettingsFocusTarget> {
+        let mut targets = if embedded_mode {
+            Vec::new()
+        } else {
+            vec![SettingsFocusTarget::Tab(ctrl.active_tab)]
+        };
+        match ctrl.active_tab {
+            GameSettingTab::Launch => {
+                targets.push(SettingsFocusTarget::ExecutableText);
+                targets.push(SettingsFocusTarget::ExecutableBrowse);
+                targets.push(SettingsFocusTarget::LaunchArgs);
+                targets.push(SettingsFocusTarget::EnvVars);
+            }
+            GameSettingTab::Compat => {
+                targets.push(SettingsFocusTarget::Mangohud);
+                targets.push(SettingsFocusTarget::Gamemode);
+                targets.push(SettingsFocusTarget::Gamescope);
+                targets.push(SettingsFocusTarget::GamescopeArgs);
+            }
+            GameSettingTab::Shader => {
+                targets.push(SettingsFocusTarget::ShaderSizeDropdown);
+                targets.push(SettingsFocusTarget::ShaderOpenFolder);
+                targets.push(SettingsFocusTarget::ShaderClearCache);
+            }
+            GameSettingTab::Manage => {
+                targets.push(SettingsFocusTarget::RepairCoreOnly);
+                targets.push(SettingsFocusTarget::RepairAll);
+                if ctrl.packs_error.is_some() {
+                    targets.push(SettingsFocusTarget::PreflightRetry);
+                }
+                for (idx, pack) in ctrl.available_optional_packages.iter().enumerate() {
+                    let is_installed = ctrl
+                        .installed_optional_packages
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&pack.id));
+                    if is_installed {
+                        targets.push(SettingsFocusTarget::PackRepair(idx));
+                        targets.push(SettingsFocusTarget::PackRemove(idx));
+                    } else {
+                        targets.push(SettingsFocusTarget::PackInstall(idx));
+                    }
+                }
+                targets.push(SettingsFocusTarget::OpenInstallDir);
+                targets.push(SettingsFocusTarget::OpenPrefixDir);
+            }
+            GameSettingTab::Uninstall => {
+                targets.push(SettingsFocusTarget::DeleteGameFiles);
+                targets.push(SettingsFocusTarget::DeletePrefix);
+                targets.push(SettingsFocusTarget::AckToggle);
+                targets.push(SettingsFocusTarget::ConfirmUninstall);
+            }
+        }
+        if !embedded_mode {
+            targets.push(SettingsFocusTarget::Close);
+        }
+        targets.push(SettingsFocusTarget::Save);
+        targets
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1264,5 +1448,41 @@ mod tests {
         assert!(manage_targets.contains(&SettingsFocusTarget::PackRepair(0)));
         assert!(manage_targets.contains(&SettingsFocusTarget::PackRemove(0)));
         assert!(manage_targets.contains(&SettingsFocusTarget::PackInstall(1)));
+    }
+
+    #[test]
+    fn game_settings_embedded_mode_excludes_outer_tab_and_close_targets() {
+        let ctrl = GameSettingsController {
+            active_tab: GameSettingTab::Launch,
+            ..Default::default()
+        };
+        let embedded_targets = GameSettingsModal::compute_focus_targets(&ctrl, true);
+        assert!(
+            !embedded_targets
+                .iter()
+                .any(|t| matches!(t, SettingsFocusTarget::Tab(_)))
+        );
+        assert!(!embedded_targets.contains(&SettingsFocusTarget::Close));
+        assert!(embedded_targets.contains(&SettingsFocusTarget::Save));
+
+        let desktop_targets = GameSettingsModal::compute_focus_targets(&ctrl, false);
+        assert!(desktop_targets.contains(&SettingsFocusTarget::Tab(GameSettingTab::Launch)));
+        assert!(desktop_targets.contains(&SettingsFocusTarget::Close));
+
+        let mut edit_state = TwoStageEditState::default();
+        assert!(!GameSettingsModal::compute_is_capturing_back(&edit_state, &ctrl));
+        edit_state.enter();
+        assert!(GameSettingsModal::compute_is_capturing_back(&edit_state, &ctrl));
+        edit_state.exit();
+        assert!(!GameSettingsModal::compute_is_capturing_back(&edit_state, &ctrl));
+
+        let ctrl_with_overlay = GameSettingsController {
+            pending_shader_clear: true,
+            ..Default::default()
+        };
+        assert!(GameSettingsModal::compute_is_capturing_back(
+            &edit_state,
+            &ctrl_with_overlay
+        ));
     }
 }

@@ -34,6 +34,8 @@ pub struct SettingsSyncDiff {
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
     pub allow_downloads_while_playing: Option<bool>,
+    pub gamepad_mode_ui: Option<bool>,
+    pub ui_sound_effects: Option<bool>,
 }
 
 impl SettingsSyncDiff {
@@ -45,6 +47,8 @@ impl SettingsSyncDiff {
             || self.default_install_dir.is_some()
             || self.default_prefix_dir.is_some()
             || self.allow_downloads_while_playing.is_some()
+            || self.gamepad_mode_ui.is_some()
+            || self.ui_sound_effects.is_some()
     }
 }
 
@@ -66,6 +70,10 @@ pub fn compute_settings_sync_diff(
         allow_downloads_while_playing: (prev.allow_downloads_while_playing
             != next.allow_downloads_while_playing)
             .then_some(next.allow_downloads_while_playing),
+        gamepad_mode_ui: (prev.gamepad_mode_ui != next.gamepad_mode_ui)
+            .then_some(next.gamepad_mode_ui),
+        ui_sound_effects: (prev.ui_sound_effects != next.ui_sound_effects)
+            .then_some(next.ui_sound_effects),
     }
 }
 
@@ -249,6 +257,40 @@ impl LauncherSettingsState {
         })
     }
 
+    /// Returns whether Gamepad Mode UI is enabled in the last synced baseline.
+    pub fn gamepad_mode_ui(&self) -> bool {
+        self.last_synced_settings.gamepad_mode_ui
+    }
+
+    /// Returns whether UI Sound Effects are enabled in the last synced baseline.
+    pub fn ui_sound_effects(&self) -> bool {
+        self.last_synced_settings.ui_sound_effects
+    }
+
+    /// Updates `gamepad_mode_ui` baseline and returns a patch when changed.
+    pub fn set_gamepad_mode_ui(&mut self, enabled: bool) -> Option<GlobalSettingsPatch> {
+        if self.last_synced_settings.gamepad_mode_ui == enabled {
+            return None;
+        }
+        self.last_synced_settings.gamepad_mode_ui = enabled;
+        Some(GlobalSettingsPatch {
+            gamepad_mode_ui: Some(enabled),
+            ..Default::default()
+        })
+    }
+
+    /// Updates `ui_sound_effects` baseline and returns a patch when changed.
+    pub fn set_ui_sound_effects(&mut self, enabled: bool) -> Option<GlobalSettingsPatch> {
+        if self.last_synced_settings.ui_sound_effects == enabled {
+            return None;
+        }
+        self.last_synced_settings.ui_sound_effects = enabled;
+        Some(GlobalSettingsPatch {
+            ui_sound_effects: Some(enabled),
+            ..Default::default()
+        })
+    }
+
     /// Arms confirmation for deleting an entire prefix (clearing any pending game-data confirmation).
     pub fn request_delete_prefix(&mut self, prefix: PrefixEntryInfo) {
         self.confirm_delete_game_in_prefix = None;
@@ -329,6 +371,8 @@ mod tests {
                 default_install_dir: Some("/games/hyperx".into()),
                 default_prefix_dir: Some("/prefixes/hyperx".into()),
                 allow_downloads_while_playing: None,
+                gamepad_mode_ui: None,
+                ui_sound_effects: None,
             }
         );
 
@@ -457,5 +501,42 @@ mod tests {
         assert_eq!(state.confirm_delete_game_in_prefix(), None);
 
         assert_eq!(after_launch_options().len(), 3);
+    }
+
+    #[test]
+    fn test_launcher_settings_gamepad_and_sfx_patches_and_diff() {
+        let mut state = LauncherSettingsState::default();
+        assert!(!state.gamepad_mode_ui());
+        assert!(state.ui_sound_effects());
+
+        assert_eq!(state.set_gamepad_mode_ui(false), None);
+        assert_eq!(
+            state.set_gamepad_mode_ui(true),
+            Some(GlobalSettingsPatch {
+                gamepad_mode_ui: Some(true),
+                ..Default::default()
+            })
+        );
+        assert!(state.gamepad_mode_ui());
+
+        assert_eq!(state.set_ui_sound_effects(true), None);
+        assert_eq!(
+            state.set_ui_sound_effects(false),
+            Some(GlobalSettingsPatch {
+                ui_sound_effects: Some(false),
+                ..Default::default()
+            })
+        );
+        assert!(!state.ui_sound_effects());
+
+        let old = GlobalSettings::default();
+        let new = GlobalSettings {
+            gamepad_mode_ui: true,
+            ui_sound_effects: false,
+            ..GlobalSettings::default()
+        };
+        let diff = compute_settings_sync_diff(&old, &new);
+        assert_eq!(diff.gamepad_mode_ui, Some(true));
+        assert_eq!(diff.ui_sound_effects, Some(false));
     }
 }

@@ -4,6 +4,7 @@ pub mod assets;
 pub mod dynamic_island;
 pub mod entities;
 pub mod gamepad;
+pub mod gamepad_mode;
 pub mod home_stage;
 pub mod notifications;
 pub mod popups;

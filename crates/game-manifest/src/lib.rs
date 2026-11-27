@@ -2,7 +2,9 @@
 
 use std::collections::HashMap;
 
-use hyperx_domain::{BackendError, GameManifestSpec, ManifestProviderKind};
+use hyperx_domain::{
+    BackendError, GameManifestSpec, GameOfficialLinks, GameOverviewMetadata, ManifestProviderKind,
+};
 use serde::{Deserialize, Serialize};
 
 const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
@@ -19,6 +21,36 @@ struct LocalManifestMedia {
     pub image: Option<String>,
     #[serde(default)]
     pub video: Option<String>,
+}
+
+/// Official external links inside a local `<game>.json` manifest file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct LocalManifestLinks {
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub youtube: Option<String>,
+    #[serde(default)]
+    pub discord: Option<String>,
+    #[serde(default)]
+    pub instagram: Option<String>,
+}
+
+/// Optional overview metadata inside a local `<game>.json` manifest file.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+struct LocalManifestOverview {
+    #[serde(default)]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub release_date: Option<String>,
+    #[serde(default)]
+    pub latest_update: Option<String>,
+    #[serde(default)]
+    pub text_languages: Vec<String>,
+    #[serde(default)]
+    pub audio_languages: Vec<String>,
+    #[serde(default)]
+    pub links: LocalManifestLinks,
 }
 
 /// Simple, human-editable local JSON manifest format stored in `manifests/<game>.json`.
@@ -53,6 +85,8 @@ struct LocalManifestFile {
     pub packs: Vec<String>,
     #[serde(default)]
     pub media: Option<LocalManifestMedia>,
+    #[serde(default)]
+    pub overview: Option<LocalManifestOverview>,
 }
 
 impl TryFrom<LocalManifestFile> for GameManifestSpec {
@@ -99,6 +133,22 @@ impl TryFrom<LocalManifestFile> for GameManifestSpec {
             pack_index_urls: m.packs,
             media_image_url,
             media_video_url,
+            overview: match m.overview {
+                Some(ov) => GameOverviewMetadata {
+                    publisher: ov.publisher,
+                    release_date: ov.release_date,
+                    latest_update: ov.latest_update,
+                    text_languages: ov.text_languages,
+                    audio_languages: ov.audio_languages,
+                    links: GameOfficialLinks {
+                        website: ov.links.website,
+                        youtube: ov.links.youtube,
+                        discord: ov.links.discord,
+                        instagram: ov.links.instagram,
+                    },
+                },
+                None => GameOverviewMetadata::default(),
+            },
         })
     }
 }
@@ -152,5 +202,54 @@ impl GameManifestRegistry {
             .iter()
             .filter_map(|id| self.specs.get(id))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_builtin_manifests_include_overview_metadata() {
+        let manifests = builtin_game_manifests();
+        for id in ["genshin", "hsr", "zzz", "wuwa"] {
+            let spec = manifests
+                .iter()
+                .find(|m| m.game_id == id)
+                .unwrap_or_else(|| panic!("missing builtin manifest for {id}"));
+            assert!(
+                spec.overview.publisher.is_some(),
+                "{id} missing overview.publisher"
+            );
+            assert!(
+                spec.overview.release_date.is_some(),
+                "{id} missing overview.release_date"
+            );
+            assert!(
+                !spec.overview.text_languages.is_empty(),
+                "{id} missing overview.text_languages"
+            );
+            assert!(
+                !spec.overview.audio_languages.is_empty(),
+                "{id} missing overview.audio_languages"
+            );
+            assert!(
+                spec.overview.links.website.is_some(),
+                "{id} missing overview.links.website"
+            );
+        }
+
+        let minimal_json = r#"{
+            "id": "custom_test",
+            "title": "Custom Test",
+            "provider": "sophon",
+            "app_id": "test_app",
+            "executable": "test.exe",
+            "endpoint": "https://example.invalid"
+        }"#;
+        let parsed: LocalManifestFile =
+            serde_json::from_str(minimal_json).expect("minimal manifest without overview");
+        let spec = GameManifestSpec::try_from(parsed).expect("try_from minimal manifest");
+        assert_eq!(spec.overview, hyperx_domain::GameOverviewMetadata::default());
     }
 }

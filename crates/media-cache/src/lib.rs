@@ -13,6 +13,7 @@ use tokio::io::AsyncWriteExt;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CachedGameMedia {
     pub video_path: Option<PathBuf>,
+    pub image_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -57,23 +58,11 @@ impl MediaCacheService {
         let dir = self.game_dir(game_id);
         let meta = self.read_meta(&dir);
 
-        let video_path = meta
-            .video_file
+        let image_path = meta
+            .image_file
             .as_deref()
             .map(|f| dir.join(f))
             .filter(|p| p.is_file())
-            .or_else(|| {
-                ["background_video.webm", "background_video.mp4"]
-                    .into_iter()
-                    .map(|name| dir.join(name))
-                    .find(|p| p.is_file())
-            })
-            .or_else(|| {
-                meta.image_file
-                    .as_deref()
-                    .map(|f| dir.join(f))
-                    .filter(|p| p.is_file())
-            })
             .or_else(|| {
                 [
                     "background_image.webp",
@@ -85,7 +74,23 @@ impl MediaCacheService {
                 .find(|p| p.is_file())
             });
 
-        CachedGameMedia { video_path }
+        let video_path = meta
+            .video_file
+            .as_deref()
+            .map(|f| dir.join(f))
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                ["background_video.webm", "background_video.mp4"]
+                    .into_iter()
+                    .map(|name| dir.join(name))
+                    .find(|p| p.is_file())
+            })
+            .or_else(|| image_path.clone());
+
+        CachedGameMedia {
+            video_path,
+            image_path,
+        }
     }
 
     fn read_meta(&self, dir: &Path) -> MediaCacheMetadata {
@@ -122,6 +127,8 @@ impl MediaCacheService {
         let mut meta = self.read_meta(&dir);
         let mut current = self.read_cached(&spec.game_id);
 
+        let mut any_downloaded = false;
+
         if let Some(ref vid_url) = asset_info.video_url {
             let cached_ok = meta.video_url.as_deref() == Some(vid_url.as_str())
                 && current.video_path.as_ref().is_some_and(|p| p.is_file());
@@ -134,52 +141,60 @@ impl MediaCacheService {
                     meta.video_file = Some(file_name);
                     let _ = self.save_meta(&dir, &meta);
                     current.video_path = Some(dest);
+                    any_downloaded = true;
                     on_update(current.clone());
                 }
-            } else {
-                on_update(current.clone());
             }
-        } else if let Some(ref img_url) = asset_info.image_url {
+        } else {
+            // Remove stale video file when switching from video to static image (or no video).
+            let mut removed_stale_video = false;
+            if let Some(old_vid) = meta.video_file.take() {
+                let _ = std::fs::remove_file(dir.join(old_vid));
+                removed_stale_video = true;
+            }
+            for fallback_vid in ["background_video.webm", "background_video.mp4"] {
+                let p = dir.join(fallback_vid);
+                if p.is_file() {
+                    let _ = std::fs::remove_file(p);
+                    removed_stale_video = true;
+                }
+            }
+            if meta.video_url.take().is_some() || removed_stale_video {
+                let _ = self.save_meta(&dir, &meta);
+                current.video_path = current.image_path.clone();
+            }
+        }
+
+        if let Some(ref img_url) = asset_info.image_url {
             let ext = infer_ext(img_url, "webp");
             let file_name = format!("background_image.{ext}");
             let dest = dir.join(&file_name);
             let cached_ok = meta.image_url.as_deref() == Some(img_url.as_str())
                 && meta.image_file.as_deref() == Some(file_name.as_str())
-                && meta.video_file.is_none()
                 && dest.is_file();
 
             if !cached_ok {
-                let downloaded = if meta.image_url.as_deref() == Some(img_url.as_str())
-                    && meta.image_file.as_deref() == Some(file_name.as_str())
-                    && dest.is_file()
-                {
-                    true
-                } else {
-                    download_to_file_atomic(http, img_url, &dest).await.is_ok()
-                };
-
-                if downloaded {
-                    // Remove stale video file when switching from video to static image.
-                    if let Some(old_vid) = meta.video_file.take() {
-                        let _ = std::fs::remove_file(dir.join(old_vid));
-                    }
-                    for fallback_vid in ["background_video.webm", "background_video.mp4"] {
-                        let p = dir.join(fallback_vid);
-                        if p.is_file() {
-                            let _ = std::fs::remove_file(p);
-                        }
-                    }
-                    meta.video_url = None;
+                if download_to_file_atomic(http, img_url, &dest).await.is_ok() {
                     meta.image_url = Some(img_url.clone());
                     meta.image_file = Some(file_name);
                     let _ = self.save_meta(&dir, &meta);
-                    current.video_path = Some(dest);
+                    current.image_path = Some(dest.clone());
+                    if asset_info.video_url.is_none() {
+                        current.video_path = Some(dest);
+                    }
+                    any_downloaded = true;
                     on_update(current.clone());
                 }
             } else {
-                current.video_path = Some(dest);
-                on_update(current.clone());
+                current.image_path = Some(dest.clone());
+                if asset_info.video_url.is_none() {
+                    current.video_path = Some(dest);
+                }
             }
+        }
+
+        if !any_downloaded && (current.video_path.is_some() || current.image_path.is_some()) {
+            on_update(current.clone());
         }
 
         Ok(current)
@@ -261,4 +276,56 @@ async fn download_to_file_atomic(
         .map_err(|e| BackendError::Io(e.to_string()))?;
     part_guard.armed = false;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_cached_returns_both_video_and_image_paths_when_present() {
+        let temp = std::env::temp_dir().join(format!(
+            "hx_media_cache_both_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let game_dir = temp.join("wuwa");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("background_video.mp4"), b"vid").unwrap();
+        std::fs::write(game_dir.join("background_image.webp"), b"img").unwrap();
+
+        let service = MediaCacheService::new(temp.clone());
+        let cached = service.read_cached("wuwa");
+
+        assert_eq!(cached.video_path, Some(game_dir.join("background_video.mp4")));
+        assert_eq!(cached.image_path, Some(game_dir.join("background_image.webp")));
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn read_cached_keeps_video_fallback_to_image_when_only_image_exists() {
+        let temp = std::env::temp_dir().join(format!(
+            "hx_media_cache_img_only_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let game_dir = temp.join("genshin");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("background_image.jpg"), b"img").unwrap();
+
+        let service = MediaCacheService::new(temp.clone());
+        let cached = service.read_cached("genshin");
+
+        assert_eq!(cached.video_path, Some(game_dir.join("background_image.jpg")));
+        assert_eq!(cached.image_path, Some(game_dir.join("background_image.jpg")));
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
 }

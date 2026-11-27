@@ -289,6 +289,7 @@ mod tests {
             pack_index_urls: vec![],
             media_image_url: None,
             media_video_url: None,
+            overview: hyperx_domain::GameOverviewMetadata::default(),
         }
     }
 

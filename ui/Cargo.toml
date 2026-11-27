@@ -25,6 +25,8 @@ hyperx-download-wizard = { workspace = true }
 hyperx-game-settings-ctrl = { workspace = true }
 hyperx-wine-prefix = { workspace = true }
 hyperx-gamepad = { workspace = true }
+hyperx-ui-sfx = { workspace = true }
+hyperx-gamepad-ui-ctrl = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 chrono = { workspace = true }
