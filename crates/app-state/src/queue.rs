@@ -82,6 +82,17 @@ impl QueueState {
                 || snapshot.queued.iter().any(|j| &j.id == jid)
                 || snapshot.paused_jobs.iter().any(|j| &j.id == jid)
         });
+        if snapshot.running.is_none()
+            && self
+                .telemetry
+                .back()
+                .is_some_and(|s| s.net_bps != 0 || s.disk_bps != 0)
+        {
+            self.push_telemetry(TelemetrySample {
+                net_bps: 0,
+                disk_bps: 0,
+            });
+        }
         self.snapshot = snapshot;
         self.last_progress_tick = None;
     }
@@ -289,6 +300,62 @@ mod tests {
         assert_eq!(
             reorder_queue_jobs(&jobs, 0, 2),
             vec!["B".to_string(), "C".to_string(), "A".to_string()]
+        );
+    }
+
+    #[test]
+    fn queue_update_snapshot_appends_zero_telemetry_once_when_idle() {
+        let mut queue = QueueState::default();
+        queue.record_progress(JobProgressSample {
+            job_id: "job-1".into(),
+            progress: 0.5,
+            bytes_downloaded: 500,
+            total_bytes: 1000,
+            speed_bps: 100,
+            net_bps: 100,
+            disk_bps: 200,
+        });
+        let len_before = queue.telemetry_samples().len();
+
+        queue.update_snapshot(QueueSnapshot {
+            running: None,
+            ..Default::default()
+        });
+        assert_eq!(queue.telemetry_samples().len(), len_before + 1);
+        assert_eq!(
+            queue.telemetry_samples().back(),
+            Some(&TelemetrySample {
+                net_bps: 0,
+                disk_bps: 0,
+            })
+        );
+
+        // Subsequent idle snapshot must not spam duplicate zero samples.
+        queue.update_snapshot(QueueSnapshot {
+            running: None,
+            ..Default::default()
+        });
+        assert_eq!(queue.telemetry_samples().len(), len_before + 1);
+
+        // Filling telemetry to MAX_TELEMETRY_SAMPLES and transitioning to idle must preserve the cap.
+        for i in 1..=MAX_TELEMETRY_SAMPLES {
+            queue.push_telemetry(TelemetrySample {
+                net_bps: i as u64,
+                disk_bps: i as u64,
+            });
+        }
+        assert_eq!(queue.telemetry_samples().len(), MAX_TELEMETRY_SAMPLES);
+        queue.update_snapshot(QueueSnapshot {
+            running: None,
+            ..Default::default()
+        });
+        assert_eq!(queue.telemetry_samples().len(), MAX_TELEMETRY_SAMPLES);
+        assert_eq!(
+            queue.telemetry_samples().back(),
+            Some(&TelemetrySample {
+                net_bps: 0,
+                disk_bps: 0,
+            })
         );
     }
 }

@@ -684,6 +684,9 @@ fn spawn_game_download_task_with_control(
                 notified.await;
             }
             if ctrl.is_paused() {
+                if inner.queue.take_requeue_on_pause(&job_id) {
+                    ctrl.set_paused(false);
+                }
                 continue;
             }
 
@@ -785,8 +788,6 @@ fn spawn_game_download_task_with_control(
             )
             .await;
 
-            inner.download_slots.notify.notify_waiters();
-
         match outcome {
             Ok(game_downloader::DownloadJobOutcome::Completed { version, .. }) => {
                 if spec.provider == hyperx_domain::ManifestProviderKind::HoyoverseSophon {
@@ -842,6 +843,7 @@ fn spawn_game_download_task_with_control(
                     (cards, sel, updated_settings)
                 };
                 inner.queue.complete(&job_id, &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
                 let catalog = inner.build_catalog(&cards);
                 inner.emit(BackendEvent::LibrarySynced(cards));
                 inner.emit(BackendEvent::CatalogSynced(catalog));
@@ -864,12 +866,14 @@ fn spawn_game_download_task_with_control(
                 if inner.queue.take_requeue_on_pause(&job_id) {
                     ctrl.set_paused(false);
                 }
+                inner.download_slots.notify.notify_waiters();
                 continue;
             }
             Ok(game_downloader::DownloadJobOutcome::Cancelled) => {
                 inner
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
                 if mode == game_downloader::GameDownloadMode::FreshInstall {
                     let cards = {
                         let mut guard = inner
@@ -902,6 +906,7 @@ fn spawn_game_download_task_with_control(
                 inner
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
                 inner.emit(BackendEvent::error_toast(
                     format!("Download failed for {}", spec.title),
                     err.to_string(),
