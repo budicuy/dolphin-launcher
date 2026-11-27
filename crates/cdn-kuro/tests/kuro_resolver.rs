@@ -695,3 +695,129 @@ async fn test_kuro_preflight_returns_err_when_all_quality_packs_fail() {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn test_kuro_latest_version_multipack_probes_pack_index_not_zip_endpoint() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let zip_hits = Arc::new(AtomicUsize::new(0));
+    let pack_head_hits = Arc::new(AtomicUsize::new(0));
+
+    let srv = tokio::spawn({
+        let zip_hits = Arc::clone(&zip_hits);
+        let pack_head_hits = Arc::clone(&pack_head_hits);
+        async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let zip_hits = Arc::clone(&zip_hits);
+                let pack_head_hits = Arc::clone(&pack_head_hits);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first_line = req.lines().next().unwrap_or("");
+                    let mut parts = first_line.split_whitespace();
+                    let method = parts.next().unwrap_or("");
+                    let path = parts.next().unwrap_or("/");
+                    if path.ends_with("/zip") {
+                        zip_hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    } else if method == "HEAD" && path == "/common/indexFile.json" {
+                        pack_head_hits.fetch_add(1, Ordering::SeqCst);
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 200 OK\r\nContent-Length: 187964\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    } else {
+                        let _ = sock
+                            .write_all(
+                                b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            )
+                            .await;
+                    }
+                });
+            }
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.latest_version = Some("3.8.0".into());
+    spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
+
+    let http = default_http_client();
+    let ver = hyperx_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
+        .await
+        .expect("multi-pack latest version check must succeed without hitting /zip");
+    assert_eq!(ver, "3.8.0");
+    assert_eq!(zip_hits.load(Ordering::SeqCst), 0, "must never request /zip directory prefix");
+    assert_eq!(pack_head_hits.load(Ordering::SeqCst), 1, "must probe pack_index_urls[0] with HEAD");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_kuro_latest_version_single_index_fetches_endpoint_version() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let index_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "default": {
+                "version": "4.1.0",
+                "cdnList": [{ "url": base }],
+                "resourcesBasePath": "res",
+                "config": { "indexFile": "indexFile.json", "size": 1234 }
+            }
+        }))
+        .unwrap(),
+    );
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let index_json = Arc::clone(&index_json);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    index_json.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(&index_json).await;
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.endpoint_url = format!("{base}/index.json");
+    spec.pack_index_urls.clear();
+
+    let http = default_http_client();
+    let ver = hyperx_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
+        .await
+        .expect("single-index latest version check must succeed");
+    assert_eq!(ver, "4.1.0");
+
+    srv.abort();
+}

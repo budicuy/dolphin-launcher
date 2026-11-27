@@ -299,6 +299,83 @@ pub async fn resolve_kuro_latest_version(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<String, BackendError> {
+    if !spec.pack_index_urls.is_empty() {
+        let probe_url = &spec.pack_index_urls[0];
+        let mut last_err: Option<BackendError> = None;
+        let mut reachable = false;
+
+        for attempt in 1..=3u64 {
+            let head_res = http.head(probe_url).send().await;
+            let resp = match head_res {
+                Ok(r)
+                    if r.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED
+                        || r.status() == reqwest::StatusCode::NOT_IMPLEMENTED =>
+                {
+                    match http
+                        .get(probe_url)
+                        .header(reqwest::header::RANGE, "bytes=0-0")
+                        .send()
+                        .await
+                    {
+                        Ok(r2) => r2,
+                        Err(e) => {
+                            last_err = Some(BackendError::Network(format!(
+                                "Kuro HTTP request failed ({probe_url}): {e}"
+                            )));
+                            if attempt < 3 {
+                                tokio::time::sleep(std::time::Duration::from_millis(250 * attempt))
+                                    .await;
+                            }
+                            continue;
+                        }
+                    }
+                }
+                Ok(r) => r,
+                Err(e) => {
+                    last_err = Some(BackendError::Network(format!(
+                        "Kuro HTTP request failed ({probe_url}): {e}"
+                    )));
+                    if attempt < 3 {
+                        tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                    }
+                    continue;
+                }
+            };
+
+            let status = resp.status();
+            if status.is_success() {
+                reachable = true;
+                break;
+            }
+
+            let err = BackendError::Network(format!(
+                "Kuro CDN returned HTTP {status} for {probe_url}"
+            ));
+            if status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+                last_err = Some(err);
+                if attempt < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(250 * attempt)).await;
+                }
+                continue;
+            }
+            return Err(err);
+        }
+
+        if !reachable {
+            return Err(last_err.unwrap_or_else(|| {
+                BackendError::Network(format!(
+                    "Kuro HTTP request failed ({probe_url}): unknown error"
+                ))
+            }));
+        }
+
+        return Ok(spec
+            .latest_version
+            .clone()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| "3.8.0".to_string()));
+    }
+
     if !spec.endpoint_url.trim().is_empty() {
         let def = fetch_kuro_index(http, spec).await?;
         if !def.version.trim().is_empty() {
@@ -310,7 +387,7 @@ pub async fn resolve_kuro_latest_version(
         .filter(|v| !v.trim().is_empty())
         .ok_or_else(|| {
             BackendError::Validation(format!(
-                "Kuro manifest for '{}' does not define endpoint_url or latest_version",
+                "Kuro manifest for '{}' does not define pack_index_urls, endpoint_url, or latest_version",
                 spec.game_id
             ))
         })

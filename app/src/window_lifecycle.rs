@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Bounds, Entity, Focusable, TitlebarOptions, WindowBounds, WindowHandle,
+    App, AppContext, Bounds, Entity, Focusable, Task, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, size,
 };
 use hyperx_backend_api::LauncherBackend;
@@ -32,9 +33,33 @@ pub struct LauncherWindowDeps {
     pub gamepad_gate: Arc<GamepadFocusGate>,
 }
 
+/// Grace period before automatic `HideToTray` (`exit(42)`) hands off a freshly launched game
+/// session to the tray supervisor, keeping the UI child alive long enough to catch early startup
+/// crashes (such as anti-cheat driver initialization failures) and surface their logs in a toast.
+const AUTO_HIDE_TO_TRAY_GRACE: Duration = Duration::from_secs(4);
+
 struct SharedLifecycleState {
     controller: AfterLaunchController,
     window: Option<WindowHandle<RootShell>>,
+    pending_auto_hide: Option<Task<()>>,
+}
+
+fn execute_hide_to_tray(
+    sess_entity: &Entity<SessionEntity>,
+    shared: &Rc<RefCell<SharedLifecycleState>>,
+    cx: &mut App,
+) -> ! {
+    if let Some(logger) = sess_entity.read(cx).file_logger() {
+        logger.flush();
+    }
+    if let Some(win) = shared.borrow_mut().window.take() {
+        let _ = win.update(cx, |_, window, _| {
+            window.remove_window();
+        });
+    }
+    // Exit with handoff code 42 without tearing down the detached game session so the
+    // lightweight supervisor takes over the tray at 0 MiB VRAM and 0.0% CPU.
+    std::process::exit(EXIT_HIDE_TO_TRAY);
 }
 
 /// Opens the primary GPUI launcher window and binds its manual close (`X`) quit handler.
@@ -157,6 +182,7 @@ pub fn init_after_launch_coordinator(
     let shared = Rc::new(RefCell::new(SharedLifecycleState {
         controller: initial_controller,
         window: None,
+        pending_auto_hide: None,
     }));
 
     let initial_window = open_launcher_window(&deps, &shared, cx)?;
@@ -188,8 +214,13 @@ pub fn init_after_launch_coordinator(
             last_observed_running != RunningState::Running && running_state == RunningState::Running;
         last_observed_running = running_state;
 
-        let effect = {
+        if running_state != RunningState::Running || action != AfterLaunchAction::SystemTray {
+            shared_obs.borrow_mut().pending_auto_hide = None;
+        }
+
+        let (effect, had_pending_auto_hide) = {
             let mut st = shared_obs.borrow_mut();
+            let had_pending = st.pending_auto_hide.is_some();
             let mut eff = st.controller.sync_session_with_options(
                 running_state,
                 action,
@@ -203,21 +234,62 @@ pub fn init_after_launch_coordinator(
                     has_active_downloads,
                 );
             }
-            eff
+            (eff, had_pending)
         };
 
+        if manual_clicked
+            && (effect == AfterLaunchEffect::HideToTray
+                || (had_pending_auto_hide
+                    && running_state == RunningState::Running
+                    && action == AfterLaunchAction::SystemTray
+                    && !has_active_downloads))
+        {
+            shared_obs.borrow_mut().pending_auto_hide = None;
+            execute_hide_to_tray(&sess_entity, &shared_obs, cx);
+        }
+
         if effect == AfterLaunchEffect::HideToTray {
-            if let Some(logger) = sess_entity.read(cx).file_logger() {
-                logger.flush();
-            }
-            if let Some(win) = shared_obs.borrow_mut().window.take() {
-                let _ = win.update(cx, |_, window, _| {
-                    window.remove_window();
+            let shared_timer = Rc::clone(&shared_obs);
+            let sess_timer = sess_entity.clone();
+            let queue_timer = queue_obs.clone();
+            let session_file_timer = session_file.clone();
+            let expected_token = active_token.clone();
+            let timer_task = cx.spawn(async move |cx| {
+                cx.background_executor().timer(AUTO_HIDE_TO_TRAY_GRACE).await;
+                cx.update(|cx| {
+                    let (still_running, current_action) = {
+                        let sess = sess_timer.read(cx);
+                        (sess.running_state, sess.global_settings.after_launch)
+                    };
+                    let downloads_active =
+                        queue_timer.read(cx).has_running_or_queued_downloads();
+                    let current_token = PersistedSessionInfo::load_from_file(&session_file_timer)
+                        .map(|info| info.session_token);
+                    let token_matches = expected_token.is_none() || current_token == expected_token;
+
+                    if still_running == RunningState::Running
+                        && current_action == AfterLaunchAction::SystemTray
+                        && !downloads_active
+                        && token_matches
+                    {
+                        execute_hide_to_tray(&sess_timer, &shared_timer, cx);
+                    } else {
+                        let mut st = shared_timer.borrow_mut();
+                        st.pending_auto_hide = None;
+                        if downloads_active && still_running == RunningState::Running {
+                            let _ = st.controller.on_tray_show_requested();
+                            sess_timer.update(cx, |sess, cx| {
+                                sess.push_toast(
+                                    "Active downloads running in background; keeping launcher open instead of hiding to tray.",
+                                    false,
+                                );
+                                cx.notify();
+                            });
+                        }
+                    }
                 });
-            }
-            // Exit with handoff code 42 without tearing down the detached game session so the
-            // lightweight supervisor takes over the tray at 0 MiB VRAM and 0.0% CPU.
-            std::process::exit(EXIT_HIDE_TO_TRAY);
+            });
+            shared_obs.borrow_mut().pending_auto_hide = Some(timer_task);
         }
 
         if has_active_downloads

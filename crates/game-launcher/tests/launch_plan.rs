@@ -981,3 +981,65 @@ echo "stderr diagnostic line" >&2
         .expect("crash exit must emit error toast with log tail from game-session.log");
     assert!(detail.contains("CRITICAL: shader cache init failed"));
 }
+
+#[tokio::test]
+async fn test_spawn_and_track_game_surfaces_recent_driver_error_log_even_on_zero_exit() {
+    use std::sync::{Arc, Mutex};
+    use tempfile::tempdir;
+    let tmp = tempdir().unwrap();
+    let base = tmp.path();
+    let log_file = base.join("cache").join("game-session.log");
+    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    let script_drv = r#"#!/bin/sh
+echo "initDriver Failed: Error [4,643,0]." > ./driverError.log
+echo "wine log line before early exit" >&2
+exit 0
+"#;
+    create_mock_hyperx_proton(&proton_path, "1.0", script_drv);
+
+    let game_dir = base.join("genshin_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("GenshinImpact.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    let plan = LaunchPlan {
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix,
+        proton_path,
+        args: vec![],
+        env_pairs: vec![],
+        exit_after_launch: false,
+    };
+
+    let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+    let events_cb = Arc::clone(&events);
+    let session = spawn_and_track_game_to_log(
+        "genshin".to_string(),
+        base.join("active-session.json"),
+        log_file,
+        plan,
+        ConnectivityStatus::Online,
+        move |ev| events_cb.lock().unwrap().push(ev),
+    )
+    .expect("spawn_and_track_game_to_log should spawn");
+    session.handle.await.unwrap();
+
+    let recorded = events.lock().unwrap();
+    let (msg, detail) = recorded
+        .iter()
+        .find_map(|e| match e {
+            BackendEvent::Toast {
+                message,
+                is_error: true,
+                detail_log: Some(d),
+            } => Some((message.clone(), d.clone())),
+            _ => None,
+        })
+        .expect("fresh driverError.log must emit error toast even on exit code 0");
+    assert!(msg.contains("driver"), "unexpected toast message: {msg}");
+    assert!(detail.contains("initDriver Failed: Error [4,643,0]."));
+    assert!(detail.contains("wine log line before early exit"));
+}
