@@ -209,22 +209,28 @@ impl LinuxBackend {
                     }
                 }
 
-                // (a2) Cache-aware manifest, video media, and latest_version sync
+                // (a2) Cache-aware manifest, background image media, and latest_version sync
                 let mut sync_cache =
                     fast_startup::StartupSyncCache::load(&inner_bg.config.dirs.cache_dir);
                 let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
                 let mut sync_cache_dirty = false;
 
                 for spec in inner_bg.manifest_registry.all() {
-                    let has_cached_video = inner_bg
+                    let has_cached_image = inner_bg
                         .media_cache
                         .read_cached(&spec.game_id)
-                        .video_path
+                        .image_path
                         .is_some();
-                    if sync_cache.should_sync_media(&spec.game_id, has_cached_video, now_s) {
+                    if sync_cache.should_sync_media(&spec.game_id, has_cached_image, now_s) {
                         spawn_media_sync_task(Arc::clone(&inner_bg), spec.clone());
                         sync_cache.mark_media_synced(&spec.game_id, now_s);
                         sync_cache_dirty = true;
+                    } else if has_cached_image {
+                        let media_cache = inner_bg.media_cache.clone();
+                        let game_id = spec.game_id.clone();
+                        drop(tokio::task::spawn_blocking(move || {
+                            media_cache.prune_stale_files(&game_id);
+                        }));
                     }
                 }
 

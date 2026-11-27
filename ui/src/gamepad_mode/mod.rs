@@ -164,6 +164,9 @@ impl GamepadShell {
             if !opened_exists {
                 this.opened_target = None;
                 this.morph_timer_task = None;
+                if let Some(stage) = &this.background_stage {
+                    stage.update(cx, |s, cx| s.set_detail_focus(false, cx));
+                }
             }
             cx.notify();
         })
@@ -230,7 +233,7 @@ impl GamepadShell {
         self.download_game_modal = Some(modal);
     }
 
-    /// Attaches Layer 0 `BackgroundStage` so the morphing Detail Hero Banner renders the real live video frame.
+    /// Attaches Layer 0 `BackgroundStage` so the morphing Detail Hero Banner shares its decoded artwork.
     pub fn attach_background_stage(
         &mut self,
         stage: Entity<BackgroundStage>,
@@ -266,6 +269,9 @@ impl GamepadShell {
         self.morph_timer_task = None;
         self.closing_drawer = None;
         self.drawer_timer_task = None;
+        if let Some(stage) = &self.background_stage {
+            stage.update(cx, |s, cx| s.set_detail_focus(false, cx));
+        }
         cx.notify();
     }
 
@@ -276,10 +282,15 @@ impl GamepadShell {
         }
     }
 
-    fn open_drawer_anim(&mut self) {
+    fn open_drawer_anim(&mut self, cx: &mut Context<Self>) {
         self.closing_drawer = None;
         self.drawer_timer_task = None;
         self.drawer_anim_gen = self.drawer_anim_gen.wrapping_add(1);
+        self.opened_target = None;
+        self.morph_timer_task = None;
+        if let Some(stage) = &self.background_stage {
+            stage.update(cx, |s, cx| s.set_detail_focus(false, cx));
+        }
     }
 
     fn close_drawer_anim(&mut self, which: ClosingDrawer, cx: &mut Context<Self>) {
@@ -424,7 +435,7 @@ impl GamepadShell {
                 });
             }
             GamepadUiEffect::OpenDownloadsDrawer | GamepadUiEffect::OpenSettingsDrawer => {
-                self.open_drawer_anim();
+                self.open_drawer_anim(cx);
             }
             GamepadUiEffect::CloseDownloadsDrawer => {
                 self.close_drawer_anim(ClosingDrawer::Downloads, cx);
@@ -454,6 +465,9 @@ impl GamepadShell {
     }
 
     fn start_morph_timer(&mut self, clear_opened_on_finish: bool, cx: &mut Context<Self>) {
+        if let Some(stage) = &self.background_stage {
+            stage.update(cx, |s, cx| s.set_detail_focus(!clear_opened_on_finish, cx));
+        }
         self.morph_gen = self.morph_gen.wrapping_add(1);
         let dur = cx.global::<DesignTokens>().motion.card_morph();
         self.morph_timer_task = Some(cx.spawn(async move |weak_self, cx| {
@@ -507,23 +521,21 @@ impl GamepadShell {
     fn ensure_poster_loaded(
         &mut self,
         cache_key: &str,
-        poster_image_path: Option<&str>,
-        background_video_path: Option<&str>,
+        background_image_path: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if poster_image_path.is_none() && background_video_path.is_none() {
+        if background_image_path.is_none() {
             return;
         }
         if !self.poster_cache.begin_load(cache_key) {
             return;
         }
         let key = cache_key.to_string();
-        let img_path = poster_image_path.map(PathBuf::from);
-        let vid_path = background_video_path.map(PathBuf::from);
+        let img_path = background_image_path.map(PathBuf::from);
 
         let decode_task = cx
             .background_executor()
-            .spawn(async move { load_poster_blocking(img_path, vid_path) });
+            .spawn(async move { load_poster_blocking(img_path) });
         cx.spawn(async move |weak_self, cx| {
             let handle = decode_task.await;
             let _ = weak_self.update(cx, |this, cx| {
@@ -697,7 +709,7 @@ impl GamepadShell {
                     let open = self.controller.surface() != GamepadSurface::SettingsDrawer;
                     let res = self.controller.toggle_settings_drawer(open);
                     if open {
-                        self.open_drawer_anim();
+                        self.open_drawer_anim(cx);
                     } else {
                         self.close_drawer_anim(ClosingDrawer::Settings, cx);
                         self.focus_handle.focus(window, cx);
@@ -711,7 +723,7 @@ impl GamepadShell {
                     let open = self.controller.surface() != GamepadSurface::DownloadsDrawer;
                     let res = self.controller.toggle_downloads_drawer(open);
                     if open {
-                        self.open_drawer_anim();
+                        self.open_drawer_anim(cx);
                     } else {
                         self.close_drawer_anim(ClosingDrawer::Downloads, cx);
                         self.focus_handle.focus(window, cx);
@@ -756,9 +768,9 @@ impl Render for GamepadShell {
         let viewport_w = f32::from(viewport.width).max(t.scale.window_min_width_px);
         let viewport_h = f32::from(viewport.height).max(t.scale.window_min_height_px);
 
-        // Kick off lazy background poster decoding / video-frame extraction for every card (installed + catalog)
+        // Kick off lazy background poster decoding for every card (installed + catalog)
         let card_refs = build_card_refs(self.library.read(cx));
-        let poster_requests: Vec<(String, Option<String>, Option<String>)> = {
+        let poster_requests: Vec<(String, Option<String>)> = {
             let lib = self.library.read(cx);
             card_refs
                 .iter()
@@ -766,46 +778,35 @@ impl Render for GamepadShell {
                     GamepadCardRef::Installed(install_id) => {
                         if let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) {
                             let game = lib.catalog.iter().find(|g| g.id == install.game_id);
-                            let poster = install
-                                .poster_image_path
+                            let image = install
+                                .background_image_path
                                 .clone()
-                                .or_else(|| game.and_then(|g| g.poster_image_path.clone()));
-                            let video = install
-                                .background_video_path
-                                .clone()
-                                .or_else(|| game.and_then(|g| g.background_video_path.clone()));
+                                .or_else(|| game.and_then(|g| g.background_image_path.clone()));
                             let key = format!(
-                                "{}|{}|{}",
+                                "{}|{}",
                                 install.game_id,
-                                poster.as_deref().unwrap_or(""),
-                                video.as_deref().unwrap_or("")
+                                image.as_deref().unwrap_or("")
                             );
-                            (key, poster, video)
+                            (key, image)
                         } else {
-                            (String::new(), None, None)
+                            (String::new(), None)
                         }
                     }
                     GamepadCardRef::Catalog(game_id) => {
                         if let Some(game) = lib.catalog.iter().find(|g| &g.id == game_id) {
-                            let poster = game.poster_image_path.clone();
-                            let video = game.background_video_path.clone();
-                            let key = format!(
-                                "{}|{}|{}",
-                                game.id,
-                                poster.as_deref().unwrap_or(""),
-                                video.as_deref().unwrap_or("")
-                            );
-                            (key, poster, video)
+                            let image = game.background_image_path.clone();
+                            let key = format!("{}|{}", game.id, image.as_deref().unwrap_or(""));
+                            (key, image)
                         } else {
-                            (String::new(), None, None)
+                            (String::new(), None)
                         }
                     }
                 })
                 .collect()
         };
 
-        for (key, poster, video) in &poster_requests {
-            self.ensure_poster_loaded(key, poster.as_deref(), video.as_deref(), cx);
+        for (key, image) in &poster_requests {
+            self.ensure_poster_loaded(key, image.as_deref(), cx);
         }
 
         let lib = self.library.read(cx);
@@ -819,7 +820,7 @@ impl Render for GamepadShell {
         let cards: Vec<CarouselCardItem> = card_refs
             .iter()
             .zip(poster_requests.iter())
-            .filter_map(|(card, (key, _, _))| match card {
+            .filter_map(|(card, (key, _))| match card {
                 GamepadCardRef::Installed(install_id) => {
                     let install = lib.installs.iter().find(|i| &i.id == install_id)?;
                     let game = lib.catalog.iter().find(|g| g.id == install.game_id);
@@ -911,11 +912,11 @@ impl Render for GamepadShell {
                 carousel_card_rect_in_viewport(focused_index, focused_index, viewport_h, &t);
             let poster_image = poster_requests
                 .get(idx)
-                .and_then(|(key, _, _)| self.poster_cache.get(key));
-            let live_hero_frame = self
+                .and_then(|(key, _)| self.poster_cache.get(key));
+            let hero_image = self
                 .background_stage
                 .as_ref()
-                .and_then(|stage| stage.read(cx).current_frame());
+                .and_then(|stage| stage.read(cx).current_image());
 
             let cta_entity = cx.entity().clone();
             let import_entity = cx.entity().clone();
@@ -990,7 +991,7 @@ impl Render for GamepadShell {
                                 title: &install.display_name,
                                 description: desc,
                                 icon_path: install.icon_path.as_deref(),
-                                live_hero_frame,
+                                hero_image,
                                 poster_image,
                                 button_type: btn_type,
                                 is_installed: true,
@@ -1109,7 +1110,7 @@ impl Render for GamepadShell {
                                 title: &game.title,
                                 description: &game.description,
                                 icon_path: game.icon_url.as_deref(),
-                                live_hero_frame,
+                                hero_image,
                                 poster_image,
                                 button_type: ButtonType::Download,
                                 is_installed: false,
@@ -1169,7 +1170,7 @@ impl Render for GamepadShell {
                             let open = this.controller.surface() != GamepadSurface::DownloadsDrawer;
                             let res = this.controller.toggle_downloads_drawer(open);
                             if open {
-                                this.open_drawer_anim();
+                                this.open_drawer_anim(cx);
                             } else {
                                 this.close_drawer_anim(ClosingDrawer::Downloads, cx);
                             }
@@ -1201,7 +1202,7 @@ impl Render for GamepadShell {
                             let open = this.controller.surface() != GamepadSurface::SettingsDrawer;
                             let res = this.controller.toggle_settings_drawer(open);
                             if open {
-                                this.open_drawer_anim();
+                                this.open_drawer_anim(cx);
                             } else {
                                 this.close_drawer_anim(ClosingDrawer::Settings, cx);
                             }

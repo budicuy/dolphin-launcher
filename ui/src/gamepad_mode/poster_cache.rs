@@ -1,6 +1,5 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 
 use image::imageops::FilterType;
@@ -10,8 +9,6 @@ use crate::assets::CachedImageHandle;
 const POSTER_MAX_WIDTH: u32 = 720;
 
 /// In-memory cache of decoded GPU poster textures (`Arc<RenderImage>`) for 16:10 carousel cards.
-/// Decodes static images directly and lazily extracts a cached JPEG poster frame from looping
-/// `.mp4`/`.webm` background videos when no static poster exists yet.
 #[derive(Default)]
 pub struct PosterCache {
     handles: HashMap<String, CachedImageHandle>,
@@ -73,17 +70,6 @@ impl PosterCache {
     }
 }
 
-fn is_static_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "webp" | "png" | "jpg" | "jpeg"
-            )
-        })
-}
-
 fn decode_image_to_render_handle(path: &Path) -> Option<CachedImageHandle> {
     let img = image::open(path).ok()?;
     let resized = if img.width() > POSTER_MAX_WIDTH {
@@ -102,74 +88,11 @@ fn decode_image_to_render_handle(path: &Path) -> Option<CachedImageHandle> {
     Some(Arc::new(gpui::RenderImage::new(vec![frame])))
 }
 
-fn extract_video_poster_file(video_path: &Path) -> Option<PathBuf> {
-    let parent = video_path.parent()?;
-    let thumb_path = parent.join("poster_thumb.jpg");
-    if thumb_path.is_file() {
-        return Some(thumb_path);
+/// Decodes and resizes a static background image (`<= 720px` wide) off the UI thread.
+pub fn load_poster_blocking(background_image_path: Option<PathBuf>) -> Option<CachedImageHandle> {
+    let img_path = background_image_path?;
+    if !img_path.is_file() {
+        return None;
     }
-
-    let tmp_path = parent.join("poster_thumb.tmp.jpg");
-    let run_ffmpeg = |seek: &str| -> bool {
-        Command::new("ffmpeg")
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-ss",
-                seek,
-                "-i",
-            ])
-            .arg(video_path)
-            .args([
-                "-vframes",
-                "1",
-                "-vf",
-                "scale=720:-2",
-                "-q:v",
-                "2",
-            ])
-            .arg(&tmp_path)
-            .status()
-            .is_ok_and(|s| s.success() && tmp_path.is_file())
-    };
-
-    let extracted = run_ffmpeg("1") || run_ffmpeg("0");
-    if extracted {
-        let _ = std::fs::rename(&tmp_path, &thumb_path);
-        if thumb_path.is_file() {
-            return Some(thumb_path);
-        }
-    }
-    let _ = std::fs::remove_file(&tmp_path);
-    None
-}
-
-/// Resolves and decodes a poster image off the UI thread.
-/// Prefers explicit `poster_image_path`, falls back to static `background_video_path`,
-/// or extracts & caches `poster_thumb.jpg` from `.mp4`/`.webm` background videos.
-pub fn load_poster_blocking(
-    poster_image_path: Option<PathBuf>,
-    background_video_path: Option<PathBuf>,
-) -> Option<CachedImageHandle> {
-    if let Some(ref img_path) = poster_image_path
-        && img_path.is_file()
-        && let Some(handle) = decode_image_to_render_handle(img_path)
-    {
-        return Some(handle);
-    }
-
-    if let Some(ref media_path) = background_video_path
-        && media_path.is_file()
-    {
-        if is_static_image(media_path) {
-            return decode_image_to_render_handle(media_path);
-        }
-        if let Some(thumb) = extract_video_poster_file(media_path) {
-            return decode_image_to_render_handle(&thumb);
-        }
-    }
-
-    None
+    decode_image_to_render_handle(&img_path)
 }

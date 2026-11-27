@@ -92,11 +92,8 @@ impl LinuxBackendInner {
         let mut catalog = build_catalog_for_cards(cards, &self.manifest_registry);
         for entry in &mut catalog {
             let cached = self.media_cache.read_cached(&entry.id);
-            if let Some(vid) = cached.video_path {
-                entry.background_video_path = Some(vid.to_string_lossy().into_owned());
-            }
             if let Some(img) = cached.image_path {
-                entry.poster_image_path = Some(img.to_string_lossy().into_owned());
+                entry.background_image_path = Some(img.to_string_lossy().into_owned());
             }
         }
         catalog
@@ -127,8 +124,7 @@ pub(crate) fn build_catalog_for_cards(
                     .clone()
                     .unwrap_or_else(|| "Custom game manifest.".to_string()),
                 icon_url: spec.icon_url.clone(),
-                background_video_path: None,
-                poster_image_path: None,
+                background_image_path: None,
                 overview: spec.overview.clone(),
                 latest_version: String::new(),
                 installed: false,
@@ -148,11 +144,8 @@ pub(crate) fn apply_cached_media_to_card(
     cache: &media_cache::MediaCacheService,
 ) {
     let cached = cache.read_cached(&card.game_id);
-    if let Some(vid) = cached.video_path {
-        card.background_video_path = Some(vid.to_string_lossy().into_owned());
-    }
     if let Some(img) = cached.image_path {
-        card.poster_image_path = Some(img.to_string_lossy().into_owned());
+        card.background_image_path = Some(img.to_string_lossy().into_owned());
     }
 }
 
@@ -161,8 +154,8 @@ pub(crate) fn apply_cached_media_to_details(
     cache: &media_cache::MediaCacheService,
 ) {
     let cached = cache.read_cached(&details.game_id);
-    if let Some(vid) = cached.video_path {
-        details.background_video_path = Some(vid.to_string_lossy().into_owned());
+    if let Some(img) = cached.image_path {
+        details.background_image_path = Some(img.to_string_lossy().into_owned());
     }
 }
 

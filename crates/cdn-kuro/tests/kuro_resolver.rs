@@ -254,15 +254,24 @@ async fn test_kuro_media_extracts_first_frame_and_mp4() {
         .unwrap();
     spec.media_endpoint_url = Some(format!("{base}/launcher/launcher/50004_key/G153/index.json"));
     spec.media_image_url = None;
-    spec.media_video_url = None;
     spec.extra_id = Some("50004_key".into());
 
     let media = fetch_kuro_media(&default_http_client(), &spec)
         .await
         .unwrap();
     assert_eq!(
-        media.video_url.as_deref(),
-        Some(format!("{base}/bg.mp4").as_str())
+        media.image_url.as_deref(),
+        Some(format!("{base}/bg.webp").as_str())
+    );
+
+    // Direct manifest media_image_url takes precedence without hitting network
+    spec.media_image_url = Some("https://cdn.example.com/override.webp".into());
+    let override_media = fetch_kuro_media(&default_http_client(), &spec)
+        .await
+        .unwrap();
+    assert_eq!(
+        override_media.image_url.as_deref(),
+        Some("https://cdn.example.com/override.webp")
     );
 
     let tmp = tempdir().unwrap();
@@ -274,6 +283,85 @@ async fn test_kuro_media_extracts_first_frame_and_mp4() {
     assert_eq!(
         detect_kuro_local_version(tmp.path()).as_deref(),
         Some("3.7.1")
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_kuro_media_uses_background_file_when_type_is_static_image() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let launcher_idx = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "functionCode": { "background": "imgHASH" }
+        }))
+        .unwrap(),
+    );
+    let bg_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "firstFrameImage": "",
+            "backgroundFile": format!("{base}/static_bg.webp"),
+            "backgroundFileType": 1
+        }))
+        .unwrap(),
+    );
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let launcher_idx = Arc::clone(&launcher_idx);
+            let bg_json = Arc::clone(&bg_json);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if path == "/launcher/launcher/50004_key/G153/index.json" {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        launcher_idx.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&launcher_idx).await;
+                } else if path == "/launcher/50004_key/G153/background/imgHASH/en.json" {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        bg_json.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&bg_json).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.media_endpoint_url = Some(format!("{base}/launcher/launcher/50004_key/G153/index.json"));
+    spec.media_image_url = None;
+    spec.extra_id = Some("50004_key".into());
+
+    let media = fetch_kuro_media(&default_http_client(), &spec)
+        .await
+        .unwrap();
+    assert_eq!(
+        media.image_url.as_deref(),
+        Some(format!("{base}/static_bg.webp").as_str())
     );
 
     srv.abort();

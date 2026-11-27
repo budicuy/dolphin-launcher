@@ -98,7 +98,7 @@ impl RootShell {
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
-        // Layer 0: Background Stage (pure video)
+        // Layer 0: Background Stage (static image)
         let background_stage = cx.new(BackgroundStage::new);
 
         // Layer 7: Top-Center Dynamic Island (Notifications, Live Clock, Profile, Unified Menu Hub)
@@ -213,40 +213,38 @@ impl RootShell {
             .sync_running_state(session.read(cx).running_state)
             .unwrap_or(false);
         let gamepad_gate = Arc::new(GamepadFocusGate::new(true, initial_focus_active));
-        let initial_video_path = {
+        let initial_image_path = {
             let lib = library.read(cx);
             lib.active_install()
-                .and_then(|c| c.background_video_path.clone())
+                .and_then(|c| c.background_image_path.clone())
                 .or_else(|| {
                     lib.active_catalog_entry()
-                        .and_then(|e| e.background_video_path.clone())
+                        .and_then(|e| e.background_image_path.clone())
                 })
         };
         background_stage.update(cx, |stage, cx| {
-            stage.set_paused(initial_focus_active, cx);
-            stage.set_background_video(initial_video_path, cx);
+            stage.set_background_image(initial_image_path, cx);
         });
 
         let bg_stage_for_lib = background_stage.clone();
         cx.observe(&library, move |_this, lib_entity, cx| {
             let lib = lib_entity.read(cx);
             let active_card = lib.active_install();
-            let video_path = active_card
-                .and_then(|c| c.background_video_path.clone())
+            let image_path = active_card
+                .and_then(|c| c.background_image_path.clone())
                 .or_else(|| {
                     lib.active_catalog_entry()
-                        .and_then(|e| e.background_video_path.clone())
+                        .and_then(|e| e.background_image_path.clone())
                 });
             bg_stage_for_lib.update(cx, |stage, cx| {
-                stage.set_background_video(video_path, cx);
+                stage.set_background_image(image_path, cx);
             });
             cx.notify();
         })
         .detach();
 
         // 1b. Observe session transitions (`running_state`, `setup_completed`, `gamepad_mode_ui`, `ui_sound_effects`)
-        // to toggle Game Focus on BackgroundStage and re-render RootShell layers when shell-level session state changes.
-        let bg_stage_for_focus = background_stage.clone();
+        // to update GamepadFocusGate and re-render RootShell layers when shell-level session state changes.
         let gamepad_shell_for_sess = gamepad_shell.clone();
         let sfx_for_sess = Arc::clone(&sfx);
         let (
@@ -275,9 +273,6 @@ impl RootShell {
             };
             if let Some(focus_active) = game_focus.sync_running_state(running_state) {
                 this.gamepad_gate.set_game_focus_active(focus_active);
-                bg_stage_for_focus.update(cx, |stage, cx| {
-                    stage.set_paused(focus_active, cx);
-                });
             }
             if ui_sfx != last_ui_sfx {
                 last_ui_sfx = ui_sfx;

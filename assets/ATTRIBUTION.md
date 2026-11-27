@@ -22,7 +22,3 @@
 - **`assets/game_icons/hsr.png`** (`96x96`): Official *Honkai: Star Rail* game icon sourced via public `public game-manifests` (`hkrpg_global`) `assets.game_icon`.
 - **`assets/game_icons/zzz.png`** (`96x96`): Official *Zenless Zone Zero* game icon sourced via public `public game-manifests` (`nap_global`) `assets.game_icon`.
 - **`assets/game_icons/wuwa.png`** (`128x128`): Official *Wuthering Waves* game icon sourced via public `public game-manifests` (`wuwa_global`) `assets.game_icon`, downscaled with `LANCZOS`.
-
-## Embedded Sidecar Binaries (`assets/bin/`)
-
-- **`assets/bin/ffmpeg-linux-x86_64.zst`**: Minimal FFmpeg 7.1.1 build (`scripts/build-minimal-ffmpeg.sh`) built without GPL components (`mov`/`matroska`, `h264`/`hevc`/`vp8`/`vp9`/`av1`, `scale`/`crop`/`fps`/`format`, `rawvideo`) under **LGPL-2.1-or-later** ([ffmpeg.org](https://ffmpeg.org)).

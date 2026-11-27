@@ -32,6 +32,7 @@ impl RootPalette {
     pub const OVERLAY_DIM: Hsla = gpui::hsla(0.66, 0.28, 0.03, 0.74);
     pub const OVERLAY_HERO_SCRIM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.48);
     pub const OVERLAY_GAMEPAD_SCRIM_BOTTOM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.88);
+    pub const OVERLAY_DETAIL_FOCUS_DIM: Hsla = gpui::hsla(225.0 / 360.0, 0.45, 0.03, 0.48);
     pub const SURFACE_GAMEPAD_SHEET: Hsla = gpui::hsla(0.66, 0.22, 0.07, 0.94);
     pub const SURFACE_GAMEPAD_DRAWER: Hsla = gpui::hsla(0.66, 0.20, 0.09, 0.96);
     pub const SURFACE_GAMEPAD_CARD: Hsla = gpui::hsla(0.66, 0.18, 0.12, 0.92);
@@ -120,6 +121,7 @@ pub struct ColorTokens {
     pub bg_input_disabled: Hsla,
     pub bg_overlay_dim: Hsla,
     pub bg_hero_scrim: Hsla,
+    pub bg_detail_focus_dim: Hsla,
     pub bg_hud_pill: Hsla,
     pub bg_fallback_start: Hsla,
     pub bg_fallback_end: Hsla,
@@ -212,6 +214,7 @@ impl ColorTokens {
             bg_input_disabled: with_alpha(RootPalette::SURFACE_900, 0.55),
             bg_overlay_dim: RootPalette::OVERLAY_DIM,
             bg_hero_scrim: RootPalette::OVERLAY_HERO_SCRIM,
+            bg_detail_focus_dim: RootPalette::OVERLAY_DETAIL_FOCUS_DIM,
             bg_hud_pill: with_alpha(RootPalette::SURFACE_950, 0.68),
             bg_fallback_start: shift_lightness(RootPalette::SURFACE_950, 0.04),
             bg_fallback_end: RootPalette::SURFACE_950,
@@ -1263,5 +1266,10 @@ mod tests {
         assert_eq!(t.motion.card_focus(), Duration::from_millis(380));
         assert_eq!(t.motion.card_morph(), Duration::from_millis(480));
         assert_eq!(t.motion.drawer_slide(), Duration::from_millis(420));
+    }
+
+    #[test]
+    fn color_tokens_exposes_detail_focus_dim_overlay() {
+        assert!((DesignTokens::default().colors.bg_detail_focus_dim.alpha - 0.48).abs() < 1e-4);
     }
 }

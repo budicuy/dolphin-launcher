@@ -711,7 +711,6 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
             ),
         );
         routes.insert("/bg.webp".into(), ("image/webp".into(), b"WEBP".to_vec()));
-        routes.insert("/bg.mp4".into(), ("video/mp4".into(), b"MP4".to_vec()));
         routes
     })
     .await;
@@ -729,7 +728,6 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     spec.latest_version = None;
     spec.pack_index_urls.clear();
     spec.media_image_url = Some(format!("{}/bg.webp", server.base_url));
-    spec.media_video_url = Some(format!("{}/bg.mp4", server.base_url));
     let backend = LinuxBackend::with_config_and_registry(
         config.clone(),
         hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
@@ -781,14 +779,14 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     for _ in 0..40 {
         let snap = backend.bootstrap().await.expect("boot");
         let card = snap.installs.iter().find(|c| c.id == install_id).unwrap();
-        if card.background_video_path.is_some() {
+        if card.background_image_path.is_some() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     let snap = backend.bootstrap().await.expect("boot");
     let card = snap.installs.iter().find(|c| c.id == install_id).unwrap();
-    assert!(card.background_video_path.as_deref().is_some_and(|p| p.contains("background_video.mp4")));
+    assert!(card.background_image_path.as_deref().is_some_and(|p| p.contains("background_image.webp")));
     let settings = snap.install_settings.get(&install_id).unwrap();
     assert!(settings.launch_args.is_empty());
     assert!(settings.env_vars.is_empty());
@@ -2351,7 +2349,6 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
     spec.latest_version = None;
     spec.pack_index_urls.clear();
     spec.media_image_url = Some(format!("{}/bg.webp", server.base_url));
-    spec.media_video_url = Some(format!("{}/bg.mp4", server.base_url));
 
     let backend = LinuxBackend::with_config_and_registry(
         config,
@@ -2379,6 +2376,96 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
     assert_eq!(cards[0].installed_version, "3.7.0");
     let details = selected_details.expect("InstallSelected emitted");
     assert_eq!(details.latest_version.as_deref(), Some("3.9.0"));
+}
+
+#[tokio::test]
+async fn test_e2e_startup_prunes_stale_media_within_24h_ttl_without_cdn_requests() {
+    let tmp = tempdir().expect("tempdir");
+    let media_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let media_hits_srv = Arc::clone(&media_hits);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let base_url = format!("http://{addr}");
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accept_res = listener.accept() => {
+                    if let Ok((mut stream, _)) = accept_res {
+                        let hits = Arc::clone(&media_hits_srv);
+                        tokio::spawn(async move {
+                            let mut buf = [0u8; 4096];
+                            if let Ok(n) = stream.read(&mut buf).await && n > 0 {
+                                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                            }
+                        });
+                    }
+                }
+            }
+        }
+    });
+
+    let config = create_test_config(&tmp, &base_url);
+    let game_media_dir = config.dirs.cache_dir.join("media").join("wuwa");
+    fs::create_dir_all(&game_media_dir).unwrap();
+    fs::write(
+        game_media_dir.join("media.json"),
+        r#"{"image_url":"https://example.com/bg.webp","image_file":"background_image.webp"}"#,
+    )
+    .unwrap();
+    fs::write(game_media_dir.join("background_image.webp"), b"WEBP").unwrap();
+    fs::write(game_media_dir.join("old_media.mp4"), b"OLD_MP4").unwrap();
+    fs::write(game_media_dir.join("old_thumb.jpg"), b"OLD_THUMB").unwrap();
+
+    fs::create_dir_all(&config.dirs.cache_dir).unwrap();
+    let mut sync_cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&config.dirs.cache_dir);
+    let now_s = hyperx_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
+    sync_cache.mark_media_synced("wuwa", now_s);
+    sync_cache.save().unwrap();
+
+    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("wuwa")
+        .cloned()
+        .unwrap();
+    spec.endpoint_url = format!("{base_url}/wuwa/index.json");
+    spec.media_endpoint_url = Some(format!("{base_url}/media/index.json"));
+    spec.media_image_url = None;
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+    )
+    .expect("init backend");
+
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    let wuwa = snap.catalog.iter().find(|c| c.id == "wuwa").unwrap();
+    assert!(wuwa.background_image_path.as_deref().is_some_and(|p| p.ends_with("background_image.webp")));
+
+    // Wait for deferred startup (120ms delay + background blocking prune)
+    for _ in 0..40 {
+        if !game_media_dir.join("old_media.mp4").exists()
+            && !game_media_dir.join("old_thumb.jpg").exists()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    assert!(!game_media_dir.join("old_media.mp4").exists(), "old_media.mp4 should be pruned on startup");
+    assert!(!game_media_dir.join("old_thumb.jpg").exists(), "old_thumb.jpg should be pruned on startup");
+    assert!(game_media_dir.join("background_image.webp").is_file());
+    assert!(game_media_dir.join("media.json").is_file());
+    assert_eq!(
+        media_hits.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "must not hit CDN within 24h TTL when background_image.webp is cached"
+    );
+
+    drop(shutdown_tx);
 }
 
 

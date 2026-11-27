@@ -1,6 +1,6 @@
 //! Headless home-stage ViewModels and pure presentation/state logic:
 //! overlay button & connectivity presentation, sidebar reorder & dock entries,
-//! context menu clamping, and background stage poster LRU/state tracking.
+//! context menu clamping, and background stage image LRU/state tracking.
 //!
 //! Pure Rust with zero GPUI dependencies.
 

@@ -621,16 +621,15 @@ pub async fn resolve_kuro_pack_only(
     })
 }
 
-/// Fetches latest background image (`firstFrameImage`) and video (`backgroundFile`) from Kuro starter JSON
-/// or direct manifest `media_image_url` / `media_video_url`.
+/// Fetches latest background image (`firstFrameImage` or `backgroundFile` when `backgroundFileType == 1`)
+/// from Kuro starter JSON or direct manifest `media_image_url`.
 pub async fn fetch_kuro_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_video_url.is_some() || spec.media_image_url.is_some() {
+    if spec.media_image_url.is_some() {
         return Ok(MediaAssetInfo {
             image_url: spec.media_image_url.clone(),
-            video_url: spec.media_video_url.clone(),
             icon_url: spec.icon_url.clone(),
         });
     }
@@ -659,19 +658,20 @@ pub async fn fetch_kuro_media(
     let bg_url = format!("{base_prefix}/launcher/{app_token}/{gid}/background/{bg_hash}/en.json");
 
     let bg: KuroBackgroundJson = fetch_json_maybe_gzip(http, &bg_url).await?;
-    let video_url = if bg.background_file_type == Some(2) {
-        bg.background_file.filter(|u| !u.trim().is_empty())
-    } else {
-        None
-    };
     let image_url = bg
         .first_frame_image
         .filter(|u| !u.trim().is_empty())
+        .or_else(|| {
+            if bg.background_file_type == Some(1) {
+                bg.background_file.filter(|u| !u.trim().is_empty())
+            } else {
+                None
+            }
+        })
         .or_else(|| spec.media_image_url.clone());
 
     Ok(MediaAssetInfo {
         image_url,
-        video_url,
         icon_url: None,
     })
 }

@@ -3333,7 +3333,6 @@ dependencies = [
  "hyperx-setup-wizard",
  "hyperx-ui-sfx",
  "hyperx-user-profile",
- "hyperx-video-decoder",
  "hyperx-wine-prefix",
  "image",
  "rust-embed",
@@ -3353,15 +3352,6 @@ version = "0.1.0"
 dependencies = [
  "image",
  "tempfile",
-]
-
-[[package]]
-name = "hyperx-video-decoder"
-version = "0.1.0"
-dependencies = [
- "sha2 0.10.9",
- "tempfile",
- "zstd",
 ]
 
 [[package]]

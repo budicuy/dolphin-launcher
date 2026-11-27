@@ -652,7 +652,7 @@ struct HypBackgroundEntry {
     #[serde(default)]
     background: Option<HypMediaUrl>,
     #[serde(default)]
-    video: Option<HypMediaUrl>,
+    theme: Option<HypMediaUrl>,
     #[serde(default)]
     icon: Option<HypMediaUrl>,
 }
@@ -663,16 +663,15 @@ struct HypMediaUrl {
     url: String,
 }
 
-/// Fetches latest background image, video, and icon URLs from `getAllGameBasicInfo`
-/// or direct manifest `media_image_url` / `media_video_url`.
+/// Fetches latest background image and icon URLs from `getAllGameBasicInfo`
+/// or direct manifest `media_image_url`.
 pub async fn fetch_hoyo_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_video_url.is_some() || spec.media_image_url.is_some() {
+    if spec.media_image_url.is_some() {
         return Ok(MediaAssetInfo {
             image_url: spec.media_image_url.clone(),
-            video_url: spec.media_video_url.clone(),
             icon_url: spec.icon_url.clone(),
         });
     }
@@ -704,27 +703,24 @@ pub async fn fetch_hoyo_media(
         .unwrap_or_default();
 
     let mut image_url = None;
-    let mut video_url = None;
     let mut icon_url = None;
 
     for entry in backgrounds {
         if image_url.is_none() {
-            image_url = entry.background.map(|u| u.url).filter(|u| !u.is_empty());
-        }
-        if video_url.is_none() {
-            video_url = entry.video.map(|u| u.url).filter(|u| !u.is_empty());
+            let bg_url = entry.background.map(|u| u.url).filter(|u| !u.is_empty());
+            let theme_url = entry.theme.map(|u| u.url).filter(|u| !u.is_empty());
+            image_url = bg_url.or(theme_url);
         }
         if icon_url.is_none() {
             icon_url = entry.icon.map(|u| u.url).filter(|u| !u.is_empty());
         }
-        if image_url.is_some() && video_url.is_some() && icon_url.is_some() {
+        if image_url.is_some() && icon_url.is_some() {
             break;
         }
     }
 
     Ok(MediaAssetInfo {
         image_url,
-        video_url,
         icon_url,
     })
 }

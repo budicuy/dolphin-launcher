@@ -25,9 +25,9 @@ pub struct DetailMorphProps<'a> {
     pub title: &'a str,
     pub description: &'a str,
     pub icon_path: Option<&'a str>,
-    /// Live decoded video/artwork frame from `BackgroundStage` (rendered directly inside the morphing card's Hero Banner!).
-    pub live_hero_frame: Option<CachedImageHandle>,
-    /// Static card poster fallback when live video frame hasn't arrived yet.
+    /// Full-resolution artwork handle from `BackgroundStage` (rendered inside the morphing card's Hero Banner).
+    pub hero_image: Option<CachedImageHandle>,
+    /// Static card poster fallback when full-resolution artwork hasn't arrived yet.
     pub poster_image: Option<CachedImageHandle>,
     pub button_type: ButtonType,
     pub is_installed: bool,
@@ -105,8 +105,8 @@ pub fn render_detail_morph(
         inset: false,
     }];
 
-    // Choose live video frame first so the real looping video plays INSIDE the morphing card's top 46% Hero Banner!
-    let hero_media = props.live_hero_frame.clone().or(props.poster_image.clone());
+    // Prefer full-resolution artwork from BackgroundStage, falling back to cached card poster.
+    let hero_media = props.hero_image.clone().or(props.poster_image.clone());
 
     // Brand bar inside Hero Banner: morphs smoothly from card bottom-left -> Hero Banner bottom-left
     let hero_brand = div()
@@ -148,15 +148,40 @@ pub fn render_detail_morph(
         .bg(t.colors.bg_canvas)
         .flex()
         .items_end()
-        // Bright, full-color live video / artwork cropped cleanly inside the 46% Hero Banner!
+        // Bright, full-color artwork cropped cleanly inside the 46% Hero Banner with parallax zoom-out!
         .when_some(hero_media, |this, handle| {
-            this.child(
-                img(ImageSource::Render(handle))
-                    .absolute()
-                    .inset_0()
-                    .size_full()
-                    .object_fit(ObjectFit::Cover),
-            )
+            if is_animating {
+                this.child(
+                    div()
+                        .id("gamepad-morph-hero-parallax")
+                        .absolute()
+                        .child(
+                            img(ImageSource::Render(handle))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover),
+                        )
+                        .with_animation(
+                            ("gamepad-morph-hero-img", props.morph_gen),
+                            Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                            move |el, delta| {
+                                let p = if is_collapsing { 1.0 - delta } else { delta };
+                                let inv = 1.0 - p;
+                                el.left(relative(-0.04 * inv))
+                                    .right(relative(-0.04 * inv))
+                                    .top(relative(-0.02 * inv))
+                                    .bottom(relative(-0.06 * inv))
+                            },
+                        ),
+                )
+            } else {
+                this.child(
+                    img(ImageSource::Render(handle))
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                )
+            }
         })
         // Gentle top scrim only so top-right status chips stay crisp without darkening artwork
         .child(

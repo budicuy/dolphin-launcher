@@ -169,7 +169,7 @@ pub enum AfterLaunchAction {
     /// Hide the GPUI window to the system tray (releasing GPU VRAM) and reopen when the game exits.
     #[default]
     SystemTray,
-    /// Keep the launcher window open (Game Focus still pauses background video and clock ticks).
+    /// Keep the launcher window open (Game Focus still pauses clock ticks).
     KeepOpen,
     /// Exit the launcher process after detaching the game session.
     ExitLauncher,
