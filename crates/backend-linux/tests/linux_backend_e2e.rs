@@ -2180,7 +2180,16 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
     .expect("init backend");
     let rx = backend.subscribe_events();
 
-    // Launch should hold (return Ok) without spawning Proton when live CDN has 3.8.0 > 3.7.0
+    // Populate latest_versions via CheckUpdate (or background sync) first.
+    backend
+        .trigger_game_action("wuwa", GameAction::CheckUpdate)
+        .await
+        .expect("check update should succeed");
+    // Drain CheckUpdate events before testing Launch.
+    while rx.try_recv().is_ok() {}
+
+    // Launch should hold (return Ok) immediately from in-memory cache without spawning Proton
+    // when latest_versions already knows 3.8.0 > 3.7.0.
     backend
         .trigger_game_action("wuwa", GameAction::Launch)
         .await
@@ -2244,12 +2253,18 @@ async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
     )
     .expect("init backend");
 
-    // Unreachable CDN must fail-open and proceed to Proton launch/resolution
-    // (never holding for an update).
+    // Unreachable/stalled CDN must never block Launch; it must proceed immediately (< 500 ms)
+    // to Proton resolution (which is absent in temp dir).
+    let started = std::time::Instant::now();
     let err = backend
         .trigger_game_action("wuwa", GameAction::Launch)
         .await
         .expect_err("unreachable CDN must fail-open to Proton resolution (which is absent in temp dir)");
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "launch must not block on HTTP; elapsed: {:?}",
+        started.elapsed()
+    );
     let msg = err.to_string();
     assert!(
         msg.contains("Proton") || msg.contains("proton"),
