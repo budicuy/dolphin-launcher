@@ -1,11 +1,14 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, ease_out_quint, relative, svg,
+    Animation, AnimationExt, AnyElement, BoxShadow, Entity, ImageSource, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage, div,
+    ease_out_quint, img, linear_color_stop, linear_gradient, point, relative, svg,
 };
 use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::ButtonType;
 use hyperx_gamepad_ui_ctrl::{CardMorphPhase, GamepadDetailTab};
 
+use crate::assets::CachedImageHandle;
 use crate::popups::game_settings::GameSettingsModal;
 use crate::render_game_icon_badge;
 
@@ -16,9 +19,15 @@ pub struct DetailMorphProps<'a> {
     pub phase: CardMorphPhase,
     pub morph_gen: usize,
     pub origin_rect: CardRect,
+    pub viewport_w: f32,
+    pub viewport_h: f32,
     pub title: &'a str,
     pub description: &'a str,
     pub icon_path: Option<&'a str>,
+    /// Live decoded video/artwork frame from `BackgroundStage` (rendered directly inside the morphing card's Hero Banner!).
+    pub live_hero_frame: Option<CachedImageHandle>,
+    /// Static card poster fallback when live video frame hasn't arrived yet.
+    pub poster_image: Option<CachedImageHandle>,
     pub button_type: ButtonType,
     pub version_label: &'a str,
     pub size_label: &'a str,
@@ -58,6 +67,12 @@ pub fn render_detail_morph(
         ButtonType::Pause => "icons/pause.svg",
         ButtonType::Queued => "icons/clock.svg",
     };
+    let status_color = match props.button_type {
+        ButtonType::Launch => t.colors.success,
+        ButtonType::Update | ButtonType::Resume => t.colors.warning,
+        ButtonType::Pause => t.colors.info,
+        ButtonType::Download | ButtonType::Queued => t.colors.text_secondary,
+    };
 
     let tab_content: AnyElement = if props.active_tab == GamepadDetailTab::Overview {
         div()
@@ -66,7 +81,12 @@ pub fn render_detail_morph(
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .child(render_overview_tab(props.description, props.overview_vm, t))
+            .child(render_overview_tab(
+                props.title,
+                props.description,
+                props.overview_vm,
+                t,
+            ))
             .into_any_element()
     } else {
         div()
@@ -78,214 +98,354 @@ pub fn render_detail_morph(
     };
 
     let origin = props.origin_rect;
+    let viewport_w = props.viewport_w.max(origin.width);
+    let viewport_h = props.viewport_h.max(origin.height);
+    let hero_target_h = viewport_h * 0.46;
     let card_morph_dur = t.motion.card_morph();
     let radius_card = f32::from(t.radius.card_gamepad());
+
+    let cta_glow = vec![BoxShadow {
+        color: t.colors.accent_glow.into(),
+        offset: point(t.scale.pixels(0.0), t.scale.space_xxs()),
+        blur_radius: t.scale.space_lg(),
+        spread_radius: t.scale.pixels(0.0),
+        inset: false,
+    }];
+
+    // Choose live video frame first so the real looping video plays INSIDE the morphing card's top 46% Hero Banner!
+    let hero_media = props.live_hero_frame.clone().or(props.poster_image.clone());
+
+    // Brand bar inside Hero Banner: morphs smoothly from card bottom-left -> Hero Banner bottom-left
+    let hero_brand = div()
+        .id("gamepad-morph-hero-brand")
+        .relative()
+        .w_full()
+        .px(t.scale.space_xxl())
+        .pb(t.scale.space_lg())
+        .flex()
+        .items_center()
+        .gap(t.scale.space_md())
+        .child(render_game_icon_badge(
+            props.icon_path,
+            t.scale.gamepad_detail_icon(),
+            t.radius.lg,
+            t.scale.icon_lg(),
+            t.colors.bg_surface_elevated,
+            t,
+        ))
+        .child(
+            div()
+                .text_size(t.scale.gamepad_hero_title())
+                .line_height(t.scale.gamepad_hero_title())
+                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                .text_color(t.colors.text_primary)
+                .truncate()
+                .child(props.title.to_uppercase()),
+        );
+
+    // Top Hero Banner inside the SAME morphing card:
+    // Height glides smoothly from 100% of card (origin.height) -> 46% of viewport (hero_target_h)
+    let hero_banner_base = div()
+        .id("gamepad-morph-hero-banner")
+        .w_full()
+        .when(!is_animating, |this| this.h(relative(0.46)))
+        .flex_shrink_0()
+        .relative()
+        .overflow_hidden()
+        .bg(t.colors.bg_canvas)
+        .flex()
+        .items_end()
+        // Bright, full-color live video / artwork cropped cleanly inside the 46% Hero Banner!
+        .when_some(hero_media, |this, handle| {
+            this.child(
+                img(ImageSource::Render(handle))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
+        // Gentle top scrim only so top-right status chips stay crisp without darkening artwork
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(t.scale.gamepad_topbar_height())
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(t.colors.bg_hero_scrim, 0.0),
+                    linear_color_stop(t.colors.transparent, 1.0),
+                )),
+        )
+        // Smooth bottom gradient blending cleanly into the solid obsidian Detail Sheet
+        .child(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .h(relative(0.42))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(t.colors.transparent, 0.0),
+                    linear_color_stop(t.colors.bg_canvas, 1.0),
+                )),
+        )
+        .child(hero_brand);
+
+    let hero_banner_el: AnyElement = if is_animating {
+        hero_banner_base
+            .with_animation(
+                ("gamepad-morph-hero-h", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    let cur_h = origin.height + (hero_target_h - origin.height) * p;
+                    this.h(gpui::Pixels::from(cur_h))
+                },
+            )
+            .into_any_element()
+    } else {
+        hero_banner_base.into_any_element()
+    };
+
+    // Lower ~54% Detail Overlay Sheet INSIDE the same card — 100% solid opaque obsidian (`bg_canvas`)
+    let sheet_inner = div()
+        .id("gamepad-detail-sheet-body")
+        .w_full()
+        .flex_1()
+        .min_h_0()
+        .bg(t.colors.bg_canvas)
+        .border_t_1()
+        .border_color(t.colors.border_subtle)
+        .px(t.scale.space_xxl())
+        .py(t.scale.space_lg())
+        .flex()
+        .flex_col()
+        .gap(t.scale.space_md())
+        // Top Action Bar
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
+                // Left: Wide glowing Play CTA + inline metadata (Version, Install Size, green Status)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_xl())
+                        .child(
+                            div()
+                                .id("gamepad-detail-primary-cta")
+                                .cursor_pointer()
+                                .min_w(t.scale.hud_action_btn_min_width())
+                                .px(t.scale.space_xl())
+                                .py(t.scale.space_md())
+                                .rounded(t.radius.md)
+                                .bg(t.colors.accent_primary)
+                                .shadow(cta_glow)
+                                .hover(|s| s.bg(t.colors.accent_hover))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(t.scale.space_sm())
+                                .on_click(move |_, window, cx| on_primary_cta(window, cx))
+                                .child(
+                                    svg()
+                                        .path(cta_icon)
+                                        .size(t.scale.icon_sm())
+                                        .text_color(t.colors.text_on_accent),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(t.colors.text_on_accent)
+                                        .child(cta_label),
+                                ),
+                        )
+                        .child(render_inline_meta(
+                            "VERSION",
+                            props.version_label,
+                            t.colors.text_primary,
+                            t,
+                        ))
+                        .child(render_inline_meta(
+                            "INSTALL SIZE",
+                            props.size_label,
+                            t.colors.text_primary,
+                            t,
+                        ))
+                        .child(render_inline_meta(
+                            "STATUS",
+                            props.status_label,
+                            status_color,
+                            t,
+                        )),
+                )
+                // Right: 3 square SVG icon buttons (Verify shield, Open Folder, Settings gear)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_sm())
+                        .child(render_square_icon_btn(
+                            "gamepad-detail-verify-btn",
+                            "icons/shield-check.svg",
+                            on_verify_repair,
+                            t,
+                        ))
+                        .child(render_square_icon_btn(
+                            "gamepad-detail-folder-btn",
+                            "icons/folder.svg",
+                            on_open_folder,
+                            t,
+                        ))
+                        .child(render_square_icon_btn(
+                            "gamepad-detail-settings-btn",
+                            "icons/settings.svg",
+                            on_open_settings,
+                            t,
+                        )),
+                ),
+        )
+        // Centered 6 pill tabs (frosted active pill matching Screenshot 1)
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(t.scale.space_xs())
+                .children(GamepadDetailTab::ALL.into_iter().map(|tab| {
+                    let is_active = tab == props.active_tab;
+                    let on_tab = on_select_tab.clone();
+                    div()
+                        .id(("gamepad-detail-tab", tab as usize))
+                        .cursor_pointer()
+                        .px(t.scale.space_lg())
+                        .py(t.scale.space_xs())
+                        .rounded(t.radius.full)
+                        .bg(if is_active {
+                            t.colors.bg_surface_elevated
+                        } else {
+                            t.colors.transparent
+                        })
+                        .border_1()
+                        .border_color(if is_active {
+                            t.colors.border_strong
+                        } else {
+                            t.colors.transparent
+                        })
+                        .hover(|s| s.bg(t.colors.bg_surface_hover))
+                        .on_click(move |_, window, cx| on_tab(tab, window, cx))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(if is_active {
+                                    t.colors.text_primary
+                                } else {
+                                    t.colors.text_muted
+                                })
+                                .child(tab.label()),
+                        )
+                })),
+        )
+        // Tab Content
+        .child(tab_content);
+
+    let sheet_el: AnyElement = if is_animating {
+        sheet_inner
+            .with_animation(
+                ("gamepad-detail-sheet-reveal", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    let alpha = ((p - 0.16) / 0.84).clamp(0.0, 1.0);
+                    let slide = (1.0 - alpha) * 20.0;
+                    this.opacity(alpha).mt(gpui::Pixels::from(slide))
+                },
+            )
+            .into_any_element()
+    } else {
+        sheet_inner.into_any_element()
+    };
+
+    let morph_glow = vec![BoxShadow {
+        color: t.colors.accent_glow.into(),
+        offset: point(t.scale.pixels(0.0), t.scale.space_sm()),
+        blur_radius: t.scale.space_xxl(),
+        spread_radius: t.scale.border_focus(),
+        inset: false,
+    }];
 
     let shell = div()
         .id("gamepad-detail-morph-shell")
         .absolute()
-        .inset_0()
         .overflow_hidden()
+        .bg(t.colors.bg_canvas)
         .flex()
         .flex_col()
-        // Top ~46% Hero Banner (transparent so Layer 0 BackgroundStage live video/artwork shines through)
-        .child(
-            div()
-                .w_full()
-                .h(relative(0.46))
-                .relative()
-                .flex()
-                .items_end()
-                .p(t.scale.space_xl())
-                .bg(t.colors.bg_gamepad_scrim_bottom)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_md())
-                        .child(render_game_icon_badge(
-                            props.icon_path,
-                            t.scale.gamepad_detail_icon(),
-                            t.radius.card_gamepad(),
-                            t.scale.icon_lg(),
-                            t.colors.bg_surface_elevated,
-                            t,
-                        ))
-                        .child(
-                            div()
-                                .text_3xl()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(props.title.to_uppercase()),
-                        ),
-                ),
-        )
-        // Bottom ~54% Detail Overlay Sheet
-        .child(
-            div()
-                .w_full()
-                .flex_1()
-                .min_h_0()
-                .bg(t.colors.bg_gamepad_sheet)
-                .border_t_1()
-                .border_color(t.colors.border_subtle)
-                .px(t.scale.space_xl())
-                .py(t.scale.space_lg())
-                .flex()
-                .flex_col()
-                .gap(t.scale.space_lg())
-                // Top Action Bar
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_md())
-                        // Left: Big CTA + inline metadata (Version, Install Size, Status)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_lg())
-                                .child(
-                                    div()
-                                        .id("gamepad-detail-primary-cta")
-                                        .cursor_pointer()
-                                        .px(t.scale.space_xl())
-                                        .py(t.scale.space_sm())
-                                        .rounded(t.radius.full)
-                                        .bg(t.colors.accent_primary)
-                                        .hover(|s| s.bg(t.colors.accent_hover))
-                                        .flex()
-                                        .items_center()
-                                        .gap(t.scale.space_xs())
-                                        .on_click(move |_, window, cx| on_primary_cta(window, cx))
-                                        .child(
-                                            svg()
-                                                .path(cta_icon)
-                                                .size(t.scale.icon_sm())
-                                                .text_color(t.colors.text_on_accent),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(t.colors.text_on_accent)
-                                                .child(cta_label),
-                                        ),
-                                )
-                                .child(render_inline_meta("Version", props.version_label, t))
-                                .child(render_inline_meta("Install Size", props.size_label, t))
-                                .child(render_inline_meta("Status", props.status_label, t)),
-                        )
-                        // Right: 3 square SVG icon buttons
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_sm())
-                                .child(render_square_icon_btn(
-                                    "gamepad-detail-verify-btn",
-                                    "icons/shield-check.svg",
-                                    on_verify_repair,
-                                    t,
-                                ))
-                                .child(render_square_icon_btn(
-                                    "gamepad-detail-folder-btn",
-                                    "icons/folder.svg",
-                                    on_open_folder,
-                                    t,
-                                ))
-                                .child(render_square_icon_btn(
-                                    "gamepad-detail-settings-btn",
-                                    "icons/sliders.svg",
-                                    on_open_settings,
-                                    t,
-                                )),
-                        ),
-                )
-                // Centered 6 pill tabs
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .gap(t.scale.space_xs())
-                        .children(GamepadDetailTab::ALL.into_iter().map(|tab| {
-                            let is_active = tab == props.active_tab;
-                            let on_tab = on_select_tab.clone();
-                            div()
-                                .id(("gamepad-detail-tab", tab as usize))
-                                .cursor_pointer()
-                                .px(t.scale.space_md())
-                                .py(t.scale.space_xs())
-                                .rounded(t.radius.full)
-                                .bg(if is_active {
-                                    t.colors.accent_primary
-                                } else {
-                                    t.colors.bg_surface_elevated
-                                })
-                                .border_1()
-                                .border_color(if is_active {
-                                    t.colors.accent_primary
-                                } else {
-                                    t.colors.border_subtle
-                                })
-                                .on_click(move |_, window, cx| on_tab(tab, window, cx))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(if is_active {
-                                            t.colors.text_on_accent
-                                        } else {
-                                            t.colors.text_secondary
-                                        })
-                                        .child(tab.label()),
-                                )
-                        })),
-                )
-                // Tab Content
-                .child(tab_content),
-        );
+        .when(!is_animating, |this| this.inset_0())
+        .child(hero_banner_el)
+        .child(sheet_el);
 
     if !is_animating {
         return shell.into_any_element();
     }
 
     shell
+        .border_2()
+        .border_color(t.colors.border_gamepad_card_focus)
+        .shadow(morph_glow)
         .with_animation(
             ("gamepad-card-morph", props.morph_gen),
             Animation::new(card_morph_dur).with_easing(ease_out_quint()),
             move |this, delta| {
-                let progress = if is_collapsing { 1.0 - delta } else { delta };
-                let inv = (1.0 - progress).clamp(0.0, 1.0);
-                this.opacity(progress.clamp(0.0, 1.0))
-                    .left(gpui::Pixels::from(origin.x * inv))
-                    .top(gpui::Pixels::from(origin.y * inv))
-                    .rounded(gpui::Pixels::from(radius_card * inv))
+                let p = if is_collapsing { 1.0 - delta } else { delta };
+                let inv = (1.0 - p).clamp(0.0, 1.0);
+                let cur_x = origin.x * inv;
+                let cur_y = origin.y * inv;
+                let cur_w = origin.width + (viewport_w - origin.width) * p;
+                let cur_h = origin.height + (viewport_h - origin.height) * p;
+                let cur_r = radius_card * inv;
+                this.left(gpui::Pixels::from(cur_x))
+                    .top(gpui::Pixels::from(cur_y))
+                    .w(gpui::Pixels::from(cur_w))
+                    .h(gpui::Pixels::from(cur_h))
+                    .rounded(gpui::Pixels::from(cur_r))
             },
         )
         .into_any_element()
 }
 
-fn render_inline_meta(label: &'static str, value: &str, t: &DesignTokens) -> AnyElement {
+fn render_inline_meta(
+    label: &'static str,
+    value: &str,
+    value_color: gpui::Hsla,
+    t: &DesignTokens,
+) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .child(
             div()
                 .text_xs()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(t.colors.text_muted)
                 .child(label),
         )
         .child(
             div()
                 .text_sm()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(t.colors.text_primary)
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(value_color)
                 .child(value.to_string()),
         )
         .into_any_element()
@@ -301,8 +461,8 @@ fn render_square_icon_btn(
         .id(id)
         .cursor_pointer()
         .size(t.scale.gamepad_action_icon_btn())
-        .rounded(t.radius.card_gamepad())
-        .bg(t.colors.bg_surface_elevated)
+        .rounded(t.radius.md)
+        .bg(t.colors.bg_surface)
         .border_1()
         .border_color(t.colors.border_subtle)
         .hover(|s| {
@@ -316,7 +476,7 @@ fn render_square_icon_btn(
         .child(
             svg()
                 .path(icon_path)
-                .size(t.scale.icon_sm())
+                .size(t.scale.icon_md())
                 .text_color(t.colors.text_primary),
         )
         .into_any_element()

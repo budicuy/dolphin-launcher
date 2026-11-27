@@ -7,6 +7,7 @@ pub mod top_bar;
 
 pub use overview_tab::validate_official_link_url;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +16,6 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, Styled, Task, Window, div,
 };
 use hyperx_app_state::format_bytes;
-use hyperx_home_stage::{ActiveActionState, resolve_active_action_state};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::{
@@ -25,19 +25,29 @@ use hyperx_gamepad::{Direction, GamepadCommand};
 use hyperx_gamepad_ui_ctrl::{
     CardMorphPhase, GamepadDetailTab, GamepadSurface, GamepadUiController, GamepadUiEffect,
 };
+use hyperx_home_stage::{ActiveActionState, resolve_active_action_state};
 use hyperx_ui_sfx::{UiSfxEngine, UiSfxKind};
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
 use crate::dynamic_island::panels::settings_panel::IslandSettingsPanel;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+use crate::home_stage::BackgroundStage;
 use crate::popups::game_settings::GameSettingsModal;
 
 use self::detail_morph::{DetailMorphProps, render_detail_morph};
 use self::drawers::{render_downloads_drawer, render_settings_drawer};
-use self::home_carousel::{CarouselCardItem, carousel_card_rect, render_home_carousel};
+use self::home_carousel::{
+    CarouselCardItem, carousel_card_rect_in_viewport, render_home_carousel,
+};
 use self::overview_tab::OverviewViewModel;
-use self::poster_cache::PosterCache;
+use self::poster_cache::{PosterCache, load_poster_blocking};
 use self::top_bar::render_top_bar;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosingDrawer {
+    Downloads,
+    Settings,
+}
 
 pub struct GamepadShell {
     backend: Arc<dyn LauncherBackend>,
@@ -49,12 +59,18 @@ pub struct GamepadShell {
     controller: GamepadUiController,
     poster_cache: PosterCache,
     opened_install_id: Option<InstallId>,
+    prev_focused_index: usize,
+    focus_anim_gen: usize,
     morph_gen: usize,
     morph_timer_task: Option<Task<()>>,
+    drawer_anim_gen: usize,
+    closing_drawer: Option<ClosingDrawer>,
+    drawer_timer_task: Option<Task<()>>,
     _clock_task: Task<()>,
     downloads_panel: Entity<IslandDownloadsPanel>,
     settings_panel: Entity<IslandSettingsPanel>,
     game_settings_modal: Entity<GameSettingsModal>,
+    background_stage: Option<Entity<BackgroundStage>>,
     focus_handle: FocusHandle,
 }
 
@@ -134,14 +150,37 @@ impl GamepadShell {
             controller: GamepadUiController::new(),
             poster_cache: PosterCache::new(64),
             opened_install_id: None,
+            prev_focused_index: 0,
+            focus_anim_gen: 0,
             morph_gen: 0,
             morph_timer_task: None,
+            drawer_anim_gen: 0,
+            closing_drawer: None,
+            drawer_timer_task: None,
             _clock_task: clock_task,
             downloads_panel,
             settings_panel,
             game_settings_modal,
+            background_stage: None,
             focus_handle: cx.focus_handle(),
         }
+    }
+
+    /// Attaches Layer 0 `BackgroundStage` so the morphing Detail Hero Banner renders the real live video frame.
+    pub fn attach_background_stage(
+        &mut self,
+        stage: Entity<BackgroundStage>,
+        cx: &mut Context<Self>,
+    ) {
+        cx.observe(&stage, |this, _, cx| {
+            let active = this.controller.surface() == GamepadSurface::Detail
+                || this.controller.morph_phase() != CardMorphPhase::Closed;
+            if active {
+                cx.notify();
+            }
+        })
+        .detach();
+        self.background_stage = Some(stage);
     }
 
     pub fn active_surface(&self) -> GamepadSurface {
@@ -151,8 +190,38 @@ impl GamepadShell {
     pub fn reset_overlays(&mut self, cx: &mut Context<Self>) {
         self.controller = GamepadUiController::new();
         self.opened_install_id = None;
+        self.prev_focused_index = 0;
         self.morph_timer_task = None;
+        self.closing_drawer = None;
+        self.drawer_timer_task = None;
         cx.notify();
+    }
+
+    fn note_focus_changed(&mut self, prev: usize, next: usize) {
+        if prev != next {
+            self.prev_focused_index = prev;
+            self.focus_anim_gen = self.focus_anim_gen.wrapping_add(1);
+        }
+    }
+
+    fn open_drawer_anim(&mut self) {
+        self.closing_drawer = None;
+        self.drawer_timer_task = None;
+        self.drawer_anim_gen = self.drawer_anim_gen.wrapping_add(1);
+    }
+
+    fn close_drawer_anim(&mut self, which: ClosingDrawer, cx: &mut Context<Self>) {
+        self.closing_drawer = Some(which);
+        self.drawer_anim_gen = self.drawer_anim_gen.wrapping_add(1);
+        let dur = cx.global::<DesignTokens>().motion.drawer_slide();
+        self.drawer_timer_task = Some(cx.spawn(async move |weak_self, cx| {
+            cx.background_executor().timer(dur).await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.closing_drawer = None;
+                this.drawer_timer_task = None;
+                cx.notify();
+            });
+        }));
     }
 
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
@@ -177,6 +246,7 @@ impl GamepadShell {
             GamepadSurface::DownloadsDrawer => {
                 let res = self.controller.toggle_downloads_drawer(false);
                 self.play_sfx(res.sfx);
+                self.close_drawer_anim(ClosingDrawer::Downloads, cx);
                 cx.notify();
                 true
             }
@@ -191,6 +261,7 @@ impl GamepadShell {
                 }
                 let res = self.controller.toggle_settings_drawer(false);
                 self.play_sfx(res.sfx);
+                self.close_drawer_anim(ClosingDrawer::Settings, cx);
                 cx.notify();
                 true
             }
@@ -204,6 +275,7 @@ impl GamepadShell {
         cx: &mut Context<Self>,
     ) -> bool {
         let game_count = self.library.read(cx).installs.len();
+        let prev_idx = self.controller.focused_index();
         let embedded_capturing_back = match self.controller.surface() {
             GamepadSurface::SettingsDrawer => {
                 let panel = self.settings_panel.read(cx);
@@ -225,6 +297,7 @@ impl GamepadShell {
         match result.effect {
             GamepadUiEffect::None => return false,
             GamepadUiEffect::SelectCard(idx) => {
+                self.note_focus_changed(prev_idx, idx);
                 if let Some(install) = self.library.read(cx).installs.get(idx).cloned() {
                     self.sync_selected_install(&install.id, cx);
                 }
@@ -264,8 +337,15 @@ impl GamepadShell {
                     modal.trigger_open_install_dir(cx);
                 });
             }
-            GamepadUiEffect::OpenDownloadsDrawer | GamepadUiEffect::CloseDownloadsDrawer => {}
-            GamepadUiEffect::OpenSettingsDrawer | GamepadUiEffect::CloseSettingsDrawer => {}
+            GamepadUiEffect::OpenDownloadsDrawer | GamepadUiEffect::OpenSettingsDrawer => {
+                self.open_drawer_anim();
+            }
+            GamepadUiEffect::CloseDownloadsDrawer => {
+                self.close_drawer_anim(ClosingDrawer::Downloads, cx);
+            }
+            GamepadUiEffect::CloseSettingsDrawer => {
+                self.close_drawer_anim(ClosingDrawer::Settings, cx);
+            }
             GamepadUiEffect::DelegateToEmbeddedSettings(sub_cmd) => {
                 self.game_settings_modal.update(cx, |modal, cx| {
                     modal.handle_gamepad_command(sub_cmd, window, cx);
@@ -323,6 +403,36 @@ impl GamepadShell {
         .detach();
     }
 
+    fn ensure_poster_loaded(
+        &mut self,
+        cache_key: &str,
+        poster_image_path: Option<&str>,
+        background_video_path: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if poster_image_path.is_none() && background_video_path.is_none() {
+            return;
+        }
+        if !self.poster_cache.begin_load(cache_key) {
+            return;
+        }
+        let key = cache_key.to_string();
+        let img_path = poster_image_path.map(PathBuf::from);
+        let vid_path = background_video_path.map(PathBuf::from);
+
+        let decode_task = cx
+            .background_executor()
+            .spawn(async move { load_poster_blocking(img_path, vid_path) });
+        cx.spawn(async move |weak_self, cx| {
+            let handle = decode_task.await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.poster_cache.finish_load(&key, handle);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn play_sfx(&self, sfx: Option<UiSfxKind>) {
         if let Some(kind) = sfx {
             self.sfx.play(kind);
@@ -337,7 +447,6 @@ impl GamepadShell {
         let Some(install) = lib.installs.iter().find(|i| i.id == install_id).cloned() else {
             return;
         };
-        let _game = lib.catalog.iter().find(|g| g.id == install.game_id).cloned();
         let queue = self.queue.read(cx);
         let action_state: ActiveActionState =
             resolve_active_action_state(&install, None, None, queue);
@@ -438,8 +547,42 @@ impl Focusable for GamepadShell {
 }
 
 impl Render for GamepadShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.global::<DesignTokens>();
+        let viewport = window.viewport_size();
+        let viewport_w = f32::from(viewport.width).max(t.scale.window_min_width_px);
+        let viewport_h = f32::from(viewport.height).max(t.scale.window_min_height_px);
+
+        // Kick off lazy background poster decoding / video-frame extraction for every install
+        let poster_requests: Vec<(String, Option<String>, Option<String>)> = {
+            let lib = self.library.read(cx);
+            lib.installs
+                .iter()
+                .map(|install| {
+                    let game = lib.catalog.iter().find(|g| g.id == install.game_id);
+                    let poster = install
+                        .poster_image_path
+                        .clone()
+                        .or_else(|| game.and_then(|g| g.poster_image_path.clone()));
+                    let video = install
+                        .background_video_path
+                        .clone()
+                        .or_else(|| game.and_then(|g| g.background_video_path.clone()));
+                    let key = format!(
+                        "{}|{}|{}",
+                        install.game_id,
+                        poster.as_deref().unwrap_or(""),
+                        video.as_deref().unwrap_or("")
+                    );
+                    (key, poster, video)
+                })
+                .collect()
+        };
+
+        for (key, poster, video) in &poster_requests {
+            self.ensure_poster_loaded(key, poster.as_deref(), video.as_deref(), cx);
+        }
+
         let lib = self.library.read(cx);
         let queue = self.queue.read(cx);
         let active_download_count =
@@ -448,35 +591,40 @@ impl Render for GamepadShell {
         let cards: Vec<CarouselCardItem> = lib
             .installs
             .iter()
-            .map(|install| {
+            .zip(poster_requests.iter())
+            .map(|(install, (key, _, _))| {
                 let game = lib.catalog.iter().find(|g| g.id == install.game_id);
-                let poster_raw = install
-                    .poster_image_path
-                    .as_deref()
-                    .or_else(|| game.and_then(|g| g.poster_image_path.as_deref()));
-                let poster_path = self
-                    .poster_cache
-                    .resolve(poster_raw)
-                    .map(|p| p.to_string_lossy().into_owned());
                 CarouselCardItem {
                     title: install.display_name.clone(),
                     description: game.map(|g| g.description.clone()).unwrap_or_default(),
                     icon_path: install.icon_path.clone(),
-                    poster_path,
+                    poster_image: self.poster_cache.get(key),
                 }
             })
             .collect();
 
         let card_count = cards.len();
         let focused_index = self.controller.focused_index();
+        let prev_focused_index = self.prev_focused_index;
+        let focus_anim_gen = self.focus_anim_gen;
         let surface = self.controller.surface();
         let morph_phase = self.controller.morph_phase();
         let active_detail_tab = self.controller.active_detail_tab();
+        let detail_active =
+            surface == GamepadSurface::Detail || morph_phase != CardMorphPhase::Closed;
 
         let downloads_btn_entity = cx.entity().clone();
         let settings_btn_entity = cx.entity().clone();
         let carousel_entity = cx.entity().clone();
         let add_entity = cx.entity().clone();
+
+        let morph_hidden_card_idx = if detail_active {
+            Some(focused_index)
+        } else {
+            None
+        };
+        let home_hidden_for_detail =
+            surface == GamepadSurface::Detail && morph_phase == CardMorphPhase::Open;
 
         let mut root = div()
             .id("gamepad-shell-root")
@@ -486,34 +634,22 @@ impl Render for GamepadShell {
             .relative()
             .flex()
             .flex_col()
-            .child(render_top_bar(
-                active_download_count,
-                move |_, cx| {
-                    downloads_btn_entity.update(cx, |this, cx| {
-                        let res = this.controller.toggle_downloads_drawer(true);
-                        this.play_sfx(res.sfx);
-                        cx.notify();
-                    });
-                },
-                move |_, cx| {
-                    settings_btn_entity.update(cx, |this, cx| {
-                        let res = this.controller.toggle_settings_drawer(true);
-                        this.play_sfx(res.sfx);
-                        cx.notify();
-                    });
-                },
-                &t,
-            ))
             .child(render_home_carousel(
                 &cards,
                 focused_index,
+                prev_focused_index,
+                focus_anim_gen,
+                morph_hidden_card_idx,
+                home_hidden_for_detail,
                 move |idx, window, cx| {
                     carousel_entity.update(cx, |this, cx| {
-                        if this.controller.focused_index() == idx {
+                        let prev = this.controller.focused_index();
+                        if prev == idx {
                             this.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         } else if let Some(sfx) =
                             this.controller.set_focused_index(idx, card_count)
                         {
+                            this.note_focus_changed(prev, idx);
                             if let Some(install) =
                                 this.library.read(cx).installs.get(idx).cloned()
                             {
@@ -537,9 +673,13 @@ impl Render for GamepadShell {
                 &t,
             ));
 
-        if (surface == GamepadSurface::Detail || morph_phase != CardMorphPhase::Closed)
+        if detail_active
             && let Some(install_id) = &self.opened_install_id
-            && let Some(install) = lib.installs.iter().find(|i| &i.id == install_id)
+            && let Some((idx, install)) = lib
+                .installs
+                .iter()
+                .enumerate()
+                .find(|(_, i)| &i.id == install_id)
         {
             let game = lib.catalog.iter().find(|g| g.id == install.game_id);
             let action_state = resolve_active_action_state(install, None, None, queue);
@@ -549,24 +689,37 @@ impl Render for GamepadShell {
                 .get(&install.id)
                 .map(|d| d.installed_size_bytes)
                 .filter(|&b| b > 0)
-                .or_else(|| game.map(|g| g.installed_size_bytes).filter(|&b| b > 0));
+                .or_else(|| {
+                    game.map(|g| g.installed_size_bytes)
+                        .filter(|&b| b > 0)
+                });
             let size_str = size_bytes
                 .map(format_bytes)
-                .unwrap_or_else(|| "—".to_string());
+                .unwrap_or_else(|| "\u{2014}".to_string());
             let status_str = match btn_type {
                 ButtonType::Launch => "Ready to Play",
                 ButtonType::Update => "Update Available",
-                ButtonType::Pause => "Downloading",
-                ButtonType::Resume => "Paused",
-                ButtonType::Queued => "Queued",
                 ButtonType::Download => "Not Installed",
+                ButtonType::Resume => "Paused",
+                ButtonType::Pause => "Downloading",
+                ButtonType::Queued => "Queued",
             };
-            let overview_vm = OverviewViewModel::from_sources(
+
+            let overview_vm = OverviewViewModel::from_metadata(
                 game.map(|g| &g.overview),
-                Some(install.installed_version.as_str()),
-                Some(size_str.as_str()),
+                &install.installed_version,
+                &size_str,
             );
-            let origin_rect = carousel_card_rect(focused_index, focused_index, &t);
+            let desc = game.map(|g| g.description.as_str()).unwrap_or("");
+            let origin_rect =
+                carousel_card_rect_in_viewport(focused_index, focused_index, viewport_h, &t);
+            let poster_image = poster_requests
+                .get(idx)
+                .and_then(|(key, _, _)| self.poster_cache.get(key));
+            let live_hero_frame = self
+                .background_stage
+                .as_ref()
+                .and_then(|stage| stage.read(cx).current_frame());
 
             let cta_entity = cx.entity().clone();
             let verify_entity = cx.entity().clone();
@@ -579,9 +732,13 @@ impl Render for GamepadShell {
                     phase: morph_phase,
                     morph_gen: self.morph_gen,
                     origin_rect,
+                    viewport_w,
+                    viewport_h,
                     title: &install.display_name,
-                    description: game.map(|g| g.description.as_str()).unwrap_or(""),
+                    description: desc,
                     icon_path: install.icon_path.as_deref(),
+                    live_hero_frame,
+                    poster_image,
                     button_type: btn_type,
                     version_label: &install.installed_version,
                     size_label: &size_str,
@@ -591,7 +748,9 @@ impl Render for GamepadShell {
                     game_settings_modal: &self.game_settings_modal,
                 },
                 move |_, cx| {
-                    cta_entity.update(cx, |this, cx| this.trigger_primary_cta(cx));
+                    cta_entity.update(cx, |this, cx| {
+                        this.trigger_primary_cta(cx);
+                    });
                 },
                 move |_, cx| {
                     verify_entity.update(cx, |this, cx| {
@@ -623,8 +782,9 @@ impl Render for GamepadShell {
                 },
                 move |tab, _, cx| {
                     tab_entity.update(cx, |this, cx| {
-                        let sfx = this.controller.set_detail_tab(tab);
-                        this.play_sfx(sfx);
+                        if let Some(sfx) = this.controller.set_detail_tab(tab) {
+                            this.play_sfx(Some(sfx));
+                        }
                         if let Some(mapped) = map_detail_tab_to_game_setting_tab(tab) {
                             this.game_settings_modal.update(cx, |modal, cx| {
                                 modal.set_active_tab(mapped, cx);
@@ -637,28 +797,75 @@ impl Render for GamepadShell {
             ));
         }
 
-        if surface == GamepadSurface::DownloadsDrawer {
+        // Top Status Bar overlaid above both Home & Detail Hero Banner (matches Mockup v20)
+        root = root.child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .child(render_top_bar(
+                    active_download_count,
+                    move |_, cx| {
+                        downloads_btn_entity.update(cx, |this, cx| {
+                            let res = this.controller.toggle_downloads_drawer(true);
+                            this.open_drawer_anim();
+                            this.play_sfx(res.sfx);
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        settings_btn_entity.update(cx, |this, cx| {
+                            let res = this.controller.toggle_settings_drawer(true);
+                            this.open_drawer_anim();
+                            this.play_sfx(res.sfx);
+                            cx.notify();
+                        });
+                    },
+                    &t,
+                )),
+        );
+
+        if surface == GamepadSurface::DownloadsDrawer
+            || self.closing_drawer == Some(ClosingDrawer::Downloads)
+        {
+            let closing = surface != GamepadSurface::DownloadsDrawer;
             let close_entity = cx.entity().clone();
             root = root.child(render_downloads_drawer(
                 &self.downloads_panel,
+                self.drawer_anim_gen,
+                closing,
                 move |_, cx| {
                     close_entity.update(cx, |this, cx| {
-                        let res = this.controller.toggle_downloads_drawer(false);
-                        this.play_sfx(res.sfx);
-                        cx.notify();
+                        if this.controller.surface() == GamepadSurface::DownloadsDrawer {
+                            let res = this.controller.toggle_downloads_drawer(false);
+                            this.play_sfx(res.sfx);
+                            this.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                            cx.notify();
+                        }
                     });
                 },
                 &t,
             ));
-        } else if surface == GamepadSurface::SettingsDrawer {
+        }
+
+        if surface == GamepadSurface::SettingsDrawer
+            || self.closing_drawer == Some(ClosingDrawer::Settings)
+        {
+            let closing = surface != GamepadSurface::SettingsDrawer;
             let close_entity = cx.entity().clone();
             root = root.child(render_settings_drawer(
                 &self.settings_panel,
+                self.drawer_anim_gen,
+                closing,
                 move |_, cx| {
                     close_entity.update(cx, |this, cx| {
-                        let res = this.controller.toggle_settings_drawer(false);
-                        this.play_sfx(res.sfx);
-                        cx.notify();
+                        if this.controller.surface() == GamepadSurface::SettingsDrawer {
+                            let res = this.controller.toggle_settings_drawer(false);
+                            this.play_sfx(res.sfx);
+                            this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                            cx.notify();
+                        }
                     });
                 },
                 &t,

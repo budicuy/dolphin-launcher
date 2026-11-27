@@ -23,8 +23,17 @@ pub fn validate_official_link_url(raw: &str) -> Option<&str> {
     Some(trimmed)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfficialLinkKind {
+    Website,
+    YouTube,
+    Discord,
+    Instagram,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OfficialLinkItem {
+    pub kind: OfficialLinkKind,
     pub label: &'static str,
     pub icon_path: &'static str,
     pub url: String,
@@ -87,18 +96,35 @@ impl OverviewViewModel {
         let mut official_links = Vec::new();
         if let Some(o) = overview {
             let candidates = [
-                ("Official Web", "icons/globe.svg", o.links.website.as_deref()),
-                ("YouTube", "icons/youtube.svg", o.links.youtube.as_deref()),
-                ("Discord", "icons/discord.svg", o.links.discord.as_deref()),
                 (
+                    OfficialLinkKind::Website,
+                    "Official Web",
+                    "icons/globe.svg",
+                    o.links.website.as_deref(),
+                ),
+                (
+                    OfficialLinkKind::YouTube,
+                    "YouTube",
+                    "icons/youtube.svg",
+                    o.links.youtube.as_deref(),
+                ),
+                (
+                    OfficialLinkKind::Discord,
+                    "Discord",
+                    "icons/discord.svg",
+                    o.links.discord.as_deref(),
+                ),
+                (
+                    OfficialLinkKind::Instagram,
                     "Instagram",
                     "icons/instagram.svg",
                     o.links.instagram.as_deref(),
                 ),
             ];
-            for (label, icon_path, raw_url) in candidates {
+            for (kind, label, icon_path, raw_url) in candidates {
                 if let Some(valid) = raw_url.and_then(validate_official_link_url) {
                     official_links.push(OfficialLinkItem {
+                        kind,
                         label,
                         icon_path,
                         url: valid.to_string(),
@@ -118,9 +144,18 @@ impl OverviewViewModel {
             official_links,
         }
     }
+
+    pub fn from_metadata(
+        overview: Option<&GameOverviewMetadata>,
+        installed_version: &str,
+        install_size: &str,
+    ) -> Self {
+        Self::from_sources(overview, Some(installed_version), Some(install_size))
+    }
 }
 
 pub fn render_overview_tab(
+    title: &str,
     description: &str,
     vm: &OverviewViewModel,
     t: &DesignTokens,
@@ -132,126 +167,172 @@ pub fn render_overview_tab(
     };
 
     let meta_cells = [
-        ("Publisher", vm.publisher.as_str()),
-        ("Release Date", vm.release_date.as_str()),
-        ("Latest Update", vm.latest_update.as_str()),
-        ("Installed Version", vm.installed_version.as_str()),
-        ("Install Size", vm.install_size.as_str()),
+        ("PUBLISHER", vm.publisher.as_str()),
+        ("RELEASE DATE", vm.release_date.as_str()),
+        ("LATEST UPDATE", vm.latest_update.as_str()),
+        ("INSTALLED VERSION", vm.installed_version.as_str()),
+        ("INSTALL SIZE", vm.install_size.as_str()),
     ];
 
     div()
         .w_full()
+        .pb(t.scale.space_xl())
         .flex()
         .flex_col()
         .gap(t.scale.space_lg())
-        // About Game
+        // Section 1: About <Title> (single unified card with description + hairline divider + 5-column metadata row)
         .child(
             div()
+                .w_full()
                 .flex()
                 .flex_col()
                 .gap(t.scale.space_xs())
                 .child(
                     div()
                         .text_xs()
-                        .font_weight(gpui::FontWeight::BOLD)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.colors.text_muted)
-                        .child("ABOUT GAME"),
+                        .child(format!("About {title}")),
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .text_color(t.colors.text_secondary)
-                        .child(desc_text.to_string()),
-                ),
-        )
-        // Metadata Grid
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .flex_wrap()
-                .gap(t.scale.space_md())
-                .children(meta_cells.into_iter().map(|(label, value)| {
-                    div()
-                        .min_w(t.scale.pixels(160.0))
-                        .p(t.scale.space_sm())
-                        .rounded(t.radius.card_gamepad())
-                        .bg(t.colors.bg_surface_elevated)
+                        .w_full()
+                        .p(t.scale.space_lg())
+                        .rounded(t.radius.lg)
+                        .bg(t.colors.bg_surface)
                         .border_1()
                         .border_color(t.colors.border_subtle)
                         .flex()
                         .flex_col()
-                        .gap(t.scale.space_xxs())
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.colors.text_muted)
-                                .child(label),
-                        )
+                        .gap(t.scale.space_md())
                         .child(
                             div()
                                 .text_sm()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(t.colors.text_primary)
-                                .child(value.to_string()),
+                                .text_color(t.colors.text_secondary)
+                                .child(desc_text.to_string()),
                         )
-                })),
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.scale.border_thin())
+                                .bg(t.colors.border_divider),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_start()
+                                .gap(t.scale.space_lg())
+                                .children(meta_cells.into_iter().map(|(label, value)| {
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(t.scale.space_xxs())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(t.colors.text_muted)
+                                                .child(label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(t.colors.text_primary)
+                                                .truncate()
+                                                .child(value.to_string()),
+                                        )
+                                })),
+                        ),
+                ),
         )
-        // Languages
+        // Section 2: Language & Audio Support (2-column split cards with crisp pill chips)
         .child(
             div()
                 .w_full()
                 .flex()
-                .flex_wrap()
-                .gap(t.scale.space_lg())
-                .child(render_language_list(
-                    "INTERFACE & TEXT LANGUAGES",
-                    &vm.text_languages,
-                    t,
-                ))
-                .child(render_language_list(
-                    "AUDIO / VOICE-OVER SUPPORT",
-                    &vm.audio_languages,
-                    t,
-                )),
+                .flex_col()
+                .gap(t.scale.space_xs())
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_muted)
+                        .child("Language & Audio Support"),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_stretch()
+                        .gap(t.scale.space_md())
+                        .child(render_language_card(
+                            "icons/globe.svg",
+                            "Interface & Text Languages",
+                            &vm.text_languages,
+                            false,
+                            t,
+                        ))
+                        .child(render_language_card(
+                            "icons/volume-2.svg",
+                            "Audio / Voice-Over Support",
+                            &vm.audio_languages,
+                            true,
+                            t,
+                        )),
+                ),
         )
-        // Official Links (only shown if non-empty)
+        // Section 3: Official Links & Community (equal-width cards spanning full row with brand icon + external-link arrow)
         .when(!vm.official_links.is_empty(), |this| {
             this.child(
                 div()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_xs())
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_muted)
-                            .child("OFFICIAL LINKS"),
+                            .child("Official Links & Community"),
                     )
                     .child(
                         div()
+                            .w_full()
                             .flex()
-                            .flex_wrap()
-                            .gap(t.scale.space_sm())
+                            .items_center()
+                            .gap(t.scale.space_md())
                             .children(vm.official_links.iter().enumerate().map(|(idx, link)| {
                                 let url = link.url.clone();
+                                let icon_color = match link.kind {
+                                    OfficialLinkKind::Website => t.colors.text_secondary,
+                                    OfficialLinkKind::YouTube => t.colors.danger,
+                                    OfficialLinkKind::Discord => t.colors.info,
+                                    OfficialLinkKind::Instagram => t.colors.accent_primary,
+                                };
                                 div()
                                     .id(("official-link", idx))
+                                    .flex_1()
+                                    .min_w_0()
                                     .cursor_pointer()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .px(t.scale.space_md())
-                                    .py(t.scale.space_xs())
-                                    .rounded(t.radius.full)
-                                    .bg(t.colors.bg_surface_elevated)
+                                    .px(t.scale.space_lg())
+                                    .py(t.scale.space_md())
+                                    .rounded(t.radius.md)
+                                    .bg(t.colors.bg_surface)
                                     .border_1()
                                     .border_color(t.colors.border_subtle)
                                     .hover(|s| {
                                         s.bg(t.colors.bg_surface_hover)
                                             .border_color(t.colors.accent_primary)
                                     })
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(t.scale.space_sm())
                                     .on_click(move |_, _, _| {
                                         if let Some(safe_url) = validate_official_link_url(&url) {
                                             let _ = std::process::Command::new("xdg-open")
@@ -260,17 +341,31 @@ pub fn render_overview_tab(
                                         }
                                     })
                                     .child(
-                                        svg()
-                                            .path(link.icon_path)
-                                            .size(t.scale.icon_sm())
-                                            .text_color(t.colors.text_primary),
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(t.scale.space_sm())
+                                            .min_w_0()
+                                            .child(
+                                                svg()
+                                                    .path(link.icon_path)
+                                                    .size(t.scale.icon_sm())
+                                                    .text_color(icon_color),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .truncate()
+                                                    .child(link.label),
+                                            ),
                                     )
                                     .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(t.colors.text_primary)
-                                            .child(link.label),
+                                        svg()
+                                            .path("icons/external-link.svg")
+                                            .size(t.scale.icon_sm())
+                                            .text_color(t.colors.text_muted),
                                     )
                             })),
                     ),
@@ -279,30 +374,83 @@ pub fn render_overview_tab(
         .into_any_element()
 }
 
-fn render_language_list(title: &'static str, langs: &[String], t: &DesignTokens) -> AnyElement {
-    let text = if langs.is_empty() {
-        "—".to_string()
-    } else {
-        langs.join(", ")
-    };
-
+fn render_language_card(
+    icon_path: &'static str,
+    title: &'static str,
+    langs: &[String],
+    accented: bool,
+    t: &DesignTokens,
+) -> AnyElement {
     div()
-        .min_w(t.scale.pixels(220.0))
+        .when(!accented, |d| d.flex_1())
+        .when(accented, |d| d.w(t.scale.gamepad_settings_drawer_width()))
+        .min_w_0()
+        .p(t.scale.space_md())
+        .rounded(t.radius.lg)
+        .bg(t.colors.bg_surface)
+        .border_1()
+        .border_color(t.colors.border_subtle)
         .flex()
         .flex_col()
-        .gap(t.scale.space_xxs())
+        .gap(t.scale.space_sm())
         .child(
             div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(t.colors.text_muted)
-                .child(title),
+                .flex()
+                .items_center()
+                .gap(t.scale.space_xs())
+                .child(
+                    svg()
+                        .path(icon_path)
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.text_secondary),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_primary)
+                        .child(title),
+                ),
         )
         .child(
             div()
-                .text_sm()
-                .text_color(t.colors.text_secondary)
-                .child(text),
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .gap(t.scale.space_xs())
+                .when(langs.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(t.colors.text_muted)
+                            .child("—"),
+                    )
+                })
+                .children(langs.iter().map(|lang| {
+                    div()
+                        .px(t.scale.space_sm())
+                        .py(t.scale.space_xxs())
+                        .rounded(t.radius.sm)
+                        .bg(if accented {
+                            t.colors.accent_soft
+                        } else {
+                            t.colors.bg_surface_elevated
+                        })
+                        .border_1()
+                        .border_color(if accented {
+                            t.colors.border_focus
+                        } else {
+                            t.colors.border_subtle
+                        })
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(if accented {
+                            t.colors.text_primary
+                        } else {
+                            t.colors.text_secondary
+                        })
+                        .child(lang.clone())
+                })),
         )
         .into_any_element()
 }
@@ -317,23 +465,29 @@ mod tests {
             validate_official_link_url("https://wutheringwaves.kurogames.com"),
             Some("https://wutheringwaves.kurogames.com")
         );
+        assert_eq!(
+            validate_official_link_url("  https://discord.gg/wutheringwaves  "),
+            Some("https://discord.gg/wutheringwaves")
+        );
         assert_eq!(validate_official_link_url("http://example.com"), None);
         assert_eq!(validate_official_link_url("file:///etc/passwd"), None);
         assert_eq!(validate_official_link_url("javascript:alert(1)"), None);
         assert_eq!(validate_official_link_url("--option"), None);
         assert_eq!(validate_official_link_url("https://"), None);
-        assert_eq!(validate_official_link_url("https://example.com/a b"), None);
         assert_eq!(validate_official_link_url(""), None);
+        assert_eq!(validate_official_link_url("https://a.com/x y"), None);
     }
 
     #[test]
     fn overview_fallback_handles_custom_game_without_manifest() {
-        let vm = OverviewViewModel::from_sources(None, Some("v1.0.0"), Some("12.4 GB"));
+        let vm = OverviewViewModel::from_sources(None, Some("1.0.0"), Some("12.4 GB"));
         assert_eq!(vm.publisher, "—");
         assert_eq!(vm.release_date, "—");
         assert_eq!(vm.latest_update, "—");
-        assert_eq!(vm.installed_version, "v1.0.0");
+        assert_eq!(vm.installed_version, "1.0.0");
         assert_eq!(vm.install_size, "12.4 GB");
+        assert!(vm.text_languages.is_empty());
+        assert!(vm.audio_languages.is_empty());
         assert!(vm.official_links.is_empty());
     }
 }

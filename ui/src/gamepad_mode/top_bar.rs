@@ -7,7 +7,7 @@ use gpui::{
 use hyperx_components::tokens::DesignTokens;
 
 /// Renders the top status bar for Gamepad Mode.
-/// Top-left is 100% empty/open artwork; top-right holds Downloads chip, Settings chip, and live HH:MM clock.
+/// Top-left is 100% empty/open artwork; top-right holds frosted Downloads chip, Settings chip, and clean live HH:MM clock.
 pub fn render_top_bar(
     active_download_count: usize,
     on_toggle_downloads: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -19,7 +19,8 @@ pub fn render_top_bar(
     div()
         .w_full()
         .h(t.scale.gamepad_topbar_height())
-        .px(t.scale.space_lg())
+        .px(t.scale.space_xl())
+        .pt(t.scale.space_sm())
         .flex()
         .items_center()
         .justify_end()
@@ -34,10 +35,13 @@ pub fn render_top_bar(
                 .px(t.scale.space_md())
                 .py(t.scale.space_xs())
                 .rounded(t.radius.full)
-                .bg(t.colors.bg_surface_elevated)
+                .bg(t.colors.bg_hud_pill)
                 .border_1()
                 .border_color(t.colors.border_subtle)
-                .hover(|s| s.bg(t.colors.bg_surface_hover).border_color(t.colors.accent_primary))
+                .hover(|s| {
+                    s.bg(t.colors.bg_surface_hover)
+                        .border_color(t.colors.accent_primary)
+                })
                 .on_click(move |_, window, cx| on_toggle_downloads(window, cx))
                 .child(
                     svg()
@@ -47,8 +51,8 @@ pub fn render_top_bar(
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.colors.text_primary)
                         .child("Downloads"),
                 )
@@ -75,10 +79,13 @@ pub fn render_top_bar(
                 .px(t.scale.space_md())
                 .py(t.scale.space_xs())
                 .rounded(t.radius.full)
-                .bg(t.colors.bg_surface_elevated)
+                .bg(t.colors.bg_hud_pill)
                 .border_1()
                 .border_color(t.colors.border_subtle)
-                .hover(|s| s.bg(t.colors.bg_surface_hover).border_color(t.colors.accent_primary))
+                .hover(|s| {
+                    s.bg(t.colors.bg_surface_hover)
+                        .border_color(t.colors.accent_primary)
+                })
                 .on_click(move |_, window, cx| on_toggle_settings(window, cx))
                 .child(
                     svg()
@@ -88,36 +95,19 @@ pub fn render_top_bar(
                 )
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.colors.text_primary)
                         .child("Settings"),
                 ),
         )
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap(t.scale.space_xs())
-                .px(t.scale.space_md())
-                .py(t.scale.space_xs())
-                .rounded(t.radius.full)
-                .bg(t.colors.bg_surface_elevated)
-                .border_1()
-                .border_color(t.colors.border_subtle)
-                .child(
-                    svg()
-                        .path("icons/clock.svg")
-                        .size(t.scale.icon_sm())
-                        .text_color(t.colors.text_secondary),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(time_str),
-                ),
+                .pl(t.scale.space_xs())
+                .text_sm()
+                .font_weight(gpui::FontWeight::BOLD)
+                .text_color(t.colors.text_primary)
+                .child(time_str),
         )
         .into_any_element()
 }
