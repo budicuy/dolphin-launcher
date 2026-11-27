@@ -52,6 +52,39 @@ pub struct PrimaryButtonPresentation {
     pub action: Option<GameAction>,
 }
 
+/// Transient visual overlay applied to the primary CTA button during manual/pre-launch version checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimaryActionOverlay {
+    Normal,
+    CheckingUpdate,
+    UpToDate,
+}
+
+/// Applies a transient update-check presentation overlay (`Checking Update...` or `Up to Date`)
+/// on top of a base [`PrimaryButtonPresentation`].
+pub fn apply_primary_action_overlay(
+    base: PrimaryButtonPresentation,
+    overlay: PrimaryActionOverlay,
+) -> PrimaryButtonPresentation {
+    match overlay {
+        PrimaryActionOverlay::Normal => base,
+        PrimaryActionOverlay::CheckingUpdate => PrimaryButtonPresentation {
+            label: "Checking Update...".to_string(),
+            tone: ButtonTone::Muted,
+            icon_path: "icons/refresh.svg",
+            disabled: true,
+            action: None,
+        },
+        PrimaryActionOverlay::UpToDate => PrimaryButtonPresentation {
+            label: "Up to Date".to_string(),
+            tone: ButtonTone::Green,
+            icon_path: "icons/check.svg",
+            disabled: true,
+            action: None,
+        },
+    }
+}
+
 /// Computes label, tone, icon, disabled state, and backend action for the primary button.
 pub fn primary_button_presentation(
     button_type: ButtonType,
@@ -353,6 +386,24 @@ mod tests {
         assert_eq!(upd.tone, ButtonTone::Green);
         assert!(!upd.disabled);
         assert_eq!(upd.action, Some(GameAction::Update));
+
+        let checking =
+            apply_primary_action_overlay(play.clone(), PrimaryActionOverlay::CheckingUpdate);
+        assert_eq!(checking.label, "Checking Update...");
+        assert!(checking.disabled);
+        assert_eq!(checking.action, None);
+        assert_eq!(checking.icon_path, "icons/refresh.svg");
+
+        let up_to_date =
+            apply_primary_action_overlay(play.clone(), PrimaryActionOverlay::UpToDate);
+        assert_eq!(up_to_date.label, "Up to Date");
+        assert_eq!(up_to_date.tone, ButtonTone::Green);
+        assert!(up_to_date.disabled);
+        assert_eq!(up_to_date.action, None);
+        assert_eq!(up_to_date.icon_path, "icons/check.svg");
+
+        let normal = apply_primary_action_overlay(upd.clone(), PrimaryActionOverlay::Normal);
+        assert_eq!(normal, upd);
 
         let pause =
             primary_button_presentation(ButtonType::Pause, RunningState::Idle, false, Some(0.34));

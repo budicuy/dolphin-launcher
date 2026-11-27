@@ -293,6 +293,29 @@ fn append_kuro_resources(
     Ok(())
 }
 
+/// Lightweight live version check for Kuro CDN that avoids downloading full multi-pack
+/// `indexFile.json` payloads when only the version string is needed.
+pub async fn resolve_kuro_latest_version(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+) -> Result<String, BackendError> {
+    if !spec.endpoint_url.trim().is_empty() {
+        let def = fetch_kuro_index(http, spec).await?;
+        if !def.version.trim().is_empty() {
+            return Ok(def.version);
+        }
+    }
+    spec.latest_version
+        .clone()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| {
+            BackendError::Validation(format!(
+                "Kuro manifest for '{}' does not define endpoint_url or latest_version",
+                spec.game_id
+            ))
+        })
+}
+
 /// Resolves latest version, core `common` size, and optional `SD`/`HD`/`UHD` quality packs.
 pub async fn resolve_kuro_preflight(
     http: &reqwest::Client,
