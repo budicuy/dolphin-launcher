@@ -383,7 +383,7 @@ fn render_language_card(
 ) -> AnyElement {
     div()
         .when(!accented, |d| d.flex_1())
-        .when(accented, |d| d.w(t.scale.gamepad_settings_drawer_width()))
+        .when(accented, |d| d.w(t.scale.gamepad_overview_audio_card_width()))
         .min_w_0()
         .p(t.scale.space_md())
         .rounded(t.radius.lg)

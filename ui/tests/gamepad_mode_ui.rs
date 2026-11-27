@@ -301,3 +301,102 @@ fn gamepad_shell_auto_collapses_detail_when_active_install_is_removed() {
         .detach();
     });
 }
+
+#[test]
+fn gamepad_shell_submit_opens_settings_drawer_from_home_and_preserves_detail() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let root_window = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| {
+                    let mut sess = SessionEntity::default();
+                    sess.global_settings.setup_completed = true;
+                    sess.global_settings.gamepad_mode_ui = true;
+                    sess
+                });
+
+                let nav_w = navigation.clone();
+                let lib_w = library.clone();
+                let queue_w = queue.clone();
+                let sess_w = session.clone();
+                let backend_w = Arc::clone(&backend);
+
+                let root_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| RootShell::new(backend_w, nav_w, lib_w, queue_w, sess_w, cx))
+                    })
+                    .expect("headless RootShell window opens");
+
+                root_window
+                    .update(cx, |shell, window, cx| {
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Submit,
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            shell.gamepad_shell_surface(cx),
+                            GamepadSurface::SettingsDrawer
+                        );
+
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Submit,
+                            window,
+                            cx
+                        ));
+                        assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Home);
+
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Confirm,
+                            window,
+                            cx
+                        ));
+                        assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
+                    })
+                    .expect("submit from home and enter detail succeeds");
+
+                root_window
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                root_window
+                    .update(cx, |shell, window, cx| {
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Submit,
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            shell.gamepad_shell_surface(cx),
+                            GamepadSurface::SettingsDrawer
+                        );
+
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Back,
+                            window,
+                            cx
+                        ));
+                        assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
+                    })
+                    .expect("submit from detail and back to detail succeeds");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
