@@ -3,14 +3,15 @@ mod common;
 use std::sync::Arc;
 
 use common::StubBackend;
-use gpui::{App, AppContext, WindowOptions};
+use gpui::{AnyWindowHandle, App, AppContext, Focusable, Keystroke, WindowOptions};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::RunningState;
-use hyperx_gamepad::GamepadCommand;
+use hyperx_gamepad::{GamepadCommand, InputMode};
 use hyperx_gamepad_ui_ctrl::GamepadSurface;
 use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use hyperx_ui::gamepad_mode::GamepadShell;
+use hyperx_ui::gamepad_mode::guide_bar::guide_prompt_labels;
 use hyperx_ui::root_shell::RootShell;
 use hyperx_ui_sfx::UiSfxEngine;
 
@@ -394,6 +395,164 @@ fn gamepad_shell_submit_opens_settings_drawer_from_home_and_preserves_detail() {
                         assert_eq!(shell.gamepad_shell_surface(cx), GamepadSurface::Detail);
                     })
                     .expect("submit from detail and back to detail succeeds");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn pointer_guide_prompt_labels_use_tab_for_settings_and_q_e_for_tabs() {
+    let (left_g, left_lbl, home_right) =
+        guide_prompt_labels(GamepadSurface::Home, InputMode::Pointer, false);
+    assert_eq!(left_g, "[Tab]");
+    assert_eq!(left_lbl, "SETTINGS");
+    assert!(!home_right.iter().any(|(g, _)| *g == "[M]"));
+
+    let (detail_left_g, detail_left_lbl, detail_right) =
+        guide_prompt_labels(GamepadSurface::Detail, InputMode::Pointer, true);
+    assert_eq!(detail_left_g, "[Tab]");
+    assert_eq!(detail_left_lbl, "SETTINGS");
+    assert_eq!(
+        detail_right,
+        vec![("[Q / E]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
+    );
+}
+
+#[test]
+fn gamepad_shell_tab_toggles_settings_drawer_and_ignores_m_and_home_tab_keys() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let nav_w = navigation.clone();
+                let lib_w = library.clone();
+                let queue_w = queue.clone();
+                let sess_w = session.clone();
+                let backend_w = Arc::clone(&backend);
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                backend_w,
+                                nav_w,
+                                lib_w,
+                                queue_w,
+                                sess_w,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |_, window, cx| {
+                        focus_handle.focus(window, cx);
+                    })
+                    .expect("focus gamepad shell succeeds");
+
+                (shell_window, gamepad_shell)
+            });
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("headless window draw succeeds");
+                arena.clear(cx);
+
+                // "m" must NOT open SettingsDrawer
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("m").unwrap(), app);
+                })
+                .expect("dispatch m succeeds");
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
+
+                // "q" / "e" / "[" / "]" on Home must NOT open drawers
+                for key in ["q", "e", "[", "]"] {
+                    cx.update_window(any_win, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
+                    })
+                    .expect("dispatch key succeeds");
+                    assert_eq!(
+                        gamepad_shell.read(cx).active_surface(),
+                        GamepadSurface::Home,
+                        "key {key} on Home should keep surface at Home"
+                    );
+                }
+
+                // "tab" opens SettingsDrawer from Home, and closes it back to Home
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                })
+                .expect("dispatch tab open succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::SettingsDrawer
+                );
+
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                })
+                .expect("dispatch tab close succeeds");
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
+
+                // Enter Detail, then Tab opens SettingsDrawer and preserves Detail on close
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Confirm,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("enter detail succeeds");
+
+                any_win
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                })
+                .expect("dispatch tab open in detail succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::SettingsDrawer
+                );
+
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                })
+                .expect("dispatch tab close in detail succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
                 cx.quit();
             });
         })

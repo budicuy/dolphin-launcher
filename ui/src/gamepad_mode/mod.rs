@@ -700,8 +700,13 @@ impl GamepadShell {
             || event.keystroke.modifiers.platform;
         if !has_modifiers && !self.is_morphing() {
             match key {
-                "m" => {
-                    let open = self.controller.surface() != GamepadSurface::SettingsDrawer;
+                "tab" => {
+                    let is_open = self.controller.surface() == GamepadSurface::SettingsDrawer;
+                    if is_open && self.settings_panel.read(cx).has_inline_confirmation() {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let open = !is_open;
                     let res = self.controller.toggle_settings_drawer(open);
                     match res.effect {
                         GamepadUiEffect::OpenSettingsDrawer => {
@@ -746,8 +751,12 @@ impl GamepadShell {
             "down" => Some(GamepadCommand::Navigate(Direction::Down)),
             "enter" | "space" => Some(GamepadCommand::Confirm),
             "escape" | "backspace" => Some(GamepadCommand::Back),
-            "[" => Some(GamepadCommand::PrevTab),
-            "]" | "tab" => Some(GamepadCommand::NextTab),
+            "[" | "q" if self.controller.surface() == GamepadSurface::Detail => {
+                Some(GamepadCommand::PrevTab)
+            }
+            "]" | "e" if self.controller.surface() == GamepadSurface::Detail => {
+                Some(GamepadCommand::NextTab)
+            }
             _ => None,
         };
         if let Some(cmd) = cmd

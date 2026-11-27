@@ -7,7 +7,7 @@ use gpui::{
 use hyperx_components::tokens::DesignTokens;
 
 use crate::assets::CachedImageHandle;
-use crate::render_game_icon_badge;
+use crate::render_game_icon_badge_with_grayscale;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CardRect {
@@ -188,17 +188,7 @@ pub fn render_home_carousel(
                             .size_full()
                             .rounded(t.radius.card_gamepad())
                             .object_fit(ObjectFit::Cover)
-                            .when(!item.is_installed, |d| d.opacity(0.38)),
-                    )
-                })
-                .when(!item.is_installed, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .inset_0()
-                            .rounded(t.radius.card_gamepad())
-                            .bg(t.colors.bg_overlay_dim)
-                            .opacity(0.45),
+                            .grayscale(!item.is_installed),
                     )
                 })
                 .child(
@@ -218,15 +208,14 @@ pub fn render_home_carousel(
                         .flex()
                         .items_center()
                         .gap(t.scale.space_sm())
-                        .child(div().when(!item.is_installed, |d| d.opacity(0.45)).child(
-                            render_game_icon_badge(
-                                item.icon_path.as_deref(),
-                                icon_size,
-                                t.radius.md,
-                                t.scale.icon_sm(),
-                                t.colors.bg_surface_elevated,
-                                t,
-                            ),
+                        .child(render_game_icon_badge_with_grayscale(
+                            item.icon_path.as_deref(),
+                            icon_size,
+                            t.radius.md,
+                            t.scale.icon_sm(),
+                            t.colors.bg_surface_elevated,
+                            !item.is_installed,
+                            t,
                         ))
                         .child(
                             div()
@@ -361,12 +350,13 @@ fn render_hero_caption(
             div()
                 .rounded(t.radius.card_gamepad())
                 .shadow(caption_shadow)
-                .child(render_game_icon_badge(
+                .child(render_game_icon_badge_with_grayscale(
                     item.icon_path.as_deref(),
                     t.scale.gamepad_hero_icon(),
                     t.radius.card_gamepad(),
                     t.scale.icon_lg(),
                     t.colors.bg_surface_elevated,
+                    !item.is_installed,
                     t,
                 )),
         )
@@ -429,5 +419,30 @@ mod tests {
         assert_eq!(carousel_track_offset(0, &t), 0.0);
         assert!(carousel_track_offset(1, &t) > 200.0);
         assert!(carousel_track_offset(2, &t) > carousel_track_offset(1, &t));
+    }
+
+    #[test]
+    fn render_home_carousel_handles_installed_and_uninstalled_items() {
+        let t = DesignTokens::default();
+        let items = vec![
+            CarouselCardItem {
+                title: "Installed Game".to_string(),
+                description: "Ready to play".to_string(),
+                icon_path: None,
+                poster_image: None,
+                is_installed: true,
+            },
+            CarouselCardItem {
+                title: "Uninstalled Game".to_string(),
+                description: "Available in catalog".to_string(),
+                icon_path: None,
+                poster_image: None,
+                is_installed: false,
+            },
+        ];
+
+        let _installed_focused = render_home_carousel(&items, 0, 0, 0, None, false, |_, _, _| {}, &t);
+        let _uninstalled_focused =
+            render_home_carousel(&items, 1, 0, 1, None, false, |_, _, _| {}, &t);
     }
 }

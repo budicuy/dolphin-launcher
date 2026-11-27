@@ -32,14 +32,14 @@ pub fn guide_prompt_labels(
                     vec![("[← →]", "BROWSE"), ("[Enter]", "OPEN GAME"), ("[D]", "DOWNLOADS")]
                 }
                 GamepadSurface::Detail if detail_is_installed => {
-                    vec![("[Tab]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
+                    vec![("[Q / E]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
                 }
                 GamepadSurface::Detail => vec![("[Enter]", "INSTALL"), ("[Esc]", "BACK")],
                 GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => {
                     vec![("[↑ ↓]", "NAVIGATE"), ("[Enter]", "SELECT"), ("[Esc]", "CLOSE")]
                 }
             };
-            ("[M]", "SETTINGS", right)
+            ("[Tab]", "SETTINGS", right)
         }
     }
 }
@@ -244,7 +244,7 @@ mod tests {
 
         let (left_g, left_lbl, right) =
             guide_prompt_labels(GamepadSurface::Home, InputMode::Pointer, false);
-        assert_eq!(left_g, "[M]");
+        assert_eq!(left_g, "[Tab]");
         assert_eq!(left_lbl, "SETTINGS");
         assert_eq!(
             right,
@@ -260,6 +260,15 @@ mod tests {
         assert_eq!(
             detail_installed_gp,
             vec![("LB RB", "TABS"), ("A", "SELECT"), ("B", "BACK")]
+        );
+
+        let (detail_left_g, detail_left_lbl, detail_installed_kb) =
+            guide_prompt_labels(GamepadSurface::Detail, InputMode::Pointer, true);
+        assert_eq!(detail_left_g, "[Tab]");
+        assert_eq!(detail_left_lbl, "SETTINGS");
+        assert_eq!(
+            detail_installed_kb,
+            vec![("[Q / E]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
         );
 
         let (_, _, detail_uninstalled_kb) =
