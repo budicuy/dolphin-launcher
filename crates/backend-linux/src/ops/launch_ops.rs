@@ -7,9 +7,9 @@ use hyperx_domain::{
 };
 
 use crate::ops::download_ops::{
-    LIVE_MANUAL_VERSION_CHECK_TIMEOUT, LIVE_VERSION_CHECK_TIMEOUT,
-    resolve_live_version_with_timeout, resume_job_with_preempt, spawn_game_download_task,
-    spawn_media_sync_task, spawn_refresh_install_size_task,
+    LIVE_MANUAL_VERSION_CHECK_TIMEOUT, resolve_live_version_with_timeout,
+    resume_job_with_preempt, spawn_game_download_task, spawn_media_sync_task,
+    spawn_refresh_install_size_task,
 };
 use crate::*;
 
@@ -264,19 +264,16 @@ impl LinuxBackend {
             };
             let exit_after_launch = after_launch.exits_launcher();
 
-            if let Some(spec) = inner.manifest_registry.get(&inst.game_id).cloned()
-                && let Ok(live_ver) =
-                    resolve_live_version_with_timeout(&inner.http, &spec, LIVE_VERSION_CHECK_TIMEOUT)
-                        .await
-                && hyperx_domain::is_update_available(&inst.installed_version, &live_ver)
-            {
-                {
-                    let mut lv = inner
-                        .latest_versions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    lv.insert(inst.game_id.clone(), live_ver);
-                }
+            let cached_newer = {
+                let lv = inner
+                    .latest_versions
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                lv.get(&inst.game_id).is_some_and(|cached_ver| {
+                    hyperx_domain::is_update_available(&inst.installed_version, cached_ver)
+                })
+            };
+            if cached_newer {
                 let (cards, selected_details) = {
                     let guard = inner
                         .schema
@@ -365,9 +362,11 @@ impl LinuxBackend {
                     > 0
             {
                 inner.download_slots.notify.notify_waiters();
-                // Allow active download workers to observe the pause flag and flush `.state`
-                // checkpoints cleanly before the UI child can exit to tray on Running.
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                if exit_after_launch {
+                    // Allow active download workers to observe the pause flag and flush `.state`
+                    // checkpoints cleanly before the UI child can exit to tray on Running.
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
             }
 
             let connectivity = *inner
