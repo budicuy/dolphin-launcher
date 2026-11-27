@@ -9,7 +9,7 @@ use hyperx_domain::{
     CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo,
     GlobalSettings, GlobalSettingsPatch, InstallCard, InstallDetails, InstallId,
     InstallSettingPatch, InstallSettings, NativeProtonStatus, QueueCommand, QueueSnapshot,
-    RunningState, UninstallOptions, builtin_catalog_entries,
+    RunningState, ShaderCacheInfo, UninstallOptions, builtin_catalog_entries,
 };
 
 /// Minimal in-memory `LauncherBackend` stub for `hyperx-ui-shell` integration tests.
@@ -20,6 +20,9 @@ pub struct StubBackend {
     pub proton_updates: AtomicUsize,
     pub proton_repairs: AtomicUsize,
     pub proton_error: Mutex<Option<String>>,
+    pub shader_cache_info: Mutex<ShaderCacheInfo>,
+    pub shader_open_calls: AtomicUsize,
+    pub shader_clear_calls: AtomicUsize,
 }
 
 impl StubBackend {
@@ -46,6 +49,13 @@ impl StubBackend {
             proton_updates: AtomicUsize::new(0),
             proton_repairs: AtomicUsize::new(0),
             proton_error: Mutex::new(None),
+            shader_cache_info: Mutex::new(ShaderCacheInfo {
+                path: "/tmp/hyperx-shadercache/genshin-impact".to_string(),
+                size_bytes: 406_218_342,
+                exists: true,
+            }),
+            shader_open_calls: AtomicUsize::new(0),
+            shader_clear_calls: AtomicUsize::new(0),
         }
     }
 
@@ -189,6 +199,9 @@ impl LauncherBackend for StubBackend {
             }
             if let Some(v) = patch.gamescope_args {
                 settings.gamescope_args = v;
+            }
+            if let Some(v) = patch.shader_cache_size_gb {
+                settings.shader_cache_size_gb = v;
             }
             settings.clone()
         };
@@ -344,5 +357,36 @@ impl LauncherBackend for StubBackend {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push(tx);
         rx
+    }
+
+    fn get_shader_cache_info(
+        &self,
+        _install_id: &str,
+    ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+        let info = self
+            .shader_cache_info
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        ready(Ok(info))
+    }
+
+    fn open_shader_cache_dir(&self, _install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        self.shader_open_calls.fetch_add(1, Ordering::SeqCst);
+        ready(Ok(()))
+    }
+
+    fn clear_shader_cache(
+        &self,
+        _install_id: &str,
+    ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+        self.shader_clear_calls.fetch_add(1, Ordering::SeqCst);
+        let mut info = self
+            .shader_cache_info
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        info.size_bytes = 0;
+        info.exists = false;
+        ready(Ok(info.clone()))
     }
 }

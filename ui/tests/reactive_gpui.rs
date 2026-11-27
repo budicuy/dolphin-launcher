@@ -1159,3 +1159,134 @@ fn root_shell_re_renders_immediately_when_session_completes_setup() {
         "Completing setup via SessionEntity must transition RootShell to focused HomeStage"
     );
 }
+
+#[test]
+fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
+    let stub = Arc::new(common::StubBackend::new());
+    let backend: Arc<dyn LauncherBackend> = stub.clone();
+
+    gpui_platform::headless().run(move |cx| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend
+                .bootstrap()
+                .await
+                .expect("stub backend bootstraps cleanly");
+            let (library, session, navigation) = cx.update(|cx| {
+                let library = cx.new(|_| {
+                    let mut lib = hyperx_ui::entities::LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let session = cx.new(|_| {
+                    let mut sess = hyperx_ui::entities::SessionEntity::default();
+                    sess.apply_bootstrap(&snapshot);
+                    sess
+                });
+                let navigation = cx.new(|_| hyperx_ui::entities::NavigationEntity::default());
+                (library, session, navigation)
+            });
+
+            let first_install_id = cx.update(|cx| {
+                library
+                    .read(cx)
+                    .installs
+                    .first()
+                    .map(|i| i.id.clone())
+                    .expect("at least one install")
+            });
+
+            let gs_modal = cx.update(|cx| {
+                cx.new(|cx| {
+                    hyperx_ui::popups::game_settings::GameSettingsModal::new(
+                        Arc::clone(&backend),
+                        navigation.clone(),
+                        session.clone(),
+                        library.clone(),
+                        cx,
+                    )
+                })
+            });
+
+            // 1. Opening on GameSettingTab::Shader loads dynamic MB size (387.4 MB)
+            cx.update(|cx| {
+                gs_modal.update(cx, |m, cx| {
+                    m.sync_for_install(&first_install_id, GameSettingTab::Shader, cx);
+                });
+            });
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+
+            let loaded_info = cx.update(|cx| gs_modal.read(cx).shader_cache_info().cloned());
+            let info = loaded_info.expect("shader_cache_info should be loaded");
+            assert_eq!(info.size_bytes, 406_218_342);
+            assert_eq!(
+                hyperx_game_settings_ctrl::format_shader_cache_size_mb(info.size_bytes),
+                "387.4 MB"
+            );
+
+            // 2. Selecting 100 GB auto-saves via update_install_setting and updates library.settings
+            cx.update(|cx| {
+                gs_modal.update(cx, |m, cx| {
+                    m.select_shader_cache_size(100, cx);
+                });
+            });
+            cx.background_executor().timer(Duration::from_millis(30)).await;
+
+            let saved_gb = cx.update(|cx| {
+                library
+                    .read(cx)
+                    .settings
+                    .get(&first_install_id)
+                    .map(|s| s.shader_cache_size_gb)
+            });
+            assert_eq!(
+                saved_gb,
+                Some(100),
+                "selecting 100 GB must auto-save to library.settings"
+            );
+
+            // 3. request_clear_shader_cache sets pending_shader_clear without clearing
+            cx.update(|cx| {
+                gs_modal.update(cx, |m, cx| m.request_clear_shader_cache(cx));
+            });
+            assert!(cx.update(|cx| gs_modal.read(cx).is_pending_shader_clear()));
+            assert_eq!(
+                stub.shader_clear_calls.load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+
+            // 4. cancel_clear_shader_cache aborts cleanly
+            cx.update(|cx| {
+                gs_modal.update(cx, |m, cx| m.cancel_clear_shader_cache(cx));
+            });
+            assert!(!cx.update(|cx| gs_modal.read(cx).is_pending_shader_clear()));
+            assert_eq!(
+                stub.shader_clear_calls.load(std::sync::atomic::Ordering::SeqCst),
+                0
+            );
+
+            // 5. confirm_clear_shader_cache clears via backend and refreshes live size to 0.0 MB
+            cx.update(|cx| {
+                gs_modal.update(cx, |m, cx| m.request_clear_shader_cache(cx));
+                gs_modal.update(cx, |m, cx| m.confirm_clear_shader_cache(cx));
+            });
+            cx.background_executor().timer(Duration::from_millis(40)).await;
+
+            assert!(!cx.update(|cx| gs_modal.read(cx).is_pending_shader_clear()));
+            assert_eq!(
+                stub.shader_clear_calls.load(std::sync::atomic::Ordering::SeqCst),
+                1
+            );
+            let after_clear = cx.update(|cx| gs_modal.read(cx).shader_cache_info().cloned());
+            let after_info = after_clear.expect("shader_cache_info should be refreshed after clear");
+            assert_eq!(after_info.size_bytes, 0);
+            assert_eq!(
+                hyperx_game_settings_ctrl::format_shader_cache_size_mb(after_info.size_bytes),
+                "0.0 MB"
+            );
+            let _ = stub;
+
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    });
+}

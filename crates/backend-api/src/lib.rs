@@ -10,8 +10,8 @@ use std::pin::Pin;
 use hyperx_domain::{
     BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, UninstallOptions,
-    VerifyScope,
+    InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
+    UninstallOptions, VerifyScope,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -79,6 +79,17 @@ pub trait LauncherBackend: Send + Sync {
         patch: GlobalSettingsPatch,
     ) -> BackendFuture<Result<(), BackendError>>;
     fn open_external(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>>;
+
+    // Per-Game Shader Cache
+    fn get_shader_cache_info(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>>;
+    fn open_shader_cache_dir(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>>;
+    fn clear_shader_cache(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>>;
 
     // HyperX-Proton Management
     fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;

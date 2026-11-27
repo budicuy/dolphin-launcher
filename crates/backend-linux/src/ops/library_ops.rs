@@ -600,6 +600,10 @@ impl LinuxBackend {
                     inst.settings.wuwa_quality =
                         crate::ops::download_ops::normalize_wuwa_quality_tier(&q);
                 }
+                if let Some(gb) = patch.shader_cache_size_gb {
+                    inst.settings.shader_cache_size_gb =
+                        hyperx_domain::normalize_shader_cache_size_gb(gb);
+                }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
 
@@ -671,6 +675,32 @@ impl LinuxBackend {
                         &shared_prefix,
                         &target.game_id,
                     );
+                }
+
+                // Clean per-game shader cache if no remaining install shares the same slug
+                let target_slug = hyperx_domain::shader_cache_slug(
+                    &target.display_name,
+                    &target.game_id,
+                    &target.id,
+                );
+                let slug_shared = guard.installs.iter().any(|other| {
+                    hyperx_domain::shader_cache_slug(
+                        &other.display_name,
+                        &other.game_id,
+                        &other.id,
+                    ) == target_slug
+                });
+                if !slug_shared {
+                    let shader_root = shared_prefix.join("shadercache");
+                    let target_shader_dir = shader_root.join(&target_slug);
+                    if target_shader_dir.exists()
+                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                            &shader_root,
+                            &target_shader_dir,
+                        )
+                    {
+                        let _ = std::fs::remove_dir_all(&target_shader_dir);
+                    }
                 }
 
                 // Handle game files removal

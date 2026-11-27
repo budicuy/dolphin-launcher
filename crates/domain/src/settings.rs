@@ -2,8 +2,66 @@
 
 use crate::navigation::InstallId;
 
-/// Per-installation settings configuration.
+/// Default per-game shader cache size limit in GiB.
+pub const DEFAULT_SHADER_CACHE_SIZE_GB: u8 = 2;
+
+/// Valid per-game shader cache size limit options in GiB.
+pub const SHADER_CACHE_SIZE_OPTIONS_GB: [u8; 6] = [1, 2, 4, 8, 10, 100];
+
+/// Normalizes a raw shader cache size in GiB to one of [`SHADER_CACHE_SIZE_OPTIONS_GB`],
+/// falling back to [`DEFAULT_SHADER_CACHE_SIZE_GB`] (`2`) for any invalid value.
+pub fn normalize_shader_cache_size_gb(raw: u8) -> u8 {
+    if SHADER_CACHE_SIZE_OPTIONS_GB.contains(&raw) {
+        raw
+    } else {
+        DEFAULT_SHADER_CACHE_SIZE_GB
+    }
+}
+
+/// Converts a shader cache size in GiB to bytes using safe `u64` arithmetic.
+pub fn shader_cache_size_bytes(size_gb: u8) -> u64 {
+    u64::from(normalize_shader_cache_size_gb(size_gb)) * 1_073_741_824
+}
+
+fn slugify_ascii_kebab(raw: &str) -> String {
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !slug.is_empty() && !prev_dash {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    slug
+}
+
+/// Generates a traversal-safe ASCII lowercase kebab-case slug for per-game shader cache isolation.
+pub fn shader_cache_slug(display_name: &str, game_id: &str, install_id: &str) -> String {
+    for candidate in [display_name, game_id, install_id] {
+        let slug = slugify_ascii_kebab(candidate);
+        if !slug.is_empty() {
+            return slug;
+        }
+    }
+    "game".to_string()
+}
+
+/// Dynamic information about a game's shader cache directory.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ShaderCacheInfo {
+    pub path: String,
+    pub size_bytes: u64,
+    pub exists: bool,
+}
+
+/// Per-installation settings configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallSettings {
     pub install_id: InstallId,
     pub executable_path: String,
@@ -15,6 +73,25 @@ pub struct InstallSettings {
     pub enable_gamescope: bool,
     pub gamescope_args: String,
     pub wuwa_quality: String,
+    pub shader_cache_size_gb: u8,
+}
+
+impl Default for InstallSettings {
+    fn default() -> Self {
+        Self {
+            install_id: InstallId::default(),
+            executable_path: String::new(),
+            launch_args: String::new(),
+            env_vars: String::new(),
+            prefix_path: String::new(),
+            enable_mangohud: false,
+            enable_gamemode: false,
+            enable_gamescope: false,
+            gamescope_args: String::new(),
+            wuwa_quality: String::new(),
+            shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
+        }
+    }
 }
 
 /// Patch structure for updating individual install settings fields.
@@ -29,6 +106,7 @@ pub struct InstallSettingPatch {
     pub enable_gamescope: Option<bool>,
     pub gamescope_args: Option<String>,
     pub wuwa_quality: Option<String>,
+    pub shader_cache_size_gb: Option<u8>,
 }
 
 /// Behavior of the launcher window after launching a game.
@@ -167,4 +245,54 @@ pub fn format_prefix_folder_name(game_id_or_name: &str, random_10_digits: u64) -
     }
     let digits = random_10_digits % 10_000_000_000;
     format!("{clean}{digits:010}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shader_cache_size_normalization_and_bytes() {
+        for &opt in &SHADER_CACHE_SIZE_OPTIONS_GB {
+            assert_eq!(normalize_shader_cache_size_gb(opt), opt);
+        }
+        assert_eq!(normalize_shader_cache_size_gb(0), 2);
+        assert_eq!(normalize_shader_cache_size_gb(3), 2);
+        assert_eq!(normalize_shader_cache_size_gb(50), 2);
+        assert_eq!(normalize_shader_cache_size_gb(255), 2);
+
+        assert_eq!(shader_cache_size_bytes(2), 2_147_483_648);
+        assert_eq!(shader_cache_size_bytes(100), 107_374_182_400);
+        assert_eq!(InstallSettings::default().shader_cache_size_gb, 2);
+    }
+
+    #[test]
+    fn shader_cache_slug_isolates_games_and_blocks_traversal() {
+        assert_eq!(
+            shader_cache_slug("Genshin Impact", "genshin", "id1"),
+            "genshin-impact"
+        );
+        assert_eq!(
+            shader_cache_slug("Wuthering Waves", "wuwa", "id2"),
+            "wuthering-waves"
+        );
+        assert_eq!(
+            shader_cache_slug("Honkai: Star Rail", "hsr", "id3"),
+            "honkai-star-rail"
+        );
+        assert_eq!(
+            shader_cache_slug("Zenless Zone Zero", "zzz", "id4"),
+            "zenless-zone-zero"
+        );
+        assert_eq!(
+            shader_cache_slug("Arknights: Endfield (CBT)", "custom-1", "id5"),
+            "arknights-endfield-cbt"
+        );
+        let traversal = shader_cache_slug("../etc/passwd", "wuwa", "id6");
+        assert_eq!(traversal, "etc-passwd");
+        assert!(!traversal.contains('/'));
+        assert!(!traversal.contains(".."));
+        assert_eq!(shader_cache_slug("   !!!   ", "my_game", "id7"), "my-game");
+        assert_eq!(shader_cache_slug("", "", ""), "game");
+    }
 }

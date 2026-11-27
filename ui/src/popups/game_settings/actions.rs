@@ -190,6 +190,7 @@ impl GameSettingsModal {
             self.gamescope_toggle.read(cx).checked,
             self.gamescope_args_input.read(cx).text(),
             &self.ctrl.active_wuwa_quality,
+            self.ctrl.active_shader_cache_size_gb,
         );
 
         let backend = Arc::clone(&self.backend);
@@ -432,6 +433,7 @@ impl GameSettingsModal {
         self.ctrl.is_uninstalling = false;
         self.ctrl.pending_quality_download = None;
         self.ctrl.pending_pack_removal = None;
+        self.ctrl.pending_shader_clear = false;
         self.edit_state.reset();
         self.confirm_overlay_confirm_selected = false;
         self.gamepad_focus = None;
@@ -447,7 +449,9 @@ impl GameSettingsModal {
     }
 
     pub fn has_confirmation_overlay(&self) -> bool {
-        self.ctrl.pending_quality_download.is_some() || self.ctrl.pending_pack_removal.is_some()
+        self.ctrl.pending_quality_download.is_some()
+            || self.ctrl.pending_pack_removal.is_some()
+            || self.ctrl.pending_shader_clear
     }
 
     pub(crate) fn is_gamepad_target_focused(&self, target: SettingsFocusTarget, cx: &App) -> bool {
@@ -510,6 +514,11 @@ impl GameSettingsModal {
                 targets.push(SettingsFocusTarget::Gamescope);
                 targets.push(SettingsFocusTarget::GamescopeArgs);
             }
+            GameSettingTab::Shader => {
+                targets.push(SettingsFocusTarget::ShaderSizeDropdown);
+                targets.push(SettingsFocusTarget::ShaderOpenFolder);
+                targets.push(SettingsFocusTarget::ShaderClearCache);
+            }
             GameSettingTab::Manage => {
                 targets.push(SettingsFocusTarget::RepairCoreOnly);
                 targets.push(SettingsFocusTarget::RepairAll);
@@ -570,13 +579,21 @@ impl GameSettingsModal {
                         } else {
                             self.cancel_remove_optional_pack(cx);
                         }
+                    } else if self.ctrl.pending_shader_clear {
+                        if self.confirm_overlay_confirm_selected {
+                            self.confirm_clear_shader_cache(cx);
+                        } else {
+                            self.cancel_clear_shader_cache(cx);
+                        }
                     }
                     self.confirm_overlay_confirm_selected = false;
                     cx.notify();
                     return true;
                 }
                 GamepadCommand::Back => {
-                    if self.ctrl.pending_pack_removal.is_some() {
+                    if self.ctrl.pending_shader_clear {
+                        self.cancel_clear_shader_cache(cx);
+                    } else if self.ctrl.pending_pack_removal.is_some() {
                         self.cancel_remove_optional_pack(cx);
                     } else if self.ctrl.pending_quality_download.is_some() {
                         self.cancel_wuwa_quality_download(cx);
@@ -593,6 +610,9 @@ impl GameSettingsModal {
             GamepadCommand::PrevTab | GamepadCommand::NextTab => {
                 let prev = matches!(cmd, GamepadCommand::PrevTab);
                 let next_tab = self.ctrl.step_tab(prev);
+                if next_tab == GameSettingTab::Shader {
+                    self.refresh_shader_cache_info(cx);
+                }
                 self.edit_state.reset();
                 self.body_scroll.set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
                 let targets = self.focus_targets_for_active_tab(cx);
@@ -624,6 +644,9 @@ impl GameSettingsModal {
                             Some(SettingsFocusTarget::Tab(_))
                         ) {
                             let next_tab = self.ctrl.step_tab(is_left);
+                            if next_tab == GameSettingTab::Shader {
+                                self.refresh_shader_cache_info(cx);
+                            }
                             self.edit_state.reset();
                             self.body_scroll
                                 .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
@@ -725,6 +748,9 @@ impl GameSettingsModal {
         match target {
             SettingsFocusTarget::Tab(tab) => {
                 self.ctrl.select_tab(tab);
+                if tab == GameSettingTab::Shader {
+                    self.refresh_shader_cache_info(cx);
+                }
                 self.edit_state.reset();
                 self.body_scroll
                     .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
@@ -868,6 +894,194 @@ impl GameSettingsModal {
             SettingsFocusTarget::Save => {
                 self.save_settings(cx);
             }
+            SettingsFocusTarget::ShaderSizeDropdown => {
+                let current_idx = hyperx_game_settings_ctrl::shader_cache_size_index(
+                    self.ctrl.active_shader_cache_size_gb,
+                );
+                let next_idx = (current_idx + 1) % hyperx_domain::SHADER_CACHE_SIZE_OPTIONS_GB.len();
+                let next_gb = hyperx_domain::SHADER_CACHE_SIZE_OPTIONS_GB[next_idx];
+                self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                    dd.set_selected_index(Some(next_idx), cx);
+                });
+                self.select_shader_cache_size(next_gb, cx);
+            }
+            SettingsFocusTarget::ShaderOpenFolder => {
+                self.open_shader_cache_folder(cx);
+            }
+            SettingsFocusTarget::ShaderClearCache => {
+                self.request_clear_shader_cache(cx);
+            }
         }
+    }
+
+    pub fn select_shader_cache_size(&mut self, size_gb: u8, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let normalized = hyperx_domain::normalize_shader_cache_size_gb(size_gb);
+        let prev_gb = self.ctrl.active_shader_cache_size_gb;
+        self.ctrl.active_shader_cache_size_gb = normalized;
+        let idx = hyperx_game_settings_ctrl::shader_cache_size_index(normalized);
+        self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+            dd.set_selected_index(Some(idx), cx);
+        });
+        cx.notify();
+
+        let patch = hyperx_domain::InstallSettingPatch {
+            shader_cache_size_gb: Some(normalized),
+            ..Default::default()
+        };
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let library = self.library.clone();
+        let id_for_task = self.ctrl.install_id.clone();
+        let id_for_update = self.ctrl.install_id.clone();
+        let task = cx.background_executor().spawn(async move {
+            backend.update_install_setting(&id_for_task, patch).await
+        });
+        cx.spawn(async move |this, cx| {
+            match task.await {
+                Ok(()) => {
+                    library.update(cx, |lib, cx| {
+                        if let Some(s) = lib.settings.get_mut(&id_for_update) {
+                            s.shader_cache_size_gb = normalized;
+                            cx.notify();
+                        }
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |modal, cx| {
+                        if modal.ctrl.install_id == id_for_update
+                            && modal.ctrl.active_shader_cache_size_gb == normalized
+                        {
+                            modal.ctrl.active_shader_cache_size_gb = prev_gb;
+                            let prev_idx =
+                                hyperx_game_settings_ctrl::shader_cache_size_index(prev_gb);
+                            modal.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                                dd.set_selected_index(Some(prev_idx), cx);
+                            });
+                            cx.notify();
+                        }
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(format!("Failed to save shader cache limit: {err}"), true);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn refresh_shader_cache_info(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let gen_id = self.ctrl.begin_shader_info_load();
+        let target_install_id = self.ctrl.install_id.clone();
+        let backend = Arc::clone(&self.backend);
+        cx.notify();
+
+        let task = cx.background_executor().spawn(async move {
+            backend.get_shader_cache_info(&target_install_id).await
+        });
+        let id_check = self.ctrl.install_id.clone();
+        cx.spawn(async move |this, cx| {
+            let res = task.await.map_err(|e| e.to_string());
+            let _ = this.update(cx, |modal, cx| {
+                if modal.ctrl.apply_shader_info(gen_id, &id_check, res) {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_shader_cache_folder(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let install_id = self.ctrl.install_id.clone();
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.open_shader_cache_dir(&install_id).await });
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = task.await {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(format!("Failed to open shader folder: {err}"), true);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn request_clear_shader_cache(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty()
+            || self.ctrl.is_clearing_shader_cache
+            || !matches!(
+                self.session.read(cx).running_state,
+                hyperx_domain::RunningState::Idle
+            )
+        {
+            return;
+        }
+        self.ctrl.request_clear_shader_cache();
+        self.confirm_overlay_confirm_selected = false;
+        cx.notify();
+    }
+
+    pub fn cancel_clear_shader_cache(&mut self, cx: &mut Context<Self>) {
+        self.ctrl.cancel_clear_shader_cache();
+        self.confirm_overlay_confirm_selected = false;
+        cx.notify();
+    }
+
+    pub fn confirm_clear_shader_cache(&mut self, cx: &mut Context<Self>) {
+        if self.ctrl.install_id.is_empty()
+            || self.ctrl.is_clearing_shader_cache
+            || !matches!(
+                self.session.read(cx).running_state,
+                hyperx_domain::RunningState::Idle
+            )
+        {
+            return;
+        }
+        if !self.ctrl.take_clear_shader_cache_confirmation() {
+            return;
+        }
+        let install_id = self.ctrl.install_id.clone();
+        self.ctrl.is_clearing_shader_cache = true;
+        self.confirm_overlay_confirm_selected = false;
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.clear_shader_cache(&install_id).await });
+        cx.spawn(async move |this, cx| {
+            match task.await {
+                Ok(_info) => {
+                    let _ = this.update(cx, |modal, cx| {
+                        modal.ctrl.is_clearing_shader_cache = false;
+                        modal.refresh_shader_cache_info(cx);
+                    });
+                }
+                Err(err) => {
+                    let _ = this.update(cx, |modal, cx| {
+                        modal.ctrl.is_clearing_shader_cache = false;
+                        cx.notify();
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(format!("Failed to clear shader cache: {err}"), true);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
 }

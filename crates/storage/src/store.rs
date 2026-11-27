@@ -132,7 +132,11 @@ impl PersistedGlobalSettings {
 }
 
 /// Per-installation settings configuration stored in `config.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+fn default_shader_cache_size_gb() -> u8 {
+    hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedInstallSettings {
     #[serde(default)]
     pub launch_args: String,
@@ -152,6 +156,25 @@ pub struct PersistedInstallSettings {
     pub gamescope_args: String,
     #[serde(default)]
     pub wuwa_quality: String,
+    #[serde(default = "default_shader_cache_size_gb")]
+    pub shader_cache_size_gb: u8,
+}
+
+impl Default for PersistedInstallSettings {
+    fn default() -> Self {
+        Self {
+            launch_args: String::new(),
+            env_vars: String::new(),
+            gamemode: false,
+            mangohud: false,
+            gamescope: false,
+            prefix_path: String::new(),
+            resolution: String::new(),
+            gamescope_args: String::new(),
+            wuwa_quality: String::new(),
+            shader_cache_size_gb: hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
+        }
+    }
 }
 
 impl PersistedInstallSettings {
@@ -167,6 +190,9 @@ impl PersistedInstallSettings {
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
             wuwa_quality: self.wuwa_quality.clone(),
+            shader_cache_size_gb: hyperx_domain::normalize_shader_cache_size_gb(
+                self.shader_cache_size_gb,
+            ),
         }
     }
 
@@ -181,6 +207,9 @@ impl PersistedInstallSettings {
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
             wuwa_quality: s.wuwa_quality.clone(),
+            shader_cache_size_gb: hyperx_domain::normalize_shader_cache_size_gb(
+                s.shader_cache_size_gb,
+            ),
         }
     }
 }
@@ -457,6 +486,27 @@ mod tests {
         assert_eq!(reloaded.schema.installs.len(), 1);
         assert_eq!(reloaded.schema.installs[0].id, "game-1");
         assert!(!reloaded.recovered_from_backup);
+    }
+
+    #[test]
+    fn legacy_persisted_install_settings_defaults_shader_cache_size_to_2gb() {
+        let legacy_json = r#"{"launch_args":"","env_vars":""}"#;
+        let legacy: PersistedInstallSettings =
+            serde_json::from_str(legacy_json).expect("deserialize legacy");
+        assert_eq!(legacy.shader_cache_size_gb, 2);
+        assert_eq!(legacy.to_domain("id1", "/exe").shader_cache_size_gb, 2);
+
+        let invalid_77: PersistedInstallSettings =
+            serde_json::from_str(r#"{"shader_cache_size_gb": 77}"#).expect("deserialize 77");
+        assert_eq!(invalid_77.to_domain("id1", "/exe").shader_cache_size_gb, 2);
+
+        let invalid_0: PersistedInstallSettings =
+            serde_json::from_str(r#"{"shader_cache_size_gb": 0}"#).expect("deserialize 0");
+        assert_eq!(invalid_0.to_domain("id1", "/exe").shader_cache_size_gb, 2);
+
+        let valid_100: PersistedInstallSettings =
+            serde_json::from_str(r#"{"shader_cache_size_gb": 100}"#).expect("deserialize 100");
+        assert_eq!(valid_100.to_domain("id1", "/exe").shader_cache_size_gb, 100);
     }
 
     #[test]
