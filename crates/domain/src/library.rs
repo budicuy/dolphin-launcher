@@ -26,7 +26,7 @@ pub struct InstallCard {
     pub background_video_path: Option<String>,
     pub installed_version: String,
     pub latest_version: String,
-    pub sort_order: usize,
+    pub sort_order: u16,
 }
 
 impl InstallCard {

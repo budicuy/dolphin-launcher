@@ -6,8 +6,8 @@ use hyperx_domain::{
 };
 
 /// Validates download workers count string (`1..=8`).
-pub fn validate_download_workers(val: &str) -> Result<u32, &'static str> {
-    match val.trim().parse::<u32>() {
+pub fn validate_download_workers(val: &str) -> Result<u8, &'static str> {
+    match val.trim().parse::<u8>() {
         Ok(n) if (1..=8).contains(&n) => Ok(n),
         _ => Err("Download workers must be between 1 and 8"),
     }
@@ -29,7 +29,7 @@ pub fn validate_speed_limit_kbps(val: &str) -> Result<u64, &'static str> {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SettingsSyncDiff {
     pub after_launch: Option<AfterLaunchAction>,
-    pub download_workers: Option<u32>,
+    pub download_workers: Option<u8>,
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,

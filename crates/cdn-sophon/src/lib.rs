@@ -85,7 +85,8 @@ fn skip_field(data: &[u8], idx: &mut usize, wire_type: u8) -> Result<(), Backend
                 })?;
         }
         2 => {
-            let len = read_varint(data, idx)? as usize;
+            let len = usize::try_from(read_varint(data, idx)?)
+                .map_err(|_| BackendError::Validation("Protobuf length field overflow".into()))?;
             *idx = idx
                 .checked_add(len)
                 .filter(|&n| n <= data.len())
@@ -111,7 +112,8 @@ fn skip_field(data: &[u8], idx: &mut usize, wire_type: u8) -> Result<(), Backend
 }
 
 fn read_length_delimited<'a>(data: &'a [u8], idx: &mut usize) -> Result<&'a [u8], BackendError> {
-    let len = read_varint(data, idx)? as usize;
+    let len = usize::try_from(read_varint(data, idx)?)
+        .map_err(|_| BackendError::Validation("Protobuf length field overflow".into()))?;
     let end = idx
         .checked_add(len)
         .filter(|&e| e <= data.len())
@@ -788,4 +790,23 @@ pub fn write_hoyo_config_ini_version(
     }
     atomic_write_bytes(&path, out.as_bytes()).map_err(|e| BackendError::Io(e.to_string()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn huge_varint_length_returns_validation_error_without_panicking() {
+        // u64::MAX encoded as 10-byte varint
+        let huge_varint = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01];
+
+        let mut idx = 0;
+        let skip_err = skip_field(&huge_varint, &mut idx, 2).unwrap_err();
+        assert!(matches!(skip_err, BackendError::Validation(_)));
+
+        let mut idx = 0;
+        let read_err = read_length_delimited(&huge_varint, &mut idx).unwrap_err();
+        assert!(matches!(read_err, BackendError::Validation(_)));
+    }
 }

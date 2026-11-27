@@ -496,10 +496,10 @@ fn apply_dynamic_game_launch_args(
             .any(|pkg| pkg.eq_ignore_ascii_case(target))
     };
 
-    let active_tier = crate::ops::download_ops::normalize_wuwa_quality_tier(wuwa_quality);
-    if !active_tier.is_empty() && (selected_optional_packages.is_empty() || has_pkg(&active_tier))
+    if let Some(active_tier) = hyperx_domain::WuwaQualityTier::from_str_lossy(wuwa_quality)
+        && (selected_optional_packages.is_empty() || has_pkg(active_tier.as_str()))
     {
-        args.push(format!("-krqlv={active_tier}"));
+        args.push(format!("-krqlv={}", active_tier.as_str()));
         return;
     }
 

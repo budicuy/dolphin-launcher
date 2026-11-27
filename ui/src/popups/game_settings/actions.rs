@@ -189,7 +189,7 @@ impl GameSettingsModal {
             self.gamemode_toggle.read(cx).checked,
             self.gamescope_toggle.read(cx).checked,
             self.gamescope_args_input.read(cx).text(),
-            &self.ctrl.active_wuwa_quality,
+            self.ctrl.active_wuwa_quality,
             self.ctrl.active_shader_cache_size_gb,
         );
 
@@ -230,13 +230,16 @@ impl GameSettingsModal {
         .detach();
     }
 
-    pub fn select_installed_wuwa_quality(&mut self, tier: &str, cx: &mut Context<Self>) {
+    pub fn select_installed_wuwa_quality(
+        &mut self,
+        tier: hyperx_domain::WuwaQualityTier,
+        cx: &mut Context<Self>,
+    ) {
         if self.ctrl.install_id.is_empty() {
             return;
         }
-        let tier_owned = tier.to_string();
-        let prev_quality = self.ctrl.active_wuwa_quality.clone();
-        self.ctrl.active_wuwa_quality = tier_owned.clone();
+        let prev_quality = self.ctrl.active_wuwa_quality;
+        self.ctrl.active_wuwa_quality = Some(tier);
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
@@ -245,7 +248,7 @@ impl GameSettingsModal {
         let id_for_task = self.ctrl.install_id.clone();
         let id_for_update = self.ctrl.install_id.clone();
         let patch = InstallSettingPatch {
-            wuwa_quality: Some(tier_owned.clone()),
+            wuwa_quality: Some(Some(tier)),
             ..Default::default()
         };
 
@@ -258,7 +261,7 @@ impl GameSettingsModal {
                 Ok(()) => {
                     library.update(cx, |lib, cx| {
                         if let Some(s) = lib.settings.get_mut(&id_for_update) {
-                            s.wuwa_quality = tier_owned;
+                            s.wuwa_quality = Some(tier);
                         }
                         cx.notify();
                     });
@@ -278,8 +281,12 @@ impl GameSettingsModal {
         .detach();
     }
 
-    pub fn request_wuwa_quality_download(&mut self, tier: &str, cx: &mut Context<Self>) {
-        self.ctrl.pending_quality_download = Some(tier.to_string());
+    pub fn request_wuwa_quality_download(
+        &mut self,
+        tier: hyperx_domain::WuwaQualityTier,
+        cx: &mut Context<Self>,
+    ) {
+        self.ctrl.pending_quality_download = Some(tier);
         cx.notify();
     }
 
@@ -297,8 +304,8 @@ impl GameSettingsModal {
             return;
         }
 
-        let prev_quality = self.ctrl.active_wuwa_quality.clone();
-        self.ctrl.active_wuwa_quality = tier.clone();
+        let prev_quality = self.ctrl.active_wuwa_quality;
+        self.ctrl.active_wuwa_quality = Some(tier);
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
@@ -306,14 +313,13 @@ impl GameSettingsModal {
         let library = self.library.clone();
         let id_for_task = self.ctrl.install_id.clone();
         let id_for_update = self.ctrl.install_id.clone();
-        let tier_for_update = tier.clone();
 
         let task = cx.background_executor().spawn(async move {
             backend
-                .manage_optional_package(&id_for_task, &tier, OptionalPackAction::Install)
+                .manage_optional_package(&id_for_task, tier.as_str(), OptionalPackAction::Install)
                 .await?;
             let patch = InstallSettingPatch {
-                wuwa_quality: Some(tier),
+                wuwa_quality: Some(Some(tier)),
                 ..Default::default()
             };
             backend.update_install_setting(&id_for_task, patch).await
@@ -324,7 +330,7 @@ impl GameSettingsModal {
                 Ok(()) => {
                     library.update(cx, |lib, cx| {
                         if let Some(s) = lib.settings.get_mut(&id_for_update) {
-                            s.wuwa_quality = tier_for_update;
+                            s.wuwa_quality = Some(tier);
                         }
                         cx.notify();
                     });
@@ -780,13 +786,12 @@ impl GameSettingsModal {
                 cx.notify();
             }
             SettingsFocusTarget::WuwaQuality(idx) => {
-                const TIERS: [&str; 3] = ["sd", "hd", "uhd"];
-                if let Some(&tier) = TIERS.get(idx) {
+                if let Some(&tier) = hyperx_domain::WuwaQualityTier::ALL.get(idx) {
                     let is_installed = self
                         .ctrl
                         .installed_optional_packages
                         .iter()
-                        .any(|id| id.eq_ignore_ascii_case(tier));
+                        .any(|id| id.eq_ignore_ascii_case(tier.as_str()));
                     if is_installed {
                         self.select_installed_wuwa_quality(tier, cx);
                     } else {

@@ -515,8 +515,8 @@ impl Render for DownloadGameModal {
                 } else {
                     req_bytes.saturating_add(free_bytes).max(1)
                 };
-                let used_ratio = (used_bytes as f32 / total_disk as f32).clamp(0.0, 1.0);
-                let game_ratio = (req_bytes as f32 / total_disk as f32)
+                let used_ratio = (used_bytes as f64 / total_disk as f64).clamp(0.0, 1.0) as f32;
+                let game_ratio = ((req_bytes as f64 / total_disk as f64) as f32)
                     .clamp(0.02, (1.0 - used_ratio).max(0.02));
 
                 div()

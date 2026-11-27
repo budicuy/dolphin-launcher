@@ -65,7 +65,7 @@ pub type IdleSlotBounds = (
 #[derive(Clone, Copy)]
 struct IslandHeaderData<'a> {
     profile: &'a UserProfile,
-    unread_count: usize,
+    unread_count: u16,
     unread_has_error: bool,
 }
 
@@ -91,7 +91,7 @@ pub type AvatarPathPrompt =
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct IslandSessionFingerprint {
     active_toast_ids: Vec<(u64, std::time::Instant)>,
-    unread_count: usize,
+    unread_count: u16,
     unread_has_error: bool,
     history_len: usize,
     display_name: String,
@@ -799,7 +799,7 @@ impl NotificationIsland {
 
     fn render_bell_button(
         &self,
-        unread_count: usize,
+        unread_count: u16,
         unread_has_error: bool,
         is_open: bool,
         t: &DesignTokens,
@@ -1474,7 +1474,7 @@ impl Render for NotificationIsland {
                             IslandMenuTab::Downloads,
                         )
                     });
-                let pct = (progress * 100.0).round() as u32;
+                let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u8;
                 let peek_body = div()
                     .id("island_download_peek_btn")
                     .flex_1()

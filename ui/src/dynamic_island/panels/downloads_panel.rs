@@ -407,7 +407,7 @@ impl Render for IslandDownloadsPanel {
         for (idx, (job, progress, bytes, total, speed)) in live_running.into_iter().enumerate() {
             let remaining = total.saturating_sub(bytes);
             let eta_text = format_eta(remaining, speed);
-            let pct = (progress.clamp(0.0, 1.0) * 100.0) as u32;
+            let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u8;
             let pause_id = job.id.clone();
             let cancel_id = job.id.clone();
             let icon = self.resolve_icon_path(&job.install_id, cx);
@@ -563,7 +563,7 @@ impl Render for IslandDownloadsPanel {
             for (idx, job) in snap.paused_jobs.iter().enumerate() {
                 let resume_id = job.id.clone();
                 let cancel_id = job.id.clone();
-                let pct = (job.progress.clamp(0.0, 1.0) * 100.0) as u32;
+                let pct = (job.progress.clamp(0.0, 1.0) * 100.0).round() as u8;
                 paused_list = paused_list.child(
                     div()
                         .p(t.scale.space_xs())

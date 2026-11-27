@@ -296,7 +296,7 @@ mod tests {
         for &(path, content, mode) in entries {
             let mut header = tar::Header::new_gnu();
             header.set_path(path).unwrap();
-            header.set_size(content.len() as u64);
+            header.set_size(u64::try_from(content.len()).unwrap_or(u64::MAX));
             header.set_mode(mode);
             header.set_cksum();
             builder.append(&header, content).unwrap();

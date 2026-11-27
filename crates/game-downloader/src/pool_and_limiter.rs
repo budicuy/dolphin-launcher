@@ -53,7 +53,7 @@ impl SharedRateLimiter {
 }
 
 struct PoolState {
-    total_workers: usize,
+    total_workers: u8,
     in_use: usize,
 }
 
@@ -76,19 +76,19 @@ impl Drop for WorkerPermit {
 }
 
 impl WorkerPool {
-    pub fn new(total_workers: u32) -> Self {
+    pub fn new(total_workers: u8) -> Self {
         Self {
             state: Mutex::new(PoolState {
-                total_workers: total_workers.clamp(1, 8) as usize,
+                total_workers: total_workers.clamp(1, 8),
                 in_use: 0,
             }),
             notify: tokio::sync::Notify::new(),
         }
     }
 
-    pub fn set_total_workers(&self, total_workers: u32) {
+    pub fn set_total_workers(&self, total_workers: u8) {
         let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        guard.total_workers = total_workers.clamp(1, 8) as usize;
+        guard.total_workers = total_workers.clamp(1, 8);
         self.notify.notify_waiters();
     }
 
@@ -99,7 +99,7 @@ impl WorkerPool {
             notified.as_mut().enable();
             {
                 let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                let total = guard.total_workers.max(1);
+                let total = usize::from(guard.total_workers.max(1));
                 if guard.in_use < total {
                     guard.in_use += 1;
                     return WorkerPermit {

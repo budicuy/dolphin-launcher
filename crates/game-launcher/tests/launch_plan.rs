@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 use tempfile::TempDir;
 
 use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
@@ -599,9 +600,9 @@ fn test_collect_descendants_and_environ_matching() {
         install_id: "hsr".to_string(),
         session_token: "hx-999-123".to_string(),
         pgid: Some(100),
-        wineprefix: "/tmp/pfx/hsr".to_string(),
-        proton_path: "/tmp/proton".to_string(),
-        executable: "/tmp/StarRail.exe".to_string(),
+        wineprefix: PathBuf::from("/tmp/pfx/hsr"),
+        proton_path: PathBuf::from("/tmp/proton"),
+        executable: PathBuf::from("/tmp/StarRail.exe"),
     };
 
     assert!(environ_matches_session(
@@ -837,9 +838,9 @@ fn test_primary_session_pid_and_o1_alive_check() {
         install_id: "test-o1".to_string(),
         session_token: "hx-o1-unused-env-token".to_string(),
         pgid: Some(child.id()),
-        wineprefix: String::new(),
-        proton_path: String::new(),
-        executable: String::new(),
+        wineprefix: PathBuf::new(),
+        proton_path: PathBuf::new(),
+        executable: PathBuf::new(),
     };
 
     let primary_pid = find_primary_session_pid(&info).expect("primary session pid must exist");
@@ -1042,4 +1043,36 @@ exit 0
     assert!(msg.contains("driver"), "unexpected toast message: {msg}");
     assert!(detail.contains("initDriver Failed: Error [4,643,0]."));
     assert!(detail.contains("wine log line before early exit"));
+}
+
+#[test]
+fn persisted_session_info_json_round_trip_with_string_paths() {
+    let raw_json = r#"{
+        "install_id": "zzz-1",
+        "session_token": "hx-123",
+        "pgid": 4242,
+        "wineprefix": "/tmp/pfx/zzz",
+        "proton_path": "/opt/hyperx-proton/proton",
+        "executable": "/games/zzz/ZenlessZoneZero.exe"
+    }"#;
+
+    let parsed: PersistedSessionInfo =
+        serde_json::from_str(raw_json).expect("deserialize legacy string paths");
+    assert_eq!(parsed.wineprefix, PathBuf::from("/tmp/pfx/zzz"));
+    assert_eq!(
+        parsed.proton_path,
+        PathBuf::from("/opt/hyperx-proton/proton")
+    );
+    assert_eq!(
+        parsed.executable,
+        PathBuf::from("/games/zzz/ZenlessZoneZero.exe")
+    );
+
+    let reserialized = serde_json::to_value(&parsed).expect("serialize back to json");
+    assert_eq!(reserialized["wineprefix"], "/tmp/pfx/zzz");
+    assert_eq!(reserialized["proton_path"], "/opt/hyperx-proton/proton");
+    assert_eq!(
+        reserialized["executable"],
+        "/games/zzz/ZenlessZoneZero.exe"
+    );
 }

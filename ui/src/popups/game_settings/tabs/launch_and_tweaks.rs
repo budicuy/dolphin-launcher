@@ -97,23 +97,23 @@ impl GameSettingsModal {
 
         if game_id.eq_ignore_ascii_case("wuwa") {
             let active_tier = resolve_active_wuwa_quality(
-                &self.ctrl.active_wuwa_quality,
+                self.ctrl.active_wuwa_quality,
                 &self.ctrl.installed_optional_packages,
             );
-            let tiers = [("sd", "SD"), ("hd", "HD"), ("uhd", "UHD")];
             let mut radio_list = div().flex().flex_col().gap(t.scale.space_xs());
-            for (idx, (tier, label)) in tiers.into_iter().enumerate() {
+            for (idx, tier) in hyperx_domain::WuwaQualityTier::ALL.into_iter().enumerate() {
+                let tier_str = tier.as_str();
                 let is_installed = self
                     .ctrl
                     .installed_optional_packages
                     .iter()
-                    .any(|p| p.eq_ignore_ascii_case(tier));
+                    .any(|p| p.eq_ignore_ascii_case(tier_str));
                 let (badge_label, badge_color) = if is_installed {
                     ("Installed", t.colors.success)
                 } else {
                     ("Not Installed", t.colors.danger)
                 };
-                let mut item = RadioItem::new(format!("wuwa_quality_{tier}"), label)
+                let mut item = RadioItem::new(format!("wuwa_quality_{tier_str}"), tier.label())
                     .selected(active_tier == Some(tier))
                     .status_badge(badge_label, badge_color)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -127,7 +127,7 @@ impl GameSettingsModal {
                     .ctrl
                     .available_optional_packages
                     .iter()
-                    .find(|p| p.id.eq_ignore_ascii_case(tier))
+                    .find(|p| p.id.eq_ignore_ascii_case(tier_str))
                 {
                     item = item.trailing_text(format_bytes(pkg.download_size_bytes));
                 }

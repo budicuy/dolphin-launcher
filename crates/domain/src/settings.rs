@@ -1,5 +1,7 @@
 //! Global settings, per-installation settings, runners, and repositories models.
 
+use std::fmt;
+
 use crate::navigation::InstallId;
 
 /// Default per-game shader cache size limit in GiB.
@@ -60,6 +62,58 @@ pub struct ShaderCacheInfo {
     pub exists: bool,
 }
 
+/// Wuthering Waves graphics quality tier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WuwaQualityTier {
+    Sd,
+    Hd,
+    Uhd,
+}
+
+impl WuwaQualityTier {
+    pub const ALL: [Self; 3] = [Self::Sd, Self::Hd, Self::Uhd];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sd => "sd",
+            Self::Hd => "hd",
+            Self::Uhd => "uhd",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sd => "SD",
+            Self::Hd => "HD",
+            Self::Uhd => "UHD",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sd" => Some(Self::Sd),
+            "hd" => Some(Self::Hd),
+            "uhd" => Some(Self::Uhd),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for WuwaQualityTier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+/// Returns `true` when `version` represents a concrete, synced version string
+/// (non-empty and not `"imported"` or `"unknown"`, case-insensitive).
+pub fn is_version_synced(version: &str) -> bool {
+    let trimmed = version.trim();
+    !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case("imported")
+        && !trimmed.eq_ignore_ascii_case("unknown")
+}
+
 /// Per-installation settings configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallSettings {
@@ -72,7 +126,7 @@ pub struct InstallSettings {
     pub enable_gamemode: bool,
     pub enable_gamescope: bool,
     pub gamescope_args: String,
-    pub wuwa_quality: String,
+    pub wuwa_quality: Option<WuwaQualityTier>,
     pub shader_cache_size_gb: u8,
 }
 
@@ -88,7 +142,7 @@ impl Default for InstallSettings {
             enable_gamemode: false,
             enable_gamescope: false,
             gamescope_args: String::new(),
-            wuwa_quality: String::new(),
+            wuwa_quality: None,
             shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
         }
     }
@@ -105,7 +159,7 @@ pub struct InstallSettingPatch {
     pub enable_gamemode: Option<bool>,
     pub enable_gamescope: Option<bool>,
     pub gamescope_args: Option<String>,
-    pub wuwa_quality: Option<String>,
+    pub wuwa_quality: Option<Option<WuwaQualityTier>>,
     pub shader_cache_size_gb: Option<u8>,
 }
 
@@ -138,7 +192,7 @@ impl AfterLaunchAction {
 pub struct GlobalSettings {
     pub locale: String,
     pub after_launch: AfterLaunchAction,
-    pub download_workers: u32,
+    pub download_workers: u8,
     pub max_download_speed_kbps: u64,
     pub default_install_dir: String,
     pub default_prefix_dir: String,
@@ -173,7 +227,7 @@ impl Default for GlobalSettings {
 pub struct GlobalSettingsPatch {
     pub locale: Option<String>,
     pub after_launch: Option<AfterLaunchAction>,
-    pub download_workers: Option<u32>,
+    pub download_workers: Option<u8>,
     pub max_download_speed_kbps: Option<u64>,
     pub default_install_dir: Option<String>,
     pub default_prefix_dir: Option<String>,
@@ -294,5 +348,30 @@ mod tests {
         assert!(!traversal.contains(".."));
         assert_eq!(shader_cache_slug("   !!!   ", "my_game", "id7"), "my-game");
         assert_eq!(shader_cache_slug("", "", ""), "game");
+    }
+
+    #[test]
+    fn wuwa_quality_tier_parsing_and_formatting() {
+        assert_eq!(WuwaQualityTier::from_str_lossy("sd"), Some(WuwaQualityTier::Sd));
+        assert_eq!(WuwaQualityTier::from_str_lossy(" HD "), Some(WuwaQualityTier::Hd));
+        assert_eq!(WuwaQualityTier::from_str_lossy("Uhd"), Some(WuwaQualityTier::Uhd));
+        assert_eq!(WuwaQualityTier::from_str_lossy(""), None);
+        assert_eq!(WuwaQualityTier::from_str_lossy("ultra"), None);
+        assert_eq!(WuwaQualityTier::Sd.as_str(), "sd");
+        assert_eq!(WuwaQualityTier::Hd.label(), "HD");
+        assert_eq!(WuwaQualityTier::Uhd.to_string(), "UHD");
+        assert_eq!(WuwaQualityTier::ALL.len(), 3);
+        assert_eq!(InstallSettings::default().wuwa_quality, None);
+        assert_eq!(GlobalSettings::default().download_workers, 6);
+    }
+
+    #[test]
+    fn version_synced_checks() {
+        assert!(!is_version_synced(""));
+        assert!(!is_version_synced("   "));
+        assert!(!is_version_synced("imported"));
+        assert!(!is_version_synced("Imported"));
+        assert!(!is_version_synced("UNKNOWN"));
+        assert!(is_version_synced("1.2.3"));
     }
 }
