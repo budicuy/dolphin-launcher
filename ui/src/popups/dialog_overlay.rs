@@ -6,6 +6,7 @@ use gpui::{
 };
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::tokens::{DesignTokens, ThemeExt};
+use hyperx_gamepad::{Direction, GamepadCommand};
 
 use super::{cycle_modal_focus, focusable_button};
 use crate::entities::NavigationEntity;
@@ -89,6 +90,41 @@ impl DialogOverlay {
         ];
         cycle_modal_focus(&mut self.focused_button_idx, &handles, reverse, window, cx);
         cx.notify();
+    }
+
+    /// Handles gamepad commands for the dialog overlay.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.navigation.read(cx).dialog_queue.is_empty() {
+            return false;
+        }
+        match cmd {
+            GamepadCommand::Navigate(Direction::Left | Direction::Up) => {
+                self.cycle_focus(true, window, cx);
+                true
+            }
+            GamepadCommand::Navigate(Direction::Right | Direction::Down) => {
+                self.cycle_focus(false, window, cx);
+                true
+            }
+            GamepadCommand::Confirm => {
+                match self.focused_button_idx {
+                    Some(0) => self.cancel(cx),
+                    Some(1) => self.confirm(cx),
+                    _ => self.confirm(cx),
+                }
+                true
+            }
+            GamepadCommand::Back => {
+                self.cancel(cx);
+                true
+            }
+            _ => false,
+        }
     }
 }
 

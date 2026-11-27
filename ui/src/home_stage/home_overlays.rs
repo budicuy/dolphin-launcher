@@ -4,8 +4,8 @@ use std::future::Future;
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, relative, svg,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, relative, svg,
 };
 pub use hyperx_app_state::{
     format_bytes, format_bytes_compact, format_gb, format_speed, format_speed_bps,
@@ -18,7 +18,8 @@ use hyperx_components::tokens::DesignTokens;
 use hyperx_components::{TooltipPlacement, TooltipWrapper};
 use hyperx_domain::{
     ActivePopup, AfterLaunchAction, BackendError, ButtonType, GameAction, GameEntry,
-    GameSettingTab, InstallCard, InstallDetails, InstallSettings, QueueCommand, RunningState,
+    GameSettingTab, InstallCard, InstallDetails, InstallId, InstallSettings, QueueCommand,
+    RunningState,
 };
 pub use hyperx_home_stage::overlays::{
     ActiveActionState, ConnectivityBannerInfo, PrimaryButtonPresentation, clamped_percent,
@@ -154,36 +155,7 @@ impl HomeOverlaysView {
                             .on_click(move |_, _, cx| {
                                 let target_id = target_id.clone();
                                 view_for_click.update(cx, |this, cx| {
-                                    if this.is_checking_update {
-                                        return;
-                                    }
-                                    this.is_checking_update = true;
-                                    this.check_update_tooltip.update(cx, |_, cx| cx.notify());
-                                    cx.notify();
-
-                                    let backend = Arc::clone(&this.backend);
-                                    let session = this.session.clone();
-                                    let tooltip = this.check_update_tooltip.clone();
-                                    let task = cx.background_executor().spawn(async move {
-                                        backend
-                                            .trigger_game_action(&target_id, GameAction::CheckUpdate)
-                                            .await
-                                    });
-                                    cx.spawn(async move |weak_self, cx| {
-                                        let result = task.await;
-                                        if let Err(err) = result {
-                                            session.update(cx, |sess, cx| {
-                                                sess.push_toast(err.to_string(), true);
-                                                cx.notify();
-                                            });
-                                        }
-                                        let _ = weak_self.update(cx, |this, cx| {
-                                            this.is_checking_update = false;
-                                            cx.notify();
-                                        });
-                                        tooltip.update(cx, |_, cx| cx.notify());
-                                    })
-                                    .detach();
+                                    this.start_check_update(target_id, cx);
                                 });
                             });
                     }
@@ -638,20 +610,7 @@ impl HomeOverlaysView {
                 let Some(action) = planned_action else {
                     return;
                 };
-                match (action, job_id_opt.clone()) {
-                    (GameAction::Pause, Some(job_id)) => {
-                        let fut = this.backend.queue_command(QueueCommand::Pause(job_id));
-                        this.dispatch_backend_future(cx, fut);
-                    }
-                    (GameAction::Resume, Some(job_id)) => {
-                        let fut = this.backend.queue_command(QueueCommand::Resume(job_id));
-                        this.dispatch_backend_future(cx, fut);
-                    }
-                    _ => {
-                        let fut = this.backend.trigger_game_action(&id_primary, action);
-                        this.dispatch_backend_future(cx, fut);
-                    }
-                }
+                this.execute_primary_action(&id_primary, action, job_id_opt.clone(), cx);
             }));
 
         if should_show_hide_to_tray_button(action_state.button_type, running_state, after_launch) {
@@ -680,6 +639,161 @@ impl HomeOverlaysView {
         );
 
         container.child(buttons_row)
+    }
+
+    fn start_check_update(&mut self, target_id: InstallId, cx: &mut Context<Self>) -> bool {
+        if self.is_checking_update {
+            return false;
+        }
+        self.is_checking_update = true;
+        self.check_update_tooltip.update(cx, |_, cx| cx.notify());
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let tooltip = self.check_update_tooltip.clone();
+        let task = cx.background_executor().spawn(async move {
+            backend
+                .trigger_game_action(&target_id, GameAction::CheckUpdate)
+                .await
+        });
+        cx.spawn(async move |weak_self, cx| {
+            let result = task.await;
+            if let Err(err) = result {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(err.to_string(), true);
+                    cx.notify();
+                });
+            }
+            let _ = weak_self.update(cx, |this, cx| {
+                this.is_checking_update = false;
+                cx.notify();
+            });
+            tooltip.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        true
+    }
+
+    fn execute_primary_action(
+        &self,
+        install_id: &InstallId,
+        action: GameAction,
+        job_id_opt: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        match (action, job_id_opt) {
+            (GameAction::Pause, Some(job_id)) => {
+                let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
+                self.dispatch_backend_future(cx, fut);
+            }
+            (GameAction::Resume, Some(job_id)) => {
+                let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
+                self.dispatch_backend_future(cx, fut);
+            }
+            _ => {
+                let fut = self.backend.trigger_game_action(install_id, action);
+                self.dispatch_backend_future(cx, fut);
+            }
+        }
+    }
+
+    /// Triggers the primary CTA action for the active installed or catalog game.
+    pub fn trigger_primary_action(&mut self, cx: &mut Context<Self>) -> bool {
+        let active_install = self.library.read(cx).active_install().cloned();
+        if let Some(card) = active_install {
+            let action_state = resolve_active_action_state(&card, None, None, self.queue.read(cx));
+            let running_state = self.session.read(cx).running_state;
+            let presentation = primary_button_presentation(
+                action_state.button_type,
+                running_state,
+                action_state.is_pausing,
+                action_state.progress,
+            );
+            if presentation.disabled {
+                return false;
+            }
+            let Some(action) = presentation.action else {
+                return false;
+            };
+            self.execute_primary_action(&card.id, action, action_state.active_job_id, cx);
+            return true;
+        }
+
+        let catalog_gid = self.library.read(cx).selected_catalog_game_id.clone();
+        if let Some(gid) = catalog_gid {
+            self.update_navigation(cx, |nav| {
+                nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
+            });
+            return true;
+        }
+
+        false
+    }
+
+    /// Triggers a check-for-update action on the active installed game.
+    /// Returns `false` safely without panicking when no installed game is active
+    /// or when update checking is disabled by active download/queue/running state.
+    pub fn trigger_check_update(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.is_checking_update {
+            return false;
+        }
+        let Some(card) = self.library.read(cx).active_install().cloned() else {
+            return false;
+        };
+        let action_state = resolve_active_action_state(&card, None, None, self.queue.read(cx));
+        let is_downloading = matches!(
+            action_state.button_type,
+            ButtonType::Pause | ButtonType::Resume
+        );
+        let is_queued = self
+            .queue
+            .read(cx)
+            .snapshot
+            .queued
+            .iter()
+            .any(|j| j.install_id == card.id);
+        let running = self.session.read(cx).running_state;
+        if is_downloading || is_queued || running != RunningState::Idle {
+            return false;
+        }
+        self.start_check_update(card.id, cx)
+    }
+
+    /// Opens Game Settings for the active installed game.
+    /// Returns `false` safely without panicking when no installed game is active.
+    pub fn open_active_game_settings(&self, cx: &mut Context<Self>) -> bool {
+        let Some(install_id) = self.library.read(cx).active_install_id.clone() else {
+            return false;
+        };
+        self.update_navigation(cx, |nav| {
+            nav.open_popup(ActivePopup::GameSettings {
+                install_id,
+                initial_tab: GameSettingTab::Launch,
+            });
+        });
+        true
+    }
+
+    /// Returns the label of the current primary CTA button for `GamepadHintBar`.
+    pub fn primary_cta_label(&self, cx: &App) -> SharedString {
+        let lib_read = self.library.read(cx);
+        if let Some(card) = lib_read.active_install() {
+            let action_state = resolve_active_action_state(card, None, None, self.queue.read(cx));
+            let running_state = self.session.read(cx).running_state;
+            return primary_button_presentation(
+                action_state.button_type,
+                running_state,
+                action_state.is_pausing,
+                action_state.progress,
+            )
+            .label
+            .into();
+        }
+        if lib_read.selected_catalog_game_id.is_some() {
+            return "Download".into();
+        }
+        "".into()
     }
 }
 

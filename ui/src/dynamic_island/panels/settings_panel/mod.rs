@@ -2,18 +2,47 @@
 
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString, Window};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
-use hyperx_domain::{GlobalSettings, NativeProtonStatus, ProtonOperationState, RunningState};
+use hyperx_domain::{
+    AfterLaunchAction, GlobalSettings, NativeProtonStatus, ProtonOperationState, RunningState,
+};
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 use hyperx_launcher_settings::LauncherSettingsState;
 
 use crate::entities::SessionEntity;
+use crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index};
 
 /// Unified After Launch settings state and selector UI.
 pub mod after_launch;
 /// Minimalist 3-section launcher settings panel inside Dynamic Island.
 pub mod sections;
+
+/// Focusable control target within [`IslandSettingsPanel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingsPanelFocusTarget {
+    AccentSwatch(usize),
+    AfterLaunchOption(usize),
+    PopupNotifOn,
+    PopupNotifOff,
+    WorkersText,
+    SpeedLimitText,
+    SaveDownloads,
+    AllowWhilePlayingToggle,
+    InstallDirText,
+    InstallDirBrowse,
+    PrefixDirText,
+    PrefixDirBrowse,
+    SavePaths,
+    ProtonCheckUpdate,
+    ProtonInstallOrUpdate,
+    ProtonRepair,
+    DeletePrefix(String),
+    DeleteGameInPrefix(String, String),
+    ConfirmBannerCancel,
+    ConfirmBannerConfirm,
+}
 
 pub struct IslandSettingsPanel {
     pub(super) backend: Arc<dyn LauncherBackend>,
@@ -25,6 +54,8 @@ pub struct IslandSettingsPanel {
     pub(super) default_install_dir_input: Entity<PathInput>,
     pub(super) default_prefix_dir_input: Entity<PathInput>,
     pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
+    pub(super) focused_target: Option<usize>,
+    pub(super) text_edit: TwoStageEditState,
 }
 
 impl IslandSettingsPanel {
@@ -86,7 +117,288 @@ impl IslandSettingsPanel {
             default_install_dir_input,
             default_prefix_dir_input,
             allow_downloads_while_playing_toggle,
+            focused_target: None,
+            text_edit: TwoStageEditState::default(),
         }
+    }
+
+    /// Returns `true` while a settings text input is in two-stage gamepad edit mode.
+    pub fn is_editing_text(&self) -> bool {
+        self.text_edit.is_editing()
+    }
+
+    /// Returns `true` when an inline destructive confirmation banner is open.
+    pub fn has_inline_confirmation(&self) -> bool {
+        self.state.confirm_delete_prefix().is_some()
+            || self.state.confirm_delete_game_in_prefix().is_some()
+    }
+
+    /// Cancels any active inline destructive confirmation banner, returning `true` if one was open.
+    pub fn cancel_inline_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut cancelled = false;
+        if self.state.confirm_delete_prefix().is_some() {
+            self.state.cancel_delete_prefix();
+            cancelled = true;
+        }
+        if self.state.confirm_delete_game_in_prefix().is_some() {
+            self.state.cancel_delete_game_in_prefix();
+            cancelled = true;
+        }
+        if cancelled {
+            self.focused_target = None;
+            cx.notify();
+        }
+        cancelled
+    }
+
+    /// Exits two-stage text editing mode if active.
+    pub fn exit_text_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.text_edit.exit() {
+            window.blur(cx);
+            cx.notify();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Resets gamepad focus and text-edit state.
+    pub fn reset_gamepad_focus(&mut self) {
+        self.focused_target = None;
+        self.text_edit.reset();
+    }
+
+    /// Returns all interactive focus targets in visual order, trapping focus on the inline
+    /// confirmation banner when a prefix/game deletion confirmation is active.
+    pub fn focus_targets(&self, cx: &App) -> Vec<SettingsPanelFocusTarget> {
+        if self.has_inline_confirmation() {
+            return vec![
+                SettingsPanelFocusTarget::ConfirmBannerCancel,
+                SettingsPanelFocusTarget::ConfirmBannerConfirm,
+            ];
+        }
+
+        let mut targets = Vec::new();
+        for idx in 0..DesignTokens::PRESET_ACCENTS.len() {
+            targets.push(SettingsPanelFocusTarget::AccentSwatch(idx));
+        }
+        for idx in 0..3 {
+            targets.push(SettingsPanelFocusTarget::AfterLaunchOption(idx));
+        }
+        targets.push(SettingsPanelFocusTarget::PopupNotifOn);
+        targets.push(SettingsPanelFocusTarget::PopupNotifOff);
+        targets.push(SettingsPanelFocusTarget::WorkersText);
+        targets.push(SettingsPanelFocusTarget::SpeedLimitText);
+        targets.push(SettingsPanelFocusTarget::SaveDownloads);
+        targets.push(SettingsPanelFocusTarget::AllowWhilePlayingToggle);
+        targets.push(SettingsPanelFocusTarget::InstallDirText);
+        targets.push(SettingsPanelFocusTarget::InstallDirBrowse);
+        targets.push(SettingsPanelFocusTarget::PrefixDirText);
+        targets.push(SettingsPanelFocusTarget::PrefixDirBrowse);
+        targets.push(SettingsPanelFocusTarget::SavePaths);
+
+        let (proton_disabled, op_active, show_repair) = {
+            let sess = self.session.read(cx);
+            let op_active = matches!(
+                sess.native_proton.operation,
+                ProtonOperationState::Checking
+                    | ProtonOperationState::Downloading { .. }
+                    | ProtonOperationState::Verifying
+                    | ProtonOperationState::Extracting
+            );
+            let disabled = Self::proton_actions_disabled(&sess.native_proton, sess.running_state);
+            let repair = sess.native_proton.installed
+                || sess.native_proton.health == hyperx_domain::ProtonHealth::Corrupted
+                || matches!(sess.native_proton.operation, ProtonOperationState::Failed(_));
+            (disabled, op_active, repair)
+        };
+        if !op_active {
+            targets.push(SettingsPanelFocusTarget::ProtonCheckUpdate);
+        }
+        if !proton_disabled {
+            targets.push(SettingsPanelFocusTarget::ProtonInstallOrUpdate);
+            if show_repair {
+                targets.push(SettingsPanelFocusTarget::ProtonRepair);
+            }
+        }
+
+        let prefixes = self.session.read(cx).prefixes.clone();
+        for pfx in prefixes {
+            targets.push(SettingsPanelFocusTarget::DeletePrefix(pfx.name.clone()));
+            if pfx.is_shared {
+                for install_id in pfx.used_by_install_ids {
+                    targets.push(SettingsPanelFocusTarget::DeleteGameInPrefix(
+                        pfx.name.clone(),
+                        install_id,
+                    ));
+                }
+            }
+        }
+
+        targets
+    }
+
+    /// Handles gamepad navigation, confirmation, and back-to-exit-edit for `IslandSettingsPanel`.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.text_edit.is_editing() {
+            if matches!(cmd, GamepadCommand::Back) {
+                return self.exit_text_edit(window, cx);
+            }
+            return false;
+        }
+
+        let targets = self.focus_targets(cx);
+        if targets.is_empty() {
+            self.focused_target = None;
+            return false;
+        }
+
+        match cmd {
+            GamepadCommand::Navigate(dir) => {
+                let delta = match dir {
+                    Direction::Up | Direction::Left => -1,
+                    Direction::Down | Direction::Right => 1,
+                };
+                self.focused_target = cycle_index(self.focused_target, targets.len(), delta);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Confirm => {
+                let idx = self.focused_target.unwrap_or(0).min(targets.len() - 1);
+                self.focused_target = Some(idx);
+                let target = targets[idx].clone();
+                self.activate_focus_target(target, window, cx);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Back => self.cancel_inline_confirmation(cx),
+            _ => false,
+        }
+    }
+
+    fn activate_focus_target(
+        &mut self,
+        target: SettingsPanelFocusTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            SettingsPanelFocusTarget::AccentSwatch(idx) => {
+                if let Some(&(_name, accent)) = DesignTokens::PRESET_ACCENTS.get(idx) {
+                    let next_tokens = (*cx.global::<DesignTokens>()).with_accent(accent);
+                    cx.set_global(next_tokens);
+                }
+            }
+            SettingsPanelFocusTarget::AfterLaunchOption(idx) => {
+                let action = match idx {
+                    0 => AfterLaunchAction::SystemTray,
+                    1 => AfterLaunchAction::KeepOpen,
+                    _ => AfterLaunchAction::ExitLauncher,
+                };
+                self.set_after_launch(action, cx);
+            }
+            SettingsPanelFocusTarget::PopupNotifOn => {
+                self.set_popup_notifications_enabled(true, cx);
+            }
+            SettingsPanelFocusTarget::PopupNotifOff => {
+                self.set_popup_notifications_enabled(false, cx);
+            }
+            SettingsPanelFocusTarget::WorkersText => {
+                self.text_edit.enter();
+                self.download_workers_input.focus_handle(cx).focus(window, cx);
+            }
+            SettingsPanelFocusTarget::SpeedLimitText => {
+                self.text_edit.enter();
+                self.speed_limit_input.focus_handle(cx).focus(window, cx);
+            }
+            SettingsPanelFocusTarget::SaveDownloads => {
+                self.save_download_settings(cx);
+            }
+            SettingsPanelFocusTarget::AllowWhilePlayingToggle => {
+                let next = !self.allow_downloads_while_playing_toggle.read(cx).checked;
+                self.allow_downloads_while_playing_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_allow_downloads_while_playing(next, cx);
+            }
+            SettingsPanelFocusTarget::InstallDirText => {
+                self.text_edit.enter();
+                self.default_install_dir_input
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            SettingsPanelFocusTarget::InstallDirBrowse => {
+                self.default_install_dir_input.update(cx, |p, cx| p.browse(cx));
+            }
+            SettingsPanelFocusTarget::PrefixDirText => {
+                self.text_edit.enter();
+                self.default_prefix_dir_input
+                    .focus_handle(cx)
+                    .focus(window, cx);
+            }
+            SettingsPanelFocusTarget::PrefixDirBrowse => {
+                self.default_prefix_dir_input.update(cx, |p, cx| p.browse(cx));
+            }
+            SettingsPanelFocusTarget::SavePaths => {
+                self.save_file_paths(cx);
+            }
+            SettingsPanelFocusTarget::ProtonCheckUpdate => {
+                self.check_proton_update(cx);
+            }
+            SettingsPanelFocusTarget::ProtonInstallOrUpdate => {
+                self.install_or_update_proton(cx);
+            }
+            SettingsPanelFocusTarget::ProtonRepair => {
+                self.repair_proton(cx);
+            }
+            SettingsPanelFocusTarget::DeletePrefix(name) => {
+                if let Some(pfx) = self
+                    .session
+                    .read(cx)
+                    .prefixes
+                    .iter()
+                    .find(|p| p.name == name)
+                    .cloned()
+                {
+                    self.state.request_delete_prefix(pfx);
+                    self.focused_target = Some(0);
+                }
+            }
+            SettingsPanelFocusTarget::DeleteGameInPrefix(prefix_name, install_id) => {
+                self.state
+                    .request_delete_game_in_prefix(prefix_name, install_id);
+                self.focused_target = Some(0);
+            }
+            SettingsPanelFocusTarget::ConfirmBannerCancel => {
+                self.cancel_inline_confirmation(cx);
+            }
+            SettingsPanelFocusTarget::ConfirmBannerConfirm => {
+                if let Some(target) = self.state.confirm_delete_prefix().cloned() {
+                    self.delete_prefix_confirmed(target.name, cx);
+                } else if let Some((pfx, install_id)) =
+                    self.state.confirm_delete_game_in_prefix().cloned()
+                {
+                    self.delete_game_data_in_prefix_confirmed(pfx, install_id, cx);
+                }
+                self.focused_target = None;
+            }
+        }
+    }
+
+    pub(super) fn is_target_focused(&self, target: &SettingsPanelFocusTarget, cx: &App) -> bool {
+        if current_input_mode(cx) != InputMode::Gamepad {
+            return false;
+        }
+        let targets = self.focus_targets(cx);
+        self.focused_target
+            .and_then(|idx| targets.get(idx))
+            .is_some_and(|active| active == target)
     }
 
     fn delete_prefix_confirmed(&mut self, prefix_name: String, cx: &mut Context<Self>) {

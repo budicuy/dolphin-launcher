@@ -8,12 +8,18 @@ use hyperx_app::{collect_embedded_fonts, hydrate_initial_bootstrap_blocking};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::LinuxBackend;
 use hyperx_components::tokens::init_design_system;
+use hyperx_gamepad::{GamepadConfig, GamepadService, GamepadServiceHandle};
 use hyperx_system_tray::{is_ui_child_process, run_tray_supervisor};
 use hyperx_ui::assets::HyperxAssetSource;
 use hyperx_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
     resolve_profile_dir, spawn_event_dispatcher,
 };
+use hyperx_ui::gamepad::init_gamepad_input_mode;
+
+struct GamepadServiceGlobal(#[allow(dead_code)] GamepadServiceHandle);
+
+impl gpui::Global for GamepadServiceGlobal {}
 
 fn main() {
     if !is_ui_child_process() {
@@ -29,6 +35,10 @@ fn main() {
 fn launch_application(cx: &mut App) {
     register_embedded_fonts(cx);
     init_design_system(cx);
+    init_gamepad_input_mode(cx);
+
+    let (gamepad_handle, gamepad_rx, gamepad_gate) = GamepadService::start(GamepadConfig::default());
+    cx.set_global(GamepadServiceGlobal(gamepad_handle));
 
     let linux = match LinuxBackend::new() {
         Ok(b) => b,
@@ -69,6 +79,8 @@ fn launch_application(cx: &mut App) {
         library: library.clone(),
         queue: queue.clone(),
         session: session.clone(),
+        gamepad_rx: Some(gamepad_rx),
+        gamepad_gate,
     };
 
     if let Err(err) = init_after_launch_coordinator(window_deps, cx) {

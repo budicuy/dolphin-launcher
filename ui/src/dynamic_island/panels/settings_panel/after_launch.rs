@@ -56,20 +56,34 @@ impl IslandSettingsPanel {
             .self_start()
             .gap(t.scale.space_xxs());
 
-        for &(label, id, action) in after_launch_options() {
+        for (idx, &(label, id, action)) in after_launch_options().iter().enumerate() {
             let active = self.state.after_launch() == action;
+            let focused = self.is_target_focused(
+                &super::SettingsPanelFocusTarget::AfterLaunchOption(idx),
+                cx,
+            );
             lifecycle_pill = lifecycle_pill.child(
-                Button::new(label)
-                    .id(id)
-                    .tone(if active {
-                        ButtonTone::Primary
+                div()
+                    .rounded(t.radius.sm)
+                    .border_2()
+                    .border_color(if focused {
+                        t.colors.border_focus
                     } else {
-                        ButtonTone::Ghost
+                        t.colors.transparent
                     })
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_after_launch(action, cx);
-                    })),
+                    .child(
+                        Button::new(label)
+                            .id(id)
+                            .tone(if active {
+                                ButtonTone::Primary
+                            } else {
+                                ButtonTone::Ghost
+                            })
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_after_launch(action, cx);
+                            })),
+                    ),
             );
         }
 

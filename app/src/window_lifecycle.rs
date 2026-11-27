@@ -13,6 +13,7 @@ use hyperx_backend_api::LauncherBackend;
 use hyperx_backend_linux::{LinuxDirs, PersistedSessionInfo};
 use hyperx_components::tokens::ThemeExt;
 use hyperx_domain::{AfterLaunchAction, RunningState};
+use hyperx_gamepad::{GamepadFocusGate, GamepadServiceEvent};
 use hyperx_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
 };
@@ -27,6 +28,8 @@ pub struct LauncherWindowDeps {
     pub library: Entity<LibraryEntity>,
     pub queue: Entity<QueueUiEntity>,
     pub session: Entity<SessionEntity>,
+    pub gamepad_rx: Option<async_channel::Receiver<GamepadServiceEvent>>,
+    pub gamepad_gate: Arc<GamepadFocusGate>,
 }
 
 struct SharedLifecycleState {
@@ -65,6 +68,8 @@ fn open_launcher_window(
     let library = deps.library.clone();
     let queue = deps.queue.clone();
     let session = deps.session.clone();
+    let gamepad_rx = deps.gamepad_rx.clone();
+    let gamepad_gate = Arc::clone(&deps.gamepad_gate);
 
     let handle = cx.open_window(window_options, move |window, cx| {
         let root_view = cx.new(|cx| {
@@ -77,6 +82,11 @@ fn open_launcher_window(
                 cx,
             )
         });
+        if let Some(rx) = gamepad_rx {
+            root_view.update(cx, |shell, cx| {
+                shell.attach_gamepad_channel(rx, gamepad_gate, window, cx);
+            });
+        }
         let focus_handle = root_view.read(cx).focus_handle(cx);
         window.focus(&focus_handle, cx);
         root_view

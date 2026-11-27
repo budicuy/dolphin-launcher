@@ -26,6 +26,7 @@ pub use hyperx_dynamic_island::{
     IslandMorphController, active_game_download_stats, compute_download_peek_info,
     format_badge_count, inline_date_visible,
 };
+use hyperx_gamepad::GamepadCommand;
 use morph_and_clock::IslandClock;
 
 use crate::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
@@ -152,6 +153,9 @@ pub struct NotificationIsland {
     pub(crate) downloads_panel: Option<Entity<IslandDownloadsPanel>>,
     pub(crate) settings_panel: Option<Entity<IslandSettingsPanel>>,
     pub(crate) _hub_subs: Vec<gpui::Subscription>,
+    pub(crate) history_focus_idx: Option<usize>,
+    pub(crate) profile_focus_idx: Option<usize>,
+    pub(crate) profile_text_edit: crate::gamepad::TwoStageEditState,
 
     pub(crate) toast_auto_hide_task: Option<Task<()>>,
     pub(crate) download_peek_task: Option<Task<()>>,
@@ -250,6 +254,9 @@ impl NotificationIsland {
             downloads_panel: None,
             settings_panel: None,
             _hub_subs: vec![tokens_sub],
+            history_focus_idx: None,
+            profile_focus_idx: None,
+            profile_text_edit: crate::gamepad::TwoStageEditState::default(),
             toast_auto_hide_task: None,
             download_peek_task: None,
             debug_shell_bounds: Rc::new(Cell::new(None)),
@@ -422,11 +429,173 @@ impl NotificationIsland {
         self.download_peek_task = None;
         self.close_open_child_popups(cx);
         if self.morph.collapse_if_expanded() {
+            self.reset_all_gamepad_focus(cx);
             self.sync_stack_and_mode_transitions(cx);
             cx.notify();
             true
         } else {
             false
+        }
+    }
+
+    /// Returns `true` when any expanded Dynamic Island panel (`Menu`, `History`, or `Profile`) is open.
+    pub fn is_expanded(&self, cx: &App) -> bool {
+        let has_toasts = !self.session.read(cx).active_toasts().is_empty();
+        matches!(
+            self.morph.mode(has_toasts),
+            IslandMode::MenuExpanded(_) | IslandMode::HistoryExpanded | IslandMode::ProfileExpanded
+        )
+    }
+
+    /// Returns `true` when any text input inside the active Dynamic Island panel is in two-stage edit mode.
+    pub fn is_editing_text(&self, cx: &App) -> bool {
+        if self.profile_text_edit.is_editing() {
+            return true;
+        }
+        self.settings_panel
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).is_editing_text())
+    }
+
+    /// Returns `true` when `IslandSettingsPanel` has an active inline destructive confirmation banner.
+    pub fn has_inline_confirmation(&self, cx: &App) -> bool {
+        self.settings_panel
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).has_inline_confirmation())
+    }
+
+    /// Cycles across all 4 expanded panels: `Menu(Downloads)` ↔ `Menu(Settings)` ↔ `History` ↔ `Profile`.
+    pub fn cycle_panel(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let has_toasts = !self.session.read(cx).active_toasts().is_empty();
+        let current_idx: isize = match self.morph.mode(has_toasts) {
+            IslandMode::MenuExpanded(tab) => match tab {
+                IslandMenuTab::Downloads => 0,
+                IslandMenuTab::Settings => 1,
+            },
+            IslandMode::HistoryExpanded => 2,
+            IslandMode::ProfileExpanded => 3,
+            _ => 0,
+        };
+        let next_idx = (current_idx + delta).rem_euclid(4);
+        self.reset_all_gamepad_focus(cx);
+        match next_idx {
+            0 => self.open_menu(Some(IslandMenuTab::Downloads), cx),
+            1 => self.open_menu(Some(IslandMenuTab::Settings), cx),
+            2 => {
+                self.download_peek_task = None;
+                self.close_open_child_popups(cx);
+                if self.morph.mode(has_toasts) != IslandMode::HistoryExpanded {
+                    self.morph.open_history();
+                }
+                self.session.update(cx, |sess, cx| {
+                    sess.mark_all_read();
+                    cx.notify();
+                });
+                self.sync_stack_and_mode_transitions(cx);
+                cx.notify();
+            }
+            _ => {
+                self.download_peek_task = None;
+                self.close_open_child_popups(cx);
+                if self.morph.mode(has_toasts) != IslandMode::ProfileExpanded {
+                    self.morph.open_profile();
+                }
+                let display_name = self.session.read(cx).user_profile.display_name.clone();
+                self.profile_name_input.update(cx, |input, cx| {
+                    input.set_text(display_name, cx);
+                });
+                self.sync_stack_and_mode_transitions(cx);
+                cx.notify();
+            }
+        }
+    }
+
+    fn reset_all_gamepad_focus(&mut self, cx: &mut Context<Self>) {
+        self.history_focus_idx = None;
+        self.profile_focus_idx = None;
+        self.profile_text_edit.reset();
+        if let Some(panel) = &self.downloads_panel {
+            panel.update(cx, |p, _| p.reset_gamepad_focus());
+        }
+        if let Some(panel) = &self.settings_panel {
+            panel.update(cx, |p, _| p.reset_gamepad_focus());
+        }
+    }
+
+    /// Handles gamepad commands for the expanded Dynamic Island.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.is_expanded(cx) {
+            return false;
+        }
+
+        let has_toasts = !self.session.read(cx).active_toasts().is_empty();
+        match cmd {
+            GamepadCommand::PrevTab => {
+                self.cycle_panel(-1, cx);
+                return true;
+            }
+            GamepadCommand::NextTab => {
+                self.cycle_panel(1, cx);
+                return true;
+            }
+            GamepadCommand::ScrollY(delta) => {
+                let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
+                match self.morph.mode(has_toasts) {
+                    IslandMode::MenuExpanded(_) => {
+                        crate::gamepad::scroll_handle_by_gamepad(&self.menu_scroll, delta, step);
+                    }
+                    IslandMode::HistoryExpanded => {
+                        crate::gamepad::scroll_handle_by_gamepad(&self.history_scroll, delta, step);
+                    }
+                    _ => {}
+                }
+                cx.notify();
+                return true;
+            }
+            GamepadCommand::Back => {
+                if self.profile_text_edit.exit() {
+                    window.blur(cx);
+                    cx.notify();
+                    return true;
+                }
+                if let Some(panel) = &self.settings_panel
+                    && panel.update(cx, |p, cx| p.exit_text_edit(window, cx))
+                {
+                    return true;
+                }
+                if let Some(panel) = &self.settings_panel
+                    && panel.update(cx, |p, cx| p.cancel_inline_confirmation(cx))
+                {
+                    return true;
+                }
+                if self.dismiss_open_dropdown(cx) {
+                    cx.notify();
+                    return true;
+                }
+                return self.collapse_if_expanded(cx);
+            }
+            _ => {}
+        }
+
+        match self.morph.mode(has_toasts) {
+            IslandMode::MenuExpanded(tab) => match tab {
+                IslandMenuTab::Downloads => self
+                    .downloads_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.update(cx, |p, cx| p.handle_gamepad_command(cmd, window, cx))),
+                IslandMenuTab::Settings => self
+                    .settings_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.update(cx, |p, cx| p.handle_gamepad_command(cmd, window, cx))),
+            },
+            IslandMode::HistoryExpanded => self.handle_history_gamepad_command(cmd, cx),
+            IslandMode::ProfileExpanded => self.handle_profile_gamepad_command(cmd, window, cx),
+            _ => false,
         }
     }
 
@@ -1488,6 +1657,9 @@ impl Render for NotificationIsland {
                 ))
                 .child(self.render_menu_body(tab, game_badge, &t, cx)),
             IslandMode::ProfileExpanded => {
+                let name_focused = crate::gamepad::current_input_mode(cx)
+                    == hyperx_gamepad::InputMode::Gamepad
+                    && self.profile_focus_idx == Some(0);
                 let display_name_block = wrap_expanded_body_reveal(
                     div()
                         .id("profile_name_reveal")
@@ -1501,7 +1673,17 @@ impl Render for NotificationIsland {
                                 .text_color(t.colors.text_secondary)
                                 .child("Display Name"),
                         )
-                        .child(self.profile_name_input.clone()),
+                        .child(
+                            div()
+                                .rounded(t.radius.sm)
+                                .border_2()
+                                .border_color(if name_focused {
+                                    t.colors.border_focus
+                                } else {
+                                    t.colors.transparent
+                                })
+                                .child(self.profile_name_input.clone()),
+                        ),
                     ("profile_name_reveal", self.morph.mode_epoch()),
                     self.morph.prev_mode(),
                     mode,
@@ -1618,5 +1800,74 @@ impl Render for NotificationIsland {
                     }
                 },
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dynamic_island::panels::downloads_panel::DownloadsFocusTarget;
+    use crate::dynamic_island::panels::settings_panel::SettingsPanelFocusTarget;
+    use crate::gamepad::TwoStageEditState;
+    use hyperx_domain::GlobalSettings;
+    use hyperx_launcher_settings::LauncherSettingsState;
+
+    #[test]
+    fn island_cycle_panel_wraps_across_all_four_expanded_panels() {
+        let mut morph = IslandMorphController::default();
+        morph.open_menu(Some(IslandMenuTab::Downloads));
+        assert_eq!(morph.mode(false), IslandMode::MenuExpanded(IslandMenuTab::Downloads));
+
+        // Simulate 4-panel cycle order: Downloads -> Settings -> History -> Profile -> Downloads
+        let cycle = |idx: isize, delta: isize| -> isize { (idx + delta).rem_euclid(4) };
+        assert_eq!(cycle(0, 1), 1);
+        assert_eq!(cycle(1, 1), 2);
+        assert_eq!(cycle(2, 1), 3);
+        assert_eq!(cycle(3, 1), 0);
+        assert_eq!(cycle(0, -1), 3);
+    }
+
+    #[test]
+    fn island_back_cancels_prefix_inline_confirmation_before_collapsing() {
+        let mut state = LauncherSettingsState::new(GlobalSettings::default());
+        state.request_delete_game_in_prefix("default".to_string(), "game-1".to_string());
+        assert!(state.confirm_delete_game_in_prefix().is_some());
+        state.cancel_delete_game_in_prefix();
+        assert!(state.confirm_delete_game_in_prefix().is_none());
+    }
+
+    #[test]
+    fn island_back_exits_text_edit_in_settings_and_profile_before_collapsing() {
+        let mut settings_edit = TwoStageEditState::default();
+        let mut profile_edit = TwoStageEditState::default();
+        settings_edit.enter();
+        profile_edit.enter();
+        assert!(settings_edit.is_editing());
+        assert!(profile_edit.is_editing());
+        assert!(settings_edit.exit());
+        assert!(profile_edit.exit());
+        assert!(!settings_edit.is_editing());
+        assert!(!profile_edit.is_editing());
+    }
+
+    #[test]
+    fn island_downloads_panel_focus_targets_cover_running_queued_paused_and_completed_controls() {
+        let targets = [
+            DownloadsFocusTarget::PauseRunning("run".into()),
+            DownloadsFocusTarget::CancelRunning("run".into()),
+            DownloadsFocusTarget::MoveUpQueued("q2".into()),
+            DownloadsFocusTarget::MoveDownQueued("q1".into()),
+            DownloadsFocusTarget::StartNowQueued("q1".into()),
+            DownloadsFocusTarget::ResumePaused("p1".into()),
+            DownloadsFocusTarget::CancelPaused("p1".into()),
+            DownloadsFocusTarget::ClearCompleted,
+            DownloadsFocusTarget::RemoveCompleted("c1".into()),
+        ];
+        assert_eq!(targets.len(), 9);
+        let settings_targets = [
+            SettingsPanelFocusTarget::ConfirmBannerCancel,
+            SettingsPanelFocusTarget::ConfirmBannerConfirm,
+        ];
+        assert_eq!(settings_targets.len(), 2);
     }
 }

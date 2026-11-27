@@ -1,15 +1,102 @@
 use gpui::{
-    AnyElement, Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, svg,
+    AnyElement, Context, Focusable, InteractiveElement, IntoElement, ParentElement,
+    StatefulInteractiveElement, Styled, Window, div, svg,
 };
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens};
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 
 use crate::entities::{PRESET_AVATAR_PATHS, ProfileAvatar, UserProfile};
+use crate::gamepad::{current_input_mode, cycle_index};
+
+fn profile_focus_ring(el: impl IntoElement, focused: bool, t: &DesignTokens) -> AnyElement {
+    div()
+        .rounded(t.radius.sm)
+        .border_2()
+        .border_color(if focused {
+            t.colors.border_focus
+        } else {
+            t.colors.transparent
+        })
+        .child(el)
+        .into_any_element()
+}
 
 use super::NotificationIsland;
 use super::morph_and_clock::{render_avatar_circle, wrap_expanded_body_reveal};
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProfileFocusTarget {
+    NameInput,
+    DefaultAvatar,
+    PresetAvatar(usize),
+    ChoosePhoto,
+    ResetAvatar,
+}
+
 impl NotificationIsland {
+    pub(crate) fn handle_profile_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.profile_text_edit.is_editing() {
+            if matches!(cmd, GamepadCommand::Back) {
+                self.profile_text_edit.exit();
+                window.blur(cx);
+                cx.notify();
+                return true;
+            }
+            return false;
+        }
+
+        let mut targets = vec![
+            ProfileFocusTarget::NameInput,
+            ProfileFocusTarget::DefaultAvatar,
+        ];
+        for idx in 0..PRESET_AVATAR_PATHS.len() {
+            targets.push(ProfileFocusTarget::PresetAvatar(idx));
+        }
+        targets.push(ProfileFocusTarget::ChoosePhoto);
+        targets.push(ProfileFocusTarget::ResetAvatar);
+
+        match cmd {
+            GamepadCommand::Navigate(dir) => {
+                let delta = match dir {
+                    Direction::Up | Direction::Left => -1,
+                    Direction::Down | Direction::Right => 1,
+                };
+                self.profile_focus_idx = cycle_index(self.profile_focus_idx, targets.len(), delta);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Confirm => {
+                let idx = self.profile_focus_idx.unwrap_or(0).min(targets.len() - 1);
+                self.profile_focus_idx = Some(idx);
+                match &targets[idx] {
+                    ProfileFocusTarget::NameInput => {
+                        self.profile_text_edit.enter();
+                        self.profile_name_input.focus_handle(cx).focus(window, cx);
+                    }
+                    ProfileFocusTarget::DefaultAvatar | ProfileFocusTarget::ResetAvatar => {
+                        self.reset_profile_avatar(cx);
+                    }
+                    ProfileFocusTarget::PresetAvatar(preset_idx) => {
+                        if let Some(path) = PRESET_AVATAR_PATHS.get(*preset_idx) {
+                            self.select_preset_avatar(path, cx);
+                        }
+                    }
+                    ProfileFocusTarget::ChoosePhoto => {
+                        self.choose_custom_avatar(cx);
+                    }
+                }
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Launches the OS/mock file prompt to import and downscale a custom circular profile photo.
     pub fn choose_custom_avatar(&mut self, cx: &mut Context<Self>) {
         let rx = (self.avatar_prompt)(cx);
@@ -99,6 +186,14 @@ impl NotificationIsland {
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let focused_idx = if current_input_mode(cx) == InputMode::Gamepad {
+            self.profile_focus_idx
+        } else {
+            None
+        };
+        let choose_photo_idx = 2 + PRESET_AVATAR_PATHS.len();
+        let reset_avatar_idx = choose_photo_idx + 1;
+
         let mut presets_row = div()
             .w_full()
             .flex()
@@ -107,7 +202,9 @@ impl NotificationIsland {
             .gap(t.scale.space_xs())
             .child({
                 let is_default = matches!(profile.avatar, ProfileAvatar::DefaultInitial);
-                let border = if is_default {
+                let border = if focused_idx == Some(1) {
+                    t.colors.border_focus
+                } else if is_default {
                     t.colors.accent_primary
                 } else {
                     t.colors.border_subtle
@@ -141,7 +238,9 @@ impl NotificationIsland {
                 &profile.avatar,
                 ProfileAvatar::EmbeddedPreset(active) if active == preset_path
             );
-            let border = if selected {
+            let border = if focused_idx == Some(2 + idx) {
+                t.colors.border_focus
+            } else if selected {
                 t.colors.accent_primary
             } else {
                 t.colors.border_subtle
@@ -196,7 +295,7 @@ impl NotificationIsland {
                         .items_center()
                         .justify_between()
                         .gap(t.scale.space_xs())
-                        .child(
+                        .child(profile_focus_ring(
                             Button::new("Choose Photo...")
                                 .id("island_choose_photo_btn")
                                 .tone(ButtonTone::Primary)
@@ -205,8 +304,10 @@ impl NotificationIsland {
                                     cx.stop_propagation();
                                     this.choose_custom_avatar(cx);
                                 })),
-                        )
-                        .child(
+                            focused_idx == Some(choose_photo_idx),
+                            t,
+                        ))
+                        .child(profile_focus_ring(
                             Button::new("Reset Default")
                                 .id("island_reset_profile_btn")
                                 .tone(ButtonTone::Ghost)
@@ -215,7 +316,9 @@ impl NotificationIsland {
                                     cx.stop_propagation();
                                     this.reset_profile_avatar(cx);
                                 })),
-                        ),
+                            focused_idx == Some(reset_avatar_idx),
+                            t,
+                        )),
                 ),
             ("island_body_reveal", self.morph.mode_epoch()),
             self.morph.prev_mode(),

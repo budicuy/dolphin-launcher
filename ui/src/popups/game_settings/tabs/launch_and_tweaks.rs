@@ -4,6 +4,7 @@ use hyperx_components::RadioItem;
 use hyperx_components::tokens::DesignTokens;
 use hyperx_game_settings_ctrl::resolve_active_wuwa_quality;
 
+use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{focusable_toggle, GameSettingsModal};
 
 impl GameSettingsModal {
@@ -44,7 +45,16 @@ impl GameSettingsModal {
                             .text_color(t.colors.text_secondary)
                             .child("Game Executable Path (.exe)"),
                     )
-                    .child(self.executable_path_input.clone()),
+                    .child(self.gamepad_focus_ring(
+                        if self.is_gamepad_target_focused(SettingsFocusTarget::ExecutableBrowse, cx) {
+                            SettingsFocusTarget::ExecutableBrowse
+                        } else {
+                            SettingsFocusTarget::ExecutableText
+                        },
+                        t,
+                        cx,
+                        self.executable_path_input.clone(),
+                    )),
             )
             .child(
                 div()
@@ -58,7 +68,12 @@ impl GameSettingsModal {
                             .text_color(t.colors.text_secondary)
                             .child("Custom Launch Arguments"),
                     )
-                    .child(self.launch_args_input.clone()),
+                    .child(self.gamepad_focus_ring(
+                        SettingsFocusTarget::LaunchArgs,
+                        t,
+                        cx,
+                        self.launch_args_input.clone(),
+                    )),
             )
             .child(
                 div()
@@ -72,7 +87,12 @@ impl GameSettingsModal {
                             .text_color(t.colors.text_secondary)
                             .child("Environment Variables"),
                     )
-                    .child(self.env_vars_input.clone()),
+                    .child(self.gamepad_focus_ring(
+                        SettingsFocusTarget::EnvVars,
+                        t,
+                        cx,
+                        self.env_vars_input.clone(),
+                    )),
             );
 
         if game_id.eq_ignore_ascii_case("wuwa") {
@@ -82,7 +102,7 @@ impl GameSettingsModal {
             );
             let tiers = [("sd", "SD"), ("hd", "HD"), ("uhd", "UHD")];
             let mut radio_list = div().flex().flex_col().gap(t.scale.space_xs());
-            for (tier, label) in tiers {
+            for (idx, (tier, label)) in tiers.into_iter().enumerate() {
                 let is_installed = self
                     .ctrl
                     .installed_optional_packages
@@ -111,7 +131,12 @@ impl GameSettingsModal {
                 {
                     item = item.trailing_text(format_bytes(pkg.download_size_bytes));
                 }
-                radio_list = radio_list.child(item);
+                radio_list = radio_list.child(self.gamepad_focus_ring(
+                    SettingsFocusTarget::WuwaQuality(idx),
+                    t,
+                    cx,
+                    item,
+                ));
             }
 
             container = container.child(
@@ -176,12 +201,17 @@ impl GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Enable MangoHud Overlay"),
                             )
-                            .child(focusable_toggle(
-                                "gs_mangohud_toggle",
-                                &self.mangohud_toggle_focus,
-                                self.mangohud_toggle.clone(),
-                                window,
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::Mangohud,
+                                t,
                                 cx,
+                                focusable_toggle(
+                                    "gs_mangohud_toggle",
+                                    &self.mangohud_toggle_focus,
+                                    self.mangohud_toggle.clone(),
+                                    window,
+                                    cx,
+                                ),
                             )),
                     )
                     .child(
@@ -200,12 +230,17 @@ impl GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Enable GameMode (Feral)"),
                             )
-                            .child(focusable_toggle(
-                                "gs_gamemode_toggle",
-                                &self.gamemode_toggle_focus,
-                                self.gamemode_toggle.clone(),
-                                window,
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::Gamemode,
+                                t,
                                 cx,
+                                focusable_toggle(
+                                    "gs_gamemode_toggle",
+                                    &self.gamemode_toggle_focus,
+                                    self.gamemode_toggle.clone(),
+                                    window,
+                                    cx,
+                                ),
                             )),
                     )
                     .child(
@@ -224,12 +259,17 @@ impl GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Enable Gamescope Micro-Compositor"),
                             )
-                            .child(focusable_toggle(
-                                "gs_gamescope_toggle",
-                                &self.gamescope_toggle_focus,
-                                self.gamescope_toggle.clone(),
-                                window,
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::Gamescope,
+                                t,
                                 cx,
+                                focusable_toggle(
+                                    "gs_gamescope_toggle",
+                                    &self.gamescope_toggle_focus,
+                                    self.gamescope_toggle.clone(),
+                                    window,
+                                    cx,
+                                ),
                             )),
                     )
                     .child(
@@ -244,7 +284,12 @@ impl GameSettingsModal {
                                     .text_color(t.colors.text_secondary)
                                     .child("Gamescope Arguments"),
                             )
-                            .child(self.gamescope_args_input.clone()),
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::GamescopeArgs,
+                                t,
+                                cx,
+                                self.gamescope_args_input.clone(),
+                            )),
                     )
     }
 }

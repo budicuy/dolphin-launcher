@@ -156,9 +156,11 @@ pub struct ColorTokens {
     pub danger_hover: Hsla,
     pub danger_soft: Hsla,
     pub success: Hsla,
+    pub success_soft: Hsla,
     pub warning: Hsla,
     pub warning_soft: Hsla,
     pub info: Hsla,
+    pub info_soft: Hsla,
 
     // Charts & Telemetry
     pub chart_network_stroke: Hsla,
@@ -234,9 +236,11 @@ impl ColorTokens {
             danger_hover: derive_hover(RootPalette::RED_500),
             danger_soft: with_alpha(RootPalette::RED_500, 0.16),
             success: RootPalette::GREEN_500,
+            success_soft: with_alpha(RootPalette::GREEN_500, 0.16),
             warning: RootPalette::AMBER_500,
             warning_soft: with_alpha(RootPalette::AMBER_500, 0.16),
             info: RootPalette::BLUE_500,
+            info_soft: with_alpha(RootPalette::BLUE_500, 0.16),
 
             chart_network_stroke: RootPalette::BLUE_500,
             chart_network_fill: with_alpha(RootPalette::BLUE_500, 0.20),
@@ -318,6 +322,11 @@ pub struct ScaleTokens {
     pub color_swatch_size_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
+    pub gamepad_badge_height_px: f32,
+    pub gamepad_badge_min_width_px: f32,
+    pub gamepad_hint_bar_bottom_px: f32,
+    pub gamepad_scroll_step_px: f32,
+    pub gamepad_pointer_move_threshold_px: f32,
 }
 
 impl Default for ScaleTokens {
@@ -389,6 +398,11 @@ impl Default for ScaleTokens {
             color_swatch_size_px: 28.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
+            gamepad_badge_height_px: 22.0,
+            gamepad_badge_min_width_px: 22.0,
+            gamepad_hint_bar_bottom_px: 14.0,
+            gamepad_scroll_step_px: 56.0,
+            gamepad_pointer_move_threshold_px: 8.0,
         }
     }
 }
@@ -432,6 +446,22 @@ impl ScaleTokens {
 
     pub const fn border_focus(&self) -> Pixels {
         px(self.border_focus_px)
+    }
+
+    pub const fn gamepad_badge_height(&self) -> Pixels {
+        px(self.gamepad_badge_height_px)
+    }
+
+    pub const fn gamepad_badge_min_width(&self) -> Pixels {
+        px(self.gamepad_badge_min_width_px)
+    }
+
+    pub const fn gamepad_hint_bar_bottom(&self) -> Pixels {
+        px(self.gamepad_hint_bar_bottom_px)
+    }
+
+    pub const fn gamepad_scroll_step(&self) -> Pixels {
+        px(self.gamepad_scroll_step_px)
     }
 
     pub const fn icon_sm(&self) -> Pixels {
@@ -928,6 +958,34 @@ mod tests {
         assert_eq!(t.scale.sidebar_width_px, 64.0);
         assert!(t.typography.body_px > 0.0);
         assert!(t.motion.fast_ms < t.motion.normal_ms);
+    }
+
+    #[test]
+    fn gamepad_tokens_define_positive_scales_and_soft_semantic_colors() {
+        let t = DesignTokens::default();
+        assert!(t.colors.success_soft.alpha > 0.0 && t.colors.success_soft.alpha < 1.0);
+        assert!(t.colors.info_soft.alpha > 0.0 && t.colors.info_soft.alpha < 1.0);
+        assert!(t.scale.gamepad_badge_height_px > 0.0);
+        assert!(t.scale.gamepad_badge_min_width_px > 0.0);
+        assert!(t.scale.gamepad_hint_bar_bottom_px > 0.0);
+        assert!(t.scale.gamepad_scroll_step_px >= 48.0);
+        assert_eq!(t.scale.gamepad_pointer_move_threshold_px, 8.0);
+        assert_eq!(
+            t.scale.gamepad_badge_height(),
+            px(t.scale.gamepad_badge_height_px)
+        );
+        assert_eq!(
+            t.scale.gamepad_badge_min_width(),
+            px(t.scale.gamepad_badge_min_width_px)
+        );
+        assert_eq!(
+            t.scale.gamepad_hint_bar_bottom(),
+            px(t.scale.gamepad_hint_bar_bottom_px)
+        );
+        assert_eq!(
+            t.scale.gamepad_scroll_step(),
+            px(t.scale.gamepad_scroll_step_px)
+        );
     }
 
     #[test]

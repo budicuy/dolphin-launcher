@@ -2,8 +2,8 @@ use std::ops::Range;
 
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
-    IntoElement, ParentElement, PathPromptOptions, Pixels, Point, Render, Styled, UTF16Selection,
-    Window, div,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Point,
+    Render, Styled, UTF16Selection, Window, div,
 };
 
 use crate::button::{Button, ButtonTone};
@@ -15,16 +15,24 @@ use super::TextInput;
 pub struct PathInput {
     pub input: Entity<TextInput>,
     pub pick_directories: bool,
+    browse_focus_handle: FocusHandle,
 }
 
 impl PathInput {
     /// Creates a new `PathInput`.
     pub fn new(directories_only: bool, cx: &mut Context<Self>) -> Self {
         let input = cx.new(TextInput::new);
+        let browse_focus_handle = cx.focus_handle();
         Self {
             input,
             pick_directories: directories_only,
+            browse_focus_handle,
         }
+    }
+
+    /// Returns the focus handle for the `Browse` button.
+    pub fn browse_focus_handle(&self) -> &FocusHandle {
+        &self.browse_focus_handle
     }
 
     /// Reads path string.
@@ -155,8 +163,9 @@ impl EntityInputHandler for PathInput {
 }
 
 impl Render for PathInput {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
+        let browse_focused = self.browse_focus_handle.is_focused(window);
 
         div()
             .flex()
@@ -165,14 +174,31 @@ impl Render for PathInput {
             .w_full()
             .child(div().flex_1().min_w_0().overflow_hidden().child(self.input.clone()))
             .child(
-                div().flex_shrink_0().child(
-                    Button::new("Browse")
-                        .tone(ButtonTone::Secondary)
-                        .size(crate::button::ButtonSize::Md)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                div()
+                    .id("path-input-browse")
+                    .flex_shrink_0()
+                    .track_focus(&self.browse_focus_handle)
+                    .rounded(t.radius.md)
+                    .border(t.scale.border_focus())
+                    .border_color(if browse_focused {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                        let key = event.keystroke.key.as_str();
+                        if key == "enter" || key == "space" {
                             this.browse(cx);
-                        })),
-                ),
+                        }
+                    }))
+                    .child(
+                        Button::new("Browse")
+                            .tone(ButtonTone::Secondary)
+                            .size(crate::button::ButtonSize::Md)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse(cx);
+                            })),
+                    ),
             )
     }
 }
