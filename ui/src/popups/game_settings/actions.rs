@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
-use gpui::Context;
-use hyperx_domain::{ExternalTarget, InstallSettingPatch, OptionalPackAction, VerifyScope};
+use gpui::{App, Context, Focusable, ParentElement, Pixels, Point, Styled, Window};
+use hyperx_components::tokens::ThemeExt;
+use hyperx_domain::{
+    ExternalTarget, GameSettingTab, InstallSettingPatch, OptionalPackAction, VerifyScope,
+};
 use hyperx_game_settings_ctrl::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 
-use super::GameSettingsModal;
+use super::{GameSettingsModal, SettingsFocusTarget};
+use crate::gamepad::{current_input_mode, cycle_index, scroll_handle_by_gamepad};
 
 impl GameSettingsModal {
     pub fn verify_files(&mut self, scope: VerifyScope, cx: &mut Context<Self>) {
@@ -427,10 +432,442 @@ impl GameSettingsModal {
         self.ctrl.is_uninstalling = false;
         self.ctrl.pending_quality_download = None;
         self.ctrl.pending_pack_removal = None;
+        self.edit_state.reset();
+        self.confirm_overlay_confirm_selected = false;
+        self.gamepad_focus = None;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();
         });
         cx.notify();
+    }
+
+    pub fn is_editing_text(&self) -> bool {
+        self.edit_state.is_editing()
+    }
+
+    pub fn has_confirmation_overlay(&self) -> bool {
+        self.ctrl.pending_quality_download.is_some() || self.ctrl.pending_pack_removal.is_some()
+    }
+
+    pub(crate) fn is_gamepad_target_focused(&self, target: SettingsFocusTarget, cx: &App) -> bool {
+        current_input_mode(cx) == InputMode::Gamepad && self.gamepad_focus == Some(target)
+    }
+
+    pub(crate) fn gamepad_focus_ring(
+        &self,
+        target: SettingsFocusTarget,
+        t: &hyperx_components::tokens::DesignTokens,
+        cx: &App,
+        child: impl gpui::IntoElement,
+    ) -> gpui::Div {
+        let focused = self.is_gamepad_target_focused(target, cx);
+        gpui::div()
+            .rounded(t.radius.md)
+            .border_2()
+            .border_color(if focused {
+                t.colors.border_focus
+            } else {
+                t.colors.transparent
+            })
+            .child(child)
+    }
+
+    pub(crate) fn active_game_id(&self, cx: &App) -> String {
+        let lib_read = self.library.read(cx);
+        let install_id = &self.ctrl.install_id;
+        lib_read
+            .details
+            .get(install_id)
+            .map(|d| d.game_id.clone())
+            .or_else(|| {
+                lib_read
+                    .installs
+                    .iter()
+                    .find(|c| &c.id == install_id)
+                    .map(|c| c.game_id.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn focus_targets_for_active_tab(&self, cx: &App) -> Vec<SettingsFocusTarget> {
+        let mut targets = vec![SettingsFocusTarget::Tab(self.ctrl.active_tab)];
+        match self.ctrl.active_tab {
+            GameSettingTab::Launch => {
+                targets.push(SettingsFocusTarget::ExecutableText);
+                targets.push(SettingsFocusTarget::ExecutableBrowse);
+                targets.push(SettingsFocusTarget::LaunchArgs);
+                targets.push(SettingsFocusTarget::EnvVars);
+                if self.active_game_id(cx).eq_ignore_ascii_case("wuwa") {
+                    targets.push(SettingsFocusTarget::WuwaQuality(0));
+                    targets.push(SettingsFocusTarget::WuwaQuality(1));
+                    targets.push(SettingsFocusTarget::WuwaQuality(2));
+                }
+            }
+            GameSettingTab::Compat => {
+                targets.push(SettingsFocusTarget::Mangohud);
+                targets.push(SettingsFocusTarget::Gamemode);
+                targets.push(SettingsFocusTarget::Gamescope);
+                targets.push(SettingsFocusTarget::GamescopeArgs);
+            }
+            GameSettingTab::Manage => {
+                targets.push(SettingsFocusTarget::RepairCoreOnly);
+                targets.push(SettingsFocusTarget::RepairAll);
+                if self.ctrl.packs_error.is_some() {
+                    targets.push(SettingsFocusTarget::PreflightRetry);
+                }
+                for (idx, pack) in self.ctrl.available_optional_packages.iter().enumerate() {
+                    let is_installed = self
+                        .ctrl
+                        .installed_optional_packages
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(&pack.id));
+                    if is_installed {
+                        targets.push(SettingsFocusTarget::PackRepair(idx));
+                        targets.push(SettingsFocusTarget::PackRemove(idx));
+                    } else {
+                        targets.push(SettingsFocusTarget::PackInstall(idx));
+                    }
+                }
+                targets.push(SettingsFocusTarget::OpenInstallDir);
+                targets.push(SettingsFocusTarget::OpenPrefixDir);
+            }
+            GameSettingTab::Uninstall => {
+                targets.push(SettingsFocusTarget::DeleteGameFiles);
+                targets.push(SettingsFocusTarget::DeletePrefix);
+                targets.push(SettingsFocusTarget::AckToggle);
+                targets.push(SettingsFocusTarget::ConfirmUninstall);
+            }
+        }
+        targets.push(SettingsFocusTarget::Close);
+        targets.push(SettingsFocusTarget::Save);
+        targets
+    }
+
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.has_confirmation_overlay() {
+            match cmd {
+                GamepadCommand::Navigate(_) => {
+                    self.confirm_overlay_confirm_selected = !self.confirm_overlay_confirm_selected;
+                    cx.notify();
+                    return true;
+                }
+                GamepadCommand::Confirm => {
+                    if self.ctrl.pending_quality_download.is_some() {
+                        if self.confirm_overlay_confirm_selected {
+                            self.confirm_wuwa_quality_download(cx);
+                        } else {
+                            self.cancel_wuwa_quality_download(cx);
+                        }
+                    } else if self.ctrl.pending_pack_removal.is_some() {
+                        if self.confirm_overlay_confirm_selected {
+                            self.confirm_remove_optional_pack(cx);
+                        } else {
+                            self.cancel_remove_optional_pack(cx);
+                        }
+                    }
+                    self.confirm_overlay_confirm_selected = false;
+                    cx.notify();
+                    return true;
+                }
+                GamepadCommand::Back => {
+                    if self.ctrl.pending_pack_removal.is_some() {
+                        self.cancel_remove_optional_pack(cx);
+                    } else if self.ctrl.pending_quality_download.is_some() {
+                        self.cancel_wuwa_quality_download(cx);
+                    }
+                    self.confirm_overlay_confirm_selected = false;
+                    cx.notify();
+                    return true;
+                }
+                _ => return true,
+            }
+        }
+
+        match cmd {
+            GamepadCommand::PrevTab | GamepadCommand::NextTab => {
+                let prev = matches!(cmd, GamepadCommand::PrevTab);
+                let next_tab = self.ctrl.step_tab(prev);
+                self.edit_state.reset();
+                self.body_scroll.set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
+                let targets = self.focus_targets_for_active_tab(cx);
+                self.gamepad_focus = targets
+                    .get(1)
+                    .copied()
+                    .or(Some(SettingsFocusTarget::Tab(next_tab)));
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Navigate(_) | GamepadCommand::Confirm if self.edit_state.is_editing() => {
+                true
+            }
+            GamepadCommand::Navigate(dir) => {
+                let targets = self.focus_targets_for_active_tab(cx);
+                if targets.is_empty() {
+                    return false;
+                }
+                let current_idx = self
+                    .gamepad_focus
+                    .and_then(|t| targets.iter().position(|&item| item == t));
+
+                match dir {
+                    Direction::Left | Direction::Right => {
+                        let is_left = matches!(dir, Direction::Left);
+                        if matches!(
+                            self.gamepad_focus,
+                            Some(SettingsFocusTarget::Tab(_))
+                        ) {
+                            let next_tab = self.ctrl.step_tab(is_left);
+                            self.edit_state.reset();
+                            self.body_scroll
+                                .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
+                            self.gamepad_focus = Some(SettingsFocusTarget::Tab(next_tab));
+                            cx.notify();
+                            return true;
+                        }
+                        let paired = match self.gamepad_focus {
+                            Some(SettingsFocusTarget::ExecutableText) => {
+                                Some(SettingsFocusTarget::ExecutableBrowse)
+                            }
+                            Some(SettingsFocusTarget::ExecutableBrowse) => {
+                                Some(SettingsFocusTarget::ExecutableText)
+                            }
+                            Some(SettingsFocusTarget::RepairCoreOnly) => {
+                                Some(SettingsFocusTarget::RepairAll)
+                            }
+                            Some(SettingsFocusTarget::RepairAll) => {
+                                Some(SettingsFocusTarget::RepairCoreOnly)
+                            }
+                            Some(SettingsFocusTarget::PackRepair(i)) => {
+                                Some(SettingsFocusTarget::PackRemove(i))
+                            }
+                            Some(SettingsFocusTarget::PackRemove(i)) => {
+                                Some(SettingsFocusTarget::PackRepair(i))
+                            }
+                            Some(SettingsFocusTarget::Close) => Some(SettingsFocusTarget::Save),
+                            Some(SettingsFocusTarget::Save) => Some(SettingsFocusTarget::Close),
+                            _ => None,
+                        };
+                        if let Some(pair_target) = paired
+                            && targets.contains(&pair_target)
+                        {
+                            self.gamepad_focus = Some(pair_target);
+                            cx.notify();
+                            return true;
+                        }
+                        let delta = if is_left { -1 } else { 1 };
+                        if let Some(next_idx) = cycle_index(current_idx, targets.len(), delta) {
+                            self.gamepad_focus = Some(targets[next_idx]);
+                            cx.notify();
+                        }
+                        true
+                    }
+                    Direction::Up | Direction::Down => {
+                        let delta = if matches!(dir, Direction::Up) { -1 } else { 1 };
+                        if let Some(next_idx) = cycle_index(current_idx, targets.len(), delta) {
+                            self.gamepad_focus = Some(targets[next_idx]);
+                            cx.notify();
+                        }
+                        true
+                    }
+                }
+            }
+            GamepadCommand::Confirm => {
+                let targets = self.focus_targets_for_active_tab(cx);
+                let target = self
+                    .gamepad_focus
+                    .filter(|t| targets.contains(t))
+                    .or_else(|| targets.first().copied());
+                if let Some(target) = target {
+                    self.gamepad_focus = Some(target);
+                    self.activate_gamepad_target(target, window, cx);
+                }
+                true
+            }
+            GamepadCommand::Submit => {
+                if self.edit_state.exit() {
+                    self.focus_handle.focus(window, cx);
+                }
+                self.save_settings(cx);
+                true
+            }
+            GamepadCommand::Back => {
+                if self.edit_state.exit() {
+                    self.focus_handle.focus(window, cx);
+                    cx.notify();
+                    return true;
+                }
+                self.close(cx);
+                true
+            }
+            GamepadCommand::ScrollY(delta) => {
+                let step = cx.tokens().scale.gamepad_scroll_step();
+                scroll_handle_by_gamepad(&self.body_scroll, delta, step);
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn activate_gamepad_target(
+        &mut self,
+        target: SettingsFocusTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            SettingsFocusTarget::Tab(tab) => {
+                self.ctrl.select_tab(tab);
+                self.edit_state.reset();
+                self.body_scroll
+                    .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
+                cx.notify();
+            }
+            SettingsFocusTarget::ExecutableText => {
+                self.edit_state.enter();
+                let handle = self.executable_path_input.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+            SettingsFocusTarget::ExecutableBrowse => {
+                self.executable_path_input.update(cx, |pi, cx| {
+                    pi.browse(cx);
+                });
+            }
+            SettingsFocusTarget::LaunchArgs => {
+                self.edit_state.enter();
+                let handle = self.launch_args_input.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+            SettingsFocusTarget::EnvVars => {
+                self.edit_state.enter();
+                let handle = self.env_vars_input.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+            SettingsFocusTarget::WuwaQuality(idx) => {
+                const TIERS: [&str; 3] = ["sd", "hd", "uhd"];
+                if let Some(&tier) = TIERS.get(idx) {
+                    let is_installed = self
+                        .ctrl
+                        .installed_optional_packages
+                        .iter()
+                        .any(|id| id.eq_ignore_ascii_case(tier));
+                    if is_installed {
+                        self.select_installed_wuwa_quality(tier, cx);
+                    } else {
+                        self.confirm_overlay_confirm_selected = false;
+                        self.request_wuwa_quality_download(tier, cx);
+                    }
+                }
+            }
+            SettingsFocusTarget::Mangohud => {
+                self.mangohud_toggle.update(cx, |t, cx| {
+                    t.checked = !t.checked;
+                    cx.notify();
+                });
+            }
+            SettingsFocusTarget::Gamemode => {
+                self.gamemode_toggle.update(cx, |t, cx| {
+                    t.checked = !t.checked;
+                    cx.notify();
+                });
+            }
+            SettingsFocusTarget::Gamescope => {
+                self.gamescope_toggle.update(cx, |t, cx| {
+                    t.checked = !t.checked;
+                    cx.notify();
+                });
+            }
+            SettingsFocusTarget::GamescopeArgs => {
+                self.edit_state.enter();
+                let handle = self.gamescope_args_input.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+            SettingsFocusTarget::RepairCoreOnly => {
+                self.verify_files(VerifyScope::GameFilesOnly, cx);
+            }
+            SettingsFocusTarget::RepairAll => {
+                self.verify_files(VerifyScope::GameAndOptionalPacks, cx);
+            }
+            SettingsFocusTarget::PreflightRetry => {
+                self.retry_optional_packs(cx);
+            }
+            SettingsFocusTarget::PackInstall(idx) => {
+                if let Some(pack) = self.ctrl.available_optional_packages.get(idx) {
+                    let pkg_id = pack.id.clone();
+                    self.install_optional_pack(&pkg_id, cx);
+                }
+            }
+            SettingsFocusTarget::PackRepair(idx) => {
+                if let Some(pack) = self.ctrl.available_optional_packages.get(idx) {
+                    let pkg_id = pack.id.clone();
+                    self.repair_optional_pack(&pkg_id, cx);
+                }
+            }
+            SettingsFocusTarget::PackRemove(idx) => {
+                if let Some(pack) = self.ctrl.available_optional_packages.get(idx) {
+                    let pkg_id = pack.id.clone();
+                    let label = pack.label.clone();
+                    self.confirm_overlay_confirm_selected = false;
+                    self.request_remove_optional_pack(&pkg_id, &label, cx);
+                }
+            }
+            SettingsFocusTarget::OpenInstallDir => {
+                let install_path = self
+                    .library
+                    .read(cx)
+                    .details
+                    .get(&self.ctrl.install_id)
+                    .map(|d| d.install_path.clone())
+                    .unwrap_or_default();
+                if !install_path.is_empty() {
+                    self.open_directory(install_path, cx);
+                }
+            }
+            SettingsFocusTarget::OpenPrefixDir => {
+                let prefix_path = self
+                    .game_prefix_data_dir(cx)
+                    .to_string_lossy()
+                    .to_string();
+                self.open_directory(prefix_path, cx);
+            }
+            SettingsFocusTarget::DeleteGameFiles => {
+                self.delete_game_files_toggle.update(cx, |t, cx| {
+                    t.checked = !t.checked;
+                    cx.notify();
+                });
+            }
+            SettingsFocusTarget::DeletePrefix => {
+                self.delete_prefix_toggle.update(cx, |t, cx| {
+                    t.checked = !t.checked;
+                    cx.notify();
+                });
+            }
+            SettingsFocusTarget::AckToggle => {
+                self.ack_toggle.update(cx, |t, cx| {
+                    t.checked = !t.checked;
+                    cx.notify();
+                });
+            }
+            SettingsFocusTarget::ConfirmUninstall => {
+                self.confirm_uninstall(cx);
+            }
+            SettingsFocusTarget::Close => {
+                self.close(cx);
+            }
+            SettingsFocusTarget::Save => {
+                self.save_settings(cx);
+            }
+        }
     }
 }

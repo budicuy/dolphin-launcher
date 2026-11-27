@@ -3,18 +3,27 @@
 use std::sync::Arc;
 
 use gpui::{
-    AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Window, div,
+    AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseDownEvent, MouseMoveEvent, ParentElement, Render, Styled,
+    Task, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
+use hyperx_components::GamepadHintBar;
 use hyperx_components::tokens::{DesignTokens, ThemeExt};
 use hyperx_domain::{ActivePopup, RunningState};
 use hyperx_game_focus::GameFocusController;
+use hyperx_gamepad::{
+    Direction, GamepadCommand, GamepadFocusGate, GamepadServiceEvent, InputMode,
+};
 
-use crate::dynamic_island::{IslandHubDeps, NotificationIsland};
+use crate::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
 use crate::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
     resolve_profile_dir,
+};
+use crate::gamepad::{
+    GamepadHintContext, GamepadInputMode, build_gamepad_hints, current_input_mode, set_input_mode,
+    should_switch_to_pointer,
 };
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
 use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
@@ -45,6 +54,8 @@ pub struct RootShell {
     game_settings_modal: Entity<GameSettingsModal>,
     dialog_overlay: Entity<DialogOverlay>,
     setup_screen: Entity<SetupScreen>,
+    gamepad_gate: Arc<GamepadFocusGate>,
+    gamepad_task: Option<Task<()>>,
 }
 
 impl RootShell {
@@ -166,6 +177,8 @@ impl RootShell {
 
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
+        cx.observe_global::<GamepadInputMode>(|_, cx| cx.notify())
+            .detach();
 
         // 1. Initialize BackgroundStage from current library/session state (important when window
         // reopens from System Tray) and observe subsequent updates.
@@ -173,6 +186,7 @@ impl RootShell {
         let initial_focus_active = game_focus
             .sync_running_state(session.read(cx).running_state)
             .unwrap_or(false);
+        let gamepad_gate = Arc::new(GamepadFocusGate::new(true, initial_focus_active));
         let initial_video_path = {
             let lib = library.read(cx);
             lib.active_install()
@@ -211,12 +225,13 @@ impl RootShell {
             let sess = session.read(cx);
             (sess.global_settings.setup_completed, sess.running_state)
         };
-        cx.observe(&session, move |_this, sess_entity, cx| {
+        cx.observe(&session, move |this, sess_entity, cx| {
             let (setup_completed, running_state) = {
                 let sess = sess_entity.read(cx);
                 (sess.global_settings.setup_completed, sess.running_state)
             };
             if let Some(focus_active) = game_focus.sync_running_state(running_state) {
+                this.gamepad_gate.set_game_focus_active(focus_active);
                 bg_stage_for_focus.update(cx, |stage, cx| {
                     stage.set_paused(focus_active, cx);
                 });
@@ -289,6 +304,8 @@ impl RootShell {
             game_settings_modal,
             dialog_overlay,
             setup_screen,
+            gamepad_gate,
+            gamepad_task: None,
         }
     }
 
@@ -332,6 +349,221 @@ impl RootShell {
         &self.notification_island
     }
 
+    /// Accessor for the gamepad focus gate.
+    pub fn gamepad_focus_gate(&self) -> &Arc<GamepadFocusGate> {
+        &self.gamepad_gate
+    }
+
+    /// Attaches a background gamepad service channel and synchronizes window activation with the focus gate.
+    pub fn attach_gamepad_channel(
+        &mut self,
+        rx: async_channel::Receiver<GamepadServiceEvent>,
+        gate: Arc<GamepadFocusGate>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        gate.set_game_focus_active(self._session.read(cx).running_state != RunningState::Idle);
+        gate.set_window_active(window.is_window_active());
+        self.gamepad_gate = Arc::clone(&gate);
+
+        let gate_for_win = Arc::clone(&gate);
+        cx.observe_window_activation(window, move |_this, window, _cx| {
+            gate_for_win.set_window_active(window.is_window_active());
+        })
+        .detach();
+
+        self.gamepad_task = Some(cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = rx.recv().await {
+                if let GamepadServiceEvent::Command(cmd) = event {
+                    let _ = this.update_in(cx, |shell, window, cx| {
+                        if shell.gamepad_gate.is_input_allowed() && window.is_window_active() {
+                            shell.dispatch_gamepad_command(cmd, window, cx);
+                        }
+                    });
+                }
+            }
+        }));
+    }
+
+    /// Dispatches a high-level `GamepadCommand` through the active Z-stack layer.
+    pub fn dispatch_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.gamepad_gate.is_input_allowed() {
+            return false;
+        }
+
+        if set_input_mode(InputMode::Gamepad, None, cx) {
+            cx.notify();
+        }
+
+        if !self._session.read(cx).global_settings.setup_completed {
+            return self
+                .setup_screen
+                .update(cx, |s, cx| s.handle_gamepad_command(cmd, window, cx));
+        }
+
+        if self.notification_island.read(cx).is_expanded(cx) {
+            let handled = self
+                .notification_island
+                .update(cx, |island, cx| island.handle_gamepad_command(cmd, window, cx));
+            if !self.notification_island.read(cx).is_expanded(cx) {
+                let overlay = self.last_active_overlay.clone();
+                self.focus_active_overlay(&overlay, window, cx);
+            }
+            return handled;
+        }
+
+        if !self.navigation.read(cx).dialog_queue.is_empty() {
+            return self
+                .dialog_overlay
+                .update(cx, |dlg, cx| dlg.handle_gamepad_command(cmd, window, cx));
+        }
+
+        let active_popup = self.navigation.read(cx).popup.clone();
+        match active_popup {
+            ActivePopup::GameSettings { .. } => {
+                return self
+                    .game_settings_modal
+                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+            }
+            ActivePopup::DownloadGame { .. } => {
+                return self
+                    .download_game_modal
+                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+            }
+            ActivePopup::None => {}
+        }
+
+        if self.navigation.read(cx).context_menu_open {
+            return self
+                .install_context_menu
+                .update(cx, |menu, cx| menu.handle_gamepad_command(cmd, window, cx));
+        }
+
+        match cmd {
+            GamepadCommand::Navigate(Direction::Up) => {
+                self.sidebar.update(cx, |s, cx| s.select_adjacent_game(-1, cx))
+            }
+            GamepadCommand::Navigate(Direction::Down) => {
+                self.sidebar.update(cx, |s, cx| s.select_adjacent_game(1, cx))
+            }
+            GamepadCommand::Confirm => {
+                self.home_overlays.update(cx, |h, cx| h.trigger_primary_action(cx))
+            }
+            GamepadCommand::OpenSettings => {
+                self.home_overlays
+                    .update(cx, |h, cx| h.open_active_game_settings(cx))
+            }
+            GamepadCommand::CheckUpdate => {
+                self.home_overlays.update(cx, |h, cx| h.trigger_check_update(cx))
+            }
+            GamepadCommand::PrevTab => {
+                self.notification_island
+                    .update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Downloads), cx));
+                true
+            }
+            GamepadCommand::NextTab => {
+                self.notification_island
+                    .update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Settings), cx));
+                true
+            }
+            GamepadCommand::OpenContextMenu => {
+                let active_install = self._library.read(cx).active_install().cloned();
+                if let Some(install) = active_install {
+                    let anchor_y = cx.tokens().scale.space_xl();
+                    self.install_context_menu.update(cx, |menu, cx| {
+                        menu.set_target(Some(install.id), anchor_y, cx);
+                    });
+                    self.navigation.update(cx, |nav, cx| {
+                        nav.set_context_menu(true);
+                        cx.notify();
+                    });
+                    true
+                } else {
+                    false
+                }
+            }
+            GamepadCommand::Back => {
+                self.notification_island
+                    .update(cx, |i, cx| i.dismiss_download_peek(cx));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn build_hint_bar(&self, cx: &App) -> Option<AnyElement> {
+        if current_input_mode(cx) != InputMode::Gamepad {
+            return None;
+        }
+
+        let t = *cx.tokens();
+        let setup_completed = self._session.read(cx).global_settings.setup_completed;
+        let island_expanded = self.notification_island.read(cx).is_expanded(cx);
+        let nav = self.navigation.read(cx);
+        let has_dialog = !nav.dialog_queue.is_empty();
+        let popup = nav.popup.clone();
+        let context_menu_open = nav.context_menu_open;
+        let has_installed_game = self._library.read(cx).active_install().is_some();
+
+        let hints = if !setup_completed {
+            let editing_text = self.setup_screen.read(cx).is_editing_text();
+            build_gamepad_hints(GamepadHintContext::SetupScreen { editing_text })
+        } else if island_expanded {
+            let island = self.notification_island.read(cx);
+            build_gamepad_hints(GamepadHintContext::DynamicIsland {
+                editing_text: island.is_editing_text(cx),
+                has_inline_confirm: island.has_inline_confirmation(cx),
+            })
+        } else if has_dialog {
+            build_gamepad_hints(GamepadHintContext::DialogOverlay)
+        } else {
+            match popup {
+                ActivePopup::GameSettings { .. } => {
+                    let gs = self.game_settings_modal.read(cx);
+                    if gs.has_confirmation_overlay() {
+                        build_gamepad_hints(GamepadHintContext::GameSettingsConfirm)
+                    } else {
+                        let editing_text = gs.is_editing_text();
+                        build_gamepad_hints(GamepadHintContext::GameSettings { editing_text })
+                    }
+                }
+                ActivePopup::DownloadGame { .. } => {
+                    let editing_text = self.download_game_modal.read(cx).is_editing_text();
+                    build_gamepad_hints(GamepadHintContext::DownloadWizard { editing_text })
+                }
+                ActivePopup::None => {
+                    if context_menu_open {
+                        build_gamepad_hints(GamepadHintContext::ContextMenu)
+                    } else {
+                        let primary_label = self.home_overlays.read(cx).primary_cta_label(cx);
+                        build_gamepad_hints(GamepadHintContext::HomeStage {
+                            has_installed_game,
+                            primary_label: &primary_label,
+                        })
+                    }
+                }
+            }
+        };
+
+        Some(
+            div()
+                .id("gamepad_hint_bar_overlay")
+                .absolute()
+                .bottom(t.scale.gamepad_hint_bar_bottom())
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(GamepadHintBar::new(hints))
+                .into_any_element(),
+        )
+    }
+
     fn focus_active_overlay(
         &self,
         overlay: &ActiveOverlay,
@@ -369,15 +601,40 @@ impl Render for RootShell {
         let t = *cx.tokens();
 
         if !self._session.read(cx).global_settings.setup_completed {
-            return div()
+            let mut setup_root = div()
                 .id("hyperx_root_shell_setup")
                 .size_full()
                 .relative()
                 .overflow_hidden()
                 .bg(t.colors.bg_canvas)
+                .capture_any_mouse_down(cx.listener(|_this, _ev: &MouseDownEvent, _w, cx| {
+                    if set_input_mode(InputMode::Pointer, None, cx) {
+                        cx.notify();
+                    }
+                }))
+                .on_mouse_move(cx.listener(|_this, ev: &MouseMoveEvent, _w, cx| {
+                    if current_input_mode(cx) == InputMode::Gamepad {
+                        let threshold = cx.tokens().scale.gamepad_pointer_move_threshold_px;
+                        let last_pos = cx
+                            .try_global::<GamepadInputMode>()
+                            .and_then(|s| s.last_gamepad_pointer_pos);
+                        if last_pos.is_none() {
+                            set_input_mode(InputMode::Gamepad, Some(ev.position), cx);
+                        } else if should_switch_to_pointer(last_pos, ev.position, threshold)
+                            && set_input_mode(InputMode::Pointer, None, cx)
+                        {
+                            cx.notify();
+                        }
+                    }
+                }))
                 .child(self.background_stage.clone())
-                .child(self.setup_screen.clone())
-                .into_any_element();
+                .child(self.setup_screen.clone());
+
+            if let Some(hint_bar) = self.build_hint_bar(cx) {
+                setup_root = setup_root.child(hint_bar);
+            }
+
+            return setup_root.into_any_element();
         }
 
         let (context_menu_open, active_popup, has_dialog) = {
@@ -419,6 +676,26 @@ impl Render for RootShell {
             .relative()
             .overflow_hidden()
             .bg(t.colors.bg_canvas)
+            .capture_any_mouse_down(cx.listener(|_this, _ev: &MouseDownEvent, _w, cx| {
+                if set_input_mode(InputMode::Pointer, None, cx) {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_move(cx.listener(|_this, ev: &MouseMoveEvent, _w, cx| {
+                if current_input_mode(cx) == InputMode::Gamepad {
+                    let threshold = cx.tokens().scale.gamepad_pointer_move_threshold_px;
+                    let last_pos = cx
+                        .try_global::<GamepadInputMode>()
+                        .and_then(|s| s.last_gamepad_pointer_pos);
+                    if last_pos.is_none() {
+                        set_input_mode(InputMode::Gamepad, Some(ev.position), cx);
+                    } else if should_switch_to_pointer(last_pos, ev.position, threshold)
+                        && set_input_mode(InputMode::Pointer, None, cx)
+                    {
+                        cx.notify();
+                    }
+                }
+            }))
             // Layer 7 Dynamic Island Esc priority (dropdown -> expanded island -> underlying modals)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
@@ -513,6 +790,10 @@ impl Render for RootShell {
                 .items_center()
                 .child(self.notification_island.clone()),
         );
+
+        if let Some(hint_bar) = self.build_hint_bar(cx) {
+            root = root.child(hint_bar);
+        }
 
         root.into_any_element()
     }

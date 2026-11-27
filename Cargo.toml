@@ -26,6 +26,7 @@ members = [
     "crates/download-wizard",
     "crates/game-settings-ctrl",
     "crates/system-tray",
+    "crates/gamepad",
     "components",
     "ui",
     "app",
@@ -62,6 +63,7 @@ hyperx-home-stage = { path = "crates/home-stage" }
 hyperx-download-wizard = { path = "crates/download-wizard" }
 hyperx-game-settings-ctrl = { path = "crates/game-settings-ctrl" }
 hyperx-system-tray = { path = "crates/system-tray" }
+hyperx-gamepad = { path = "crates/gamepad" }
 hyperx-components = { path = "components" }
 hyperx-ui = { path = "ui" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
@@ -85,6 +87,8 @@ walkdir = "2.5"
 shell-words = "1.1"
 tempfile = "3.14"
 ksni = { version = "0.3", features = ["blocking"] }
+# gilrs-core 0.6.8 requires default `wgi` feature to avoid compile_error!; `wgi` is Windows-only, so Linux still uses evdev+libudev without force-feedback.
+gilrs = "0.11.2"
 
 # Fast incremental workspace rebuilds while keeping file:line panic backtraces
 [profile.dev]

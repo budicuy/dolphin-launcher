@@ -5,6 +5,7 @@ use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::VerifyScope;
 
 use hyperx_app_state::format_bytes;
+use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{focusable_button, GameSettingsModal};
 
 impl GameSettingsModal {
@@ -84,7 +85,10 @@ impl GameSettingsModal {
                                         .text_color(t.colors.danger)
                                         .child(err.clone()),
                                 )
-                                .child(
+                                .child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::PreflightRetry,
+                                    t,
+                                    cx,
                                     Button::secondary("Retry")
                                         .id("gs_packs_retry")
                                         .size(ButtonSize::Sm)
@@ -93,10 +97,10 @@ impl GameSettingsModal {
                                                 this.retry_optional_packs(cx);
                                             });
                                         }),
-                                ),
+                                )),
                         );
                     } else {
-                        for pkg in &self.ctrl.available_optional_packages {
+                        for (pack_idx, pkg) in self.ctrl.available_optional_packages.iter().enumerate() {
                             let pkg_id = pkg.id.clone();
                             let pkg_label = pkg.label.clone();
                             let is_installed = self
@@ -117,7 +121,10 @@ impl GameSettingsModal {
                                     .flex()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::PackRepair(pack_idx),
+                                        t,
+                                        cx,
                                         Button::secondary("Repair")
                                             .id(format!("gs_pack_repair_{}", pkg.id))
                                             .size(ButtonSize::Sm)
@@ -128,8 +135,11 @@ impl GameSettingsModal {
                                                     this.repair_optional_pack(&id, cx);
                                                 });
                                             }),
-                                    )
-                                    .child(
+                                    ))
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::PackRemove(pack_idx),
+                                        t,
+                                        cx,
                                         Button::secondary("Remove")
                                             .id(format!("gs_pack_remove_{}", pkg.id))
                                             .size(ButtonSize::Sm)
@@ -141,7 +151,7 @@ impl GameSettingsModal {
                                                     this.request_remove_optional_pack(&id, &label, cx);
                                                 });
                                             }),
-                                    )
+                                    ))
                             } else {
                                 let pkg_id_install = pkg_id.clone();
                                 div()
@@ -149,7 +159,10 @@ impl GameSettingsModal {
                                     .flex()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::PackInstall(pack_idx),
+                                        t,
+                                        cx,
                                         Button::primary("Install")
                                             .id(format!("gs_pack_install_{}", pkg.id))
                                             .size(ButtonSize::Sm)
@@ -159,7 +172,7 @@ impl GameSettingsModal {
                                                     this.install_optional_pack(&id, cx);
                                                 });
                                             }),
-                                    )
+                                    ))
                             };
 
                             packs_card = packs_card.child(
@@ -261,7 +274,10 @@ impl GameSettingsModal {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::RepairCoreOnly,
+                                        t,
+                                        cx,
                                         Button::secondary("Repair Game Files Only")
                                             .id("gs_repair_game_only_btn")
                                             .size(ButtonSize::Sm)
@@ -271,8 +287,11 @@ impl GameSettingsModal {
                                                     this.verify_files(VerifyScope::GameFilesOnly, cx);
                                                 });
                                             }),
-                                    )
-                                    .child(
+                                    ))
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::RepairAll,
+                                        t,
+                                        cx,
                                         Button::secondary("Repair Game + Audio/Quality")
                                             .id("gs_repair_game_and_packs_btn")
                                             .size(ButtonSize::Sm)
@@ -286,7 +305,7 @@ impl GameSettingsModal {
                                                     );
                                                 });
                                             }),
-                                    ),
+                                    )),
                             )
                             .when(!can_verify_packs, |d| {
                                 d.child(
@@ -333,20 +352,25 @@ impl GameSettingsModal {
                                     ),
                             )
                             .child(
-                                div().flex_shrink_0().child(focusable_button(
-                                    "gs_open_install_dir_btn",
-                                    &self.open_install_dir_focus,
-                                    Button::secondary("Open Folder")
-                                        .size(ButtonSize::Sm)
-                                        .tone(ButtonTone::Primary),
-                                    window,
+                                div().flex_shrink_0().child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::OpenInstallDir,
+                                    t,
                                     cx,
-                                    move |_window, cx| {
-                                        let dir = install_dir.clone();
-                                        entity_install_dir.update(cx, |this, cx| {
-                                            this.open_directory(dir, cx);
-                                        });
-                                    },
+                                    focusable_button(
+                                        "gs_open_install_dir_btn",
+                                        &self.open_install_dir_focus,
+                                        Button::secondary("Open Folder")
+                                            .size(ButtonSize::Sm)
+                                            .tone(ButtonTone::Primary),
+                                        window,
+                                        cx,
+                                        move |_window, cx| {
+                                            let dir = install_dir.clone();
+                                            entity_install_dir.update(cx, |this, cx| {
+                                                this.open_directory(dir, cx);
+                                            });
+                                        },
+                                    ),
                                 )),
                             ),
                     )
@@ -391,20 +415,25 @@ impl GameSettingsModal {
                                     ),
                             )
                             .child(
-                                div().flex_shrink_0().child(focusable_button(
-                                    "gs_open_prefix_dir_btn",
-                                    &self.open_prefix_dir_focus,
-                                    Button::secondary("Open Folder")
-                                        .size(ButtonSize::Sm)
-                                        .tone(ButtonTone::Primary),
-                                    window,
+                                div().flex_shrink_0().child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::OpenPrefixDir,
+                                    t,
                                     cx,
-                                    move |_window, cx| {
-                                        let dir = prefix_dir.clone();
-                                        entity_prefix_dir.update(cx, |this, cx| {
-                                            this.open_directory(dir, cx);
-                                        });
-                                    },
+                                    focusable_button(
+                                        "gs_open_prefix_dir_btn",
+                                        &self.open_prefix_dir_focus,
+                                        Button::secondary("Open Folder")
+                                            .size(ButtonSize::Sm)
+                                            .tone(ButtonTone::Primary),
+                                        window,
+                                        cx,
+                                        move |_window, cx| {
+                                            let dir = prefix_dir.clone();
+                                            entity_prefix_dir.update(cx, |this, cx| {
+                                                this.open_directory(dir, cx);
+                                            });
+                                        },
+                                    ),
                                 )),
                             ),
                     )

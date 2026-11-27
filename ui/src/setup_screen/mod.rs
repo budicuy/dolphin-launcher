@@ -4,18 +4,20 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, prelude::FluentBuilder, svg,
+    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, svg,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SurfaceCard, SurfacePadding,
     TextInput, ThemeExt, TooltipWrapper,
 };
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 use hyperx_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
 use crate::dynamic_island::render_avatar_circle;
 use crate::entities::{PRESET_AVATAR_PATHS, ProfileAvatar, SessionEntity, UserProfileStore};
+use crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad};
 
 fn make_setup_info_badge(
     tooltip_text: impl Into<SharedString>,
@@ -45,6 +47,34 @@ fn make_setup_info_badge(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SetupFocusTarget {
+    NameInput,
+    AvatarPreset(usize),
+    ChoosePhoto,
+    ResetAvatar,
+    InstallDirText,
+    InstallDirBrowse,
+    PrefixDirText,
+    PrefixDirBrowse,
+    CompleteSetup,
+}
+
+fn setup_focus_targets() -> Vec<SetupFocusTarget> {
+    let mut targets = vec![SetupFocusTarget::NameInput];
+    for idx in 0..PRESET_AVATAR_PATHS.len() {
+        targets.push(SetupFocusTarget::AvatarPreset(idx));
+    }
+    targets.push(SetupFocusTarget::ChoosePhoto);
+    targets.push(SetupFocusTarget::ResetAvatar);
+    targets.push(SetupFocusTarget::InstallDirText);
+    targets.push(SetupFocusTarget::InstallDirBrowse);
+    targets.push(SetupFocusTarget::PrefixDirText);
+    targets.push(SetupFocusTarget::PrefixDirBrowse);
+    targets.push(SetupFocusTarget::CompleteSetup);
+    targets
+}
+
 /// First-run onboarding view configuring user profile, native `HyperX-Proton` status,
 /// install/prefix paths, and shared-prefix mode.
 pub struct SetupScreen {
@@ -52,6 +82,9 @@ pub struct SetupScreen {
     session: Entity<SessionEntity>,
     profile_store: UserProfileStore,
     focus_handle: FocusHandle,
+    scroll_handle: ScrollHandle,
+    focused_target_idx: Option<usize>,
+    edit_state: TwoStageEditState,
     name_input: Entity<TextInput>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
@@ -117,6 +150,9 @@ impl SetupScreen {
             session,
             profile_store,
             focus_handle: cx.focus_handle(),
+            scroll_handle: ScrollHandle::new(),
+            focused_target_idx: None,
+            edit_state: TwoStageEditState::default(),
             name_input,
             default_install_dir_input,
             default_prefix_dir_input,
@@ -174,6 +210,115 @@ impl SetupScreen {
                 sess.user_profile = profile;
                 cx.notify();
             });
+        }
+    }
+
+    /// Returns `true` when a text input in the setup screen is in two-stage edit mode.
+    pub fn is_editing_text(&self) -> bool {
+        self.edit_state.is_editing()
+    }
+
+    /// Handles gamepad commands for the first-run setup screen.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let t = *cx.tokens();
+        match cmd {
+            GamepadCommand::ScrollY(delta_y) => {
+                scroll_handle_by_gamepad(&self.scroll_handle, delta_y, t.scale.gamepad_scroll_step());
+                cx.notify();
+                true
+            }
+            GamepadCommand::Back => {
+                if self.edit_state.exit() {
+                    self.focus_handle.focus(window, cx);
+                    cx.notify();
+                    true
+                } else {
+                    false
+                }
+            }
+            GamepadCommand::Submit => {
+                self.submit_setup(cx);
+                true
+            }
+            GamepadCommand::Navigate(dir) => {
+                if self.edit_state.is_editing() {
+                    return false;
+                }
+                let targets = setup_focus_targets();
+                let delta = match dir {
+                    Direction::Up | Direction::Left => -1,
+                    Direction::Down | Direction::Right => 1,
+                };
+                self.focused_target_idx = cycle_index(self.focused_target_idx, targets.len(), delta);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Confirm => {
+                if self.edit_state.is_editing() {
+                    return false;
+                }
+                let targets = setup_focus_targets();
+                let Some(idx) = self.focused_target_idx else {
+                    self.focused_target_idx = Some(0);
+                    cx.notify();
+                    return true;
+                };
+                let Some(target) = targets.get(idx).copied() else {
+                    return false;
+                };
+                match target {
+                    SetupFocusTarget::NameInput => {
+                        self.edit_state.enter();
+                        self.name_input.read(cx).focus_handle(cx).focus(window, cx);
+                        cx.notify();
+                    }
+                    SetupFocusTarget::AvatarPreset(preset_idx) => {
+                        if let Some(preset) = PRESET_AVATAR_PATHS.get(preset_idx) {
+                            self.select_preset_avatar(preset, cx);
+                        }
+                    }
+                    SetupFocusTarget::ChoosePhoto => {
+                        self.pick_custom_avatar(cx);
+                    }
+                    SetupFocusTarget::ResetAvatar => {
+                        self.reset_avatar(cx);
+                    }
+                    SetupFocusTarget::InstallDirText => {
+                        self.edit_state.enter();
+                        self.default_install_dir_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                        cx.notify();
+                    }
+                    SetupFocusTarget::InstallDirBrowse => {
+                        self.default_install_dir_input
+                            .update(cx, |p, cx| p.browse(cx));
+                    }
+                    SetupFocusTarget::PrefixDirText => {
+                        self.edit_state.enter();
+                        self.default_prefix_dir_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                        cx.notify();
+                    }
+                    SetupFocusTarget::PrefixDirBrowse => {
+                        self.default_prefix_dir_input
+                            .update(cx, |p, cx| p.browse(cx));
+                    }
+                    SetupFocusTarget::CompleteSetup => {
+                        self.submit_setup(cx);
+                    }
+                }
+                true
+            }
+            _ => false,
         }
     }
 
@@ -247,6 +392,15 @@ impl Render for SetupScreen {
             t.colors.warning
         };
 
+        let gamepad_active = current_input_mode(cx) == InputMode::Gamepad;
+        let targets = setup_focus_targets();
+        let active_target = if gamepad_active {
+            self.focused_target_idx
+                .and_then(|idx| targets.get(idx).copied())
+        } else {
+            None
+        };
+
         let mut preset_row = div().flex().items_center().gap(t.scale.space_xs());
         for (idx, preset) in PRESET_AVATAR_PATHS.iter().enumerate() {
             let preset_owned = (*preset).to_string();
@@ -254,6 +408,7 @@ impl Render for SetupScreen {
                 &profile.avatar,
                 ProfileAvatar::EmbeddedPreset(p) if p == preset
             );
+            let is_focused = active_target == Some(SetupFocusTarget::AvatarPreset(idx));
             preset_row = preset_row.child(
                 div()
                     .id(("setup_avatar_preset", idx))
@@ -261,7 +416,9 @@ impl Render for SetupScreen {
                     .rounded(t.radius.full)
                     .overflow_hidden()
                     .border_2()
-                    .border_color(if is_selected {
+                    .border_color(if is_focused {
+                        t.colors.border_focus
+                    } else if is_selected {
                         t.colors.accent_primary
                     } else {
                         t.colors.border_subtle
@@ -280,6 +437,7 @@ impl Render for SetupScreen {
             .max_w_full()
             .max_h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
             .p(t.scale.space_xl())
             .rounded(t.radius.xl)
             .bg(t.colors.bg_surface_elevated)
@@ -344,7 +502,15 @@ impl Render for SetupScreen {
                                         .flex()
                                         .flex_col()
                                         .gap(t.scale.space_xs())
-                                        .child(self.name_input.clone())
+                                        .child(
+                                            div()
+                                                .rounded(t.radius.md)
+                                                .when(
+                                                    active_target == Some(SetupFocusTarget::NameInput),
+                                                    |s| s.border_2().border_color(t.colors.border_focus),
+                                                )
+                                                .child(self.name_input.clone()),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
@@ -353,18 +519,42 @@ impl Render for SetupScreen {
                                                 .gap(t.scale.space_xs())
                                                 .child(preset_row)
                                                 .child(
-                                                    Button::secondary("Choose Photo")
-                                                        .size(ButtonSize::Sm)
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.pick_custom_avatar(cx);
-                                                        })),
+                                                    div()
+                                                        .rounded(t.radius.md)
+                                                        .when(
+                                                            active_target
+                                                                == Some(SetupFocusTarget::ChoosePhoto),
+                                                            |s| {
+                                                                s.border_2()
+                                                                    .border_color(t.colors.border_focus)
+                                                            },
+                                                        )
+                                                        .child(
+                                                            Button::secondary("Choose Photo")
+                                                                .size(ButtonSize::Sm)
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.pick_custom_avatar(cx);
+                                                                })),
+                                                        ),
                                                 )
                                                 .child(
-                                                    Button::secondary("Reset")
-                                                        .size(ButtonSize::Sm)
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.reset_avatar(cx);
-                                                        })),
+                                                    div()
+                                                        .rounded(t.radius.md)
+                                                        .when(
+                                                            active_target
+                                                                == Some(SetupFocusTarget::ResetAvatar),
+                                                            |s| {
+                                                                s.border_2()
+                                                                    .border_color(t.colors.border_focus)
+                                                            },
+                                                        )
+                                                        .child(
+                                                            Button::secondary("Reset")
+                                                                .size(ButtonSize::Sm)
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.reset_avatar(cx);
+                                                                })),
+                                                        ),
                                                 ),
                                         ),
                                 ),
@@ -467,7 +657,21 @@ impl Render for SetupScreen {
                                         )
                                         .child(self.info_install_dir.clone()),
                                 )
-                                .child(self.default_install_dir_input.clone()),
+                                .child(
+                                    div()
+                                        .rounded(t.radius.md)
+                                        .when(
+                                            matches!(
+                                                active_target,
+                                                Some(
+                                                    SetupFocusTarget::InstallDirText
+                                                        | SetupFocusTarget::InstallDirBrowse
+                                                )
+                                            ),
+                                            |s| s.border_2().border_color(t.colors.border_focus),
+                                        )
+                                        .child(self.default_install_dir_input.clone()),
+                                ),
                         )
                         .child(
                             div()
@@ -488,7 +692,21 @@ impl Render for SetupScreen {
                                         )
                                         .child(self.info_prefix_dir.clone()),
                                 )
-                                .child(self.default_prefix_dir_input.clone()),
+                                .child(
+                                    div()
+                                        .rounded(t.radius.md)
+                                        .when(
+                                            matches!(
+                                                active_target,
+                                                Some(
+                                                    SetupFocusTarget::PrefixDirText
+                                                        | SetupFocusTarget::PrefixDirBrowse
+                                                )
+                                            ),
+                                            |s| s.border_2().border_color(t.colors.border_focus),
+                                        )
+                                        .child(self.default_prefix_dir_input.clone()),
+                                ),
                         ),
                 ),
             )
@@ -504,22 +722,31 @@ impl Render for SetupScreen {
                     .flex()
                     .justify_end()
                     .child(
-                        Button::primary(if self.submitting {
-                            "Menyiapkan..."
-                        } else {
-                            "Lanjutkan"
-                        })
-                        .tone(ButtonTone::Primary)
-                        .size(ButtonSize::Md)
-                        .disabled(self.submitting)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.submit_setup(cx);
-                        })),
+                        div()
+                            .rounded(t.radius.md)
+                            .when(
+                                active_target == Some(SetupFocusTarget::CompleteSetup),
+                                |s| s.border_2().border_color(t.colors.border_focus),
+                            )
+                            .child(
+                                Button::primary(if self.submitting {
+                                    "Menyiapkan..."
+                                } else {
+                                    "Lanjutkan"
+                                })
+                                .tone(ButtonTone::Primary)
+                                .size(ButtonSize::Md)
+                                .disabled(self.submitting)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.submit_setup(cx);
+                                })),
+                            ),
                     ),
             );
 
         div()
             .id("setup_screen_root")
+            .track_focus(&self.focus_handle)
             .size_full()
             .flex()
             .items_center()
@@ -527,5 +754,27 @@ impl Render for SetupScreen {
             .p(t.scale.space_xl())
             .bg(t.colors.transparent)
             .child(card)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setup_focus_targets_cycle_and_two_stage_edit_exits_before_noop() {
+        let targets = setup_focus_targets();
+        assert_eq!(targets.first().copied(), Some(SetupFocusTarget::NameInput));
+        assert_eq!(targets.last().copied(), Some(SetupFocusTarget::CompleteSetup));
+        assert_eq!(cycle_index(None, targets.len(), 1), Some(0));
+        assert_eq!(cycle_index(Some(0), targets.len(), -1), Some(targets.len() - 1));
+
+        let mut edit = TwoStageEditState::default();
+        assert!(!edit.is_editing());
+        edit.enter();
+        assert!(edit.is_editing());
+        assert!(edit.exit());
+        assert!(!edit.is_editing());
+        assert!(!edit.exit());
     }
 }

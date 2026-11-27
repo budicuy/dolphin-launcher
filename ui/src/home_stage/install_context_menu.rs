@@ -4,21 +4,26 @@ use std::sync::Arc;
 
 use gpui::{
     Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
-    StatefulInteractiveElement, Styled, Window, div, svg,
+    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{ActivePopup, GameAction, GameSettingTab, InstallId};
 use hyperx_components::tokens::DesignTokens;
 use hyperx_components::ThemeExt;
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 
 use hyperx_home_stage::{clamp_context_menu_y, compute_reordered_ids};
 
 use crate::entities::{LibraryEntity, NavigationEntity};
+use crate::gamepad::{current_input_mode, cycle_index};
+
+const CONTEXT_MENU_ITEM_COUNT: usize = 6;
 
 /// Anchored context menu for game management and reordering.
 pub struct InstallContextMenu {
     target_install_id: Option<InstallId>,
     anchor_y: Pixels,
+    selected_idx: usize,
     backend: Arc<dyn LauncherBackend>,
     navigation: Entity<NavigationEntity>,
     library: Entity<LibraryEntity>,
@@ -41,6 +46,7 @@ impl InstallContextMenu {
         Self {
             target_install_id,
             anchor_y,
+            selected_idx: 0,
             backend,
             navigation,
             library,
@@ -56,6 +62,7 @@ impl InstallContextMenu {
     ) {
         self.target_install_id = install_id;
         self.anchor_y = anchor_y;
+        self.selected_idx = 0;
         cx.notify();
     }
 
@@ -64,6 +71,113 @@ impl InstallContextMenu {
         NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
             nav.set_context_menu(false);
         });
+    }
+
+    fn execute_action(&self, idx: usize, cx: &mut Context<Self>) {
+        let Some(target_id) = self.target_install_id.clone() else {
+            return;
+        };
+        match idx {
+            0 => {
+                let backend = Arc::clone(&self.backend);
+                cx.spawn(async move |_entity, _cx| {
+                    let _ = backend
+                        .trigger_game_action(&target_id, GameAction::Launch)
+                        .await;
+                })
+                .detach();
+                self.close_menu(cx);
+            }
+            1 => {
+                NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
+                    nav.set_context_menu(false);
+                    nav.open_popup(ActivePopup::GameSettings {
+                        install_id: target_id,
+                        initial_tab: GameSettingTab::Launch,
+                    });
+                });
+            }
+            2 => {
+                NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
+                    nav.set_context_menu(false);
+                    nav.open_popup(ActivePopup::GameSettings {
+                        install_id: target_id,
+                        initial_tab: GameSettingTab::Manage,
+                    });
+                });
+            }
+            3 => {
+                self.reorder_install(&target_id, -1, cx);
+                self.close_menu(cx);
+            }
+            4 => {
+                self.reorder_install(&target_id, 1, cx);
+                self.close_menu(cx);
+            }
+            5 => {
+                NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
+                    nav.set_context_menu(false);
+                    nav.open_popup(ActivePopup::GameSettings {
+                        install_id: target_id,
+                        initial_tab: GameSettingTab::Uninstall,
+                    });
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn reorder_install(&self, target_id: &InstallId, delta: isize, cx: &mut Context<Self>) {
+        let installs = &self.library.read(cx).installs;
+        let ids: Vec<InstallId> = installs.iter().map(|c| c.id.clone()).collect();
+        if let Some(pos) = ids.iter().position(|id| id == target_id) {
+            let next_pos = pos as isize + delta;
+            if next_pos >= 0 && (next_pos as usize) < ids.len() {
+                let reordered = compute_reordered_ids(&ids, pos, next_pos as usize);
+                let backend = Arc::clone(&self.backend);
+                cx.spawn(async move |_entity, _cx| {
+                    let _ = backend.reorder_installs(reordered).await;
+                })
+                .detach();
+            }
+        }
+    }
+
+    /// Handles gamepad commands for the install context menu.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.target_install_id.is_none() {
+            return false;
+        }
+        match cmd {
+            GamepadCommand::Navigate(Direction::Up) => {
+                if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, -1) {
+                    self.selected_idx = next;
+                    cx.notify();
+                }
+                true
+            }
+            GamepadCommand::Navigate(Direction::Down) => {
+                if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, 1) {
+                    self.selected_idx = next;
+                    cx.notify();
+                }
+                true
+            }
+            GamepadCommand::Confirm => {
+                self.execute_action(self.selected_idx, cx);
+                true
+            }
+            GamepadCommand::Back | GamepadCommand::OpenContextMenu => {
+                self.close_menu(cx);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -147,9 +261,10 @@ impl Render for InstallContextMenu {
             .child(display_name);
         menu_card = menu_card.child(header);
 
+        let gamepad_active = current_input_mode(cx) == InputMode::Gamepad;
+        let selected_idx = self.selected_idx;
+
         // Action 1: Launch
-        let id_launch = target_id.clone();
-        let backend_launch = Arc::clone(&self.backend);
         let launch_btn = div()
             .id("context_action_launch")
             .flex()
@@ -160,6 +275,11 @@ impl Render for InstallContextMenu {
             .rounded(t.radius.sm)
             .text_size(t.typography.sm())
             .text_color(t.colors.text_primary)
+            .when(gamepad_active && selected_idx == 0, |s| {
+                s.bg(t.colors.bg_surface_hover)
+                    .border_1()
+                    .border_color(t.colors.border_focus)
+            })
             .hover(|s| s.bg(t.colors.bg_surface_hover))
             .child(
                 svg()
@@ -168,21 +288,12 @@ impl Render for InstallContextMenu {
                     .text_color(t.colors.accent_primary),
             )
             .child("Launch Game")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id_clone = id_launch.clone();
-                let backend = Arc::clone(&backend_launch);
-                cx.spawn(async move |_entity, _cx| {
-                    let _ = backend
-                        .trigger_game_action(&id_clone, GameAction::Launch)
-                        .await;
-                })
-                .detach();
-                this.close_menu(cx);
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_action(0, cx);
             }));
         menu_card = menu_card.child(launch_btn);
 
         // Action 2: Settings
-        let id_settings = target_id.clone();
         let settings_btn = div()
             .id("context_action_settings")
             .flex()
@@ -193,6 +304,11 @@ impl Render for InstallContextMenu {
             .rounded(t.radius.sm)
             .text_size(t.typography.sm())
             .text_color(t.colors.text_primary)
+            .when(gamepad_active && selected_idx == 1, |s| {
+                s.bg(t.colors.bg_surface_hover)
+                    .border_1()
+                    .border_color(t.colors.border_focus)
+            })
             .hover(|s| s.bg(t.colors.bg_surface_hover))
             .child(
                 svg()
@@ -201,20 +317,12 @@ impl Render for InstallContextMenu {
                     .text_color(t.colors.text_secondary),
             )
             .child("Game Settings")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id_clone = id_settings.clone();
-                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
-                    nav.set_context_menu(false);
-                    nav.open_popup(ActivePopup::GameSettings {
-                        install_id: id_clone,
-                        initial_tab: GameSettingTab::Launch,
-                    });
-                });
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_action(1, cx);
             }));
         menu_card = menu_card.child(settings_btn);
 
         // Action 3: Manage Files
-        let id_files = target_id.clone();
         let files_btn = div()
             .id("context_action_files")
             .flex()
@@ -225,6 +333,11 @@ impl Render for InstallContextMenu {
             .rounded(t.radius.sm)
             .text_size(t.typography.sm())
             .text_color(t.colors.text_primary)
+            .when(gamepad_active && selected_idx == 2, |s| {
+                s.bg(t.colors.bg_surface_hover)
+                    .border_1()
+                    .border_color(t.colors.border_focus)
+            })
             .hover(|s| s.bg(t.colors.bg_surface_hover))
             .child(
                 svg()
@@ -233,15 +346,8 @@ impl Render for InstallContextMenu {
                     .text_color(t.colors.text_secondary),
             )
             .child("Manage Files")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id_clone = id_files.clone();
-                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
-                    nav.set_context_menu(false);
-                    nav.open_popup(ActivePopup::GameSettings {
-                        install_id: id_clone,
-                        initial_tab: GameSettingTab::Manage,
-                    });
-                });
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_action(2, cx);
             }));
         menu_card = menu_card.child(files_btn);
 
@@ -255,7 +361,6 @@ impl Render for InstallContextMenu {
         );
 
         // Action 4: Move Up
-        let id_up = target_id.clone();
         let up_btn = div()
             .id("context_action_move_up")
             .flex()
@@ -266,27 +371,19 @@ impl Render for InstallContextMenu {
             .rounded(t.radius.sm)
             .text_size(t.typography.sm())
             .text_color(t.colors.text_secondary)
+            .when(gamepad_active && selected_idx == 3, |s| {
+                s.bg(t.colors.bg_surface_hover)
+                    .border_1()
+                    .border_color(t.colors.border_focus)
+            })
             .hover(|s| s.bg(t.colors.bg_surface_hover).text_color(t.colors.text_primary))
             .child("Move Up")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let installs = &this.library.read(cx).installs;
-                let ids: Vec<InstallId> = installs.iter().map(|c| c.id.clone()).collect();
-                if let Some(pos) = ids.iter().position(|id| id == &id_up)
-                    && pos > 0
-                {
-                    let reordered = compute_reordered_ids(&ids, pos, pos - 1);
-                    let backend = Arc::clone(&this.backend);
-                    cx.spawn(async move |_entity, _cx| {
-                        let _ = backend.reorder_installs(reordered).await;
-                    })
-                    .detach();
-                }
-                this.close_menu(cx);
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_action(3, cx);
             }));
         menu_card = menu_card.child(up_btn);
 
         // Action 5: Move Down
-        let id_down = target_id.clone();
         let down_btn = div()
             .id("context_action_move_down")
             .flex()
@@ -297,22 +394,15 @@ impl Render for InstallContextMenu {
             .rounded(t.radius.sm)
             .text_size(t.typography.sm())
             .text_color(t.colors.text_secondary)
+            .when(gamepad_active && selected_idx == 4, |s| {
+                s.bg(t.colors.bg_surface_hover)
+                    .border_1()
+                    .border_color(t.colors.border_focus)
+            })
             .hover(|s| s.bg(t.colors.bg_surface_hover).text_color(t.colors.text_primary))
             .child("Move Down")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let installs = &this.library.read(cx).installs;
-                let ids: Vec<InstallId> = installs.iter().map(|c| c.id.clone()).collect();
-                if let Some(pos) = ids.iter().position(|id| id == &id_down)
-                    && pos + 1 < ids.len()
-                {
-                    let reordered = compute_reordered_ids(&ids, pos, pos + 1);
-                    let backend = Arc::clone(&this.backend);
-                    cx.spawn(async move |_entity, _cx| {
-                        let _ = backend.reorder_installs(reordered).await;
-                    })
-                    .detach();
-                }
-                this.close_menu(cx);
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_action(4, cx);
             }));
         menu_card = menu_card.child(down_btn);
 
@@ -326,7 +416,6 @@ impl Render for InstallContextMenu {
         );
 
         // Action 6: Uninstall
-        let id_uninstall = target_id.clone();
         let uninstall_btn = div()
             .id("context_action_uninstall")
             .flex()
@@ -337,6 +426,11 @@ impl Render for InstallContextMenu {
             .rounded(t.radius.sm)
             .text_size(t.typography.sm())
             .text_color(t.colors.danger)
+            .when(gamepad_active && selected_idx == 5, |s| {
+                s.bg(t.colors.bg_surface_hover)
+                    .border_1()
+                    .border_color(t.colors.border_focus)
+            })
             .hover(|s| s.bg(t.colors.danger_soft))
             .child(
                 svg()
@@ -345,18 +439,23 @@ impl Render for InstallContextMenu {
                     .text_color(t.colors.danger),
             )
             .child("Uninstall...")
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let id_clone = id_uninstall.clone();
-                NavigationEntity::update_and_notify(&this.navigation, cx, |nav| {
-                    nav.set_context_menu(false);
-                    nav.open_popup(ActivePopup::GameSettings {
-                        install_id: id_clone,
-                        initial_tab: GameSettingTab::Uninstall,
-                    });
-                });
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_action(5, cx);
             }));
         menu_card = menu_card.child(uninstall_btn);
 
         backdrop.child(menu_card).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_menu_index_cycles_across_all_items() {
+        assert_eq!(cycle_index(Some(0), CONTEXT_MENU_ITEM_COUNT, -1), Some(5));
+        assert_eq!(cycle_index(Some(5), CONTEXT_MENU_ITEM_COUNT, 1), Some(0));
+        assert_eq!(cycle_index(Some(2), CONTEXT_MENU_ITEM_COUNT, 1), Some(3));
     }
 }

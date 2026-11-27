@@ -1,19 +1,25 @@
 use gpui::{
-    Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    Styled, Window, div, prelude::FluentBuilder, relative,
+    Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
+    Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
 };
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::modal::{ModalBackdrop, PopupFrame};
 use hyperx_components::tokens::ThemeExt;
 
 use hyperx_app_state::format_bytes;
+use hyperx_gamepad::InputMode;
+
+use crate::gamepad::current_input_mode;
 use crate::popups::{focusable_button, focusable_toggle};
 
-use super::DownloadGameModal;
+use super::{DownloadFocusTarget, DownloadGameModal};
 
 impl Render for DownloadGameModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
+        let gamepad_active = current_input_mode(cx) == InputMode::Gamepad;
+        let gp_focus = self.gamepad_focus;
+        let is_gp_focused = |target: DownloadFocusTarget| gamepad_active && gp_focus == Some(target);
 
         let existing_install = self.existing_install_toggle.read(cx).checked;
         let is_submitting = self.is_submitting;
@@ -29,7 +35,11 @@ impl Render for DownloadGameModal {
             .p(t.scale.space_md())
             .bg(t.colors.bg_surface)
             .border_1()
-            .border_color(t.colors.border_subtle)
+            .border_color(if is_gp_focused(DownloadFocusTarget::ExistingInstallToggle) {
+                t.colors.border_focus
+            } else {
+                t.colors.border_subtle
+            })
             .rounded(t.radius.md)
             .flex()
             .items_center()
@@ -79,7 +89,21 @@ impl Render for DownloadGameModal {
                         "Target Installation Directory *"
                     }),
             )
-            .child(self.install_dir_input.clone());
+            .child(
+                div()
+                    .rounded(t.radius.md)
+                    .border_1()
+                    .border_color(
+                        if is_gp_focused(DownloadFocusTarget::InstallDirText)
+                            || is_gp_focused(DownloadFocusTarget::InstallDirBrowse)
+                        {
+                            t.colors.border_focus
+                        } else {
+                            t.colors.transparent
+                        },
+                    )
+                    .child(self.install_dir_input.clone()),
+            );
 
         body = body.child(install_path_row);
 
@@ -118,15 +142,25 @@ impl Render for DownloadGameModal {
                             .child(shared_prefix_display),
                     )
                     .child(
-                        Button::secondary("Open Folder")
-                            .id("dl_wizard_open_prefix_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Primary)
-                            .on_click(move |_, _, _cx| {
-                                let dir = shared_prefix_for_btn.clone();
-                                let _ = std::fs::create_dir_all(&dir);
-                                let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-                            }),
+                        div()
+                            .rounded(t.radius.md)
+                            .border_1()
+                            .border_color(if is_gp_focused(DownloadFocusTarget::OpenPrefixFolder) {
+                                t.colors.border_focus
+                            } else {
+                                t.colors.transparent
+                            })
+                            .child(
+                                Button::secondary("Open Folder")
+                                    .id("dl_wizard_open_prefix_btn")
+                                    .size(ButtonSize::Sm)
+                                    .tone(ButtonTone::Primary)
+                                    .on_click(move |_, _, _cx| {
+                                        let dir = shared_prefix_for_btn.clone();
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                                    }),
+                            ),
                     ),
             );
 
@@ -139,7 +173,11 @@ impl Render for DownloadGameModal {
                     .p(t.scale.space_sm())
                     .bg(t.colors.bg_surface)
                     .border_1()
-                    .border_color(t.colors.border_subtle)
+                    .border_color(if is_gp_focused(DownloadFocusTarget::VerifyOnImportToggle) {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.border_subtle
+                    })
                     .rounded(t.radius.md)
                     .flex()
                     .items_center()
@@ -191,15 +229,25 @@ impl Render for DownloadGameModal {
                             .child("Main executable is auto-detected from the game folder."),
                     )
                     .child(
-                        Button::secondary(override_label)
-                            .id("download_toggle_exe_override_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Ghost)
-                            .on_click(move |_ev, _window, cx| {
-                                toggle_override_entity.update(cx, |this, cx| {
-                                    this.toggle_executable_override(cx);
-                                });
-                            }),
+                        div()
+                            .rounded(t.radius.md)
+                            .border_1()
+                            .border_color(if is_gp_focused(DownloadFocusTarget::ExeOverrideToggle) {
+                                t.colors.border_focus
+                            } else {
+                                t.colors.transparent
+                            })
+                            .child(
+                                Button::secondary(override_label)
+                                    .id("download_toggle_exe_override_btn")
+                                    .size(ButtonSize::Sm)
+                                    .tone(ButtonTone::Ghost)
+                                    .on_click(move |_ev, _window, cx| {
+                                        toggle_override_entity.update(cx, |this, cx| {
+                                            this.toggle_executable_override(cx);
+                                        });
+                                    }),
+                            ),
                     ),
             );
 
@@ -216,7 +264,21 @@ impl Render for DownloadGameModal {
                                 .text_color(t.colors.text_secondary)
                                 .child("Executable Override (.exe, optional)"),
                         )
-                        .child(self.executable_path_input.clone()),
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_1()
+                                .border_color(
+                                    if is_gp_focused(DownloadFocusTarget::ExePathText)
+                                        || is_gp_focused(DownloadFocusTarget::ExePathBrowse)
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(self.executable_path_input.clone()),
+                        ),
                 );
             }
 
@@ -276,14 +338,24 @@ impl Render for DownloadGameModal {
                             .child(format!("Preflight check unavailable: {err}")),
                     )
                     .child(
-                        Button::secondary("Retry")
-                            .id("dl_preflight_retry")
-                            .size(ButtonSize::Sm)
-                            .on_click(move |_, _, cx| {
-                                entity_retry.update(cx, |this, cx| {
-                                    this.fetch_preflight(cx);
-                                });
-                            }),
+                        div()
+                            .rounded(t.radius.md)
+                            .border_1()
+                            .border_color(if is_gp_focused(DownloadFocusTarget::PreflightRetry) {
+                                t.colors.border_focus
+                            } else {
+                                t.colors.transparent
+                            })
+                            .child(
+                                Button::secondary("Retry")
+                                    .id("dl_preflight_retry")
+                                    .size(ButtonSize::Sm)
+                                    .on_click(move |_, _, cx| {
+                                        entity_retry.update(cx, |this, cx| {
+                                            this.fetch_preflight(cx);
+                                        });
+                                    }),
+                            ),
                     ),
             );
         } else if let Some(pf) = &self.preflight {
@@ -343,7 +415,9 @@ impl Render for DownloadGameModal {
                                 t.colors.transparent
                             })
                             .border_1()
-                            .border_color(if is_selected {
+                            .border_color(if is_gp_focused(DownloadFocusTarget::OptionalPack(idx)) {
+                                t.colors.border_focus
+                            } else if is_selected {
                                 t.colors.accent_primary
                             } else {
                                 t.colors.border_subtle
@@ -666,8 +740,28 @@ impl Render for DownloadGameModal {
             .justify_end()
             .gap(t.scale.space_sm())
             .w_full()
-            .child(cancel_btn)
-            .child(submit_btn);
+            .child(
+                div()
+                    .rounded(t.radius.md)
+                    .border_1()
+                    .border_color(if is_gp_focused(DownloadFocusTarget::Cancel) {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .child(cancel_btn),
+            )
+            .child(
+                div()
+                    .rounded(t.radius.md)
+                    .border_1()
+                    .border_color(if is_gp_focused(DownloadFocusTarget::Submit) {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .child(submit_btn),
+            );
 
         let title = if self.game_id.is_empty() {
             "Install Game".to_string()
@@ -701,7 +795,15 @@ impl Render for DownloadGameModal {
         let entity_for_close = cx.entity().clone();
         let entity_for_backdrop = cx.entity().clone();
 
-        let frame = PopupFrame::new(title, body)
+        let scrollable_body = div()
+            .id("download_modal_body_scroll")
+            .overflow_y_scroll()
+            .track_scroll(&self.body_scroll)
+            .max_h(t.scale.island_history_max_height())
+            .w_full()
+            .child(body);
+
+        let frame = PopupFrame::new(title, scrollable_body)
             .footer(footer)
             .max_width(t.scale.modal_max_width())
             .on_close(move |_window, cx| {

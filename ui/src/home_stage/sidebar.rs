@@ -19,6 +19,7 @@ use hyperx_app_state::pick_game_icon_path;
 use hyperx_home_stage::compute_reordered_ids;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
+use crate::gamepad::cycle_index;
 use crate::home_stage::install_context_menu::InstallContextMenu;
 use crate::{inner_corner_radius, render_game_icon_with_grayscale};
 
@@ -319,6 +320,48 @@ impl Sidebar {
         items
     }
 
+    /// Selects the adjacent game in the sidebar dock (installed games followed by uninstalled catalog games).
+    pub fn select_adjacent_game(&self, delta: isize, cx: &mut Context<Self>) -> bool {
+        let entries = self.dock_entries(cx);
+        if entries.is_empty() {
+            return false;
+        }
+
+        let current_idx = {
+            let lib_read = self.library.read(cx);
+            if let Some(active_id) = lib_read.active_install_id.as_ref() {
+                entries
+                    .iter()
+                    .position(|(_, _, iid, _)| iid.as_ref() == Some(active_id))
+            } else if let Some(active_gid) = lib_read.selected_catalog_game_id.as_ref() {
+                entries
+                    .iter()
+                    .position(|(_, gid, iid, _)| iid.is_none() && gid == active_gid)
+            } else {
+                None
+            }
+        };
+
+        let Some(next_idx) = cycle_index(current_idx, entries.len(), delta) else {
+            return false;
+        };
+
+        let (_, gid, iid, _) = entries[next_idx].clone();
+        if let Some(id) = iid {
+            let backend = Arc::clone(&self.backend);
+            cx.spawn(async move |_entity, _cx| {
+                let _ = backend.select_install(&id).await;
+            })
+            .detach();
+        } else {
+            self.library.update(cx, |lib, cx| {
+                lib.select_catalog_game(gid);
+                cx.notify();
+            });
+        }
+        true
+    }
+
     fn sync_card_tooltips(&mut self, notify_existing: bool, cx: &mut Context<Self>) {
         let entries = self.dock_entries(cx);
         let valid_keys: HashSet<&str> = entries.iter().map(|(k, _, _, _)| k.as_str()).collect();
@@ -382,5 +425,19 @@ impl Render for Sidebar {
         }
 
         rail.child(cards_container)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_adjacent_index_wraps_around_and_handles_empty_or_single() {
+        assert_eq!(cycle_index(None, 0, 1), None);
+        assert_eq!(cycle_index(Some(0), 1, 1), Some(0));
+        assert_eq!(cycle_index(Some(0), 1, -1), Some(0));
+        assert_eq!(cycle_index(Some(0), 4, -1), Some(3));
+        assert_eq!(cycle_index(Some(3), 4, 1), Some(0));
     }
 }

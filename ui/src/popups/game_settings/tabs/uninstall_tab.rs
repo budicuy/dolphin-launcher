@@ -2,6 +2,7 @@ use gpui::{Context, ParentElement, Styled, Window, div};
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::tokens::DesignTokens;
 
+use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{can_confirm_uninstall, focusable_button, focusable_toggle, GameSettingsModal};
 
 impl GameSettingsModal {
@@ -61,12 +62,17 @@ impl GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("Delete Game Files on Disk"),
                             )
-                            .child(focusable_toggle(
-                                "gs_delete_game_files_toggle",
-                                &self.delete_game_files_toggle_focus,
-                                self.delete_game_files_toggle.clone(),
-                                window,
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::DeleteGameFiles,
+                                t,
                                 cx,
+                                focusable_toggle(
+                                    "gs_delete_game_files_toggle",
+                                    &self.delete_game_files_toggle_focus,
+                                    self.delete_game_files_toggle.clone(),
+                                    window,
+                                    cx,
+                                ),
                             )),
                     )
                     .child({
@@ -90,12 +96,17 @@ impl GameSettingsModal {
                                             .text_color(t.colors.text_primary)
                                             .child("Delete Game Data in Shared Prefix"),
                                     )
-                                    .child(focusable_toggle(
-                                        "gs_delete_prefix_toggle",
-                                        &self.delete_prefix_toggle_focus,
-                                        self.delete_prefix_toggle.clone(),
-                                        window,
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::DeletePrefix,
+                                        t,
                                         cx,
+                                        focusable_toggle(
+                                            "gs_delete_prefix_toggle",
+                                            &self.delete_prefix_toggle_focus,
+                                            self.delete_prefix_toggle.clone(),
+                                            window,
+                                            cx,
+                                        ),
                                     )),
                             )
                             .child(
@@ -126,12 +137,17 @@ impl GameSettingsModal {
                                     .text_color(t.colors.text_primary)
                                     .child("I understand this action is irreversible and will remove this game."),
                             )
-                            .child(focusable_toggle(
-                                "gs_ack_toggle",
-                                &self.ack_toggle_focus,
-                                self.ack_toggle.clone(),
-                                window,
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::AckToggle,
+                                t,
                                 cx,
+                                focusable_toggle(
+                                    "gs_ack_toggle",
+                                    &self.ack_toggle_focus,
+                                    self.ack_toggle.clone(),
+                                    window,
+                                    cx,
+                                ),
                             )),
                     )
                     .child({
@@ -140,28 +156,33 @@ impl GameSettingsModal {
                         div()
                             .flex()
                             .justify_end()
-                            .child(focusable_button(
-                                "gs_confirm_uninstall_btn",
-                                &self.confirm_uninstall_focus,
-                                Button::new(if is_busy {
-                                    "Uninstalling..."
-                                } else {
-                                    "Confirm Uninstall"
-                                })
-                                .size(ButtonSize::Md)
-                                .disabled(!can_uninstall || is_busy)
-                                .tone(if can_uninstall && !is_busy {
-                                    ButtonTone::Danger
-                                } else {
-                                    ButtonTone::Ghost
-                                }),
-                                window,
+                            .child(self.gamepad_focus_ring(
+                                SettingsFocusTarget::ConfirmUninstall,
+                                t,
                                 cx,
-                                move |_window, cx| {
-                                    entity_uninstall.update(cx, |this, cx| {
-                                        this.confirm_uninstall(cx);
-                                    });
-                                },
+                                focusable_button(
+                                    "gs_confirm_uninstall_btn",
+                                    &self.confirm_uninstall_focus,
+                                    Button::new(if is_busy {
+                                        "Uninstalling..."
+                                    } else {
+                                        "Confirm Uninstall"
+                                    })
+                                    .size(ButtonSize::Md)
+                                    .disabled(!can_uninstall || is_busy)
+                                    .tone(if can_uninstall && !is_busy {
+                                        ButtonTone::Danger
+                                    } else {
+                                        ButtonTone::Ghost
+                                    }),
+                                    window,
+                                    cx,
+                                    move |_window, cx| {
+                                        entity_uninstall.update(cx, |this, cx| {
+                                            this.confirm_uninstall(cx);
+                                        });
+                                    },
+                                ),
                             ))
                     })
     }

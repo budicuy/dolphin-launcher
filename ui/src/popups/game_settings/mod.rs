@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Window, div,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window,
+    div,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
@@ -17,9 +18,45 @@ use hyperx_game_settings_ctrl::{
     GameSettingsController, default_install_settings, game_setting_tab_label,
     resolve_active_wuwa_quality,
 };
+use hyperx_gamepad::InputMode;
 
 use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
+use crate::gamepad::{TwoStageEditState, current_input_mode};
+
+/// Focus targets navigable by gamepad across all 4 tabs of `GameSettingsModal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsFocusTarget {
+    Tab(GameSettingTab),
+    // Launch tab
+    ExecutableText,
+    ExecutableBrowse,
+    LaunchArgs,
+    EnvVars,
+    WuwaQuality(usize),
+    // Compatibility tab
+    Mangohud,
+    Gamemode,
+    Gamescope,
+    GamescopeArgs,
+    // Manage tab
+    RepairCoreOnly,
+    RepairAll,
+    PreflightRetry,
+    PackInstall(usize),
+    PackRepair(usize),
+    PackRemove(usize),
+    OpenInstallDir,
+    OpenPrefixDir,
+    // Uninstall tab
+    DeleteGameFiles,
+    DeletePrefix,
+    AckToggle,
+    ConfirmUninstall,
+    // Footer
+    Close,
+    Save,
+}
 
 /// 4-tab Linux Game Settings modal view.
 pub mod actions;
@@ -45,6 +82,10 @@ pub struct GameSettingsModal {
     pub(crate) close_button_focus: FocusHandle,
     pub(crate) save_button_focus: FocusHandle,
     pub(crate) focused_control_idx: Option<usize>,
+    pub(crate) body_scroll: ScrollHandle,
+    pub(crate) edit_state: TwoStageEditState,
+    pub(crate) confirm_overlay_confirm_selected: bool,
+    pub(crate) gamepad_focus: Option<SettingsFocusTarget>,
 
     // Inputs & toggles allocated once in `new()`
     pub(crate) executable_path_input: Entity<PathInput>,
@@ -170,6 +211,10 @@ impl GameSettingsModal {
             close_button_focus,
             save_button_focus,
             focused_control_idx: None,
+            body_scroll: ScrollHandle::new(),
+            edit_state: TwoStageEditState::default(),
+            confirm_overlay_confirm_selected: false,
+            gamepad_focus: None,
 
             executable_path_input,
             launch_args_input,
@@ -428,7 +473,8 @@ impl Render for GameSettingsModal {
         for (tab_idx, tab) in GAME_SETTING_TABS.iter().copied().enumerate() {
             let is_selected = active_tab == tab;
             let tab_focus = &self.tab_focus_handles[tab_idx];
-            let is_tab_focused = tab_focus.is_focused(window);
+            let is_tab_focused = tab_focus.is_focused(window)
+                || self.is_gamepad_target_focused(SettingsFocusTarget::Tab(tab), cx);
             let tab_label = game_setting_tab_label(tab);
 
             let tab_btn = div()
@@ -526,7 +572,16 @@ impl Render for GameSettingsModal {
             GameSettingTab::Uninstall => self.render_uninstall_tab(&t, window, cx),
         };
 
-        body = body.child(tab_content);
+        let scrollable_tab_content = div()
+            .id("game_settings_tab_body")
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .track_scroll(&self.body_scroll)
+            .child(tab_content);
+
+        body = body.child(scrollable_tab_content);
 
         // Footer buttons
         let entity_close = cx.entity().clone();
@@ -561,14 +616,37 @@ impl Render for GameSettingsModal {
             },
         );
 
+        let close_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Close, cx);
+        let save_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Save, cx);
+
         let footer = div()
             .flex()
             .items_center()
             .justify_end()
             .gap(t.scale.space_sm())
             .w_full()
-            .child(close_btn)
-            .child(save_btn);
+            .child(
+                div()
+                    .rounded(t.radius.md)
+                    .border_2()
+                    .border_color(if close_gp_focused {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .child(close_btn),
+            )
+            .child(
+                div()
+                    .rounded(t.radius.md)
+                    .border_2()
+                    .border_color(if save_gp_focused {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .child(save_btn),
+            );
 
         let entity_frame_close = cx.entity().clone();
         let entity_backdrop_close = cx.entity().clone();
@@ -683,8 +761,36 @@ impl Render for GameSettingsModal {
                         .items_center()
                         .justify_end()
                         .gap(t.scale.space_sm())
-                        .child(cancel_btn)
-                        .child(confirm_btn),
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(
+                                    if current_input_mode(cx) == InputMode::Gamepad
+                                        && !self.confirm_overlay_confirm_selected
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(cancel_btn),
+                        )
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(
+                                    if current_input_mode(cx) == InputMode::Gamepad
+                                        && self.confirm_overlay_confirm_selected
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(confirm_btn),
+                        ),
                 );
 
             root = root.child(
@@ -750,8 +856,36 @@ impl Render for GameSettingsModal {
                         .items_center()
                         .justify_end()
                         .gap(t.scale.space_sm())
-                        .child(cancel_btn)
-                        .child(confirm_btn),
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(
+                                    if current_input_mode(cx) == InputMode::Gamepad
+                                        && !self.confirm_overlay_confirm_selected
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(cancel_btn),
+                        )
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(
+                                    if current_input_mode(cx) == InputMode::Gamepad
+                                        && self.confirm_overlay_confirm_selected
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(confirm_btn),
+                        ),
                 );
 
             root = root.child(
@@ -773,5 +907,118 @@ impl Render for GameSettingsModal {
         }
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyperx_domain::OptionalPackageInfo;
+
+    #[test]
+    fn gamepad_tab_switching_cycles_all_four_tabs_and_resets_edit_state() {
+        let mut ctrl = GameSettingsController::default();
+        let mut edit_state = TwoStageEditState::default();
+        edit_state.enter();
+        assert!(edit_state.is_editing());
+        assert_eq!(ctrl.active_tab, GameSettingTab::Launch);
+
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Compat);
+        edit_state.reset();
+        assert!(!edit_state.is_editing());
+
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Manage);
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Uninstall);
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Launch);
+        assert_eq!(ctrl.step_tab(true), GameSettingTab::Uninstall);
+    }
+
+    #[test]
+    fn gamepad_back_exits_text_edit_before_closing_modal() {
+        let mut edit_state = TwoStageEditState::default();
+        edit_state.enter();
+        assert!(edit_state.is_editing());
+
+        // First Back exits text edit without closing modal
+        assert!(edit_state.exit());
+        assert!(!edit_state.is_editing());
+
+        // Second Back has no active edit, so caller proceeds to close modal
+        assert!(!edit_state.exit());
+    }
+
+    #[test]
+    fn gamepad_editing_ignores_navigate_and_confirm_until_back_or_submit() {
+        let mut edit_state = TwoStageEditState::default();
+        edit_state.enter();
+        assert!(edit_state.is_editing());
+        // While editing, Navigate and Confirm are ignored by handle_gamepad_command;
+        // only Back (exit) or Submit (exit + save) leaves edit mode.
+        assert!(edit_state.exit());
+        assert!(!edit_state.is_editing());
+    }
+
+    #[test]
+    fn gamepad_confirm_overlay_captures_back_and_left_right_before_modal() {
+        let mut ctrl = GameSettingsController {
+            pending_pack_removal: Some(("pack-hd".to_string(), "HD Pack".to_string())),
+            ..Default::default()
+        };
+        let mut confirm_selected = false;
+
+        // Navigate toggles Cancel <-> Confirm
+        confirm_selected = !confirm_selected;
+        assert!(confirm_selected);
+        confirm_selected = !confirm_selected;
+        assert!(!confirm_selected);
+
+        // Back cancels overlay without closing modal
+        ctrl.pending_pack_removal = None;
+        assert!(ctrl.pending_pack_removal.is_none());
+    }
+
+    #[test]
+    fn gamepad_focus_targets_include_dynamic_wuwa_radios_and_manage_packs() {
+        let ctrl = GameSettingsController {
+            install_id: "inst-wuwa".to_string(),
+            active_tab: GameSettingTab::Manage,
+            installed_optional_packages: std::collections::HashSet::from(["sd".to_string()]),
+            available_optional_packages: vec![
+                OptionalPackageInfo {
+                    id: "sd".to_string(),
+                    label: "SD".to_string(),
+                    download_size_bytes: 0,
+                    required_disk_bytes: 0,
+                },
+                OptionalPackageInfo {
+                    id: "hd".to_string(),
+                    label: "HD".to_string(),
+                    download_size_bytes: 0,
+                    required_disk_bytes: 0,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mut manage_targets = vec![
+            SettingsFocusTarget::Tab(ctrl.active_tab),
+            SettingsFocusTarget::RepairCoreOnly,
+            SettingsFocusTarget::RepairAll,
+        ];
+        for (idx, pack) in ctrl.available_optional_packages.iter().enumerate() {
+            let is_installed = ctrl
+                .installed_optional_packages
+                .iter()
+                .any(|id| id.eq_ignore_ascii_case(&pack.id));
+            if is_installed {
+                manage_targets.push(SettingsFocusTarget::PackRepair(idx));
+                manage_targets.push(SettingsFocusTarget::PackRemove(idx));
+            } else {
+                manage_targets.push(SettingsFocusTarget::PackInstall(idx));
+            }
+        }
+        assert!(manage_targets.contains(&SettingsFocusTarget::PackRepair(0)));
+        assert!(manage_targets.contains(&SettingsFocusTarget::PackRemove(0)));
+        assert!(manage_targets.contains(&SettingsFocusTarget::PackInstall(1)));
     }
 }

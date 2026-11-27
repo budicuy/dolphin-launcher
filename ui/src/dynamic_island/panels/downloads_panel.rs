@@ -13,8 +13,26 @@ use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, SpeedChart
 use hyperx_app_state::{
     format_bytes, format_eta, format_speed, format_speed_bps, move_job_down, move_job_up,
 };
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
+use crate::gamepad::{current_input_mode, cycle_index};
+
+/// Focusable control target within [`IslandDownloadsPanel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadsFocusTarget {
+    PauseRunning(JobId),
+    CancelRunning(JobId),
+    MoveUpQueued(JobId),
+    MoveDownQueued(JobId),
+    StartNowQueued(JobId),
+    PauseQueued(JobId),
+    CancelQueued(JobId),
+    ResumePaused(JobId),
+    CancelPaused(JobId),
+    ClearCompleted,
+    RemoveCompleted(JobId),
+}
 
 /// Dynamic Island Downloads panel rendering live Net/Disk throughput charts and queue controls.
 pub struct IslandDownloadsPanel {
@@ -23,6 +41,7 @@ pub struct IslandDownloadsPanel {
     library: Entity<LibraryEntity>,
     session: Entity<SessionEntity>,
     hover_sample_idx: Option<usize>,
+    focused_target: Option<usize>,
 }
 
 impl IslandDownloadsPanel {
@@ -45,7 +64,142 @@ impl IslandDownloadsPanel {
             library,
             session,
             hover_sample_idx: None,
+            focused_target: None,
         }
+    }
+
+    /// Resets the gamepad focus index when switching away from this panel.
+    pub fn reset_gamepad_focus(&mut self) {
+        self.focused_target = None;
+    }
+
+    /// Returns all currently interactive queue control targets in visual order.
+    pub fn focus_targets(&self, cx: &App) -> Vec<DownloadsFocusTarget> {
+        let q = &self.queue.read(cx).snapshot;
+        let mut targets = Vec::new();
+        if let Some(running) = q.running.as_ref() {
+            targets.push(DownloadsFocusTarget::PauseRunning(running.id.clone()));
+            targets.push(DownloadsFocusTarget::CancelRunning(running.id.clone()));
+        }
+        let queued = &q.queued;
+        for (idx, job) in queued.iter().enumerate() {
+            if idx > 0 {
+                targets.push(DownloadsFocusTarget::MoveUpQueued(job.id.clone()));
+            }
+            if idx + 1 < queued.len() {
+                targets.push(DownloadsFocusTarget::MoveDownQueued(job.id.clone()));
+            }
+            targets.push(DownloadsFocusTarget::StartNowQueued(job.id.clone()));
+            targets.push(DownloadsFocusTarget::PauseQueued(job.id.clone()));
+            targets.push(DownloadsFocusTarget::CancelQueued(job.id.clone()));
+        }
+        for job in &q.paused_jobs {
+            targets.push(DownloadsFocusTarget::ResumePaused(job.id.clone()));
+            targets.push(DownloadsFocusTarget::CancelPaused(job.id.clone()));
+        }
+        let completed = &q.completed;
+        if !completed.is_empty() {
+            targets.push(DownloadsFocusTarget::ClearCompleted);
+            for job in completed.iter() {
+                targets.push(DownloadsFocusTarget::RemoveCompleted(job.id.clone()));
+            }
+        }
+        targets
+    }
+
+    /// Handles gamepad navigation and confirmation for queue controls.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let targets = self.focus_targets(cx);
+        if targets.is_empty() {
+            self.focused_target = None;
+            return false;
+        }
+        match cmd {
+            GamepadCommand::Navigate(dir) => {
+                let delta = match dir {
+                    Direction::Up | Direction::Left => -1,
+                    Direction::Down | Direction::Right => 1,
+                };
+                self.focused_target = cycle_index(self.focused_target, targets.len(), delta);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Confirm => {
+                let idx = self.focused_target.unwrap_or(0).min(targets.len() - 1);
+                self.focused_target = Some(idx);
+                let target = targets[idx].clone();
+                self.activate_focus_target(target, cx);
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn activate_focus_target(&mut self, target: DownloadsFocusTarget, cx: &mut Context<Self>) {
+        match target {
+            DownloadsFocusTarget::PauseRunning(id) | DownloadsFocusTarget::PauseQueued(id) => {
+                self.send_queue_command(QueueCommand::Pause(id), cx);
+            }
+            DownloadsFocusTarget::CancelRunning(id)
+            | DownloadsFocusTarget::CancelQueued(id)
+            | DownloadsFocusTarget::CancelPaused(id) => {
+                self.send_queue_command(QueueCommand::Cancel(id), cx);
+            }
+            DownloadsFocusTarget::MoveUpQueued(id) => {
+                let queued = &self.queue.read(cx).snapshot.queued;
+                if let Some(pos) = queued.iter().position(|j| j.id == id) {
+                    let next_ids = move_job_up(queued, pos);
+                    self.send_queue_command(QueueCommand::Reorder(next_ids), cx);
+                }
+            }
+            DownloadsFocusTarget::MoveDownQueued(id) => {
+                let queued = &self.queue.read(cx).snapshot.queued;
+                if let Some(pos) = queued.iter().position(|j| j.id == id) {
+                    let next_ids = move_job_down(queued, pos);
+                    self.send_queue_command(QueueCommand::Reorder(next_ids), cx);
+                }
+            }
+            DownloadsFocusTarget::StartNowQueued(id) => {
+                self.send_queue_command(QueueCommand::Prioritize(id), cx);
+            }
+            DownloadsFocusTarget::ResumePaused(id) => {
+                self.send_queue_command(QueueCommand::Resume(id), cx);
+            }
+            DownloadsFocusTarget::ClearCompleted => {
+                self.send_queue_command(QueueCommand::ClearCompleted, cx);
+            }
+            DownloadsFocusTarget::RemoveCompleted(id) => {
+                self.remove_completed_job(id, cx);
+            }
+        }
+    }
+
+    fn active_focus_target(&self, cx: &App) -> Option<DownloadsFocusTarget> {
+        if current_input_mode(cx) != InputMode::Gamepad {
+            return None;
+        }
+        let targets = self.focus_targets(cx);
+        let idx = self.focused_target?;
+        targets.get(idx).cloned()
+    }
+
+    fn focus_ring(el: impl IntoElement, focused: bool, t: &DesignTokens) -> gpui::AnyElement {
+        div()
+            .rounded(t.radius.sm)
+            .border_2()
+            .border_color(if focused {
+                t.colors.border_focus
+            } else {
+                t.colors.transparent
+            })
+            .child(el)
+            .into_any_element()
     }
 
     /// Dispatches a `QueueCommand` asynchronously to the launcher backend.
@@ -317,7 +471,19 @@ impl Render for IslandDownloadsPanel {
                                     .items_center()
                                     .gap(t.scale.space_xxs())
                                     .child(
-                                        Button::new("Pause")
+                                    div()
+                                        .rounded(t.radius.md)
+                                        .border(t.scale.border_thin())
+                                        .border_color(if self.active_focus_target(cx).as_ref()
+                                        == Some(&DownloadsFocusTarget::PauseRunning(
+                                            pause_id.clone(),
+                                        ))
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.border_subtle
+                                    })
+                                        .child(Button::new("Pause")
                                             .id(("island_dl_pause_running", idx))
                                             .tone(ButtonTone::Secondary)
                                             .size(ButtonSize::Sm)
@@ -326,9 +492,9 @@ impl Render for IslandDownloadsPanel {
                                                     QueueCommand::Pause(pause_id.clone()),
                                                     cx,
                                                 );
-                                            })),
+                                            })))
                                     )
-                                    .child(
+                                    .child(Self::focus_ring(
                                         Button::new("Cancel")
                                             .id(("island_dl_cancel_running", idx))
                                             .tone(ButtonTone::Danger)
@@ -339,7 +505,12 @@ impl Render for IslandDownloadsPanel {
                                                     cx,
                                                 );
                                             })),
-                                    ),
+                                        self.active_focus_target(cx).as_ref()
+                                            == Some(&DownloadsFocusTarget::CancelRunning(
+                                                job.id.clone(),
+                                            )),
+                                        &t,
+                                    )),
                             ),
                     )
                     .child(
@@ -428,7 +599,7 @@ impl Render for IslandDownloadsPanel {
                                 .flex()
                                 .items_center()
                                 .gap(t.scale.space_xxs())
-                                .child(
+                                .child(Self::focus_ring(
                                     Button::new("Resume")
                                         .id(("island_dl_resume", idx))
                                         .tone(ButtonTone::Primary)
@@ -439,8 +610,13 @@ impl Render for IslandDownloadsPanel {
                                                 cx,
                                             );
                                         })),
-                                )
-                                .child(
+                                    self.active_focus_target(cx).as_ref()
+                                        == Some(&DownloadsFocusTarget::ResumePaused(
+                                            job.id.clone(),
+                                        )),
+                                    &t,
+                                ))
+                                .child(Self::focus_ring(
                                     Button::new("Cancel")
                                         .id(("island_dl_cancel_paused", idx))
                                         .tone(ButtonTone::Danger)
@@ -451,7 +627,12 @@ impl Render for IslandDownloadsPanel {
                                                 cx,
                                             );
                                         })),
-                                ),
+                                    self.active_focus_target(cx).as_ref()
+                                        == Some(&DownloadsFocusTarget::CancelPaused(
+                                            job.id.clone(),
+                                        )),
+                                    &t,
+                                )),
                         ),
                 );
             }
@@ -477,17 +658,36 @@ impl Render for IslandDownloadsPanel {
                                 .child("Completed"),
                         )
                         .child(
-                            Button::new("Clear History")
-                                .id("island_dl_clear_history")
-                                .tone(ButtonTone::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.send_queue_command(QueueCommand::ClearCompleted, cx);
-                                })),
+                            div()
+                                .rounded(t.radius.sm)
+                                .border_2()
+                                .border_color(
+                                    if self.active_focus_target(cx).as_ref()
+                                        == Some(&DownloadsFocusTarget::ClearCompleted)
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(
+                                    Button::new("Clear History")
+                                        .id("island_dl_clear_history")
+                                        .tone(ButtonTone::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.send_queue_command(
+                                                QueueCommand::ClearCompleted,
+                                                cx,
+                                            );
+                                        })),
+                                ),
                         ),
                 );
             for (idx, job) in snap.completed.iter().enumerate() {
                 let remove_id = job.id.clone();
+                let remove_focused = self.active_focus_target(cx).as_ref()
+                    == Some(&DownloadsFocusTarget::RemoveCompleted(job.id.clone()));
                 completed_list = completed_list.child(
                     div()
                         .p(t.scale.space_xs())
@@ -509,13 +709,23 @@ impl Render for IslandDownloadsPanel {
                                 .child(job.title.clone()),
                         )
                         .child(
-                            Button::new("Remove")
-                                .id(("island_dl_remove_done", idx))
-                                .tone(ButtonTone::Ghost)
-                                .size(ButtonSize::Sm)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.remove_completed_job(remove_id.clone(), cx);
-                                })),
+                            div()
+                                .rounded(t.radius.sm)
+                                .border_2()
+                                .border_color(if remove_focused {
+                                    t.colors.border_focus
+                                } else {
+                                    t.colors.transparent
+                                })
+                                .child(
+                                    Button::new("Remove")
+                                        .id(("island_dl_remove_done", idx))
+                                        .tone(ButtonTone::Ghost)
+                                        .size(ButtonSize::Sm)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.remove_completed_job(remove_id.clone(), cx);
+                                        })),
+                                ),
                         ),
                 );
             }
@@ -561,6 +771,20 @@ impl IslandDownloadsPanel {
         let can_up = idx > 0;
         let can_down = idx + 1 < all_queued.len();
 
+        let active_target = self.active_focus_target(cx);
+        let focus_box = |target: DownloadsFocusTarget, btn: Button| {
+            let focused = active_target.as_ref() == Some(&target);
+            div()
+                .rounded(t.radius.sm)
+                .border_2()
+                .border_color(if focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.transparent
+                })
+                .child(btn)
+        };
+
         div()
             .p(t.scale.space_xs())
             .rounded(t.radius.md)
@@ -595,7 +819,8 @@ impl IslandDownloadsPanel {
                     .flex()
                     .items_center()
                     .gap(t.scale.space_xxs())
-                    .child(
+                    .child(focus_box(
+                        DownloadsFocusTarget::MoveUpQueued(job.id.clone()),
                         Button::new("↑")
                             .id(("island_dl_up", idx))
                             .tone(ButtonTone::Ghost)
@@ -604,8 +829,9 @@ impl IslandDownloadsPanel {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(QueueCommand::Reorder(up_ids.clone()), cx);
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(focus_box(
+                        DownloadsFocusTarget::MoveDownQueued(job.id.clone()),
                         Button::new("↓")
                             .id(("island_dl_down", idx))
                             .tone(ButtonTone::Ghost)
@@ -617,8 +843,9 @@ impl IslandDownloadsPanel {
                                     cx,
                                 );
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(focus_box(
+                        DownloadsFocusTarget::StartNowQueued(job.id.clone()),
                         Button::new("Start Now")
                             .id(("island_dl_prio", idx))
                             .tone(ButtonTone::Primary)
@@ -629,8 +856,9 @@ impl IslandDownloadsPanel {
                                     cx,
                                 );
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(focus_box(
+                        DownloadsFocusTarget::PauseQueued(job.id.clone()),
                         Button::new("Pause")
                             .id(("island_dl_pause_q", idx))
                             .tone(ButtonTone::Ghost)
@@ -638,8 +866,9 @@ impl IslandDownloadsPanel {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(QueueCommand::Pause(pause_id.clone()), cx);
                             })),
-                    )
-                    .child(
+                    ))
+                    .child(focus_box(
+                        DownloadsFocusTarget::CancelQueued(job.id.clone()),
                         Button::new("Cancel")
                             .id(("island_dl_cancel_q", idx))
                             .tone(ButtonTone::Danger)
@@ -650,7 +879,7 @@ impl IslandDownloadsPanel {
                                     cx,
                                 );
                             })),
-                    ),
+                    )),
             )
     }
 }

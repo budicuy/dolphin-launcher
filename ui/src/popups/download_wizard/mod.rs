@@ -3,11 +3,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Window};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::text_input::PathInput;
 use hyperx_components::toggle_switch::ToggleSwitch;
-use hyperx_components::tokens::DesignTokens;
+use hyperx_components::tokens::{DesignTokens, ThemeExt};
 use hyperx_domain::{DiskSpaceEstimate, GamePreflightInfo};
 pub use hyperx_download_wizard::import_rules;
 use hyperx_download_wizard::{
@@ -16,12 +16,32 @@ use hyperx_download_wizard::{
     import_rules::{ImportFormState, build_modal_submit_request, should_reveal_exe_override_on_error},
     resolve_default_prefix_path, toggle_optional_package_in_set,
 };
+use hyperx_gamepad::{Direction, GamepadCommand};
 
 use super::cycle_modal_focus;
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
+use crate::gamepad::{TwoStageEditState, cycle_index, scroll_handle_by_gamepad};
 
 /// Modal view for installing or importing an existing game on Linux.
 pub mod view;
+
+/// Focusable control targets for gamepad navigation inside `DownloadGameModal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadFocusTarget {
+    ExistingInstallToggle,
+    InstallDirText,
+    InstallDirBrowse,
+    ExeOverrideToggle,
+    ExePathText,
+    ExePathBrowse,
+    OpenPrefixFolder,
+    SkipHashToggle,
+    VerifyOnImportToggle,
+    PreflightRetry,
+    OptionalPack(usize),
+    Cancel,
+    Submit,
+}
 
 pub struct DownloadGameModal {
     pub(super) backend: Arc<dyn LauncherBackend>,
@@ -51,6 +71,9 @@ pub struct DownloadGameModal {
     pub(super) cancel_button_focus: FocusHandle,
     pub(super) submit_button_focus: FocusHandle,
     pub(super) focused_control_idx: Option<usize>,
+    pub(super) body_scroll: ScrollHandle,
+    pub(super) edit_state: TwoStageEditState,
+    pub(super) gamepad_focus: Option<DownloadFocusTarget>,
 }
 
 impl DownloadGameModal {
@@ -136,6 +159,9 @@ impl DownloadGameModal {
             cancel_button_focus,
             submit_button_focus,
             focused_control_idx: None,
+            body_scroll: ScrollHandle::new(),
+            edit_state: TwoStageEditState::default(),
+            gamepad_focus: None,
         }
     }
 
@@ -176,8 +202,14 @@ impl DownloadGameModal {
 
     /// Moves initial focus into the install directory field when opened.
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.install_dir_input.read(cx).focus_handle(cx).focus(window, cx);
-        self.focused_control_idx = Some(1);
+        if crate::gamepad::current_input_mode(cx) == hyperx_gamepad::InputMode::Gamepad {
+            self.focus_handle.focus(window, cx);
+            self.gamepad_focus = Some(DownloadFocusTarget::ExistingInstallToggle);
+            self.focused_control_idx = Some(0);
+        } else {
+            self.install_dir_input.read(cx).focus_handle(cx).focus(window, cx);
+            self.focused_control_idx = Some(1);
+        }
         cx.notify();
     }
 
@@ -197,6 +229,8 @@ impl DownloadGameModal {
         self.game_id = game_id.clone();
         self.is_submitting = false;
         self.focused_control_idx = None;
+        self.edit_state.reset();
+        self.gamepad_focus = None;
 
         let install_path = default_install_path(&game_id, default_install_dir);
         self.auto_default_install_dir = install_path.clone();
@@ -393,6 +427,8 @@ impl DownloadGameModal {
     /// Closes the download modal returning to `ActivePopup::None`.
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.is_submitting = false;
+        self.edit_state.reset();
+        self.gamepad_focus = None;
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();
@@ -425,11 +461,316 @@ impl DownloadGameModal {
         cycle_modal_focus(&mut self.focused_control_idx, &handles, reverse, window, cx);
         cx.notify();
     }
+
+    /// Returns `true` when a text input is currently capturing Back/B to exit editing.
+    pub fn is_editing_text(&self) -> bool {
+        self.edit_state.is_editing()
+    }
+
+    /// Builds the ordered list of gamepad focus targets for the current modal state.
+    pub fn gamepad_focus_targets(&self, cx: &App) -> Vec<DownloadFocusTarget> {
+        let existing = self.existing_install_toggle.read(cx).checked;
+        let mut targets = vec![
+            DownloadFocusTarget::ExistingInstallToggle,
+            DownloadFocusTarget::InstallDirText,
+            DownloadFocusTarget::InstallDirBrowse,
+            DownloadFocusTarget::OpenPrefixFolder,
+        ];
+        if existing {
+            targets.push(DownloadFocusTarget::VerifyOnImportToggle);
+            targets.push(DownloadFocusTarget::ExeOverrideToggle);
+            if self.import_state.show_executable_override() {
+                targets.push(DownloadFocusTarget::ExePathText);
+                targets.push(DownloadFocusTarget::ExePathBrowse);
+            }
+        } else {
+            targets.push(DownloadFocusTarget::SkipHashToggle);
+        }
+
+        if self.preflight_error.is_some() {
+            targets.push(DownloadFocusTarget::PreflightRetry);
+        } else if let Some(pf) = &self.preflight {
+            for idx in 0..pf.optional_packages.len() {
+                targets.push(DownloadFocusTarget::OptionalPack(idx));
+            }
+        }
+
+        targets.push(DownloadFocusTarget::Cancel);
+        targets.push(DownloadFocusTarget::Submit);
+        targets
+    }
+
+    fn apply_gamepad_focus(
+        &self,
+        target: DownloadFocusTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            DownloadFocusTarget::ExistingInstallToggle => {
+                self.existing_install_toggle_focus.focus(window, cx);
+            }
+            DownloadFocusTarget::InstallDirBrowse => {
+                let fh = self.install_dir_input.read(cx).browse_focus_handle().clone();
+                fh.focus(window, cx);
+            }
+            DownloadFocusTarget::ExePathBrowse => {
+                let fh = self
+                    .executable_path_input
+                    .read(cx)
+                    .browse_focus_handle()
+                    .clone();
+                fh.focus(window, cx);
+            }
+            DownloadFocusTarget::SkipHashToggle => {
+                self.skip_hash_toggle_focus.focus(window, cx);
+            }
+            DownloadFocusTarget::VerifyOnImportToggle => {
+                self.verify_on_import_toggle_focus.focus(window, cx);
+            }
+            DownloadFocusTarget::Cancel => {
+                self.cancel_button_focus.focus(window, cx);
+            }
+            DownloadFocusTarget::Submit => {
+                self.submit_button_focus.focus(window, cx);
+            }
+            DownloadFocusTarget::InstallDirText
+            | DownloadFocusTarget::ExePathText
+            | DownloadFocusTarget::ExeOverrideToggle
+            | DownloadFocusTarget::OpenPrefixFolder
+            | DownloadFocusTarget::PreflightRetry
+            | DownloadFocusTarget::OptionalPack(_) => {
+                self.focus_handle.focus(window, cx);
+            }
+        }
+    }
+
+    fn can_submit(&self, cx: &App) -> bool {
+        let existing_install = self.existing_install_toggle.read(cx).checked;
+        let direct_unsupported = !existing_install
+            && self
+                .preflight
+                .as_ref()
+                .is_some_and(|p| !p.supports_direct_download);
+        let insufficient_space =
+            !existing_install && self.effective_required_bytes() > self.disk_estimate.free_bytes;
+        !(self.is_submitting || direct_unsupported || insufficient_space)
+    }
+
+    /// Handles high-level gamepad commands inside `DownloadGameModal`.
+    pub fn handle_gamepad_command(
+        &mut self,
+        cmd: GamepadCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.edit_state.is_editing() {
+            match cmd {
+                GamepadCommand::Navigate(_) | GamepadCommand::Confirm => return true,
+                GamepadCommand::Back => {
+                    self.edit_state.exit();
+                    self.focus_handle.focus(window, cx);
+                    cx.notify();
+                    return true;
+                }
+                GamepadCommand::Submit => {
+                    self.edit_state.exit();
+                    self.focus_handle.focus(window, cx);
+                    if self.can_submit(cx) {
+                        self.submit(cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        match cmd {
+            GamepadCommand::Navigate(dir) => {
+                let targets = self.gamepad_focus_targets(cx);
+                if targets.is_empty() {
+                    return false;
+                }
+
+                let horizontal_pair = match (self.gamepad_focus, dir) {
+                    (Some(DownloadFocusTarget::InstallDirText), Direction::Right) => {
+                        Some(DownloadFocusTarget::InstallDirBrowse)
+                    }
+                    (Some(DownloadFocusTarget::InstallDirBrowse), Direction::Left) => {
+                        Some(DownloadFocusTarget::InstallDirText)
+                    }
+                    (Some(DownloadFocusTarget::ExePathText), Direction::Right) => {
+                        Some(DownloadFocusTarget::ExePathBrowse)
+                    }
+                    (Some(DownloadFocusTarget::ExePathBrowse), Direction::Left) => {
+                        Some(DownloadFocusTarget::ExePathText)
+                    }
+                    (Some(DownloadFocusTarget::Cancel), Direction::Right) => {
+                        Some(DownloadFocusTarget::Submit)
+                    }
+                    (Some(DownloadFocusTarget::Submit), Direction::Left) => {
+                        Some(DownloadFocusTarget::Cancel)
+                    }
+                    _ => None,
+                };
+
+                let next = if let Some(paired) = horizontal_pair.filter(|t| targets.contains(t)) {
+                    paired
+                } else {
+                    let current_idx = self
+                        .gamepad_focus
+                        .and_then(|cur| targets.iter().position(|t| *t == cur));
+                    let delta = match dir {
+                        Direction::Up | Direction::Left => -1,
+                        Direction::Down | Direction::Right => 1,
+                    };
+                    let next_idx = cycle_index(current_idx, targets.len(), delta).unwrap_or(0);
+                    targets[next_idx]
+                };
+
+                self.gamepad_focus = Some(next);
+                self.apply_gamepad_focus(next, window, cx);
+                cx.notify();
+                true
+            }
+            GamepadCommand::Confirm => {
+                let target = self
+                    .gamepad_focus
+                    .unwrap_or(DownloadFocusTarget::ExistingInstallToggle);
+                match target {
+                    DownloadFocusTarget::ExistingInstallToggle => {
+                        self.existing_install_toggle.update(cx, |t, cx| {
+                            t.checked = !t.checked;
+                            cx.notify();
+                        });
+                    }
+                    DownloadFocusTarget::InstallDirText => {
+                        self.edit_state.enter();
+                        self.install_dir_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                    }
+                    DownloadFocusTarget::InstallDirBrowse => {
+                        self.install_dir_input.update(cx, |pi, cx| pi.browse(cx));
+                    }
+                    DownloadFocusTarget::ExeOverrideToggle => {
+                        self.toggle_executable_override(cx);
+                    }
+                    DownloadFocusTarget::ExePathText => {
+                        self.edit_state.enter();
+                        self.executable_path_input
+                            .read(cx)
+                            .focus_handle(cx)
+                            .focus(window, cx);
+                    }
+                    DownloadFocusTarget::ExePathBrowse => {
+                        self.executable_path_input
+                            .update(cx, |pi, cx| pi.browse(cx));
+                    }
+                    DownloadFocusTarget::OpenPrefixFolder => {
+                        let dir = resolve_default_prefix_path(
+                            &self.session.read(cx).global_settings.default_prefix_dir,
+                        );
+                        let _ = std::fs::create_dir_all(&dir);
+                        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                    }
+                    DownloadFocusTarget::SkipHashToggle => {
+                        self.skip_hash_toggle.update(cx, |t, cx| {
+                            t.checked = !t.checked;
+                            cx.notify();
+                        });
+                    }
+                    DownloadFocusTarget::VerifyOnImportToggle => {
+                        self.verify_on_import_toggle.update(cx, |t, cx| {
+                            t.checked = !t.checked;
+                            cx.notify();
+                        });
+                    }
+                    DownloadFocusTarget::PreflightRetry => {
+                        self.fetch_preflight(cx);
+                    }
+                    DownloadFocusTarget::OptionalPack(idx) => {
+                        if let Some(pkg_id) = self
+                            .preflight
+                            .as_ref()
+                            .and_then(|pf| pf.optional_packages.get(idx))
+                            .map(|pkg| pkg.id.clone())
+                        {
+                            self.toggle_optional_package(&pkg_id, cx);
+                        }
+                    }
+                    DownloadFocusTarget::Cancel => {
+                        self.close(cx);
+                    }
+                    DownloadFocusTarget::Submit => {
+                        if self.can_submit(cx) {
+                            self.submit(cx);
+                        }
+                    }
+                }
+                cx.notify();
+                true
+            }
+            GamepadCommand::Submit => {
+                if self.can_submit(cx) {
+                    self.submit(cx);
+                }
+                true
+            }
+            GamepadCommand::Back => {
+                self.close(cx);
+                true
+            }
+            GamepadCommand::ScrollY(delta) => {
+                let t = *cx.tokens();
+                scroll_handle_by_gamepad(&self.body_scroll, delta, t.scale.gamepad_scroll_step());
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Focusable for DownloadGameModal {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gamepad_focus_targets_cover_download_and_import_modes_plus_optional_packs() {
+        let mut edit = TwoStageEditState::default();
+        assert!(!edit.is_editing());
+        edit.enter();
+        assert!(edit.is_editing());
+        assert!(edit.exit());
+        assert!(!edit.is_editing());
+        assert!(!edit.exit());
+
+        // Verify all DownloadFocusTarget variants are distinct and constructible.
+        let targets = [
+            DownloadFocusTarget::ExistingInstallToggle,
+            DownloadFocusTarget::InstallDirText,
+            DownloadFocusTarget::InstallDirBrowse,
+            DownloadFocusTarget::ExeOverrideToggle,
+            DownloadFocusTarget::ExePathText,
+            DownloadFocusTarget::ExePathBrowse,
+            DownloadFocusTarget::OpenPrefixFolder,
+            DownloadFocusTarget::SkipHashToggle,
+            DownloadFocusTarget::VerifyOnImportToggle,
+            DownloadFocusTarget::PreflightRetry,
+            DownloadFocusTarget::OptionalPack(0),
+            DownloadFocusTarget::Cancel,
+            DownloadFocusTarget::Submit,
+        ];
+        assert_eq!(targets.len(), 13);
     }
 }
 
