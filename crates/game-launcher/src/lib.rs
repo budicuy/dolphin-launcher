@@ -755,6 +755,24 @@ fn read_log_tail(path: &Path) -> String {
     tail.into_string()
 }
 
+fn read_recent_driver_error_log(working_dir: &Path, launched_at: SystemTime) -> Option<String> {
+    let path = working_dir.join("driverError.log");
+    let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let min_time = launched_at
+        .checked_sub(Duration::from_secs(1))
+        .unwrap_or(UNIX_EPOCH);
+    if modified < min_time {
+        return None;
+    }
+    let content = std::fs::read_to_string(&path).ok()?;
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 /// Persisted metadata for an active game session so it survives launcher restarts
 /// and can be reliably terminated across `HyperX-Proton` / Wine process groups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1285,6 +1303,9 @@ fn spawn_and_track_game_inner(
         #[cfg(unix)]
         cmd.process_group(0);
 
+        let launch_started_at = SystemTime::now();
+        let working_dir_for_task = plan.working_dir.clone();
+
         let mut child = match cmd.spawn() {
             Ok(child) => child,
             Err(e) => {
@@ -1361,8 +1382,20 @@ fn spawn_and_track_game_inner(
                 }
             };
             let (_stdout_log, piped_stderr_log) = tokio::join!(stdout_task, stderr_task);
+            let driver_error_log = if !was_terminated {
+                let wd = working_dir_for_task;
+                tokio::task::spawn_blocking(move || {
+                    read_recent_driver_error_log(&wd, launch_started_at)
+                })
+                .await
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
+            let exited_with_error = !wait_res.as_ref().is_ok_and(|s| s.success());
             let stderr_text = if !was_terminated
-                && !wait_res.as_ref().is_ok_and(|s| s.success())
+                && (exited_with_error || driver_error_log.is_some())
                 && let Some(log_path) = active_log_file
             {
                 tokio::task::spawn_blocking(move || read_log_tail(&log_path))
@@ -1382,21 +1415,39 @@ fn spawn_and_track_game_inner(
                 return;
             }
 
+            let combined_detail = match (driver_error_log.as_deref(), stderr_text.trim()) {
+                (Some(drv), "") => Some(format!("[driverError.log]\n{drv}")),
+                (Some(drv), log) => Some(format!("[driverError.log]\n{drv}\n\n[game-session.log]\n{log}")),
+                (None, "") => None,
+                (None, log) => Some(log.to_string()),
+            };
+
             match wait_res {
                 Ok(status) if !status.success() => {
-                    let detail = if stderr_text.trim().is_empty() {
-                        None
+                    let msg = if driver_error_log.is_some() {
+                        match status.code() {
+                            Some(c) => format!(
+                                "Game anti-cheat driver initialization failed (exit code {c})"
+                            ),
+                            None => "Game anti-cheat driver initialization failed".to_string(),
+                        }
                     } else {
-                        Some(stderr_text)
-                    };
-                    let msg = match status.code() {
-                        Some(c) => format!("Game process exited with error code {c}"),
-                        None => "Game process terminated abnormally".to_string(),
+                        match status.code() {
+                            Some(c) => format!("Game process exited with error code {c}"),
+                            None => "Game process terminated abnormally".to_string(),
+                        }
                     };
                     on_event(BackendEvent::Toast {
                         message: msg,
                         is_error: true,
-                        detail_log: detail,
+                        detail_log: combined_detail,
+                    });
+                }
+                Ok(_) if driver_error_log.is_some() => {
+                    on_event(BackendEvent::Toast {
+                        message: "Game anti-cheat driver initialization failed".to_string(),
+                        is_error: true,
+                        detail_log: combined_detail,
                     });
                 }
                 Err(e) => {
