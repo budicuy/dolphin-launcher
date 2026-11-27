@@ -40,7 +40,6 @@ pub struct IslandDownloadsPanel {
     queue: Entity<QueueUiEntity>,
     library: Entity<LibraryEntity>,
     session: Entity<SessionEntity>,
-    hover_sample_idx: Option<usize>,
     focused_target: Option<usize>,
 }
 
@@ -63,7 +62,6 @@ impl IslandDownloadsPanel {
             queue,
             library,
             session,
-            hover_sample_idx: None,
             focused_target: None,
         }
     }
@@ -304,26 +302,16 @@ impl Render for IslandDownloadsPanel {
         let paused_count = snap.paused_jobs.len();
         let completed_count = snap.completed.len();
 
-        let displayed_sample = self
-            .hover_sample_idx
-            .and_then(|idx| samples.get(idx))
-            .or_else(|| samples.last())
-            .copied()
-            .unwrap_or_default();
+        let displayed_sample = if snap.running.is_some() {
+            samples.last().copied().unwrap_or_default()
+        } else {
+            TelemetrySample::default()
+        };
 
-        let this_entity = cx.entity().clone();
         let chart = SpeedChartCanvas::new(samples)
             .id("island_downloads_speed_chart")
             .show_grid(true)
-            .show_fill(true)
-            .on_hover(move |idx, _, cx| {
-                this_entity.update(cx, |panel, cx| {
-                    if panel.hover_sample_idx != idx {
-                        panel.hover_sample_idx = idx;
-                        cx.notify();
-                    }
-                });
-            });
+            .show_fill(true);
 
         let mut root = div()
             .id("island_downloads_panel")
