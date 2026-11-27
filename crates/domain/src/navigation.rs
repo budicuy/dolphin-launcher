@@ -24,6 +24,7 @@ pub enum GameSettingTab {
     #[default]
     Launch,
     Compat,
+    Shader,
     Manage,
     Uninstall,
 }

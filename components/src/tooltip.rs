@@ -162,6 +162,7 @@ impl Render for TooltipWrapper {
 
         if is_visible && !text.is_empty() {
             let mut bubble = div()
+                .max_w(t.scale.tooltip_max_width())
                 .px(t.scale.space_sm())
                 .py(t.scale.space_xs())
                 .bg(t.colors.bg_tooltip)

@@ -168,13 +168,52 @@ impl LinuxBackend {
                 }
             }
 
-            let prefixes = {
+            let (prefixes, unshared_shader_dir) = {
                 let guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                list_prefixes_for_schema(&inner.config.dirs, &guard)
+                let target_slug =
+                    hyperx_domain::shader_cache_slug(&display_name, &game_id, &install_id);
+                let slug_shared = guard.installs.iter().any(|other| {
+                    other.id != install_id
+                        && hyperx_domain::shader_cache_slug(
+                            &other.display_name,
+                            &other.game_id,
+                            &other.id,
+                        ) == target_slug
+                });
+                let unshared_shader_dir = if !slug_shared {
+                    let shader_root = target_prefix.join("shadercache");
+                    let target_shader_dir = shader_root.join(&target_slug);
+                    if target_shader_dir.exists()
+                        && is_safe_shader_subdir(&shader_root, &target_shader_dir)
+                    {
+                        Some(target_shader_dir)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                (list_prefixes_for_schema(&inner.config.dirs, &guard), unshared_shader_dir)
             };
+
+            let mut removed_shader = false;
+            if let Some(target_shader_dir) = unshared_shader_dir {
+                let dir_to_remove = target_shader_dir.clone();
+                tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir_to_remove))
+                    .await
+                    .map_err(|e| BackendError::Io(format!("Failed to remove shader cache: {e}")))?
+                    .map_err(|e| {
+                        BackendError::Io(format!(
+                            "Failed to remove shader cache {}: {e}",
+                            target_shader_dir.display()
+                        ))
+                    })?;
+                removed_shader = true;
+            }
+            removed_any = removed_any || removed_shader;
             inner.emit(BackendEvent::PrefixesUpdated(prefixes));
             let msg = if removed_any {
                 format!("Deleted {display_name} data in prefix '{prefix_name}'")
@@ -278,6 +317,166 @@ impl LinuxBackend {
             }
 
             Ok(())
+        })
+    }
+}
+
+pub(crate) fn resolve_shader_cache_root(dirs: &LinuxDirs, default_prefix_dir: &str) -> PathBuf {
+    let base = if default_prefix_dir.trim().is_empty() {
+        dirs.prefixes_dir()
+    } else {
+        PathBuf::from(default_prefix_dir.trim())
+    };
+    hyperx_wine_prefix::shared_prefix_path(&base).join("shadercache")
+}
+
+pub(crate) fn resolve_install_shader_cache_dir(
+    dirs: &LinuxDirs,
+    default_prefix_dir: &str,
+    inst: &hyperx_storage::PersistedInstall,
+) -> PathBuf {
+    let root = resolve_shader_cache_root(dirs, default_prefix_dir);
+    let slug = hyperx_domain::shader_cache_slug(&inst.display_name, &inst.game_id, &inst.id);
+    root.join(slug)
+}
+
+pub(crate) fn is_safe_shader_subdir(shader_root: &Path, target: &Path) -> bool {
+    target.parent() == Some(shader_root) && is_safe_user_subdir_for_removal(target)
+}
+
+pub fn ensure_idle_for_shader_cache_clear(state: &RunningState) -> Result<(), BackendError> {
+    if *state != RunningState::Idle {
+        return Err(BackendError::Validation(
+            "Cannot clear shader cache while a game is running".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+impl LinuxBackend {
+    fn resolve_shader_paths_for_install(
+        inner: &crate::state::LinuxBackendInner,
+        install_id: &str,
+    ) -> Result<(PathBuf, PathBuf, String), BackendError> {
+        let guard = inner
+            .schema
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let inst = guard
+            .installs
+            .iter()
+            .find(|i| i.id == install_id)
+            .ok_or_else(|| BackendError::NotFound(format!("Install '{install_id}' not found")))?;
+        let shader_root =
+            resolve_shader_cache_root(&inner.config.dirs, &guard.global.default_prefix_dir);
+        let shader_dir = resolve_install_shader_cache_dir(
+            &inner.config.dirs,
+            &guard.global.default_prefix_dir,
+            inst,
+        );
+        Ok((shader_root, shader_dir, inst.display_name.clone()))
+    }
+
+    pub(crate) fn get_shader_cache_info_impl(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+        let install_id = install_id.to_string();
+        self.bridge(move |inner| async move {
+            let (_shader_root, shader_dir, _display_name) =
+                Self::resolve_shader_paths_for_install(&inner, &install_id)?;
+            let path_str = shader_dir.display().to_string();
+            if !shader_dir.exists() {
+                return Ok(hyperx_domain::ShaderCacheInfo {
+                    path: path_str,
+                    size_bytes: 0,
+                    exists: false,
+                });
+            }
+            let dir_for_size = shader_dir.clone();
+            let size_bytes = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&dir_for_size))
+                .await
+                .map_err(|e| BackendError::Io(format!("Failed to measure shader cache: {e}")))?;
+            Ok(hyperx_domain::ShaderCacheInfo {
+                path: path_str,
+                size_bytes,
+                exists: true,
+            })
+        })
+    }
+
+    pub(crate) fn open_shader_cache_dir_impl(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        let install_id = install_id.to_string();
+        self.bridge(move |inner| async move {
+            let (shader_root, shader_dir, _display_name) =
+                Self::resolve_shader_paths_for_install(&inner, &install_id)?;
+            if !is_safe_shader_subdir(&shader_root, &shader_dir) {
+                return Err(BackendError::Validation(
+                    "Invalid shader cache directory path".to_string(),
+                ));
+            }
+            std::fs::create_dir_all(&shader_dir).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to create shader cache directory {}: {e}",
+                    shader_dir.display()
+                ))
+            })?;
+            std::process::Command::new("xdg-open")
+                .arg(&shader_dir)
+                .spawn()
+                .map_err(|e| BackendError::Io(format!("Failed to open shader cache folder: {e}")))?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn clear_shader_cache_impl(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+        let install_id = install_id.to_string();
+        self.bridge(move |inner| async move {
+            {
+                let state = inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                ensure_idle_for_shader_cache_clear(&state)?;
+            }
+
+            let (shader_root, shader_dir, display_name) =
+                Self::resolve_shader_paths_for_install(&inner, &install_id)?;
+            if !is_safe_shader_subdir(&shader_root, &shader_dir) {
+                return Err(BackendError::Validation(
+                    "Invalid shader cache directory path".to_string(),
+                ));
+            }
+
+            let path_str = shader_dir.display().to_string();
+            if shader_dir.exists() {
+                let dir_to_remove = shader_dir.clone();
+                tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&dir_to_remove))
+                    .await
+                    .map_err(|e| BackendError::Io(format!("Failed to clear shader cache: {e}")))?
+                    .map_err(|e| {
+                        BackendError::Io(format!(
+                            "Failed to remove shader cache directory {}: {e}",
+                            shader_dir.display()
+                        ))
+                    })?;
+            }
+
+            inner.emit(BackendEvent::info_toast(format!(
+                "Cleared shader cache for {display_name}"
+            )));
+
+            Ok(hyperx_domain::ShaderCacheInfo {
+                path: path_str,
+                size_bytes: 0,
+                exists: false,
+            })
         })
     }
 }

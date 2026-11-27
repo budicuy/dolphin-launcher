@@ -295,7 +295,7 @@ impl LinuxBackend {
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
             )?;
 
-            // Build default environment variables (mangohud, gamemode)
+            // Build default environment variables (mangohud, gamemode, shader cache)
             // and override with user env_vars
             let mut env_map = BTreeMap::new();
 
@@ -305,6 +305,13 @@ impl LinuxBackend {
             if inst.settings.gamemode {
                 env_map.insert("GAMEMODERUN".to_string(), "1".to_string());
             }
+
+            let shader_dir = crate::ops::runner_prefix_ops::resolve_install_shader_cache_dir(
+                &inner.config.dirs,
+                &default_prefix_dir,
+                &inst,
+            );
+            apply_shader_cache_env_vars(&mut env_map, &shader_dir, inst.settings.shader_cache_size_gb);
 
             let user_pairs = parse_env_vars(&inst.settings.env_vars)?;
             for (k, v) in user_pairs {
@@ -503,6 +510,51 @@ fn apply_dynamic_game_launch_args(
     } else if has_pkg("sd") {
         args.push("-krqlv=sd".to_string());
     }
+}
+
+/// Injects per-game cross-vendor shader cache environment variables into `env_map`
+/// before user-defined `env_vars` are applied so manual overrides always win.
+pub fn apply_shader_cache_env_vars(
+    env_map: &mut BTreeMap<String, String>,
+    shader_dir: &Path,
+    size_gb: u8,
+) {
+    let normalized_gb = hyperx_domain::normalize_shader_cache_size_gb(size_gb);
+    let size_bytes = hyperx_domain::shader_cache_size_bytes(normalized_gb);
+    let root_str = shader_dir.display().to_string();
+
+    env_map.insert("STEAM_COMPAT_SHADER_PATH".to_string(), root_str);
+
+    // NVIDIA
+    env_map.insert("__GL_SHADER_DISK_CACHE".to_string(), "1".to_string());
+    env_map.insert(
+        "__GL_SHADER_DISK_CACHE_PATH".to_string(),
+        shader_dir.join("nvidia").display().to_string(),
+    );
+    env_map.insert(
+        "__GL_SHADER_DISK_CACHE_SIZE".to_string(),
+        size_bytes.to_string(),
+    );
+
+    // AMD & Intel (Mesa RADV / ANV)
+    env_map.insert("MESA_SHADER_CACHE_DISABLE".to_string(), "false".to_string());
+    env_map.insert(
+        "MESA_SHADER_CACHE_DIR".to_string(),
+        shader_dir.join("mesa").display().to_string(),
+    );
+    env_map.insert(
+        "MESA_SHADER_CACHE_MAX_SIZE".to_string(),
+        format!("{normalized_gb}G"),
+    );
+
+    // DXVK & VKD3D-Proton
+    let dxvk_dir = shader_dir.join("dxvk").display().to_string();
+    env_map.insert("DXVK_SHADER_CACHE_PATH".to_string(), dxvk_dir.clone());
+    env_map.insert("DXVK_STATE_CACHE_PATH".to_string(), dxvk_dir);
+    env_map.insert(
+        "VKD3D_SHADER_CACHE_PATH".to_string(),
+        shader_dir.join("vkd3d").display().to_string(),
+    );
 }
 
 #[cfg(test)]

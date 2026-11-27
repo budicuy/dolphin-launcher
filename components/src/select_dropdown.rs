@@ -211,8 +211,8 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
 
                 match event.keystroke.key.as_str() {
                     "escape" => {
-                        this.open = false;
-                        cx.notify();
+                        this.close(cx);
+                        cx.stop_propagation();
                     }
                     "up" => {
                         this.highlighted_index = this.highlighted_index.saturating_sub(1);

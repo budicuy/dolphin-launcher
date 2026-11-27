@@ -1,16 +1,19 @@
-//! Pure headless Game Settings controller, 4-tab metadata, args validation,
-//! optional packs tracking, and uninstall confirmation gating (zero GPUI).
+//! Pure headless Game Settings controller, 5-tab metadata, args validation,
+//! optional packs tracking, shader cache state, and uninstall confirmation gating (zero GPUI).
 
 use std::collections::HashSet;
 
 use hyperx_domain::{
-    GameSettingTab, InstallSettingPatch, InstallSettings, OptionalPackageInfo, UninstallOptions,
+    DEFAULT_SHADER_CACHE_SIZE_GB, GameSettingTab, InstallSettingPatch, InstallSettings,
+    OptionalPackageInfo, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo, UninstallOptions,
+    normalize_shader_cache_size_gb,
 };
 
-/// Complete canonical list of all 4 Linux GameSettings tabs.
-pub const GAME_SETTING_TABS: [GameSettingTab; 4] = [
+/// Complete canonical list of all 5 Linux GameSettings tabs.
+pub const GAME_SETTING_TABS: [GameSettingTab; 5] = [
     GameSettingTab::Launch,
     GameSettingTab::Compat,
+    GameSettingTab::Shader,
     GameSettingTab::Manage,
     GameSettingTab::Uninstall,
 ];
@@ -20,6 +23,7 @@ pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
     match tab {
         GameSettingTab::Launch => "Launch",
         GameSettingTab::Compat => "Compatibility",
+        GameSettingTab::Shader => "Shader",
         GameSettingTab::Manage => "Manage",
         GameSettingTab::Uninstall => "Uninstall",
     }
@@ -90,6 +94,33 @@ pub fn resolve_active_wuwa_quality(
     })
 }
 
+/// Formats shader cache size in bytes as a dynamic MB string (e.g. `"387.4 MB"`).
+pub fn format_shader_cache_size_mb(size_bytes: u64) -> String {
+    format!("{:.1} MB", size_bytes as f64 / 1_048_576.0)
+}
+
+/// Returns the display label for a shader cache size option in GB.
+pub fn shader_cache_size_option_label(size_gb: u8) -> &'static str {
+    match normalize_shader_cache_size_gb(size_gb) {
+        1 => "1 GB",
+        2 => "2 GB (Default)",
+        4 => "4 GB",
+        8 => "8 GB",
+        10 => "10 GB",
+        100 => "100 GB",
+        _ => "2 GB (Default)",
+    }
+}
+
+/// Returns the index of `size_gb` in [`SHADER_CACHE_SIZE_OPTIONS_GB`], falling back to the default `2 GB` index.
+pub fn shader_cache_size_index(size_gb: u8) -> usize {
+    let normalized = normalize_shader_cache_size_gb(size_gb);
+    SHADER_CACHE_SIZE_OPTIONS_GB
+        .iter()
+        .position(|&opt| opt == normalized)
+        .unwrap_or(1)
+}
+
 /// Returns default fallback [`InstallSettings`] when none are stored for `install_id`.
 pub fn default_install_settings(install_id: &str) -> InstallSettings {
     InstallSettings {
@@ -103,6 +134,7 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         enable_gamescope: false,
         gamescope_args: String::new(),
         wuwa_quality: String::new(),
+        shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
     }
 }
 
@@ -118,6 +150,7 @@ pub fn build_install_setting_patch(
     enable_gamescope: bool,
     gamescope_args: &str,
     wuwa_quality: &str,
+    shader_cache_size_gb: u8,
 ) -> InstallSettingPatch {
     InstallSettingPatch {
         executable_path: Some(executable_path.to_string()),
@@ -129,6 +162,7 @@ pub fn build_install_setting_patch(
         enable_gamescope: Some(enable_gamescope),
         gamescope_args: Some(gamescope_args.to_string()),
         wuwa_quality: Some(normalize_wuwa_quality(wuwa_quality).unwrap_or("").to_string()),
+        shader_cache_size_gb: Some(normalize_shader_cache_size_gb(shader_cache_size_gb)),
     }
 }
 
@@ -161,6 +195,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     if let Some(ref wq) = patch.wuwa_quality {
         settings.wuwa_quality = wq.clone();
     }
+    if let Some(sc) = patch.shader_cache_size_gb {
+        settings.shader_cache_size_gb = normalize_shader_cache_size_gb(sc);
+    }
 }
 
 /// Constructs [`UninstallOptions`] when acknowledgement is confirmed.
@@ -179,7 +216,7 @@ pub fn build_uninstall_options(
     })
 }
 
-/// Headless state controller for Game Settings modal tabs, uninstall flag, and optional packs.
+/// Headless state controller for Game Settings modal tabs, uninstall flag, optional packs, and shader cache.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GameSettingsController {
     pub install_id: String,
@@ -193,6 +230,13 @@ pub struct GameSettingsController {
     pub active_wuwa_quality: String,
     pub pending_quality_download: Option<String>,
     pub pending_pack_removal: Option<(String, String)>,
+    pub active_shader_cache_size_gb: u8,
+    pub shader_cache_info: Option<ShaderCacheInfo>,
+    pub is_loading_shader_info: bool,
+    pub is_clearing_shader_cache: bool,
+    pub shader_info_error: Option<String>,
+    pub shader_info_generation: u64,
+    pub pending_shader_clear: bool,
 }
 
 impl Default for GameSettingsController {
@@ -209,6 +253,13 @@ impl Default for GameSettingsController {
             active_wuwa_quality: String::new(),
             pending_quality_download: None,
             pending_pack_removal: None,
+            active_shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
+            shader_cache_info: None,
+            is_loading_shader_info: false,
+            is_clearing_shader_cache: false,
+            shader_info_error: None,
+            shader_info_generation: 0,
+            pending_shader_clear: false,
         }
     }
 }
@@ -232,7 +283,62 @@ impl GameSettingsController {
         self.packs_error = None;
         self.pending_quality_download = None;
         self.pending_pack_removal = None;
+        self.active_shader_cache_size_gb = DEFAULT_SHADER_CACHE_SIZE_GB;
+        self.shader_cache_info = None;
+        self.is_loading_shader_info = false;
+        self.is_clearing_shader_cache = false;
+        self.shader_info_error = None;
+        self.shader_info_generation = self.shader_info_generation.wrapping_add(1);
+        self.pending_shader_clear = false;
         self.packs_generation
+    }
+
+    /// Starts a new shader cache info load and returns its generation token.
+    pub fn begin_shader_info_load(&mut self) -> u64 {
+        self.shader_info_generation = self.shader_info_generation.wrapping_add(1);
+        self.is_loading_shader_info = true;
+        self.shader_info_error = None;
+        self.shader_info_generation
+    }
+
+    /// Applies resolved shader cache info if `generation` and `target_install_id` still match.
+    pub fn apply_shader_info(
+        &mut self,
+        generation: u64,
+        target_install_id: &str,
+        result: Result<ShaderCacheInfo, String>,
+    ) -> bool {
+        if self.shader_info_generation != generation || self.install_id != target_install_id {
+            return false;
+        }
+        self.is_loading_shader_info = false;
+        match result {
+            Ok(info) => {
+                self.shader_info_error = None;
+                self.shader_cache_info = Some(info);
+            }
+            Err(err) => {
+                self.shader_info_error = Some(err);
+            }
+        }
+        true
+    }
+
+    /// Marks a pending shader cache clear confirmation.
+    pub fn request_clear_shader_cache(&mut self) {
+        self.pending_shader_clear = true;
+    }
+
+    /// Cancels a pending shader cache clear confirmation.
+    pub fn cancel_clear_shader_cache(&mut self) {
+        self.pending_shader_clear = false;
+    }
+
+    /// Consumes and returns the pending shader cache clear confirmation flag.
+    pub fn take_clear_shader_cache_confirmation(&mut self) -> bool {
+        let confirmed = self.pending_shader_clear;
+        self.pending_shader_clear = false;
+        confirmed
     }
 
     /// Applies resolved optional packages if `generation` and `target_install_id` still match.
@@ -336,15 +442,18 @@ mod tests {
 
     #[test]
     fn game_setting_tabs_completeness() {
-        assert_eq!(GAME_SETTING_TABS.len(), 4);
+        assert_eq!(GAME_SETTING_TABS.len(), 5);
         assert_eq!(GAME_SETTING_TABS[0], GameSettingTab::Launch);
         assert_eq!(GAME_SETTING_TABS[1], GameSettingTab::Compat);
-        assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Manage);
-        assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Uninstall);
+        assert_eq!(GAME_SETTING_TABS[2], GameSettingTab::Shader);
+        assert_eq!(GAME_SETTING_TABS[3], GameSettingTab::Manage);
+        assert_eq!(GAME_SETTING_TABS[4], GameSettingTab::Uninstall);
+        assert_eq!(game_setting_tab_label(GameSettingTab::Shader), "Shader");
 
         for tab in [
             GameSettingTab::Launch,
             GameSettingTab::Compat,
+            GameSettingTab::Shader,
             GameSettingTab::Manage,
             GameSettingTab::Uninstall,
         ] {
@@ -352,8 +461,8 @@ mod tests {
             assert!(!game_setting_tab_label(tab).is_empty());
         }
 
-        assert_eq!(next_tab_index(0, true), 3);
-        assert_eq!(next_tab_index(3, false), 0);
+        assert_eq!(next_tab_index(0, true), 4);
+        assert_eq!(next_tab_index(4, false), 0);
     }
 
     #[test]
@@ -413,6 +522,7 @@ mod tests {
             false,
             "",
             "HD",
+            2,
         );
         let mut settings = default_install_settings("wuwa-1");
         apply_install_setting_patch(&mut settings, &patch);
@@ -465,5 +575,98 @@ mod tests {
         assert!(!ctrl.is_loading_packs);
         assert_eq!(ctrl.packs_error, None);
         assert_eq!(ctrl.available_optional_packages.len(), 1);
+    }
+
+    #[test]
+    fn format_shader_cache_size_mb_formats_dynamically() {
+        assert_eq!(format_shader_cache_size_mb(0), "0.0 MB");
+        assert_eq!(format_shader_cache_size_mb(1_048_576), "1.0 MB");
+        assert_eq!(format_shader_cache_size_mb(406_218_342), "387.4 MB");
+        assert_eq!(format_shader_cache_size_mb(1_309_253_632), "1248.6 MB");
+    }
+
+    #[test]
+    fn shader_cache_size_labels_and_indices() {
+        assert_eq!(shader_cache_size_option_label(1), "1 GB");
+        assert_eq!(shader_cache_size_option_label(2), "2 GB (Default)");
+        assert_eq!(shader_cache_size_option_label(4), "4 GB");
+        assert_eq!(shader_cache_size_option_label(8), "8 GB");
+        assert_eq!(shader_cache_size_option_label(10), "10 GB");
+        assert_eq!(shader_cache_size_option_label(100), "100 GB");
+        assert_eq!(shader_cache_size_option_label(99), "2 GB (Default)");
+
+        assert_eq!(shader_cache_size_index(1), 0);
+        assert_eq!(shader_cache_size_index(2), 1);
+        assert_eq!(shader_cache_size_index(100), 5);
+        assert_eq!(shader_cache_size_index(0), 1);
+        assert_eq!(shader_cache_size_index(99), 1);
+    }
+
+    #[test]
+    fn shader_info_generation_guard_ignores_stale_results_and_handles_clear_confirm() {
+        let mut ctrl = GameSettingsController::default();
+        ctrl.begin_sync_for_install("wuwa", GameSettingTab::Shader, [], false);
+        let gen1 = ctrl.begin_shader_info_load();
+        let gen2 = ctrl.begin_shader_info_load();
+        assert!(ctrl.is_loading_shader_info);
+
+        let info = hyperx_domain::ShaderCacheInfo {
+            path: "/tmp/shadercache/wuwa".into(),
+            size_bytes: 406_218_342,
+            exists: true,
+        };
+        assert!(!ctrl.apply_shader_info(gen1, "wuwa", Ok(info.clone())));
+        assert!(ctrl.is_loading_shader_info);
+        assert_eq!(ctrl.shader_cache_info, None);
+
+        assert!(ctrl.apply_shader_info(gen2, "wuwa", Ok(info.clone())));
+        assert!(!ctrl.is_loading_shader_info);
+        assert_eq!(ctrl.shader_cache_info, Some(info));
+        assert_eq!(ctrl.shader_info_error, None);
+
+        ctrl.request_clear_shader_cache();
+        assert!(ctrl.pending_shader_clear);
+        ctrl.cancel_clear_shader_cache();
+        assert!(!ctrl.pending_shader_clear);
+
+        ctrl.request_clear_shader_cache();
+        assert!(ctrl.take_clear_shader_cache_confirmation());
+        assert!(!ctrl.pending_shader_clear);
+        assert!(!ctrl.take_clear_shader_cache_confirmation());
+    }
+
+    #[test]
+    fn build_and_apply_patch_preserves_shader_cache_size_gb() {
+        let patch_100 = build_install_setting_patch(
+            "/games/wuwa/game.exe",
+            "",
+            "",
+            "/prefixes/SHARED",
+            false,
+            false,
+            false,
+            "",
+            "",
+            100,
+        );
+        let mut settings = default_install_settings("wuwa-1");
+        assert_eq!(settings.shader_cache_size_gb, 2);
+        apply_install_setting_patch(&mut settings, &patch_100);
+        assert_eq!(settings.shader_cache_size_gb, 100);
+
+        let patch_invalid = build_install_setting_patch(
+            "/games/wuwa/game.exe",
+            "",
+            "",
+            "/prefixes/SHARED",
+            false,
+            false,
+            false,
+            "",
+            "",
+            99,
+        );
+        apply_install_setting_patch(&mut settings, &patch_invalid);
+        assert_eq!(settings.shader_cache_size_gb, 2);
     }
 }

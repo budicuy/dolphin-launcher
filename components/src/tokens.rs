@@ -285,6 +285,7 @@ pub struct ScaleTokens {
     pub disk_bar_height_px: f32,
     pub dropdown_menu_max_height_px: f32,
     pub tooltip_offset_px: f32,
+    pub tooltip_max_width_px: f32,
     pub chart_stroke_px: f32,
     pub chart_dot_size_px: f32,
     pub ring_stroke_px: f32,
@@ -361,6 +362,7 @@ impl Default for ScaleTokens {
             disk_bar_height_px: 12.0,
             dropdown_menu_max_height_px: 280.0,
             tooltip_offset_px: 6.0,
+            tooltip_max_width_px: 280.0,
             chart_stroke_px: 2.0,
             chart_dot_size_px: 6.0,
             ring_stroke_px: 2.5,
@@ -538,6 +540,10 @@ impl ScaleTokens {
 
     pub const fn tooltip_offset(&self) -> Pixels {
         px(self.tooltip_offset_px)
+    }
+
+    pub const fn tooltip_max_width(&self) -> Pixels {
+        px(self.tooltip_max_width_px)
     }
 
     pub const fn chart_stroke(&self) -> Pixels {
@@ -958,6 +964,13 @@ mod tests {
         assert_eq!(t.scale.sidebar_width_px, 64.0);
         assert!(t.typography.body_px > 0.0);
         assert!(t.motion.fast_ms < t.motion.normal_ms);
+    }
+
+    #[test]
+    fn scale_tokens_exposes_tooltip_max_width() {
+        let scale = ScaleTokens::default();
+        assert_eq!(scale.tooltip_max_width_px, 280.0);
+        assert_eq!(scale.tooltip_max_width(), gpui::px(280.0));
     }
 
     #[test]

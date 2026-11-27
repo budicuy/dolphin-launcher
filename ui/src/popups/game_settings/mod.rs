@@ -1,22 +1,25 @@
-//! Linux GameSettings modal popup with 4 full tabs and gated uninstall.
+//! Linux GameSettings modal popup with 5 full tabs and gated uninstall.
 
 use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled, Window,
-    div,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::button::{Button, ButtonSize, ButtonTone};
 use hyperx_components::modal::{ModalBackdrop, PopupFrame};
+use hyperx_components::select_dropdown::SelectDropdown;
 use hyperx_components::text_input::{PathInput, TextInput};
 use hyperx_components::toggle_switch::ToggleSwitch;
 use hyperx_components::tokens::{DesignTokens, ThemeExt};
-use hyperx_domain::GameSettingTab;
+use hyperx_components::tooltip::TooltipWrapper;
+use hyperx_domain::{GameSettingTab, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo};
 use hyperx_game_settings_ctrl::{
-    GameSettingsController, default_install_settings, game_setting_tab_label,
-    resolve_active_wuwa_quality,
+    GameSettingsController, default_install_settings, format_shader_cache_size_mb,
+    game_setting_tab_label, resolve_active_wuwa_quality, shader_cache_size_index,
+    shader_cache_size_option_label,
 };
 use hyperx_gamepad::InputMode;
 
@@ -24,7 +27,7 @@ use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 use crate::gamepad::{TwoStageEditState, current_input_mode};
 
-/// Focus targets navigable by gamepad across all 4 tabs of `GameSettingsModal`.
+/// Focus targets navigable by gamepad across all 5 tabs of `GameSettingsModal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsFocusTarget {
     Tab(GameSettingTab),
@@ -39,6 +42,10 @@ pub enum SettingsFocusTarget {
     Gamemode,
     Gamescope,
     GamescopeArgs,
+    // Shader tab
+    ShaderSizeDropdown,
+    ShaderOpenFolder,
+    ShaderClearCache,
     // Manage tab
     RepairCoreOnly,
     RepairAll,
@@ -58,7 +65,7 @@ pub enum SettingsFocusTarget {
     Save,
 }
 
-/// 4-tab Linux Game Settings modal view.
+/// 5-tab Linux Game Settings modal view.
 pub mod actions;
 pub mod tabs;
 
@@ -69,10 +76,12 @@ pub struct GameSettingsModal {
     pub(crate) library: Entity<LibraryEntity>,
     pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) tab_focus_handles: [FocusHandle; 4],
+    pub(crate) tab_focus_handles: [FocusHandle; 5],
     pub(crate) mangohud_toggle_focus: FocusHandle,
     pub(crate) gamemode_toggle_focus: FocusHandle,
     pub(crate) gamescope_toggle_focus: FocusHandle,
+    pub(crate) shader_open_folder_focus: FocusHandle,
+    pub(crate) shader_clear_cache_focus: FocusHandle,
     pub(crate) open_install_dir_focus: FocusHandle,
     pub(crate) open_prefix_dir_focus: FocusHandle,
     pub(crate) delete_game_files_toggle_focus: FocusHandle,
@@ -101,6 +110,13 @@ pub struct GameSettingsModal {
     pub(crate) delete_game_files_toggle: Entity<ToggleSwitch>,
     pub(crate) delete_prefix_toggle: Entity<ToggleSwitch>,
     pub(crate) ack_toggle: Entity<ToggleSwitch>,
+
+    // Shader tab controls & tooltips (allocated once in `new()`)
+    pub(crate) shader_cache_size_dropdown: Entity<SelectDropdown<u8>>,
+    pub(crate) shader_size_tooltip: Entity<TooltipWrapper>,
+    pub(crate) shader_usage_tooltip: Entity<TooltipWrapper>,
+    pub(crate) shader_open_tooltip: Entity<TooltipWrapper>,
+    pub(crate) shader_clear_tooltip: Entity<TooltipWrapper>,
 }
 
 impl GameSettingsModal {
@@ -141,6 +157,8 @@ impl GameSettingsModal {
         let mangohud_toggle_focus = cx.focus_handle();
         let gamemode_toggle_focus = cx.focus_handle();
         let gamescope_toggle_focus = cx.focus_handle();
+        let shader_open_folder_focus = cx.focus_handle();
+        let shader_clear_cache_focus = cx.focus_handle();
         let open_install_dir_focus = cx.focus_handle();
         let open_prefix_dir_focus = cx.focus_handle();
         let delete_game_files_toggle_focus = cx.focus_handle();
@@ -191,6 +209,49 @@ impl GameSettingsModal {
 
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
 
+        let modal_weak = cx.weak_entity();
+        let shader_cache_size_dropdown = cx.new(|cx| {
+            let mut dd = SelectDropdown::new(
+                SHADER_CACHE_SIZE_OPTIONS_GB.to_vec(),
+                |&gb| SharedString::from(shader_cache_size_option_label(gb)),
+                cx,
+            );
+            dd.set_selected_index(
+                Some(shader_cache_size_index(
+                    hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
+                )),
+                cx,
+            );
+            let weak = modal_weak.clone();
+            dd.on_select = Some(std::rc::Rc::new(move |gb: &u8, _window, cx| {
+                let val = *gb;
+                let _ = weak.update(cx, |modal, cx| {
+                    modal.select_shader_cache_size(val, cx);
+                });
+            }));
+            dd
+        });
+
+        let shader_size_tooltip = make_info_tooltip(
+            cx,
+            "Maximum disk space allocated for this game's compiled shader cache. \
+             Larger limits prevent old shaders from being evicted on modern games.",
+        );
+        let shader_usage_tooltip = make_info_tooltip(
+            cx,
+            "Total size of compiled NVIDIA, Mesa, DXVK, and VKD3D shader caches \
+             currently stored in this game's isolated folder.",
+        );
+        let shader_open_tooltip = make_info_tooltip(
+            cx,
+            "Open this game's isolated shader cache folder in your file manager.",
+        );
+        let shader_clear_tooltip = make_info_tooltip(
+            cx,
+            "Delete all cached shaders for this game. The game will recompile \
+             shaders on next launch.",
+        );
+
         Self {
             backend,
             navigation,
@@ -202,6 +263,8 @@ impl GameSettingsModal {
             mangohud_toggle_focus,
             gamemode_toggle_focus,
             gamescope_toggle_focus,
+            shader_open_folder_focus,
+            shader_clear_cache_focus,
             open_install_dir_focus,
             open_prefix_dir_focus,
             delete_game_files_toggle_focus,
@@ -228,6 +291,12 @@ impl GameSettingsModal {
             delete_game_files_toggle,
             delete_prefix_toggle,
             ack_toggle,
+
+            shader_cache_size_dropdown,
+            shader_size_tooltip,
+            shader_usage_tooltip,
+            shader_open_tooltip,
+            shader_clear_tooltip,
         }
     }
 
@@ -244,6 +313,21 @@ impl GameSettingsModal {
     /// Returns the uninstall acknowledgement toggle entity (for reactive testing).
     pub fn ack_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.ack_toggle
+    }
+
+    /// Returns the shader cache size dropdown entity (for reactive testing).
+    pub fn shader_cache_size_dropdown(&self) -> &Entity<SelectDropdown<u8>> {
+        &self.shader_cache_size_dropdown
+    }
+
+    /// Returns the currently loaded shader cache info (for reactive testing).
+    pub fn shader_cache_info(&self) -> Option<&ShaderCacheInfo> {
+        self.ctrl.shader_cache_info.as_ref()
+    }
+
+    /// Returns whether the shader cache clear confirmation overlay is open.
+    pub fn is_pending_shader_clear(&self) -> bool {
+        self.ctrl.pending_shader_clear
     }
 
     /// Returns the delete prefix toggle entity (for reactive testing).
@@ -344,6 +428,13 @@ impl GameSettingsModal {
         .unwrap_or("")
         .to_string();
         self.ctrl.pending_quality_download = None;
+        self.ctrl.active_shader_cache_size_gb =
+            hyperx_domain::normalize_shader_cache_size_gb(current_settings.shader_cache_size_gb);
+        let shader_idx = shader_cache_size_index(self.ctrl.active_shader_cache_size_gb);
+        self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+            dd.set_selected_index(Some(shader_idx), cx);
+        });
+        self.refresh_shader_cache_info(cx);
 
         // 1. Text inputs
         self.executable_path_input.update(cx, |pi, cx| {
@@ -406,6 +497,11 @@ impl GameSettingsModal {
                 self.gamescope_toggle_focus.clone(),
                 self.gamescope_args_input.read(cx).focus_handle(cx),
             ],
+            GameSettingTab::Shader => vec![
+                self.shader_cache_size_dropdown.read(cx).focus_handle(cx),
+                self.shader_open_folder_focus.clone(),
+                self.shader_clear_cache_focus.clone(),
+            ],
             GameSettingTab::Manage => vec![
                 self.open_install_dir_focus.clone(),
                 self.open_prefix_dir_focus.clone(),
@@ -460,7 +556,7 @@ impl Render for GameSettingsModal {
             .gap(t.scale.space_md())
             .w_full();
 
-        // 1. Navigation Tab Bar (All 4 Linux Tabs)
+        // 1. Navigation Tab Bar (All 5 Linux Tabs)
         let mut tab_bar = div()
             .flex()
             .items_center()
@@ -516,6 +612,9 @@ impl Render for GameSettingsModal {
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ctrl.select_tab(tab);
+                    if tab == GameSettingTab::Shader {
+                        this.refresh_shader_cache_info(cx);
+                    }
                     cx.notify();
                 }))
                 .child(tab_label);
@@ -533,6 +632,9 @@ impl Render for GameSettingsModal {
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
                         this.ctrl.select_tab(tab);
+                        if tab == GameSettingTab::Shader {
+                            this.refresh_shader_cache_info(cx);
+                        }
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "right" {
@@ -543,6 +645,9 @@ impl Render for GameSettingsModal {
                             .unwrap_or(0);
                         this.tab_focus_handles[next_idx].focus(window, cx);
                         this.focused_control_idx = Some(next_idx);
+                        if next_tab == GameSettingTab::Shader {
+                            this.refresh_shader_cache_info(cx);
+                        }
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "left" {
@@ -553,6 +658,9 @@ impl Render for GameSettingsModal {
                             .unwrap_or(0);
                         this.tab_focus_handles[prev_idx].focus(window, cx);
                         this.focused_control_idx = Some(prev_idx);
+                        if prev_tab == GameSettingTab::Shader {
+                            this.refresh_shader_cache_info(cx);
+                        }
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -566,10 +674,11 @@ impl Render for GameSettingsModal {
 
         // 2. Active Tab Content
         let tab_content = match active_tab {
-            GameSettingTab::Launch => self.render_launch_tab(&t, cx),
-            GameSettingTab::Compat => self.render_compat_tab(&t, window, cx),
-            GameSettingTab::Manage => self.render_manage_tab(&t, window, cx),
-            GameSettingTab::Uninstall => self.render_uninstall_tab(&t, window, cx),
+            GameSettingTab::Launch => self.render_launch_tab(&t, cx).into_any_element(),
+            GameSettingTab::Compat => self.render_compat_tab(&t, window, cx).into_any_element(),
+            GameSettingTab::Shader => self.render_shader_tab(&t, window, cx).into_any_element(),
+            GameSettingTab::Manage => self.render_manage_tab(&t, window, cx).into_any_element(),
+            GameSettingTab::Uninstall => self.render_uninstall_tab(&t, window, cx).into_any_element(),
         };
 
         let scrollable_tab_content = div()
@@ -676,7 +785,9 @@ impl Render for GameSettingsModal {
             .key_context("game_settings_modal")
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key == "escape" {
-                    if this.ctrl.pending_pack_removal.is_some() {
+                    if this.ctrl.pending_shader_clear {
+                        this.cancel_clear_shader_cache(cx);
+                    } else if this.ctrl.pending_pack_removal.is_some() {
                         this.cancel_remove_optional_pack(cx);
                     } else if this.ctrl.pending_quality_download.is_some() {
                         this.cancel_wuwa_quality_download(cx);
@@ -697,7 +808,116 @@ impl Render for GameSettingsModal {
                 }),
             );
 
-        if let Some(pending_tier) = self.ctrl.pending_quality_download.clone() {
+        if self.ctrl.pending_shader_clear {
+            let size_mb = self
+                .ctrl
+                .shader_cache_info
+                .as_ref()
+                .map(|i| format_shader_cache_size_mb(i.size_bytes))
+                .unwrap_or_else(|| "0.0 MB".to_string());
+            let msg = format!(
+                "Deleting the shader cache ({size_mb}) for {display_name} will force the game to \
+                 recompile shaders from scratch on next launch, causing longer initial loading \
+                 times and brief stuttering."
+            );
+
+            let cancel_btn = Button::secondary("Cancel")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Ghost)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.cancel_clear_shader_cache(cx);
+                }));
+
+            let confirm_btn = Button::primary("Clear Shader Cache")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Danger)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm_clear_shader_cache(cx);
+                }));
+
+            let dialog = div()
+                .w_full()
+                .max_w(t.scale.dialog_max_width())
+                .p(t.scale.space_lg())
+                .bg(t.colors.bg_modal)
+                .border_1()
+                .border_color(t.colors.border_strong)
+                .rounded(t.radius.lg)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .text_size(t.typography.lg())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_primary)
+                        .child("Clear Shader Cache?"),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.body())
+                        .text_color(t.colors.text_secondary)
+                        .child(msg),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(t.scale.space_sm())
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(
+                                    if current_input_mode(cx) == InputMode::Gamepad
+                                        && !self.confirm_overlay_confirm_selected
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(cancel_btn),
+                        )
+                        .child(
+                            div()
+                                .rounded(t.radius.md)
+                                .border_2()
+                                .border_color(
+                                    if current_input_mode(cx) == InputMode::Gamepad
+                                        && self.confirm_overlay_confirm_selected
+                                    {
+                                        t.colors.border_focus
+                                    } else {
+                                        t.colors.transparent
+                                    },
+                                )
+                                .child(confirm_btn),
+                        ),
+                );
+
+            root = root.child(
+                div()
+                    .id("shader_clear_confirm_overlay")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .bg(t.colors.bg_overlay_dim)
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(t.scale.space_lg())
+                    .child(dialog),
+            );
+        } else if let Some(pending_tier) = self.ctrl.pending_quality_download.clone() {
             let tier_upper = pending_tier.to_uppercase();
             let size_str = self
                 .ctrl
@@ -910,13 +1130,40 @@ impl Render for GameSettingsModal {
     }
 }
 
+fn make_info_tooltip(
+    cx: &mut Context<GameSettingsModal>,
+    text: &'static str,
+) -> Entity<TooltipWrapper> {
+    cx.new(|_| {
+        TooltipWrapper::new(
+            |_window, cx| {
+                let t = *cx.tokens();
+                div()
+                    .size(t.scale.icon_sm())
+                    .rounded(t.radius.full)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_secondary)
+                    .child("i")
+            },
+            text,
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hyperx_domain::OptionalPackageInfo;
 
     #[test]
-    fn gamepad_tab_switching_cycles_all_four_tabs_and_resets_edit_state() {
+    fn gamepad_tab_switching_cycles_all_five_tabs_and_resets_edit_state() {
         let mut ctrl = GameSettingsController::default();
         let mut edit_state = TwoStageEditState::default();
         edit_state.enter();
@@ -927,6 +1174,7 @@ mod tests {
         edit_state.reset();
         assert!(!edit_state.is_editing());
 
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Shader);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Manage);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Uninstall);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Launch);

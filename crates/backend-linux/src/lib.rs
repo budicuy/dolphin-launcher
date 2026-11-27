@@ -369,6 +369,24 @@ impl LauncherBackend for LinuxBackend {
         self.repair_proton_impl()
     }
 
+    fn get_shader_cache_info(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+        self.get_shader_cache_info_impl(install_id)
+    }
+
+    fn open_shader_cache_dir(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        self.open_shader_cache_dir_impl(install_id)
+    }
+
+    fn clear_shader_cache(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+        self.clear_shader_cache_impl(install_id)
+    }
+
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
         let (tx, rx) = async_channel::unbounded();
         let mut subs = self
