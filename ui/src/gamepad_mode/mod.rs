@@ -240,7 +240,7 @@ impl GamepadShell {
         cx: &mut Context<Self>,
     ) {
         cx.observe(&stage, |this, _, cx| {
-            let active = this.controller.surface() == GamepadSurface::Detail
+            let active = this.controller.is_detail_underlying()
                 || this.controller.morph_phase() != CardMorphPhase::Closed;
             if active {
                 cx.notify();
@@ -282,15 +282,10 @@ impl GamepadShell {
         }
     }
 
-    fn open_drawer_anim(&mut self, cx: &mut Context<Self>) {
+    fn open_drawer_anim(&mut self) {
         self.closing_drawer = None;
         self.drawer_timer_task = None;
         self.drawer_anim_gen = self.drawer_anim_gen.wrapping_add(1);
-        self.opened_target = None;
-        self.morph_timer_task = None;
-        if let Some(stage) = &self.background_stage {
-            stage.update(cx, |s, cx| s.set_detail_focus(false, cx));
-        }
     }
 
     fn close_drawer_anim(&mut self, which: ClosingDrawer, cx: &mut Context<Self>) {
@@ -435,7 +430,7 @@ impl GamepadShell {
                 });
             }
             GamepadUiEffect::OpenDownloadsDrawer | GamepadUiEffect::OpenSettingsDrawer => {
-                self.open_drawer_anim(cx);
+                self.open_drawer_anim();
             }
             GamepadUiEffect::CloseDownloadsDrawer => {
                 self.close_drawer_anim(ClosingDrawer::Downloads, cx);
@@ -708,11 +703,15 @@ impl GamepadShell {
                 "m" => {
                     let open = self.controller.surface() != GamepadSurface::SettingsDrawer;
                     let res = self.controller.toggle_settings_drawer(open);
-                    if open {
-                        self.open_drawer_anim(cx);
-                    } else {
-                        self.close_drawer_anim(ClosingDrawer::Settings, cx);
-                        self.focus_handle.focus(window, cx);
+                    match res.effect {
+                        GamepadUiEffect::OpenSettingsDrawer => {
+                            self.open_drawer_anim();
+                        }
+                        GamepadUiEffect::CloseSettingsDrawer => {
+                            self.close_drawer_anim(ClosingDrawer::Settings, cx);
+                            self.focus_handle.focus(window, cx);
+                        }
+                        _ => {}
                     }
                     self.play_sfx(res.sfx);
                     cx.notify();
@@ -722,11 +721,15 @@ impl GamepadShell {
                 "d" => {
                     let open = self.controller.surface() != GamepadSurface::DownloadsDrawer;
                     let res = self.controller.toggle_downloads_drawer(open);
-                    if open {
-                        self.open_drawer_anim(cx);
-                    } else {
-                        self.close_drawer_anim(ClosingDrawer::Downloads, cx);
-                        self.focus_handle.focus(window, cx);
+                    match res.effect {
+                        GamepadUiEffect::OpenDownloadsDrawer => {
+                            self.open_drawer_anim();
+                        }
+                        GamepadUiEffect::CloseDownloadsDrawer => {
+                            self.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                            self.focus_handle.focus(window, cx);
+                        }
+                        _ => {}
                     }
                     self.play_sfx(res.sfx);
                     cx.notify();
@@ -853,7 +856,7 @@ impl Render for GamepadShell {
         let morph_phase = self.controller.morph_phase();
         let active_detail_tab = self.controller.active_detail_tab();
         let detail_active =
-            surface == GamepadSurface::Detail || morph_phase != CardMorphPhase::Closed;
+            self.controller.is_detail_underlying() || morph_phase != CardMorphPhase::Closed;
         let detail_is_installed = !matches!(self.opened_target, Some(GamepadCardRef::Catalog(_)));
 
         let downloads_btn_entity = cx.entity().clone();
@@ -865,7 +868,7 @@ impl Render for GamepadShell {
             None
         };
         let home_hidden_for_detail =
-            surface == GamepadSurface::Detail && morph_phase == CardMorphPhase::Open;
+            self.controller.is_detail_underlying() && morph_phase == CardMorphPhase::Open;
 
         let mut root = div()
             .id("gamepad-shell-root")
@@ -1169,10 +1172,14 @@ impl Render for GamepadShell {
                             }
                             let open = this.controller.surface() != GamepadSurface::DownloadsDrawer;
                             let res = this.controller.toggle_downloads_drawer(open);
-                            if open {
-                                this.open_drawer_anim(cx);
-                            } else {
-                                this.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                            match res.effect {
+                                GamepadUiEffect::OpenDownloadsDrawer => {
+                                    this.open_drawer_anim();
+                                }
+                                GamepadUiEffect::CloseDownloadsDrawer => {
+                                    this.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                                }
+                                _ => {}
                             }
                             this.play_sfx(res.sfx);
                             cx.notify();
@@ -1201,10 +1208,14 @@ impl Render for GamepadShell {
                             }
                             let open = this.controller.surface() != GamepadSurface::SettingsDrawer;
                             let res = this.controller.toggle_settings_drawer(open);
-                            if open {
-                                this.open_drawer_anim(cx);
-                            } else {
-                                this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                            match res.effect {
+                                GamepadUiEffect::OpenSettingsDrawer => {
+                                    this.open_drawer_anim();
+                                }
+                                GamepadUiEffect::CloseSettingsDrawer => {
+                                    this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                                }
+                                _ => {}
                             }
                             this.play_sfx(res.sfx);
                             cx.notify();

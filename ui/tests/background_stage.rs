@@ -520,9 +520,9 @@ fn background_stage_clears_previous_image_on_corrupt_decode() {
 }
 
 #[test]
-fn gamepad_shell_clears_detail_focus_on_drawer_open_and_install_removal() {
+fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_removal() {
     use common::StubBackend;
-    use gpui::{Focusable, WindowOptions};
+    use gpui::WindowOptions;
     use hyperx_backend_api::LauncherBackend;
     use hyperx_gamepad::GamepadCommand;
     use hyperx_gamepad_ui_ctrl::GamepadSurface;
@@ -586,55 +586,34 @@ fn gamepad_shell_clears_detail_focus_on_drawer_open_and_install_removal() {
                 cx.background_executor().timer(Duration::from_millis(540)).await;
 
                 cx.update(|cx| {
-                    // 2. Open SettingsDrawer from Detail via "m" keystroke -> detail_focus_active must clear immediately
-                    let shell_entity = shell_win.entity(cx).unwrap();
-                    let any_win: gpui::AnyWindowHandle = shell_win.into();
+                    // 2. Open SettingsDrawer from Detail via Submit (Start) -> detail_focus_active stays true
                     shell_win
                         .update(cx, |shell, window, cx| {
-                            shell.focus_handle(cx).focus(window, cx);
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
+                            assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
                         })
                         .unwrap();
-                    let arena = cx
-                        .update_window(any_win, |_, window, cx| {
-                            let arena = window.draw(cx);
-                            window.dispatch_event(
-                                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                                    keystroke: gpui::Keystroke::parse("m").unwrap(),
-                                    is_held: false,
-                                    prefer_character_input: false,
-                                }),
-                                cx,
-                            );
-                            arena
-                        })
-                        .unwrap();
-                    arena.clear(cx);
-                    assert_eq!(shell_entity.read(cx).active_surface(), GamepadSurface::SettingsDrawer);
                     assert!(
-                        !stage.read(cx).is_detail_focus_active(),
-                        "opening drawer from Detail must clear Layer 0 detail focus dim"
+                        stage.read(cx).is_detail_focus_active(),
+                        "opening SettingsDrawer from Detail must preserve Layer 0 detail focus dim"
                     );
 
-                    // Close drawer back to Home
+                    // 3. Close SettingsDrawer via Submit -> returns to Detail with detail_focus_active still true
                     shell_win
                         .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Back, window, cx));
-                            assert_eq!(shell.active_surface(), GamepadSurface::Home);
-                        })
-                        .unwrap();
-                });
-
-                cx.background_executor().timer(Duration::from_millis(540)).await;
-
-                cx.update(|cx| {
-                    // 3. Re-enter Detail, then remove active install -> detail_focus_active must clear
-                    shell_win
-                        .update(cx, |shell, window, cx| {
-                            assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
                             assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                         })
                         .unwrap();
                     assert!(stage.read(cx).is_detail_focus_active());
+
+                    // 4. Open SettingsDrawer again, then remove active install -> detail_focus_active must clear
+                    shell_win
+                        .update(cx, |shell, window, cx| {
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
+                            assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        })
+                        .unwrap();
 
                     library.update(cx, |lib, cx| {
                         lib.installs.retain(|i| i.id != "genshin");
@@ -647,8 +626,14 @@ fn gamepad_shell_clears_detail_focus_on_drawer_open_and_install_removal() {
                 cx.update(|cx| {
                     assert!(
                         !stage.read(cx).is_detail_focus_active(),
-                        "removing opened install must clear Layer 0 detail focus dim"
+                        "removing opened install while drawer is open must clear Layer 0 detail focus dim"
                     );
+                    shell_win
+                        .update(cx, |shell, window, cx| {
+                            assert!(shell.handle_gamepad_command(GamepadCommand::Submit, window, cx));
+                            assert_eq!(shell.active_surface(), GamepadSurface::Home);
+                        })
+                        .unwrap();
                     cx.quit();
                 });
             })

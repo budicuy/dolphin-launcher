@@ -121,6 +121,7 @@ impl GamepadActionResult {
 #[derive(Debug, Clone)]
 pub struct GamepadUiController {
     surface: GamepadSurface,
+    return_surface: GamepadSurface,
     morph_phase: CardMorphPhase,
     focused_index: usize,
     active_detail_tab: GamepadDetailTab,
@@ -131,6 +132,7 @@ impl Default for GamepadUiController {
     fn default() -> Self {
         Self {
             surface: GamepadSurface::default(),
+            return_surface: GamepadSurface::Home,
             morph_phase: CardMorphPhase::default(),
             focused_index: 0,
             active_detail_tab: GamepadDetailTab::default(),
@@ -146,6 +148,14 @@ impl GamepadUiController {
 
     pub fn surface(&self) -> GamepadSurface {
         self.surface
+    }
+
+    pub fn return_surface(&self) -> GamepadSurface {
+        self.return_surface
+    }
+
+    pub fn is_detail_underlying(&self) -> bool {
+        self.surface == GamepadSurface::Detail || self.return_surface == GamepadSurface::Detail
     }
 
     pub fn morph_phase(&self) -> CardMorphPhase {
@@ -179,8 +189,11 @@ impl GamepadUiController {
     }
 
     pub fn sync_game_count(&mut self, game_count: usize, opened_install_still_exists: bool) {
-        if self.surface == GamepadSurface::Detail && !opened_install_still_exists {
-            self.surface = GamepadSurface::Home;
+        if self.is_detail_underlying() && !opened_install_still_exists {
+            if self.surface == GamepadSurface::Detail {
+                self.surface = GamepadSurface::Home;
+            }
+            self.return_surface = GamepadSurface::Home;
             self.morph_phase = CardMorphPhase::Closed;
             self.active_detail_tab = GamepadDetailTab::Overview;
             self.opened_is_installed = true;
@@ -216,6 +229,7 @@ impl GamepadUiController {
         }
         let card_idx = self.focused_index;
         self.surface = GamepadSurface::Detail;
+        self.return_surface = GamepadSurface::Home;
         self.morph_phase = CardMorphPhase::Expanding;
         self.active_detail_tab = GamepadDetailTab::Overview;
         self.opened_is_installed = is_installed;
@@ -259,36 +273,50 @@ impl GamepadUiController {
         }
     }
 
-    pub fn toggle_downloads_drawer(&mut self, open: bool) -> GamepadActionResult {
+    fn toggle_drawer(
+        &mut self,
+        open: bool,
+        drawer: GamepadSurface,
+        open_effect: GamepadUiEffect,
+        close_effect: GamepadUiEffect,
+    ) -> GamepadActionResult {
         if open {
-            if self.surface == GamepadSurface::DownloadsDrawer {
+            if self.is_morphing() || self.surface == drawer {
                 return GamepadActionResult::none();
             }
-            self.surface = GamepadSurface::DownloadsDrawer;
-            self.morph_phase = CardMorphPhase::Closed;
-            GamepadActionResult::with_sfx(GamepadUiEffect::OpenDownloadsDrawer, UiSfxKind::Confirm)
-        } else if self.surface == GamepadSurface::DownloadsDrawer {
-            self.surface = GamepadSurface::Home;
-            GamepadActionResult::with_sfx(GamepadUiEffect::CloseDownloadsDrawer, UiSfxKind::Back)
+            if matches!(self.surface, GamepadSurface::Home | GamepadSurface::Detail) {
+                self.return_surface = self.surface;
+            }
+            if self.return_surface == GamepadSurface::Home {
+                self.morph_phase = CardMorphPhase::Closed;
+            }
+            self.surface = drawer;
+            GamepadActionResult::with_sfx(open_effect, UiSfxKind::Confirm)
+        } else if self.surface == drawer {
+            self.surface = self.return_surface;
+            self.return_surface = GamepadSurface::Home;
+            GamepadActionResult::with_sfx(close_effect, UiSfxKind::Back)
         } else {
             GamepadActionResult::none()
         }
     }
 
+    pub fn toggle_downloads_drawer(&mut self, open: bool) -> GamepadActionResult {
+        self.toggle_drawer(
+            open,
+            GamepadSurface::DownloadsDrawer,
+            GamepadUiEffect::OpenDownloadsDrawer,
+            GamepadUiEffect::CloseDownloadsDrawer,
+        )
+    }
+
     pub fn toggle_settings_drawer(&mut self, open: bool) -> GamepadActionResult {
-        if open {
-            if self.surface == GamepadSurface::SettingsDrawer {
-                return GamepadActionResult::none();
-            }
-            self.surface = GamepadSurface::SettingsDrawer;
-            self.morph_phase = CardMorphPhase::Closed;
-            GamepadActionResult::with_sfx(GamepadUiEffect::OpenSettingsDrawer, UiSfxKind::Confirm)
-        } else if self.surface == GamepadSurface::SettingsDrawer {
-            self.surface = GamepadSurface::Home;
-            GamepadActionResult::with_sfx(GamepadUiEffect::CloseSettingsDrawer, UiSfxKind::Back)
-        } else {
-            GamepadActionResult::none()
-        }
+        self.toggle_drawer(
+            open,
+            GamepadSurface::SettingsDrawer,
+            GamepadUiEffect::OpenSettingsDrawer,
+            GamepadUiEffect::CloseSettingsDrawer,
+        )
     }
 
     pub fn primary_cta_sfx(button_type: ButtonType) -> UiSfxKind {
@@ -333,9 +361,10 @@ impl GamepadUiController {
                     }
                 }
                 GamepadCommand::Confirm => self.enter_detail(game_count),
-                GamepadCommand::OpenSettings => self.toggle_settings_drawer(true),
+                GamepadCommand::Submit | GamepadCommand::OpenSettings | GamepadCommand::NextTab => {
+                    self.toggle_settings_drawer(true)
+                }
                 GamepadCommand::PrevTab => self.toggle_downloads_drawer(true),
-                GamepadCommand::NextTab => self.toggle_settings_drawer(true),
                 GamepadCommand::OpenContextMenu | GamepadCommand::CheckUpdate => {
                     self.toggle_downloads_drawer(true)
                 }
@@ -354,6 +383,9 @@ impl GamepadUiController {
                         };
                     }
                     return self.begin_collapse_detail();
+                }
+                if cmd == GamepadCommand::Submit && !embedded_capturing_back {
+                    return self.toggle_settings_drawer(true);
                 }
 
                 match cmd {
@@ -407,7 +439,9 @@ impl GamepadUiController {
                 if cmd == GamepadCommand::Back && !embedded_capturing_back {
                     return self.toggle_downloads_drawer(false);
                 }
-                if cmd == GamepadCommand::OpenSettings {
+                if cmd == GamepadCommand::OpenSettings
+                    || (cmd == GamepadCommand::Submit && !embedded_capturing_back)
+                {
                     return self.toggle_settings_drawer(true);
                 }
                 GamepadActionResult {
@@ -416,8 +450,10 @@ impl GamepadUiController {
                 }
             }
             GamepadSurface::SettingsDrawer => {
-                if (cmd == GamepadCommand::Back && !embedded_capturing_back)
-                    || (cmd == GamepadCommand::OpenSettings && !embedded_capturing_back)
+                if (cmd == GamepadCommand::Back
+                    || cmd == GamepadCommand::OpenSettings
+                    || cmd == GamepadCommand::Submit)
+                    && !embedded_capturing_back
                 {
                     return self.toggle_settings_drawer(false);
                 }
@@ -651,5 +687,161 @@ mod tests {
         assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
         assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
         assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+    }
+
+    #[test]
+    fn start_submit_opens_and_closes_settings_drawer_across_all_surfaces() {
+        // From Home -> SettingsDrawer -> Home
+        let mut ctrl = GamepadUiController::new();
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Home);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Home);
+
+        // From Detail (Overview) -> SettingsDrawer -> Detail
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Home);
+
+        // From Detail (Launch tab) -> SettingsDrawer -> Detail (Launch tab)
+        ctrl.set_detail_tab(GamepadDetailTab::Launch);
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Launch);
+
+        // From DownloadsDrawer (opened from Detail) -> SettingsDrawer -> Detail
+        ctrl.toggle_downloads_drawer(true);
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+    }
+
+    #[test]
+    fn opening_settings_from_detail_preserves_detail_underlying_tab_and_morph_phase() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail_for(3, true);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Shader);
+        assert!(ctrl.is_detail_underlying());
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert!(ctrl.is_detail_underlying());
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Shader);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Shader);
+    }
+
+    #[test]
+    fn submit_respects_embedded_capturing_back_and_morphing() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail(2);
+        // While Expanding, Submit must be ignored
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::Submit, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(ctrl.toggle_settings_drawer(true), GamepadActionResult::none());
+
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Launch);
+
+        // While embedded_capturing_back is true in Detail, Submit delegates instead of opening SettingsDrawer
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToEmbeddedSettings(GamepadCommand::Submit)
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+
+        // Open SettingsDrawer, then with embedded_capturing_back == true, Submit delegates to settings
+        ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToSettings(GamepadCommand::Submit)
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+
+        // In DownloadsDrawer with embedded_capturing_back == true, Submit delegates to downloads
+        ctrl.toggle_downloads_drawer(true);
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToDownloads(GamepadCommand::Submit)
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+
+        // While Collapsing, toggle_settings_drawer / Submit must be ignored
+        ctrl.toggle_downloads_drawer(false);
+        ctrl.begin_collapse_detail();
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Collapsing);
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::Submit, 2, false),
+            GamepadActionResult::none()
+        );
+        assert_eq!(ctrl.toggle_settings_drawer(true), GamepadActionResult::none());
+    }
+
+    #[test]
+    fn sync_game_count_clears_return_surface_when_detail_underlying_removed() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.set_focused_index(1, 2);
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Manage);
+        ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+        assert!(ctrl.is_detail_underlying());
+
+        ctrl.sync_game_count(1, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Home);
+        assert!(!ctrl.is_detail_underlying());
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Closed);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Overview);
+        assert!(ctrl.opened_is_installed());
+
+        // Closing SettingsDrawer now returns to Home, not Detail
+        let res = ctrl.handle_command(GamepadCommand::Submit, 1, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::Home);
     }
 }
