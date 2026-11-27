@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gilrs::{Axis, Button, Event, EventType, Gilrs};
+use gilrs::{Axis, Button, Event, EventType, Gilrs, MappingSource};
 
 use crate::GamepadFocusGate;
 use crate::config::GamepadConfig;
@@ -83,14 +83,16 @@ fn process_event(
             let _ = sender.try_send(GamepadServiceEvent::Disconnected { count });
         }
         EventType::ButtonPressed(btn, _) if allowed => {
-            if let Some(mapped) = map_button(btn)
+            let source = gilrs.gamepad(event.id).mapping_source();
+            if let Some(mapped) = map_button(btn, source)
                 && let Some(cmd) = sm.handle_button_pressed(mapped, now)
             {
                 let _ = sender.try_send(GamepadServiceEvent::Command(cmd));
             }
         }
         EventType::ButtonReleased(btn, _) if allowed => {
-            if let Some(mapped) = map_button(btn) {
+            let source = gilrs.gamepad(event.id).mapping_source();
+            if let Some(mapped) = map_button(btn, source) {
                 sm.handle_button_released(mapped, now);
             }
         }
@@ -105,12 +107,28 @@ fn process_event(
     }
 }
 
-fn map_button(button: Button) -> Option<GamepadButton> {
+/// Maps a `gilrs::Button` to our canonical ABXY XPad `GamepadButton`.
+///
+/// On Linux, when a gamepad is not listed in `SDL_GameControllerDB`, `gilrs` falls back to
+/// `MappingSource::Driver` where raw kernel `evdev` codes map `BTN_X == BTN_NORTH (0x133)` to
+/// `Button::North` and `BTN_Y == BTN_WEST (0x134)` to `Button::West`—swapped relative to Xbox
+/// compass positions (`West` = X, `North` = Y). Compensating here keeps X = Settings and
+/// Y = Check Update consistent across both SDL-mapped and driver-fallback XPad controllers.
+fn map_button(button: Button, source: MappingSource) -> Option<GamepadButton> {
+    let swap_linux_evdev_xy = cfg!(target_os = "linux") && source == MappingSource::Driver;
     match button {
         Button::South => Some(GamepadButton::South),
         Button::East => Some(GamepadButton::East),
-        Button::West => Some(GamepadButton::West),
-        Button::North => Some(GamepadButton::North),
+        Button::West => Some(if swap_linux_evdev_xy {
+            GamepadButton::North
+        } else {
+            GamepadButton::West
+        }),
+        Button::North => Some(if swap_linux_evdev_xy {
+            GamepadButton::West
+        } else {
+            GamepadButton::North
+        }),
         Button::LeftTrigger => Some(GamepadButton::LeftBumper),
         Button::RightTrigger => Some(GamepadButton::RightBumper),
         Button::Select => Some(GamepadButton::Select),
@@ -129,5 +147,52 @@ fn map_axis(axis: Axis) -> Option<GamepadAxis> {
         Axis::LeftStickY => Some(GamepadAxis::LeftStickY),
         Axis::RightStickY => Some(GamepadAxis::RightStickY),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sdl_mapping_preserves_standard_west_x_and_north_y() {
+        assert_eq!(
+            map_button(Button::West, MappingSource::SdlMappings),
+            Some(GamepadButton::West)
+        );
+        assert_eq!(
+            map_button(Button::North, MappingSource::SdlMappings),
+            Some(GamepadButton::North)
+        );
+        assert_eq!(
+            map_button(Button::South, MappingSource::SdlMappings),
+            Some(GamepadButton::South)
+        );
+        assert_eq!(
+            map_button(Button::East, MappingSource::SdlMappings),
+            Some(GamepadButton::East)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn driver_mapping_compensates_linux_evdev_btn_x_and_btn_y_swap() {
+        // Linux evdev reports physical X as BTN_NORTH (0x133) and physical Y as BTN_WEST (0x134).
+        assert_eq!(
+            map_button(Button::North, MappingSource::Driver),
+            Some(GamepadButton::West)
+        );
+        assert_eq!(
+            map_button(Button::West, MappingSource::Driver),
+            Some(GamepadButton::North)
+        );
+        assert_eq!(
+            map_button(Button::South, MappingSource::Driver),
+            Some(GamepadButton::South)
+        );
+        assert_eq!(
+            map_button(Button::East, MappingSource::Driver),
+            Some(GamepadButton::East)
+        );
     }
 }
