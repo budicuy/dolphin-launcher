@@ -74,6 +74,7 @@ pub struct SettingsSyncDiff {
     pub allow_downloads_while_playing: Option<bool>,
     pub gamepad_mode_ui: Option<bool>,
     pub ui_sound_effects: Option<bool>,
+    pub startup_video_enabled: Option<bool>,
 }
 
 impl SettingsSyncDiff {
@@ -87,6 +88,7 @@ impl SettingsSyncDiff {
             || self.allow_downloads_while_playing.is_some()
             || self.gamepad_mode_ui.is_some()
             || self.ui_sound_effects.is_some()
+            || self.startup_video_enabled.is_some()
     }
 }
 
@@ -112,6 +114,8 @@ pub fn compute_settings_sync_diff(
             .then_some(next.gamepad_mode_ui),
         ui_sound_effects: (prev.ui_sound_effects != next.ui_sound_effects)
             .then_some(next.ui_sound_effects),
+        startup_video_enabled: (prev.startup_video_enabled != next.startup_video_enabled)
+            .then_some(next.startup_video_enabled),
     }
 }
 
@@ -305,6 +309,11 @@ impl LauncherSettingsState {
         self.last_synced_settings.ui_sound_effects
     }
 
+    /// Returns whether Startup Video is enabled in the last synced baseline.
+    pub fn startup_video_enabled(&self) -> bool {
+        self.last_synced_settings.startup_video_enabled
+    }
+
     /// Updates `gamepad_mode_ui` baseline and returns a patch when changed.
     pub fn set_gamepad_mode_ui(&mut self, enabled: bool) -> Option<GlobalSettingsPatch> {
         if self.last_synced_settings.gamepad_mode_ui == enabled {
@@ -325,6 +334,18 @@ impl LauncherSettingsState {
         self.last_synced_settings.ui_sound_effects = enabled;
         Some(GlobalSettingsPatch {
             ui_sound_effects: Some(enabled),
+            ..Default::default()
+        })
+    }
+
+    /// Updates `startup_video_enabled` baseline and returns a patch when changed.
+    pub fn set_startup_video_enabled(&mut self, enabled: bool) -> Option<GlobalSettingsPatch> {
+        if self.last_synced_settings.startup_video_enabled == enabled {
+            return None;
+        }
+        self.last_synced_settings.startup_video_enabled = enabled;
+        Some(GlobalSettingsPatch {
+            startup_video_enabled: Some(enabled),
             ..Default::default()
         })
     }
@@ -411,6 +432,7 @@ mod tests {
                 allow_downloads_while_playing: None,
                 gamepad_mode_ui: None,
                 ui_sound_effects: None,
+                startup_video_enabled: None,
             }
         );
 
@@ -546,6 +568,7 @@ mod tests {
         let mut state = LauncherSettingsState::default();
         assert!(!state.gamepad_mode_ui());
         assert!(state.ui_sound_effects());
+        assert!(state.startup_video_enabled());
 
         assert_eq!(state.set_gamepad_mode_ui(false), None);
         assert_eq!(
@@ -567,15 +590,27 @@ mod tests {
         );
         assert!(!state.ui_sound_effects());
 
+        assert_eq!(state.set_startup_video_enabled(true), None);
+        assert_eq!(
+            state.set_startup_video_enabled(false),
+            Some(GlobalSettingsPatch {
+                startup_video_enabled: Some(false),
+                ..Default::default()
+            })
+        );
+        assert!(!state.startup_video_enabled());
+
         let old = GlobalSettings::default();
         let new = GlobalSettings {
             gamepad_mode_ui: true,
             ui_sound_effects: false,
+            startup_video_enabled: false,
             ..GlobalSettings::default()
         };
         let diff = compute_settings_sync_diff(&old, &new);
         assert_eq!(diff.gamepad_mode_ui, Some(true));
         assert_eq!(diff.ui_sound_effects, Some(false));
+        assert_eq!(diff.startup_video_enabled, Some(false));
     }
 
     #[test]

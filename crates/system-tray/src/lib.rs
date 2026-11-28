@@ -26,9 +26,23 @@ pub const ENV_UI_CHILD: &str = "HYPERX_UI_CHILD";
 /// the UI child does not immediately hide itself again for that same running game session.
 pub const ENV_SKIP_TRAY_SESSION_TOKEN: &str = "HYPERX_SKIP_TRAY_SESSION_TOKEN";
 
+/// Environment flag set by the tray supervisor when respawning the GPUI UI child after
+/// `EXIT_HIDE_TO_TRAY`, distinguishing tray reopens from the initial cold launch.
+pub const ENV_TRAY_REOPEN: &str = "HYPERX_TRAY_REOPEN";
+
+fn parse_env_truthy(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Returns `true` when invoked as the GPUI UI child process under the tray supervisor.
 pub fn is_ui_child_process() -> bool {
-    std::env::var_os(ENV_UI_CHILD).is_some_and(|v| !v.is_empty() && v != "0")
+    parse_env_truthy(std::env::var_os(ENV_UI_CHILD).as_deref())
+}
+
+/// Returns `true` when the current UI child process was respawned from the System Tray rather
+/// than launched cold.
+pub fn is_tray_reopen() -> bool {
+    parse_env_truthy(std::env::var_os(ENV_TRAY_REOPEN).as_deref())
 }
 
 /// Side-effect returned by [`AfterLaunchController::sync_session_with_token`].
@@ -330,6 +344,7 @@ enum TrayStandbyOutcome {
 fn spawn_ui_child(
     exe: &Path,
     skip_session_token: Option<&str>,
+    is_reopen: bool,
 ) -> std::io::Result<std::process::Child> {
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
@@ -338,6 +353,11 @@ fn spawn_ui_child(
         cmd.env(ENV_SKIP_TRAY_SESSION_TOKEN, token);
     } else {
         cmd.env_remove(ENV_SKIP_TRAY_SESSION_TOKEN);
+    }
+    if is_reopen {
+        cmd.env(ENV_TRAY_REOPEN, "1");
+    } else {
+        cmd.env_remove(ENV_TRAY_REOPEN);
     }
 
     #[cfg(unix)]
@@ -455,9 +475,14 @@ pub fn run_tray_supervisor() -> i32 {
     };
     let session_file = LinuxDirs::resolve_from_env().active_session_file();
     let mut skip_token_for_next_child: Option<String> = None;
+    let mut is_tray_reopen = false;
 
     loop {
-        let mut child = match spawn_ui_child(&exe, skip_token_for_next_child.as_deref()) {
+        let mut child = match spawn_ui_child(
+            &exe,
+            skip_token_for_next_child.as_deref(),
+            is_tray_reopen,
+        ) {
             Ok(child) => child,
             Err(err) => {
                 eprintln!("Failed to spawn HyperX UI child process: {err}");
@@ -477,6 +502,7 @@ pub fn run_tray_supervisor() -> i32 {
             match wait_in_tray_until_restore(&session_file) {
                 TrayStandbyOutcome::RespawnUi { skip_token } => {
                     skip_token_for_next_child = skip_token;
+                    is_tray_reopen = true;
                     continue;
                 }
                 TrayStandbyOutcome::Quit(code) => return code,
@@ -734,5 +760,17 @@ mod tests {
 
         tray.activate(0, 0);
         assert_eq!(rx.try_recv(), Ok(TrayCommand::ShowLauncher));
+    }
+
+    #[test]
+    fn tray_reopen_env_constant_and_parser() {
+        use std::ffi::OsStr;
+
+        assert_eq!(ENV_TRAY_REOPEN, "HYPERX_TRAY_REOPEN");
+        assert!(!parse_env_truthy(None));
+        assert!(!parse_env_truthy(Some(OsStr::new(""))));
+        assert!(!parse_env_truthy(Some(OsStr::new("0"))));
+        assert!(parse_env_truthy(Some(OsStr::new("1"))));
+        assert!(parse_env_truthy(Some(OsStr::new("true"))));
     }
 }

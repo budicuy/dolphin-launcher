@@ -1124,6 +1124,40 @@ impl Render for IslandSettingsPanel {
                         &self.focus_bounds,
                         &t,
                     )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Startup Video"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Play intro animation when launching"),
+                            ),
+                    )
+                    .child(focus_ring_wrap(
+                        "focus_startup_video",
+                        SettingsPanelFocusTarget::StartupVideo,
+                        self.startup_video_toggle.clone(),
+                        self.is_target_focused(&SettingsPanelFocusTarget::StartupVideo, cx),
+                        &self.focus_bounds,
+                        &t,
+                    )),
             );
 
         div()

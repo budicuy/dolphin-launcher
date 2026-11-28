@@ -18,7 +18,10 @@ use hyperx_gamepad::{GamepadFocusGate, GamepadServiceEvent};
 use hyperx_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
 };
-use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+use hyperx_ui::entities::{
+    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
+    resolve_profile_dir,
+};
 use hyperx_ui::root_shell::RootShell;
 
 /// Dependencies needed to open the launcher GPUI window cleanly.
@@ -96,14 +99,17 @@ fn open_launcher_window(
     let gamepad_rx = deps.gamepad_rx.clone();
     let gamepad_gate = Arc::clone(&deps.gamepad_gate);
 
+    let allow_startup_video = !hyperx_system_tray::is_tray_reopen();
     let handle = cx.open_window(window_options, move |window, cx| {
         let root_view = cx.new(|cx| {
-            RootShell::new(
+            RootShell::new_with_startup_policy(
                 backend,
                 navigation,
                 library,
                 queue,
                 session,
+                UserProfileStore::new(resolve_profile_dir()),
+                allow_startup_video,
                 cx,
             )
         });

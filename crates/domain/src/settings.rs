@@ -200,6 +200,7 @@ pub struct GlobalSettings {
     pub setup_completed: bool,
     pub gamepad_mode_ui: bool,
     pub ui_sound_effects: bool,
+    pub startup_video_enabled: bool,
 }
 
 impl GlobalSettings {
@@ -222,6 +223,7 @@ impl Default for GlobalSettings {
             setup_completed: true,
             gamepad_mode_ui: false,
             ui_sound_effects: true,
+            startup_video_enabled: true,
         }
     }
 }
@@ -239,6 +241,7 @@ pub struct GlobalSettingsPatch {
     pub setup_completed: Option<bool>,
     pub gamepad_mode_ui: Option<bool>,
     pub ui_sound_effects: Option<bool>,
+    pub startup_video_enabled: Option<bool>,
 }
 
 /// Health state of the local `HyperX-Proton` installation.

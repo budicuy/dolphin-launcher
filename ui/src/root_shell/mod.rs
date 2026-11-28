@@ -1,11 +1,14 @@
 //! Root shell view coordinating the multi-layer Z-stack launcher interface.
 
+pub mod video_overlay;
+
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseDownEvent, MouseMoveEvent, ParentElement, Render, Styled,
-    Task, Window, div,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render,
+    Styled, Task, Window, div,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::GamepadHintBar;
@@ -17,6 +20,7 @@ use hyperx_gamepad::{
 };
 use hyperx_gamepad_ui_ctrl::GamepadSurface;
 use hyperx_ui_sfx::UiSfxEngine;
+use hyperx_video_player::VideoOverlayPhase;
 
 use crate::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
 use crate::entities::{
@@ -31,6 +35,7 @@ use crate::gamepad_mode::GamepadShell;
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
 use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
 use crate::setup_screen::SetupScreen;
+use video_overlay::VideoOverlayHost;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveOverlay {
@@ -61,6 +66,9 @@ pub struct RootShell {
     _sfx: Arc<UiSfxEngine>,
     gamepad_gate: Arc<GamepadFocusGate>,
     gamepad_task: Option<Task<()>>,
+    displayed_gamepad_mode: bool,
+    video_transitions_enabled: bool,
+    video_overlay: VideoOverlayHost,
 }
 
 impl RootShell {
@@ -94,6 +102,56 @@ impl RootShell {
         queue: Entity<QueueUiEntity>,
         session: Entity<SessionEntity>,
         profile_store: UserProfileStore,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_policies(
+            backend,
+            navigation,
+            library,
+            queue,
+            session,
+            profile_store,
+            false,
+            false,
+            cx,
+        )
+    }
+
+    /// Creates and wires the complete root shell hierarchy with an explicit startup video policy.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_startup_policy(
+        backend: Arc<dyn LauncherBackend>,
+        navigation: Entity<NavigationEntity>,
+        library: Entity<LibraryEntity>,
+        queue: Entity<QueueUiEntity>,
+        session: Entity<SessionEntity>,
+        profile_store: UserProfileStore,
+        allow_startup_video: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_policies(
+            backend,
+            navigation,
+            library,
+            queue,
+            session,
+            profile_store,
+            allow_startup_video,
+            !cfg!(test),
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_policies(
+        backend: Arc<dyn LauncherBackend>,
+        navigation: Entity<NavigationEntity>,
+        library: Entity<LibraryEntity>,
+        queue: Entity<QueueUiEntity>,
+        session: Entity<SessionEntity>,
+        profile_store: UserProfileStore,
+        allow_startup_video: bool,
+        video_transitions_enabled: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
@@ -277,11 +335,17 @@ impl RootShell {
             if ui_sfx != last_ui_sfx {
                 last_ui_sfx = ui_sfx;
                 sfx_for_sess.set_enabled(ui_sfx);
+                this.video_overlay.set_audio_enabled(ui_sfx);
             }
             let gamepad_toggled = gamepad_mode_ui != last_gamepad_mode_ui;
             if gamepad_toggled {
                 last_gamepad_mode_ui = gamepad_mode_ui;
-                gamepad_shell_for_sess.update(cx, |shell, cx| shell.reset_overlays(cx));
+                if this.video_transitions_enabled {
+                    this.video_overlay.start_or_update_mode_switch(gamepad_mode_ui);
+                } else {
+                    this.displayed_gamepad_mode = gamepad_mode_ui;
+                    gamepad_shell_for_sess.update(cx, |shell, cx| shell.reset_overlays(cx));
+                }
             }
             if setup_completed != last_setup_completed
                 || running_state != last_running_state
@@ -337,6 +401,23 @@ impl RootShell {
         })
         .detach();
 
+        let (displayed_gamepad_mode, startup_video_enabled, setup_completed_init) = {
+            let sess = session.read(cx);
+            (
+                sess.global_settings.gamepad_mode_ui,
+                sess.global_settings.startup_video_enabled,
+                sess.global_settings.setup_completed,
+            )
+        };
+        let mut video_overlay = VideoOverlayHost::new(initial_ui_sfx);
+        if video_transitions_enabled
+            && allow_startup_video
+            && startup_video_enabled
+            && setup_completed_init
+        {
+            video_overlay.start_startup();
+        }
+
         Self {
             _backend: backend,
             navigation,
@@ -358,6 +439,9 @@ impl RootShell {
             _sfx: sfx,
             gamepad_gate,
             gamepad_task: None,
+            displayed_gamepad_mode,
+            video_transitions_enabled,
+            video_overlay,
         }
     }
 
@@ -447,6 +531,70 @@ impl RootShell {
         self._session.read(cx).global_settings.gamepad_mode_ui
     }
 
+    /// Returns which UI tree (`Classic` vs `Gamepad`) is currently displayed on screen.
+    pub fn displayed_gamepad_mode(&self) -> bool {
+        self.displayed_gamepad_mode
+    }
+
+    /// Returns the current phase of the startup/mode-transition video overlay.
+    pub fn video_overlay_phase(&self) -> VideoOverlayPhase {
+        self.video_overlay.phase()
+    }
+
+    /// Returns the number of retired `RenderImage` handles awaiting `window.drop_image()`.
+    pub fn video_overlay_retired_frames_len(&self) -> usize {
+        self.video_overlay.retired_frames_len()
+    }
+
+    /// Enables deterministic video transitions in headless GPUI integration tests.
+    pub fn enable_video_transitions_for_test(
+        &mut self,
+        allow_startup: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.video_transitions_enabled = true;
+        self.video_overlay.set_manual_clock_for_test(true);
+        let (gamepad_mode_ui, startup_video_enabled, setup_completed) = {
+            let sess = self._session.read(cx);
+            (
+                sess.global_settings.gamepad_mode_ui,
+                sess.global_settings.startup_video_enabled,
+                sess.global_settings.setup_completed,
+            )
+        };
+        self.displayed_gamepad_mode = gamepad_mode_ui;
+        if allow_startup
+            && startup_video_enabled
+            && setup_completed
+            && !self.video_overlay.is_active()
+        {
+            self.video_overlay.start_startup();
+            cx.notify();
+        }
+    }
+
+    /// Advances the video overlay state machine deterministically in tests.
+    pub fn advance_video_overlay_for_test(&mut self, dt: Duration, cx: &mut Context<Self>) {
+        let step = self.video_overlay.advance_by(dt);
+        if let Some(target) = step.swap_ui_to_gamepad {
+            self.displayed_gamepad_mode = target;
+            self.gamepad_shell
+                .update(cx, |shell, cx| shell.reset_overlays(cx));
+        }
+        cx.notify();
+    }
+
+    fn step_video_overlay_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let step = self.video_overlay.tick_now();
+        if let Some(target) = step.swap_ui_to_gamepad {
+            self.displayed_gamepad_mode = target;
+            self.gamepad_shell
+                .update(cx, |shell, cx| shell.reset_overlays(cx));
+        }
+        cx.notify();
+        self.video_overlay.is_active()
+    }
+
     /// Returns the active surface of `GamepadShell`.
     pub fn gamepad_shell_surface(&self, cx: &App) -> GamepadSurface {
         self.gamepad_shell.read(cx).active_surface()
@@ -460,6 +608,16 @@ impl RootShell {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.gamepad_gate.is_input_allowed() {
+            return false;
+        }
+
+        if self.video_overlay.is_active() {
+            if matches!(cmd, GamepadCommand::Confirm | GamepadCommand::Back)
+                && self.video_overlay.request_skip()
+            {
+                cx.notify();
+                return true;
+            }
             return false;
         }
 
@@ -583,7 +741,7 @@ impl RootShell {
     }
 
     fn build_hint_bar(&self, cx: &App) -> Option<AnyElement> {
-        if self.is_gamepad_mode_ui(cx) || current_input_mode(cx) != InputMode::Gamepad {
+        if self.displayed_gamepad_mode || current_input_mode(cx) != InputMode::Gamepad {
             return None;
         }
 
@@ -670,7 +828,7 @@ impl RootShell {
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
             ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
-                if self.is_gamepad_mode_ui(cx) {
+                if self.displayed_gamepad_mode {
                     self.gamepad_shell
                         .read(cx)
                         .focus_handle(cx)
@@ -691,6 +849,11 @@ impl Focusable for RootShell {
 
 impl Render for RootShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.video_overlay.drain_retired_frames(window);
+        if self.video_overlay.is_active() {
+            self.video_overlay.ensure_tick_loop(window, cx);
+        }
+
         let t = *cx.tokens();
         let ambient_paused =
             self._session.read(cx).running_state != RunningState::Idle || !window.is_window_active();
@@ -758,7 +921,7 @@ impl Render for RootShell {
             .active_inactive_input_focus_handles(cx)
             .into_iter()
             .any(|h| h.is_focused(window));
-        let transfer_to_gamepad = self.is_gamepad_mode_ui(cx)
+        let transfer_to_gamepad = self.displayed_gamepad_mode
             && current_overlay == ActiveOverlay::None
             && self.focus_handle.is_focused(window);
         if current_overlay != self.last_active_overlay
@@ -778,7 +941,14 @@ impl Render for RootShell {
             .relative()
             .overflow_hidden()
             .bg(t.colors.bg_canvas)
-            .capture_any_mouse_down(cx.listener(|_this, _ev: &MouseDownEvent, _w, cx| {
+            .capture_any_mouse_down(cx.listener(|this, ev: &MouseDownEvent, _w, cx| {
+                if this.video_overlay.is_active() {
+                    if ev.button == MouseButton::Left && this.video_overlay.request_skip() {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if set_input_mode(InputMode::Pointer, None, cx) {
                     cx.notify();
                 }
@@ -800,6 +970,15 @@ impl Render for RootShell {
             }))
             // Layer 7 Dynamic Island Esc priority (dropdown -> expanded island -> underlying modals)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if this.video_overlay.is_active() {
+                    if matches!(event.keystroke.key.as_str(), "escape" | "space" | "enter")
+                        && this.video_overlay.request_skip()
+                    {
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 let was_nav_visible = crate::gamepad::should_show_focus_ring(cx);
                 if crate::gamepad::set_input_mode(hyperx_gamepad::InputMode::Pointer, None, cx) {
                     cx.notify();
@@ -833,6 +1012,10 @@ impl Render for RootShell {
             }))
             // Global keyboard dismiss dispatcher
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                if this.video_overlay.is_active() {
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" {
                     if this.is_gamepad_mode_ui(cx) {
                         let nav = this.navigation.read(cx);
@@ -869,7 +1052,7 @@ impl Render for RootShell {
             root = root.child(glass_overlay);
         }
 
-        if self.is_gamepad_mode_ui(cx) {
+        if self.displayed_gamepad_mode {
             // Gamepad Mode UI replaces Classic HomeOverlays + Sidebar + DynamicIsland + InstallContextMenu
             root = root.child(self.gamepad_shell.clone());
 
@@ -881,6 +1064,10 @@ impl Render for RootShell {
             // Layer 6: Dialog Overlay
             if has_dialog {
                 root = root.child(self.dialog_overlay.clone());
+            }
+
+            if let Some(overlay) = self.video_overlay.render(&t) {
+                root = root.child(overlay);
             }
 
             return root.into_any_element();
@@ -936,6 +1123,10 @@ impl Render for RootShell {
 
         if let Some(hint_bar) = self.build_hint_bar(cx) {
             root = root.child(hint_bar);
+        }
+
+        if let Some(overlay) = self.video_overlay.render(&t) {
+            root = root.child(overlay);
         }
 
         root.into_any_element()

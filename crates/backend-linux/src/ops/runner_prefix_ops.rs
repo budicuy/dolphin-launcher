@@ -295,6 +295,9 @@ impl LinuxBackend {
                 if let Some(ui_sound_effects) = patch.ui_sound_effects {
                     guard.global.ui_sound_effects = ui_sound_effects;
                 }
+                if let Some(startup_video_enabled) = patch.startup_video_enabled {
+                    guard.global.startup_video_enabled = startup_video_enabled;
+                }
 
                 inner.store.save_atomic(&guard)?;
                 (guard.global.to_domain(), prev_prefix_dir, prev_setup_completed)
@@ -511,6 +514,7 @@ mod tests {
         rt.block_on(backend.update_global_settings(GlobalSettingsPatch {
             gamepad_mode_ui: Some(true),
             ui_sound_effects: Some(false),
+            startup_video_enabled: Some(false),
             ..Default::default()
         }))
         .expect("update_global_settings");
@@ -519,5 +523,6 @@ mod tests {
         let snap = rt.block_on(reloaded.bootstrap()).expect("bootstrap");
         assert!(snap.global_settings.gamepad_mode_ui);
         assert!(!snap.global_settings.ui_sound_effects);
+        assert!(!snap.global_settings.startup_video_enabled);
     }
 }

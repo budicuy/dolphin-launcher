@@ -3333,6 +3333,7 @@ dependencies = [
  "hyperx-setup-wizard",
  "hyperx-ui-sfx",
  "hyperx-user-profile",
+ "hyperx-video-player",
  "hyperx-wine-prefix",
  "image",
  "rust-embed",
@@ -3352,6 +3353,17 @@ version = "0.1.0"
 dependencies = [
  "image",
  "tempfile",
+]
+
+[[package]]
+name = "hyperx-video-player"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "rodio",
+ "zstd",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

@@ -94,6 +94,7 @@ pub enum SettingsFocusZone {
 pub enum GamepadSettingsRow {
     GamepadModeUi,
     UiSoundEffects,
+    StartupVideo,
     AccentTheme,
     AfterLaunch,
     PopupNotif,
@@ -132,6 +133,7 @@ pub struct GamepadSettingsPanel {
 
     gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     ui_sound_effects_toggle: Entity<ToggleSwitch>,
+    startup_video_toggle: Entity<ToggleSwitch>,
     popup_notif_toggle: Entity<ToggleSwitch>,
     allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
 
@@ -160,6 +162,8 @@ impl GamepadSettingsPanel {
             cx.new(|_| ToggleSwitch::new(initial_settings.gamepad_mode_ui));
         let ui_sound_effects_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.ui_sound_effects));
+        let startup_video_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.startup_video_enabled));
         let popup_notif_toggle = cx.new(|_| ToggleSwitch::new(initial_popup_notif));
         let allow_downloads_while_playing_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.allow_downloads_while_playing));
@@ -176,6 +180,14 @@ impl GamepadSettingsPanel {
             let checked = toggle.read(cx).checked;
             if checked != this.state.last_synced_settings().ui_sound_effects {
                 this.set_ui_sound_effects(checked, cx);
+            }
+        })
+        .detach();
+
+        cx.observe(&startup_video_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.state.last_synced_settings().startup_video_enabled {
+                this.set_startup_video_enabled(checked, cx);
             }
         })
         .detach();
@@ -223,6 +235,7 @@ impl GamepadSettingsPanel {
             confirm_choice_confirm: false,
             gamepad_mode_ui_toggle,
             ui_sound_effects_toggle,
+            startup_video_toggle,
             popup_notif_toggle,
             allow_downloads_while_playing_toggle,
             focus_bounds: new_focus_bounds_map(),
@@ -298,6 +311,7 @@ impl GamepadSettingsPanel {
             SettingsCategory::General => vec![
                 GamepadSettingsRow::GamepadModeUi,
                 GamepadSettingsRow::UiSoundEffects,
+                GamepadSettingsRow::StartupVideo,
                 GamepadSettingsRow::AccentTheme,
                 GamepadSettingsRow::AfterLaunch,
                 GamepadSettingsRow::PopupNotif,
@@ -636,6 +650,14 @@ impl GamepadSettingsPanel {
                 });
                 self.set_ui_sound_effects(next, cx);
             }
+            GamepadSettingsRow::StartupVideo => {
+                let next = !self.startup_video_toggle.read(cx).checked;
+                self.startup_video_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_startup_video_enabled(next, cx);
+            }
             GamepadSettingsRow::AccentTheme => {
                 let presets = DesignTokens::PRESET_ACCENTS;
                 let current_accent = cx.global::<DesignTokens>().colors.accent_primary;
@@ -782,6 +804,12 @@ impl GamepadSettingsPanel {
                     cx.notify();
                 });
             }
+            if let Some(startup_video) = diff.startup_video_enabled {
+                self.startup_video_toggle.update(cx, |t, cx| {
+                    t.checked = startup_video;
+                    cx.notify();
+                });
+            }
         }
         if self.popup_notif_toggle.read(cx).checked != popup_enabled {
             self.popup_notif_toggle.update(cx, |t, cx| {
@@ -837,6 +865,18 @@ impl GamepadSettingsPanel {
             cx.notify();
         });
         self.spawn_update_global_settings(patch, "Failed to update UI sound effects setting", cx);
+        cx.notify();
+    }
+
+    fn set_startup_video_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_startup_video_enabled(enabled) else {
+            return;
+        };
+        self.session.update(cx, |sess, cx| {
+            sess.global_settings.startup_video_enabled = enabled;
+            cx.notify();
+        });
+        self.spawn_update_global_settings(patch, "Failed to update startup video setting", cx);
         cx.notify();
     }
 
@@ -1187,6 +1227,14 @@ impl GamepadSettingsPanel {
             "UI Sound Effects",
             "Navigation and confirmation audio cues",
             &self.ui_sound_effects_toggle,
+            cx,
+        ));
+        items.push(self.render_toggle_row(
+            "gp_set_row_startup_video",
+            GamepadSettingsRow::StartupVideo,
+            "Startup Video",
+            "Play intro animation when launching",
+            &self.startup_video_toggle,
             cx,
         ));
 
@@ -3030,6 +3078,98 @@ mod tests {
                         assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
                     })
                     .expect("panel update succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn startup_video_row_in_general_category_toggles_and_persists() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        let rows = panel.focus_rows(cx);
+                        assert_eq!(
+                            rows,
+                            vec![
+                                GamepadSettingsRow::GamepadModeUi,
+                                GamepadSettingsRow::UiSoundEffects,
+                                GamepadSettingsRow::StartupVideo,
+                                GamepadSettingsRow::AccentTheme,
+                                GamepadSettingsRow::AfterLaunch,
+                                GamepadSettingsRow::PopupNotif,
+                            ]
+                        );
+                        assert!(panel.startup_video_toggle.read(cx).checked);
+
+                        // Enter Content -> GamepadModeUi -> Down -> UiSoundEffects -> Down -> StartupVideo
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&GamepadSettingsRow::StartupVideo)
+                        );
+
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Confirm,
+                            window,
+                            cx
+                        ));
+                        assert!(!panel.startup_video_toggle.read(cx).checked);
+                        assert!(!session.read(cx).global_settings.startup_video_enabled);
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.startup_video_enabled == Some(false)),
+                    "expected startup_video_enabled: Some(false) patch, got {patches:?}"
+                );
+
+                // Sync back from SessionEntity
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        sess.global_settings.startup_video_enabled = true;
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        assert!(panel.startup_video_toggle.read(cx).checked);
+                    })
+                    .expect("panel read succeeds");
                     cx.quit();
                 });
             })

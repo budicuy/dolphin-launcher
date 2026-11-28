@@ -26,6 +26,7 @@ hyperx-wine-prefix = { workspace = true }
 hyperx-gamepad = { workspace = true }
 hyperx-ui-sfx = { workspace = true }
 hyperx-gamepad-ui-ctrl = { workspace = true }
+hyperx-video-player = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 chrono = { workspace = true }

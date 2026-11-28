@@ -27,6 +27,7 @@ pub mod sections;
 pub enum SettingsPanelFocusTarget {
     GamepadModeUi,
     UiSoundEffects,
+    StartupVideo,
     AccentSwatch(usize),
     AfterLaunchOption(usize),
     PopupNotifOn,
@@ -61,6 +62,7 @@ pub struct IslandSettingsPanel {
     pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
     pub(super) gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     pub(super) ui_sound_effects_toggle: Entity<ToggleSwitch>,
+    pub(super) startup_video_toggle: Entity<ToggleSwitch>,
     pub(super) focused_target: Option<SettingsPanelFocusTarget>,
     pub(super) focus_bounds: FocusBoundsMap<SettingsPanelFocusTarget>,
     pub(super) scroll_handle: ScrollHandle,
@@ -142,6 +144,8 @@ impl IslandSettingsPanel {
             cx.new(|_| ToggleSwitch::new(initial_settings.gamepad_mode_ui));
         let ui_sound_effects_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.ui_sound_effects));
+        let startup_video_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.startup_video_enabled));
 
         cx.observe(&allow_downloads_while_playing_toggle, |this, toggle, cx| {
             let checked = toggle.read(cx).checked;
@@ -167,6 +171,14 @@ impl IslandSettingsPanel {
         })
         .detach();
 
+        cx.observe(&startup_video_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.state.last_synced_settings().startup_video_enabled {
+                this.set_startup_video_enabled(checked, cx);
+            }
+        })
+        .detach();
+
         cx.observe(&session, |this, sess, cx| {
             let next = sess.read(cx).global_settings.clone();
             this.sync_from_session(&next, cx);
@@ -186,6 +198,7 @@ impl IslandSettingsPanel {
             allow_downloads_while_playing_toggle,
             gamepad_mode_ui_toggle,
             ui_sound_effects_toggle,
+            startup_video_toggle,
             focused_target: None,
             focus_bounds,
             scroll_handle: ScrollHandle::new(),
@@ -271,6 +284,7 @@ impl IslandSettingsPanel {
         let mut rows = vec![
             vec![SettingsPanelFocusTarget::GamepadModeUi],
             vec![SettingsPanelFocusTarget::UiSoundEffects],
+            vec![SettingsPanelFocusTarget::StartupVideo],
             (0..DesignTokens::PRESET_ACCENTS.len())
                 .map(SettingsPanelFocusTarget::AccentSwatch)
                 .collect(),
@@ -499,6 +513,14 @@ impl IslandSettingsPanel {
                 });
                 self.set_ui_sound_effects(next, cx);
             }
+            SettingsPanelFocusTarget::StartupVideo => {
+                let next = !self.startup_video_toggle.read(cx).checked;
+                self.startup_video_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_startup_video_enabled(next, cx);
+            }
             SettingsPanelFocusTarget::InstallDirText => {
                 self.text_edit.enter();
                 self.default_install_dir_input
@@ -645,6 +667,12 @@ impl IslandSettingsPanel {
         if let Some(ui_sfx) = diff.ui_sound_effects {
             self.ui_sound_effects_toggle.update(cx, |t, cx| {
                 t.checked = ui_sfx;
+                cx.notify();
+            });
+        }
+        if let Some(startup_video) = diff.startup_video_enabled {
+            self.startup_video_toggle.update(cx, |t, cx| {
+                t.checked = startup_video;
                 cx.notify();
             });
         }
@@ -906,6 +934,34 @@ impl IslandSettingsPanel {
         cx.notify();
     }
 
+    /// Updates and persists `startup_video_enabled` to the backend.
+    pub fn set_startup_video_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_startup_video_enabled(enabled) else {
+            return;
+        };
+        self.startup_video_toggle.update(cx, |t, cx| {
+            t.checked = enabled;
+            cx.notify();
+        });
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update startup video setting",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Returns the download-while-playing toggle entity (for reactive testing).
     pub fn allow_downloads_while_playing_toggle(&self) -> &Entity<ToggleSwitch> {
         &self.allow_downloads_while_playing_toggle
@@ -1067,5 +1123,253 @@ mod tests {
             ),
             SpatialNavResult::Moved(SettingsPanelFocusTarget::PrefixDirBrowse)
         );
+    }
+
+    struct MockIslandSettingsBackend {
+        patches: std::sync::Mutex<Vec<hyperx_domain::GlobalSettingsPatch>>,
+    }
+
+    impl MockIslandSettingsBackend {
+        fn new() -> Self {
+            Self {
+                patches: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn recorded_patches(&self) -> Vec<hyperx_domain::GlobalSettingsPatch> {
+            self.patches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+    }
+
+    fn ready<T: Send + 'static>(value: T) -> hyperx_backend_api::BackendFuture<T> {
+        Box::pin(async move { value })
+    }
+
+    impl LauncherBackend for MockIslandSettingsBackend {
+        fn bootstrap(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::BootstrapSnapshot, hyperx_domain::BackendError>,
+        > {
+            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+        }
+        fn select_install(
+            &self,
+            _id: &str,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::InstallDetails, hyperx_domain::BackendError>,
+        > {
+            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+        }
+        fn add_install(
+            &self,
+            _req: hyperx_domain::CreateInstallRequest,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::InstallId, hyperx_domain::BackendError>,
+        > {
+            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+        }
+        fn reorder_installs(
+            &self,
+            _ordered_ids: Vec<hyperx_domain::InstallId>,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn update_install_setting(
+            &self,
+            _id: &str,
+            _patch: hyperx_domain::InstallSettingPatch,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn remove_install(
+            &self,
+            _id: &str,
+            _opts: hyperx_domain::UninstallOptions,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn resolve_game_preflight(
+            &self,
+            _game_id: &str,
+            _install_dir: &str,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::GamePreflightInfo, hyperx_domain::BackendError>,
+        > {
+            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+        }
+        fn verify_install(
+            &self,
+            _install_id: &str,
+            _scope: hyperx_domain::VerifyScope,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn manage_optional_package(
+            &self,
+            _install_id: &str,
+            _package_id: &str,
+            _action: hyperx_domain::OptionalPackAction,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn trigger_game_action(
+            &self,
+            _install_id: &str,
+            _action: hyperx_domain::GameAction,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn queue_command(
+            &self,
+            _cmd: hyperx_domain::QueueCommand,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn delete_prefix(
+            &self,
+            _prefix_name: &str,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn delete_game_data_in_prefix(
+            &self,
+            _prefix_name: &str,
+            _install_id: &str,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn update_global_settings(
+            &self,
+            patch: hyperx_domain::GlobalSettingsPatch,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            self.patches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(patch);
+            ready(Ok(()))
+        }
+        fn open_external(
+            &self,
+            _target: hyperx_domain::ExternalTarget,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn get_shader_cache_info(
+            &self,
+            _install_id: &str,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::ShaderCacheInfo, hyperx_domain::BackendError>,
+        > {
+            ready(Ok(hyperx_domain::ShaderCacheInfo::default()))
+        }
+        fn open_shader_cache_dir(
+            &self,
+            _install_id: &str,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            ready(Ok(()))
+        }
+        fn clear_shader_cache(
+            &self,
+            _install_id: &str,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::ShaderCacheInfo, hyperx_domain::BackendError>,
+        > {
+            ready(Ok(hyperx_domain::ShaderCacheInfo::default()))
+        }
+        fn check_proton_update(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<NativeProtonStatus, hyperx_domain::BackendError>,
+        > {
+            ready(Ok(NativeProtonStatus::default()))
+        }
+        fn install_or_update_proton(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<NativeProtonStatus, hyperx_domain::BackendError>,
+        > {
+            ready(Ok(NativeProtonStatus::default()))
+        }
+        fn repair_proton(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<NativeProtonStatus, hyperx_domain::BackendError>,
+        > {
+            ready(Ok(NativeProtonStatus::default()))
+        }
+        fn subscribe_events(&self) -> async_channel::Receiver<hyperx_domain::BackendEvent> {
+            async_channel::unbounded().1
+        }
+    }
+
+    #[test]
+    fn startup_video_toggle_defaults_to_true_persists_patch_and_syncs_from_session() {
+        let backend = Arc::new(MockIslandSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let session = cx.new(|_| {
+                        SessionEntity(hyperx_app_state::SessionState::default())
+                    });
+                    let sess_c = session.clone();
+                    let win = cx
+                        .open_window(gpui::WindowOptions::default(), move |_window, cx| {
+                            cx.new(|cx| IslandSettingsPanel::new(backend_c, sess_c, cx))
+                        })
+                        .expect("headless IslandSettingsPanel window opens");
+                    (win, session)
+                });
+
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        let rows = panel.focus_rows(cx);
+                        assert_eq!(rows[1], vec![SettingsPanelFocusTarget::UiSoundEffects]);
+                        assert_eq!(rows[2], vec![SettingsPanelFocusTarget::StartupVideo]);
+                        assert!(panel.startup_video_toggle.read(cx).checked);
+
+                        panel.set_startup_video_enabled(false, cx);
+                        assert!(!panel.startup_video_toggle.read(cx).checked);
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.startup_video_enabled == Some(false)),
+                    "expected startup_video_enabled: Some(false) patch, got {patches:?}"
+                );
+
+                // Sync back from SessionEntity
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        sess.global_settings.startup_video_enabled = true;
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        assert!(panel.startup_video_toggle.read(cx).checked);
+                    })
+                    .expect("panel read succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
     }
 }
