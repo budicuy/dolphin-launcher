@@ -10,6 +10,7 @@ use rust_embed::RustEmbed;
 #[derive(RustEmbed)]
 #[folder = "../assets"]
 #[exclude = "ATTRIBUTION.md"]
+#[exclude = "app_icons/*"]
 pub struct HyperxAssets;
 
 /// Custom asset source implementing [`gpui::AssetSource`] via embedded resources.

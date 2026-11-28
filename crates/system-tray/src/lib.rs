@@ -308,41 +308,17 @@ impl ksni::Tray for HyperxTray {
     }
 }
 
-/// Generates the 32x32 ARGB32 HyperX badge icon pixmap for `ksni`.
+/// Embedded 32x32 ARGB32 (network byte order) HyperX Launcher tray icon pixmap.
+const TRAY_ICON_32_ARGB32: &[u8] = include_bytes!("../assets/tray-icon-32.argb32");
+
+/// Returns the 32x32 ARGB32 HyperX logo icon pixmap for `ksni`.
 pub fn build_tray_icon_pixmap() -> Vec<ksni::Icon> {
-    const SIZE: usize = 32;
-    let mut data = vec![0u8; SIZE * SIZE * 4];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let idx = (y * SIZE + x) * 4;
-            let dx = (x as i32 - 15).abs();
-            let dy = (y as i32 - 15).abs();
-            // Crisp rounded badge border
-            if dx > 13 && dy > 13 && (dx - 13) * (dx - 13) + (dy - 13) * (dy - 13) > 4 {
-                continue;
-            }
-            let in_h_left = (8..=11).contains(&x) && (8..=23).contains(&y);
-            let in_h_right = (20..=23).contains(&x) && (8..=23).contains(&y);
-            let in_h_bar = (11..=20).contains(&x) && (14..=17).contains(&y);
-            if in_h_left || in_h_right || in_h_bar {
-                // White 'H' mark (ARGB32 network byte order)
-                data[idx] = 255;
-                data[idx + 1] = 248;
-                data[idx + 2] = 250;
-                data[idx + 3] = 255;
-            } else {
-                // HyperX violet background (ARGB32)
-                data[idx] = 255;
-                data[idx + 1] = 109;
-                data[idx + 2] = 74;
-                data[idx + 3] = 232;
-            }
-        }
-    }
+    const SIZE: i32 = 32;
+    debug_assert_eq!(TRAY_ICON_32_ARGB32.len(), (SIZE * SIZE * 4) as usize);
     vec![ksni::Icon {
-        width: SIZE as i32,
-        height: SIZE as i32,
-        data,
+        width: SIZE,
+        height: SIZE,
+        data: TRAY_ICON_32_ARGB32.to_vec(),
     }]
 }
 

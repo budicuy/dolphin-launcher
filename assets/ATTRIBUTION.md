@@ -1,7 +1,7 @@
 # Asset Attribution & Licenses
 
-## Icons (`assets/icons/`)
-- **`hyperx-logo.svg`**: Original geometric mark created for HyperX Gaming Launcher (MIT License).
+## Icons (`assets/icons/` & `assets/app_icons/`)
+- **`hyperx-logo.png`** (`512x512`) & **`assets/app_icons/{16,24,32,48,64,128,256,512}.png`**: Custom transparent emblem created for HyperX Gaming Launcher.
 - **`bell.svg`, `check.svg`, `copy.svg`, `cpu.svg`, `download.svg`, `folder.svg`, `menu.svg`, `pause.svg`, `play.svg`, `plus.svg`, `refresh.svg` (`refresh-cw.svg`), `settings.svg`, `trash.svg`, `user.svg`, `x.svg`**:
   - Source: [Lucide Icons](https://github.com/lucide-icons/lucide)
   - License: ISC License

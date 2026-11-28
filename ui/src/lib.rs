@@ -44,7 +44,7 @@ pub fn render_game_icon_with_grayscale(
     grayscale: bool,
     t: &DesignTokens,
 ) -> AnyElement {
-    let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/hyperx-logo.svg");
+    let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/hyperx-logo.png");
 
     if resolved.ends_with(".svg") {
         svg()
