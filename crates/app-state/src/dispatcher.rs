@@ -81,6 +81,17 @@ pub fn dispatch_backend_event_sync(
             }
             DispatchTarget::Library
         }
+        BackendEvent::GamePatchDateUpdated {
+            game_id,
+            latest_update,
+        } => {
+            for entry in &mut library.catalog {
+                if entry.id == game_id {
+                    entry.overview.latest_update = Some(latest_update.clone());
+                }
+            }
+            DispatchTarget::Library
+        }
         BackendEvent::SessionChanged {
             connectivity,
             running,
@@ -309,6 +320,21 @@ mod tests {
         assert_eq!(
             library.catalog[0].background_image_path.as_deref(),
             Some("/tmp/bg.webp")
+        );
+
+        let target = dispatch_backend_event_sync(
+            BackendEvent::GamePatchDateUpdated {
+                game_id: "g1".into(),
+                latest_update: "2026-10-23".into(),
+            },
+            &mut library,
+            &mut queue,
+            &mut session,
+        );
+        assert_eq!(target, DispatchTarget::Library);
+        assert_eq!(
+            library.catalog[0].overview.latest_update.as_deref(),
+            Some("2026-10-23")
         );
 
         let target = dispatch_backend_event_sync(

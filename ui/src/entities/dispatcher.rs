@@ -23,7 +23,8 @@ pub fn spawn_event_dispatcher(
                 | BackendEvent::CatalogSynced(_)
                 | BackendEvent::InstallSelected(_)
                 | BackendEvent::InstallSettingsUpdated { .. }
-                | BackendEvent::MediaCacheUpdated { .. } => {
+                | BackendEvent::MediaCacheUpdated { .. }
+                | BackendEvent::GamePatchDateUpdated { .. } => {
                     library.update(cx, |lib, cx| {
                         let mut dummy_q = Default::default();
                         let mut dummy_s = Default::default();

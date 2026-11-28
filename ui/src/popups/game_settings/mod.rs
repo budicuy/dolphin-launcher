@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
@@ -127,6 +128,7 @@ pub struct GameSettingsModal {
     pub(crate) edit_state: TwoStageEditState,
     pub(crate) confirm_overlay_confirm_selected: bool,
     pub(crate) gamepad_focus: Option<SettingsFocusTarget>,
+    pub(crate) pending_scroll_to_focus: bool,
     pub(crate) focus_bounds: FocusBoundsMap<SettingsFocusTarget>,
     pub(crate) embedded_mode: bool,
 
@@ -149,8 +151,6 @@ pub struct GameSettingsModal {
     pub(crate) shader_cache_size_dropdown: Entity<SelectDropdown<u8>>,
     pub(crate) shader_size_tooltip: Entity<TooltipWrapper>,
     pub(crate) shader_usage_tooltip: Entity<TooltipWrapper>,
-    pub(crate) shader_open_tooltip: Entity<TooltipWrapper>,
-    pub(crate) shader_clear_tooltip: Entity<TooltipWrapper>,
 }
 
 impl GameSettingsModal {
@@ -274,15 +274,6 @@ impl GameSettingsModal {
             "Total size of compiled NVIDIA, Mesa, DXVK, and VKD3D shader caches \
              currently stored in this game's isolated folder.",
         );
-        let shader_open_tooltip = make_info_tooltip(
-            cx,
-            "Open this game's isolated shader cache folder in your file manager.",
-        );
-        let shader_clear_tooltip = make_info_tooltip(
-            cx,
-            "Delete all cached shaders for this game. The game will recompile \
-             shaders on next launch.",
-        );
 
         Self {
             backend,
@@ -310,6 +301,7 @@ impl GameSettingsModal {
             edit_state: TwoStageEditState::default(),
             confirm_overlay_confirm_selected: false,
             gamepad_focus: None,
+            pending_scroll_to_focus: false,
             focus_bounds: new_focus_bounds_map(),
             embedded_mode: false,
 
@@ -329,8 +321,6 @@ impl GameSettingsModal {
             shader_cache_size_dropdown,
             shader_size_tooltip,
             shader_usage_tooltip,
-            shader_open_tooltip,
-            shader_clear_tooltip,
         }
     }
 
@@ -569,6 +559,11 @@ impl Focusable for GameSettingsModal {
 
 impl Render for GameSettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_scroll_to_focus
+            && let Some(target) = self.gamepad_focus
+        {
+            self.ensure_focused_visible(target, cx);
+        }
         self.focus_bounds.borrow_mut().clear();
         let t = *cx.tokens();
 
@@ -663,6 +658,9 @@ impl Render for GameSettingsModal {
                 } else {
                     t.colors.transparent
                 })
+                .when(is_tab_focused, |d| {
+                    d.shadow(crate::gamepad::focus_glow_shadow(&t))
+                })
                 .on_prepaint(move |info, _window, _cx| {
                     record_focus_bounds(&tab_bounds_map, SettingsFocusTarget::Tab(tab), info.bounds);
                 })
@@ -711,7 +709,7 @@ impl Render for GameSettingsModal {
 
         // 2. Active Tab Content
         let tab_content = match active_tab {
-            GameSettingTab::Launch => self.render_launch_tab(&t, cx).into_any_element(),
+            GameSettingTab::Launch => self.render_launch_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Compat => self.render_compat_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Shader => self.render_shader_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Manage => self.render_manage_tab(&t, window, cx).into_any_element(),
@@ -727,26 +725,8 @@ impl Render for GameSettingsModal {
             .track_scroll(&self.body_scroll)
             .child(tab_content);
 
-        let entity_save = cx.entity().clone();
-        let save_btn = focusable_button(
-            "game_settings_save_btn",
-            &self.save_button_focus,
-            Button::primary("Save Settings")
-                .size(ButtonSize::Sm)
-                .tone(ButtonTone::Primary),
-            window,
-            cx,
-            move |_window, cx| {
-                entity_save.update(cx, |this, cx| {
-                    this.save_settings(cx);
-                });
-            },
-        );
-        let save_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Save, cx);
-        let save_bounds_map = std::rc::Rc::clone(&self.focus_bounds);
-
         let mut root = if self.embedded_mode {
-            let mut embedded_root = div()
+            div()
                 .id("game_settings_embedded_root")
                 .relative()
                 .size_full()
@@ -757,39 +737,27 @@ impl Render for GameSettingsModal {
                 .gap(t.scale.space_md())
                 .track_focus(&self.focus_handle)
                 .key_context("game_settings_modal")
-                .child(scrollable_tab_content);
-            if matches!(active_tab, GameSettingTab::Launch | GameSettingTab::Compat) {
-                embedded_root = embedded_root.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .pt(t.scale.space_xs())
-                        .child(
-                            div()
-                                .id("game_settings_embedded_save_ring")
-                                .rounded(t.radius.md)
-                                .border_2()
-                                .border_color(if save_gp_focused {
-                                    t.colors.border_focus
-                                } else {
-                                    t.colors.transparent
-                                })
-                                .on_prepaint(move |info, _window, _cx| {
-                                    record_focus_bounds(
-                                        &save_bounds_map,
-                                        SettingsFocusTarget::Save,
-                                        info.bounds,
-                                    );
-                                })
-                                .child(save_btn),
-                        ),
-                );
-            }
-            embedded_root
+                .child(scrollable_tab_content)
         } else {
             body = body.child(scrollable_tab_content);
+
+            let entity_save = cx.entity().clone();
+            let save_btn = focusable_button(
+                "game_settings_save_btn",
+                &self.save_button_focus,
+                Button::primary("Save Settings")
+                    .size(ButtonSize::Sm)
+                    .tone(ButtonTone::Primary),
+                window,
+                cx,
+                move |_window, cx| {
+                    entity_save.update(cx, |this, cx| {
+                        this.save_settings(cx);
+                    });
+                },
+            );
+            let save_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Save, cx);
+            let save_bounds_map = std::rc::Rc::clone(&self.focus_bounds);
 
             let entity_close = cx.entity().clone();
             let close_btn = focusable_button(
@@ -825,6 +793,9 @@ impl Render for GameSettingsModal {
                         } else {
                             t.colors.transparent
                         })
+                        .when(close_gp_focused, |d| {
+                            d.shadow(crate::gamepad::focus_glow_shadow(&t))
+                        })
                         .on_prepaint(move |info, _window, _cx| {
                             record_focus_bounds(
                                 &close_bounds_map,
@@ -843,6 +814,9 @@ impl Render for GameSettingsModal {
                             t.colors.border_focus
                         } else {
                             t.colors.transparent
+                        })
+                        .when(save_gp_focused, |d| {
+                            d.shadow(crate::gamepad::focus_glow_shadow(&t))
                         })
                         .on_prepaint(move |info, _window, _cx| {
                             record_focus_bounds(
@@ -976,6 +950,11 @@ impl Render for GameSettingsModal {
                                         t.colors.transparent
                                     },
                                 )
+                                .when(
+                                    should_show_focus_ring(cx)
+                                        && !self.confirm_overlay_confirm_selected,
+                                    |d| d.shadow(crate::gamepad::focus_glow_shadow(&t)),
+                                )
                                 .child(cancel_btn),
                         )
                         .child(
@@ -990,6 +969,11 @@ impl Render for GameSettingsModal {
                                     } else {
                                         t.colors.transparent
                                     },
+                                )
+                                .when(
+                                    should_show_focus_ring(cx)
+                                        && self.confirm_overlay_confirm_selected,
+                                    |d| d.shadow(crate::gamepad::focus_glow_shadow(&t)),
                                 )
                                 .child(confirm_btn),
                         ),
@@ -1092,6 +1076,11 @@ impl Render for GameSettingsModal {
                                         t.colors.transparent
                                     },
                                 )
+                                .when(
+                                    should_show_focus_ring(cx)
+                                        && !self.confirm_overlay_confirm_selected,
+                                    |d| d.shadow(crate::gamepad::focus_glow_shadow(&t)),
+                                )
                                 .child(cancel_btn),
                         )
                         .child(
@@ -1106,6 +1095,11 @@ impl Render for GameSettingsModal {
                                     } else {
                                         t.colors.transparent
                                     },
+                                )
+                                .when(
+                                    should_show_focus_ring(cx)
+                                        && self.confirm_overlay_confirm_selected,
+                                    |d| d.shadow(crate::gamepad::focus_glow_shadow(&t)),
                                 )
                                 .child(confirm_btn),
                         ),
@@ -1187,6 +1181,11 @@ impl Render for GameSettingsModal {
                                         t.colors.transparent
                                     },
                                 )
+                                .when(
+                                    should_show_focus_ring(cx)
+                                        && !self.confirm_overlay_confirm_selected,
+                                    |d| d.shadow(crate::gamepad::focus_glow_shadow(&t)),
+                                )
                                 .child(cancel_btn),
                         )
                         .child(
@@ -1201,6 +1200,11 @@ impl Render for GameSettingsModal {
                                     } else {
                                         t.colors.transparent
                                     },
+                                )
+                                .when(
+                                    should_show_focus_ring(cx)
+                                        && self.confirm_overlay_confirm_selected,
+                                    |d| d.shadow(crate::gamepad::focus_glow_shadow(&t)),
                                 )
                                 .child(confirm_btn),
                         ),
@@ -1256,11 +1260,65 @@ fn make_info_tooltip(
 }
 
 impl GameSettingsModal {
+    pub(crate) fn render_embedded_save_row(
+        &self,
+        t: &DesignTokens,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let entity_save = cx.entity().clone();
+        let save_btn = focusable_button(
+            "game_settings_save_btn",
+            &self.save_button_focus,
+            Button::primary("Save Settings")
+                .size(ButtonSize::Sm)
+                .tone(ButtonTone::Primary),
+            window,
+            cx,
+            move |_window, cx| {
+                entity_save.update(cx, |this, cx| {
+                    this.save_settings(cx);
+                });
+            },
+        );
+        let save_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Save, cx);
+        let save_bounds_map = std::rc::Rc::clone(&self.focus_bounds);
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_end()
+            .pt(t.scale.space_xs())
+            .child(
+                div()
+                    .id("game_settings_embedded_save_ring")
+                    .rounded(t.radius.md)
+                    .border_2()
+                    .border_color(if save_gp_focused {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .when(save_gp_focused, |d| {
+                        d.shadow(crate::gamepad::focus_glow_shadow(t))
+                    })
+                    .on_prepaint(move |info, _window, _cx| {
+                        record_focus_bounds(
+                            &save_bounds_map,
+                            SettingsFocusTarget::Save,
+                            info.bounds,
+                        );
+                    })
+                    .child(save_btn),
+            )
+    }
+
     /// Enables or disables embedded sheet mode (used inside Gamepad Mode Detail Sheet).
     pub fn set_embedded_mode(&mut self, embedded: bool, cx: &mut Context<Self>) {
         if self.embedded_mode != embedded {
             self.embedded_mode = embedded;
             self.gamepad_focus = None;
+            self.pending_scroll_to_focus = false;
             cx.notify();
         }
     }
@@ -1278,6 +1336,7 @@ impl GameSettingsModal {
         self.body_scroll
             .set_offset(gpui::Point::new(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
         self.gamepad_focus = None;
+        self.pending_scroll_to_focus = false;
         cx.notify();
     }
 
@@ -1342,12 +1401,18 @@ impl GameSettingsModal {
                 targets.push(SettingsFocusTarget::ExecutableBrowse);
                 targets.push(SettingsFocusTarget::LaunchArgs);
                 targets.push(SettingsFocusTarget::EnvVars);
+                if embedded_mode {
+                    targets.push(SettingsFocusTarget::Save);
+                }
             }
             GameSettingTab::Compat => {
                 targets.push(SettingsFocusTarget::Mangohud);
                 targets.push(SettingsFocusTarget::Gamemode);
                 targets.push(SettingsFocusTarget::Gamescope);
                 targets.push(SettingsFocusTarget::GamescopeArgs);
+                if embedded_mode {
+                    targets.push(SettingsFocusTarget::Save);
+                }
             }
             GameSettingTab::Shader => {
                 targets.push(SettingsFocusTarget::ShaderSizeDropdown);
@@ -1384,11 +1449,6 @@ impl GameSettingsModal {
         }
         if !embedded_mode {
             targets.push(SettingsFocusTarget::Close);
-            targets.push(SettingsFocusTarget::Save);
-        } else if matches!(
-            ctrl.active_tab,
-            GameSettingTab::Launch | GameSettingTab::Compat
-        ) {
             targets.push(SettingsFocusTarget::Save);
         }
         targets

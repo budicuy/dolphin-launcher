@@ -66,19 +66,23 @@ impl IslandSettingsPanel {
             let target = SettingsPanelFocusTarget::AfterLaunchOption(idx);
             let focused = self.is_target_focused(&target, cx);
             let bounds_map = std::rc::Rc::clone(&self.focus_bounds);
+            let mut option_wrap = div()
+                .id(ElementId::NamedInteger(
+                    "island_after_launch_focus".into(),
+                    idx as u64,
+                ))
+                .rounded(t.radius.sm)
+                .border_2()
+                .border_color(if focused {
+                    t.colors.border_focus
+                } else {
+                    t.colors.transparent
+                });
+            if focused {
+                option_wrap = option_wrap.shadow(crate::gamepad::focus_glow_shadow(t));
+            }
             lifecycle_pill = lifecycle_pill.child(
-                div()
-                    .id(ElementId::NamedInteger(
-                        "island_after_launch_focus".into(),
-                        idx as u64,
-                    ))
-                    .rounded(t.radius.sm)
-                    .border_2()
-                    .border_color(if focused {
-                        t.colors.border_focus
-                    } else {
-                        t.colors.transparent
-                    })
+                option_wrap
                     .on_prepaint(move |info, _, _| {
                         record_focus_bounds(&bounds_map, target.clone(), info.bounds);
                     })

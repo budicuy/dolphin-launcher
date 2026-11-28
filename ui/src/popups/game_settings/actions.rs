@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, Context, ElementId, Focusable, InteractiveElement, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, Window,
@@ -449,6 +450,7 @@ impl GameSettingsModal {
         self.edit_state.reset();
         self.confirm_overlay_confirm_selected = false;
         self.gamepad_focus = None;
+        self.pending_scroll_to_focus = false;
         self.shader_cache_size_dropdown.update(cx, |dd, cx| {
             dd.close(cx);
         });
@@ -491,6 +493,7 @@ impl GameSettingsModal {
             } else {
                 t.colors.transparent
             })
+            .when(focused, |d| d.shadow(crate::gamepad::focus_glow_shadow(t)))
             .on_prepaint(move |info, _window, _cx| {
                 record_focus_bounds(&bounds_map, target, info.bounds);
             })
@@ -527,6 +530,9 @@ impl GameSettingsModal {
                 ]);
                 rows.push(vec![SettingsFocusTarget::LaunchArgs]);
                 rows.push(vec![SettingsFocusTarget::EnvVars]);
+                if self.embedded_mode {
+                    rows.push(vec![SettingsFocusTarget::Save]);
+                }
                 if self.active_game_id(cx).eq_ignore_ascii_case("wuwa") {
                     rows.push(vec![SettingsFocusTarget::WuwaQuality(0)]);
                     rows.push(vec![SettingsFocusTarget::WuwaQuality(1)]);
@@ -538,6 +544,9 @@ impl GameSettingsModal {
                 rows.push(vec![SettingsFocusTarget::Gamemode]);
                 rows.push(vec![SettingsFocusTarget::Gamescope]);
                 rows.push(vec![SettingsFocusTarget::GamescopeArgs]);
+                if self.embedded_mode {
+                    rows.push(vec![SettingsFocusTarget::Save]);
+                }
             }
             GameSettingTab::Shader => {
                 rows.push(vec![SettingsFocusTarget::ShaderSizeDropdown]);
@@ -579,20 +588,11 @@ impl GameSettingsModal {
                 rows.push(vec![SettingsFocusTarget::ConfirmUninstall]);
             }
         }
-        if !self.embedded_mode
-            || matches!(
-                self.ctrl.active_tab,
-                GameSettingTab::Launch | GameSettingTab::Compat
-            )
-        {
-            if self.embedded_mode {
-                rows.push(vec![SettingsFocusTarget::Save]);
-            } else {
-                rows.push(vec![
-                    SettingsFocusTarget::Close,
-                    SettingsFocusTarget::Save,
-                ]);
-            }
+        if !self.embedded_mode {
+            rows.push(vec![
+                SettingsFocusTarget::Close,
+                SettingsFocusTarget::Save,
+            ]);
         }
         rows
     }
@@ -610,6 +610,7 @@ impl GameSettingsModal {
             return false;
         };
         self.gamepad_focus = Some(first);
+        self.pending_scroll_to_focus = true;
         self.body_scroll
             .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
         cx.notify();
@@ -617,6 +618,7 @@ impl GameSettingsModal {
     }
 
     pub fn clear_gamepad_focus(&mut self, cx: &mut Context<Self>) {
+        self.pending_scroll_to_focus = false;
         if self.gamepad_focus.take().is_some() {
             cx.notify();
         }
@@ -636,15 +638,17 @@ impl GameSettingsModal {
             return EmbeddedNavOutcome::Handled;
         }
         let rows = self.focus_rows_for_active_tab(cx);
-        match navigate_spatial_2d(
+        let nav_res = navigate_spatial_2d(
             self.gamepad_focus.as_ref(),
             &rows,
             &self.focus_bounds.borrow(),
             dir,
-        ) {
+        );
+        match nav_res {
             SpatialNavResult::Moved(next) => {
                 self.gamepad_focus = Some(next);
-                self.ensure_focused_visible(next);
+                self.pending_scroll_to_focus = true;
+                self.ensure_focused_visible(next, cx);
                 cx.notify();
                 EmbeddedNavOutcome::Handled
             }
@@ -657,36 +661,28 @@ impl GameSettingsModal {
         }
     }
 
-    pub(crate) fn ensure_focused_visible(&self, target: SettingsFocusTarget) {
+    pub(crate) fn ensure_focused_visible(&mut self, target: SettingsFocusTarget, cx: &App) -> bool {
         let bounds_map = self.focus_bounds.borrow();
         let Some(rect) = bounds_map.get(&target) else {
-            return;
+            return false;
         };
-        let vp = self.body_scroll.bounds();
-        let vp_h = f32::from(vp.size.height);
-        if vp_h <= 0.0 {
-            return;
+        let rect = *rect;
+        drop(bounds_map);
+        let rows = self.focus_rows_for_active_tab(cx);
+        let row_idx = rows.iter().position(|r| r.contains(&target));
+        let is_first_row = row_idx == Some(0);
+        let is_last_row = row_idx.is_some_and(|i| i + 1 == rows.len());
+        let handled = crate::gamepad::scroll_rect_into_view(
+            &self.body_scroll,
+            rect,
+            is_first_row,
+            is_last_row,
+            28.0,
+        );
+        if handled {
+            self.pending_scroll_to_focus = false;
         }
-        let vp_top = f32::from(vp.origin.y);
-        let vp_bottom = vp_top + vp_h;
-        let margin = 12.0;
-        let mut offset = self.body_scroll.offset();
-        let max_y = f32::from(self.body_scroll.max_offset().y);
-        let cur_y = f32::from(offset.y);
-        let next_y = if rect.y < vp_top + margin {
-            cur_y + (vp_top + margin - rect.y)
-        } else if rect.bottom() > vp_bottom - margin {
-            cur_y - (rect.bottom() - (vp_bottom - margin))
-        } else {
-            return;
-        };
-        let clamped = if max_y > 0.0 {
-            next_y.clamp(-max_y, 0.0)
-        } else {
-            0.0
-        };
-        offset.y = Pixels::from(clamped);
-        self.body_scroll.set_offset(offset);
+        handled
     }
 
     pub fn handle_gamepad_command(
@@ -832,14 +828,16 @@ impl GameSettingsModal {
                 if rows.is_empty() {
                     return false;
                 }
-                if let SpatialNavResult::Moved(next) = navigate_spatial_2d(
+                let nav_res = navigate_spatial_2d(
                     self.gamepad_focus.as_ref(),
                     &rows,
                     &self.focus_bounds.borrow(),
                     dir,
-                ) {
+                );
+                if let SpatialNavResult::Moved(next) = nav_res {
                     self.gamepad_focus = Some(next);
-                    self.ensure_focused_visible(next);
+                    self.pending_scroll_to_focus = true;
+                    self.ensure_focused_visible(next, cx);
                     cx.notify();
                 }
                 true

@@ -22,7 +22,7 @@ fn focus_ring_wrap(
     t: &DesignTokens,
 ) -> gpui::Stateful<gpui::Div> {
     let map = Rc::clone(bounds_map);
-    div()
+    let mut wrap = div()
         .id(id)
         .rounded(t.radius.sm)
         .border_2()
@@ -30,15 +30,25 @@ fn focus_ring_wrap(
             t.colors.border_focus
         } else {
             t.colors.transparent
-        })
-        .on_prepaint(move |info, _, _| {
-            record_focus_bounds(&map, target.clone(), info.bounds);
-        })
-        .child(el)
+        });
+    if focused {
+        wrap = wrap.shadow(crate::gamepad::focus_glow_shadow(t));
+    }
+    wrap.on_prepaint(move |info, _, _| {
+        record_focus_bounds(&map, target.clone(), info.bounds);
+    })
+    .child(el)
 }
 
 impl Render for IslandSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_scroll_to_focus {
+            if let Some(target) = self.focused_target.clone() {
+                let _ = self.ensure_focused_visible(&target, cx);
+            } else {
+                self.pending_scroll_to_focus = false;
+            }
+        }
         let t = *cx.tokens();
         self.focus_bounds.borrow_mut().clear();
 
@@ -49,23 +59,27 @@ impl Render for IslandSettingsPanel {
             let target = SettingsPanelFocusTarget::AccentSwatch(idx);
             let is_focused = self.is_target_focused(&target, cx);
             let swatch_map = Rc::clone(&self.focus_bounds);
+            let mut swatch_el = div()
+                .id(ElementId::NamedInteger("island_accent_swatch".into(), idx as u64))
+                .w(t.scale.color_swatch_size())
+                .h(t.scale.color_swatch_size())
+                .rounded(t.radius.full)
+                .bg(accent)
+                .border_2()
+                .border_color(if is_focused {
+                    t.colors.border_focus
+                } else if is_active {
+                    t.colors.text_primary
+                } else {
+                    t.colors.border_strong
+                })
+                .cursor_pointer()
+                .hover(move |s| s.opacity(t.opacity.hover_muted));
+            if is_focused {
+                swatch_el = swatch_el.shadow(crate::gamepad::focus_glow_shadow(&t));
+            }
             swatches = swatches.child(
-                div()
-                    .id(ElementId::NamedInteger("island_accent_swatch".into(), idx as u64))
-                    .w(t.scale.color_swatch_size())
-                    .h(t.scale.color_swatch_size())
-                    .rounded(t.radius.full)
-                    .bg(accent)
-                    .border_2()
-                    .border_color(if is_focused {
-                        t.colors.border_focus
-                    } else if is_active {
-                        t.colors.text_primary
-                    } else {
-                        t.colors.border_strong
-                    })
-                    .cursor_pointer()
-                    .hover(move |s| s.opacity(t.opacity.hover_muted))
+                swatch_el
                     .on_prepaint(move |info, _, _| {
                         record_focus_bounds(&swatch_map, target.clone(), info.bounds);
                     })
@@ -362,7 +376,7 @@ impl Render for IslandSettingsPanel {
                             .is_target_focused(&SettingsPanelFocusTarget::InstallDirText, cx)
                             || self
                                 .is_target_focused(&SettingsPanelFocusTarget::InstallDirBrowse, cx);
-                        div()
+                        let mut wrap = div()
                             .id("focus_install_dir_path")
                             .rounded(t.radius.sm)
                             .border_2()
@@ -370,8 +384,11 @@ impl Render for IslandSettingsPanel {
                                 t.colors.border_focus
                             } else {
                                 t.colors.transparent
-                            })
-                            .on_prepaint(move |info, _, _| {
+                            });
+                        if focused {
+                            wrap = wrap.shadow(crate::gamepad::focus_glow_shadow(&t));
+                        }
+                        wrap.on_prepaint(move |info, _, _| {
                                 let b = info.bounds;
                                 let split_w = b.size.width * 0.75;
                                 record_focus_bounds(
@@ -408,7 +425,7 @@ impl Render for IslandSettingsPanel {
                             .is_target_focused(&SettingsPanelFocusTarget::PrefixDirText, cx)
                             || self
                                 .is_target_focused(&SettingsPanelFocusTarget::PrefixDirBrowse, cx);
-                        div()
+                        let mut wrap = div()
                             .id("focus_prefix_dir_path")
                             .rounded(t.radius.sm)
                             .border_2()
@@ -416,8 +433,11 @@ impl Render for IslandSettingsPanel {
                                 t.colors.border_focus
                             } else {
                                 t.colors.transparent
-                            })
-                            .on_prepaint(move |info, _, _| {
+                            });
+                        if focused {
+                            wrap = wrap.shadow(crate::gamepad::focus_glow_shadow(&t));
+                        }
+                        wrap.on_prepaint(move |info, _, _| {
                                 let b = info.bounds;
                                 let split_w = b.size.width * 0.75;
                                 record_focus_bounds(

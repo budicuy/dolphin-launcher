@@ -18,8 +18,9 @@ use hyperx_gamepad::GamepadCommand;
 
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
-    FocusBoundsMap, SpatialNavResult, navigate_spatial_2d, new_focus_bounds_map,
-    record_focus_bounds, scroll_handle_by_gamepad, should_show_focus_ring,
+    FocusBoundsMap, SpatialNavResult, focus_glow_shadow, navigate_spatial_2d,
+    new_focus_bounds_map, record_focus_bounds, scroll_handle_by_gamepad, scroll_rect_into_view,
+    should_show_focus_ring,
 };
 
 /// Focusable control target within [`IslandDownloadsPanel`].
@@ -47,6 +48,7 @@ pub struct IslandDownloadsPanel {
     focused_target: Option<DownloadsFocusTarget>,
     focus_bounds: FocusBoundsMap<DownloadsFocusTarget>,
     scroll_handle: ScrollHandle,
+    pending_scroll_to_focus: bool,
 }
 
 impl IslandDownloadsPanel {
@@ -71,6 +73,7 @@ impl IslandDownloadsPanel {
             focused_target: None,
             focus_bounds: new_focus_bounds_map(),
             scroll_handle: ScrollHandle::new(),
+            pending_scroll_to_focus: false,
         }
     }
 
@@ -82,6 +85,7 @@ impl IslandDownloadsPanel {
     /// Resets the gamepad focus target when switching away from this panel.
     pub fn reset_gamepad_focus(&mut self) {
         self.focused_target = None;
+        self.pending_scroll_to_focus = false;
     }
 
     /// Returns all currently interactive queue control targets grouped into 2D visual rows.
@@ -129,34 +133,19 @@ impl IslandDownloadsPanel {
         self.focus_rows(cx).into_iter().flatten().collect()
     }
 
-    fn ensure_focused_visible(&self, target: &DownloadsFocusTarget) {
+    fn ensure_focused_visible(&mut self, target: &DownloadsFocusTarget, cx: &App) -> bool {
         let bounds_map = self.focus_bounds.borrow();
         let Some(rect) = bounds_map.get(target) else {
-            return;
+            return false;
         };
-        let vp = self.scroll_handle.bounds();
-        let vp_top = f32::from(vp.origin.y);
-        let vp_h = f32::from(vp.size.height);
-        if vp_h <= 0.0 {
-            return;
-        }
-        let vp_bottom = vp_top + vp_h;
-        let max_y = f32::from(self.scroll_handle.max_offset().y);
-        if max_y <= 0.0 {
-            return;
-        }
-        let mut offset = self.scroll_handle.offset();
-        let cur_y = f32::from(offset.y);
-        let next_y = if rect.y < vp_top {
-            (cur_y + (vp_top - rect.y)).clamp(-max_y, 0.0)
-        } else if rect.bottom() > vp_bottom {
-            (cur_y - (rect.bottom() - vp_bottom)).clamp(-max_y, 0.0)
+        let rows = self.focus_rows(cx);
+        let is_first_row = rows.first().is_some_and(|r| r.contains(target));
+        let is_last_row = rows.last().is_some_and(|r| r.contains(target));
+        if scroll_rect_into_view(&self.scroll_handle, *rect, is_first_row, is_last_row, 28.0) {
+            self.pending_scroll_to_focus = false;
+            true
         } else {
-            cur_y
-        };
-        if (next_y - cur_y).abs() > 0.5 {
-            offset.y = gpui::Pixels::from(next_y);
-            self.scroll_handle.set_offset(offset);
+            false
         }
     }
 
@@ -180,15 +169,17 @@ impl IslandDownloadsPanel {
                     self.focused_target = None;
                     return false;
                 }
-                match navigate_spatial_2d(
+                let nav_result = navigate_spatial_2d(
                     self.focused_target.as_ref(),
                     &rows,
                     &self.focus_bounds.borrow(),
                     dir,
-                ) {
+                );
+                match nav_result {
                     SpatialNavResult::Moved(next) => {
                         self.focused_target = Some(next.clone());
-                        self.ensure_focused_visible(&next);
+                        self.pending_scroll_to_focus = true;
+                        let _ = self.ensure_focused_visible(&next, cx);
                         cx.notify();
                         true
                     }
@@ -271,7 +262,7 @@ impl IslandDownloadsPanel {
         t: &DesignTokens,
     ) -> gpui::AnyElement {
         let map = Rc::clone(&self.focus_bounds);
-        div()
+        let mut wrap = div()
             .id(id)
             .rounded(t.radius.sm)
             .border_2()
@@ -279,12 +270,15 @@ impl IslandDownloadsPanel {
                 t.colors.border_focus
             } else {
                 t.colors.transparent
-            })
-            .on_prepaint(move |info, _, _| {
-                record_focus_bounds(&map, target.clone(), info.bounds);
-            })
-            .child(el)
-            .into_any_element()
+            });
+        if focused {
+            wrap = wrap.shadow(focus_glow_shadow(t));
+        }
+        wrap.on_prepaint(move |info, _, _| {
+            record_focus_bounds(&map, target.clone(), info.bounds);
+        })
+        .child(el)
+        .into_any_element()
     }
 
     /// Dispatches a `QueueCommand` asynchronously to the launcher backend.
@@ -368,6 +362,13 @@ impl IslandDownloadsPanel {
 
 impl Render for IslandDownloadsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_scroll_to_focus {
+            if let Some(target) = self.focused_target.clone() {
+                let _ = self.ensure_focused_visible(&target, cx);
+            } else {
+                self.pending_scroll_to_focus = false;
+            }
+        }
         let t = *cx.tokens();
         self.focus_bounds.borrow_mut().clear();
         let (snap, samples, live_running) = {
@@ -549,37 +550,24 @@ impl Render for IslandDownloadsPanel {
                                     .child({
                                         let pause_target =
                                             DownloadsFocusTarget::PauseRunning(pause_id.clone());
-                                        let pause_map = Rc::clone(&self.focus_bounds);
                                         let pause_focused =
                                             self.active_focus_target(cx).as_ref() == Some(&pause_target);
-                                        div()
-                                            .id(("focus_dl_pause_running", idx))
-                                            .rounded(t.radius.md)
-                                            .border(t.scale.border_thin())
-                                            .border_color(if pause_focused {
-                                                t.colors.border_focus
-                                            } else {
-                                                t.colors.border_subtle
-                                            })
-                                            .on_prepaint(move |info, _, _| {
-                                                record_focus_bounds(
-                                                    &pause_map,
-                                                    pause_target.clone(),
-                                                    info.bounds,
-                                                );
-                                            })
-                                            .child(
-                                                Button::new("Pause")
-                                                    .id(("island_dl_pause_running", idx))
-                                                    .tone(ButtonTone::Secondary)
-                                                    .size(ButtonSize::Sm)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.send_queue_command(
-                                                            QueueCommand::Pause(pause_id.clone()),
-                                                            cx,
-                                                        );
-                                                    })),
-                                            )
+                                        self.focus_ring(
+                                            ("focus_dl_pause_running", idx),
+                                            pause_target,
+                                            Button::new("Pause")
+                                                .id(("island_dl_pause_running", idx))
+                                                .tone(ButtonTone::Secondary)
+                                                .size(ButtonSize::Sm)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.send_queue_command(
+                                                        QueueCommand::Pause(pause_id.clone()),
+                                                        cx,
+                                                    );
+                                                })),
+                                            pause_focused,
+                                            &t,
+                                        )
                                     })
                                     .child(self.focus_ring(
                                         ("focus_dl_cancel_running", idx),

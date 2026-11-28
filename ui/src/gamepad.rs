@@ -137,6 +137,98 @@ pub fn scroll_handle_by_gamepad(handle: &ScrollHandle, delta_y: i8, step_px: Pix
     handle.set_offset(offset);
 }
 
+/// Returns a theme-colored glowing `BoxShadow` stack for active D-Pad / keyboard focus rings.
+pub fn focus_glow_shadow(t: &hyperx_components::tokens::DesignTokens) -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: t.colors.border_focus.into(),
+            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
+            blur_radius: t.scale.space_sm(),
+            spread_radius: t.scale.border_thin(),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: t.colors.accent_glow.into(),
+            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
+            blur_radius: t.scale.space_xl(),
+            spread_radius: t.scale.border_focus(),
+            inset: false,
+        },
+    ]
+}
+
+/// Pure calculation for the next vertical scroll offset `y` (in `[-max_y, 0.0]`) to keep
+/// `rect` comfortably inside `[vp_top, vp_top + vp_h]`, snapping cleanly to top/bottom on first/last row.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_scroll_offset_for_rect(
+    cur_y: f32,
+    max_y: f32,
+    vp_top: f32,
+    vp_h: f32,
+    rect: FocusRect,
+    is_first_row: bool,
+    is_last_row: bool,
+    margin_px: f32,
+) -> Option<f32> {
+    if vp_h <= 0.0 || max_y <= 0.0 {
+        return None;
+    }
+
+    let target = if is_first_row {
+        0.0
+    } else if is_last_row && rect.bottom() > vp_top + vp_h - margin_px {
+        -max_y
+    } else {
+        let effective_margin = margin_px.min((vp_h - rect.h).max(0.0) * 0.45);
+        if rect.y < vp_top + effective_margin {
+            (cur_y + (vp_top + effective_margin - rect.y)).clamp(-max_y, 0.0)
+        } else if rect.bottom() > vp_top + vp_h - effective_margin {
+            (cur_y - (rect.bottom() - (vp_top + vp_h - effective_margin))).clamp(-max_y, 0.0)
+        } else {
+            cur_y
+        }
+    };
+
+    Some(target)
+}
+
+/// Scrolls `handle` vertically so `rect` stays comfortably inside the viewport.
+/// Returns `false` when layout bounds are not yet painted so callers can defer scrolling.
+pub fn scroll_rect_into_view(
+    handle: &ScrollHandle,
+    rect: FocusRect,
+    is_first_row: bool,
+    is_last_row: bool,
+    margin_px: f32,
+) -> bool {
+    let vp = handle.bounds();
+    let vp_top = f32::from(vp.origin.y);
+    let vp_h = f32::from(vp.size.height);
+    let max_y = f32::from(handle.max_offset().y);
+    let cur_y = f32::from(handle.offset().y);
+
+    match compute_scroll_offset_for_rect(
+        cur_y,
+        max_y,
+        vp_top,
+        vp_h,
+        rect,
+        is_first_row,
+        is_last_row,
+        margin_px,
+    ) {
+        Some(next_y) => {
+            if (next_y - cur_y).abs() > 0.5 {
+                let mut offset = handle.offset();
+                offset.y = Pixels::from(next_y);
+                handle.set_offset(offset);
+            }
+            true
+        }
+        None => false,
+    }
+}
+
 /// Cycles an optional index over `0..len` with wrap-around, returning `None` when `len == 0`.
 pub fn cycle_index(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
     if len == 0 {
@@ -744,6 +836,167 @@ mod tests {
         assert_eq!(
             navigate_spatial_2d(Some(&"wide"), &rows, &live, Direction::Down),
             SpatialNavResult::Moved("right")
+        );
+    }
+
+    #[test]
+    fn focus_glow_shadow_returns_two_theme_colored_layers() {
+        let t = hyperx_components::tokens::DesignTokens::default();
+        let shadows = focus_glow_shadow(&t);
+        assert_eq!(shadows.len(), 2);
+
+        let expected_offset = point(t.scale.pixels(0.0), t.scale.pixels(0.0));
+        assert_eq!(shadows[0].color, t.colors.border_focus.into());
+        assert_eq!(shadows[0].offset, expected_offset);
+        assert_eq!(shadows[0].blur_radius, t.scale.space_sm());
+        assert_eq!(shadows[0].spread_radius, t.scale.border_thin());
+        assert!(!shadows[0].inset);
+
+        assert_eq!(shadows[1].color, t.colors.accent_glow.into());
+        assert_eq!(shadows[1].offset, expected_offset);
+        assert_eq!(shadows[1].blur_radius, t.scale.space_xl());
+        assert_eq!(shadows[1].spread_radius, t.scale.border_focus());
+        assert!(!shadows[1].inset);
+    }
+
+    #[test]
+    fn compute_scroll_offset_for_rect_handles_scroll_snap_noop_and_unscrollable() {
+        // Unscrollable or unpainted viewport returns None
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                0.0,
+                0.0,
+                0.0,
+                400.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 50.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                false,
+                false,
+                24.0,
+            ),
+            None
+        );
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                0.0,
+                300.0,
+                0.0,
+                0.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 50.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                false,
+                false,
+                24.0,
+            ),
+            None
+        );
+
+        // First row snaps cleanly to 0.0
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -120.0,
+                300.0,
+                100.0,
+                400.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 120.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                true,
+                false,
+                24.0,
+            ),
+            Some(0.0)
+        );
+
+        // Last row below bottom margin snaps cleanly to -max_y
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -100.0,
+                300.0,
+                100.0,
+                400.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 460.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                false,
+                true,
+                24.0,
+            ),
+            Some(-300.0)
+        );
+
+        // Element below viewport scrolls down
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -50.0,
+                300.0,
+                100.0,
+                400.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 470.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                false,
+                false,
+                24.0,
+            ),
+            Some(-84.0)
+        );
+
+        // Element above viewport scrolls up
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -150.0,
+                300.0,
+                100.0,
+                400.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 90.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                false,
+                false,
+                24.0,
+            ),
+            Some(-116.0)
+        );
+
+        // Element comfortably in the middle is a no-op
+        assert_eq!(
+            compute_scroll_offset_for_rect(
+                -100.0,
+                300.0,
+                100.0,
+                400.0,
+                FocusRect {
+                    x: 0.0,
+                    y: 250.0,
+                    w: 100.0,
+                    h: 40.0,
+                },
+                false,
+                false,
+                24.0,
+            ),
+            Some(-100.0)
         );
     }
 }

@@ -663,6 +663,77 @@ struct HypMediaUrl {
     url: String,
 }
 
+/// Parses an HTTP `Last-Modified` RFC 2822 header (e.g. `"Fri, 23 Oct 2026 15:18:05 GMT"`)
+/// into `"YYYY-MM-DD"`.
+pub fn parse_rfc2822_last_modified(header: &str) -> Option<String> {
+    let body = match header.split_once(',') {
+        Some((_, rest)) => rest.trim(),
+        None => header.trim(),
+    };
+    let mut parts = body.split_whitespace();
+    let day_str = parts.next()?;
+    let month_str = parts.next()?;
+    let year_str = parts.next()?;
+
+    let day: u8 = day_str.parse().ok()?;
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let month = match month_str.to_ascii_lowercase().as_str() {
+        "jan" => "01",
+        "feb" => "02",
+        "mar" => "03",
+        "apr" => "04",
+        "may" => "05",
+        "jun" => "06",
+        "jul" => "07",
+        "aug" => "08",
+        "sep" => "09",
+        "oct" => "10",
+        "nov" => "11",
+        "dec" => "12",
+        _ => return None,
+    };
+
+    if year_str.len() != 4 || !year_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let year: u16 = year_str.parse().ok()?;
+    if year < 1970 {
+        return None;
+    }
+
+    Some(format!("{year:04}-{month}-{day:02}"))
+}
+
+/// Fetches the latest official patch date (`YYYY-MM-DD`) for a HoYoverse game by issuing a
+/// lightweight `HEAD` request to the first Sophon manifest on the main branch and reading
+/// its `Last-Modified` HTTP header.
+pub async fn fetch_hoyo_latest_patch_date(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+) -> Option<String> {
+    let data = fetch_sophon_build(http, spec).await.ok()?;
+    let first = data.manifests.first()?;
+    let prefix = first.manifest_download.url_prefix.trim_end_matches('/');
+    let id = first.manifest.id.trim_start_matches('/');
+    if prefix.is_empty() || id.is_empty() {
+        return None;
+    }
+    let manifest_url = format!("{prefix}/{id}");
+    let resp = http.head(&manifest_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let last_mod = resp
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)?
+        .to_str()
+        .ok()?;
+    parse_rfc2822_last_modified(last_mod)
+}
+
 /// Fetches latest background image and icon URLs from `getAllGameBasicInfo`
 /// or direct manifest `media_image_url`.
 pub async fn fetch_hoyo_media(
@@ -804,5 +875,48 @@ mod tests {
         let mut idx = 0;
         let read_err = read_length_delimited(&huge_varint, &mut idx).unwrap_err();
         assert!(matches!(read_err, BackendError::Validation(_)));
+    }
+
+    #[test]
+    fn parse_rfc2822_last_modified_handles_all_months_and_invalid_inputs() {
+        let months = [
+            ("Jan", "01"),
+            ("Feb", "02"),
+            ("Mar", "03"),
+            ("Apr", "04"),
+            ("May", "05"),
+            ("Jun", "06"),
+            ("Jul", "07"),
+            ("Aug", "08"),
+            ("Sep", "09"),
+            ("Oct", "10"),
+            ("Nov", "11"),
+            ("Dec", "12"),
+        ];
+        for (mon, num) in months {
+            let input = format!("Fri, 23 {mon} 2026 15:18:05 GMT");
+            assert_eq!(
+                parse_rfc2822_last_modified(&input).as_deref(),
+                Some(format!("2026-{num}-23").as_str())
+            );
+        }
+
+        // Single-digit day and zero-padded day
+        assert_eq!(
+            parse_rfc2822_last_modified("Mon, 5 Oct 2026 01:02:03 GMT").as_deref(),
+            Some("2026-10-05")
+        );
+        assert_eq!(
+            parse_rfc2822_last_modified("Mon, 05 Oct 2026 01:02:03 GMT").as_deref(),
+            Some("2026-10-05")
+        );
+
+        // Invalid inputs
+        assert_eq!(parse_rfc2822_last_modified(""), None);
+        assert_eq!(parse_rfc2822_last_modified("not-a-date"), None);
+        assert_eq!(parse_rfc2822_last_modified("Fri, 0 Oct 2026 00:00:00 GMT"), None);
+        assert_eq!(parse_rfc2822_last_modified("Fri, 32 Oct 2026 00:00:00 GMT"), None);
+        assert_eq!(parse_rfc2822_last_modified("Fri, 23 Foo 2026 00:00:00 GMT"), None);
+        assert_eq!(parse_rfc2822_last_modified("Fri, 23 Oct 26 00:00:00 GMT"), None);
     }
 }
