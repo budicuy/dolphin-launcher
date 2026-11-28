@@ -3276,6 +3276,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "hyperx-self-updater"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "flate2",
+ "hex",
+ "hyperx-domain",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "hyperx-setup-wizard"
 version = "0.1.0"
 dependencies = [

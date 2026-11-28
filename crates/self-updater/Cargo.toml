@@ -1,0 +1,22 @@
+[package]
+name = "hyperx-self-updater"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "hyperx_self_updater"
+path = "src/lib.rs"
+
+[dependencies]
+hyperx-domain = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+chrono = { workspace = true }

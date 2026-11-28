@@ -1,0 +1,14 @@
+pub mod apply;
+pub mod manifest;
+pub mod uninstall;
+pub mod version;
+
+pub use apply::{
+    InstallLayout, InstallManageability, InstallMeta, detect_install_manageability,
+    download_and_apply_update, read_install_meta, write_install_meta,
+};
+pub use manifest::{
+    DEFAULT_RELEASE_REPO, ReleaseManifest, fetch_manifest, resolve_manifest_url,
+};
+pub use uninstall::{UninstallReport, perform_uninstall};
+pub use version::{BuildInfo, UpdateEvaluation, evaluate_update};
