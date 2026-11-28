@@ -1,0 +1,182 @@
+name: Release Dolphin Launcher
+
+on:
+  push:
+    tags:
+      - 'v*'
+    branches:
+      - main
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Release channel'
+        required: true
+        type: choice
+        options:
+          - rolling
+          - stable
+        default: rolling
+      tag:
+        description: 'Release tag (required for stable, e.g. v0.1.0)'
+        required: false
+        type: string
+        default: ''
+      overwrite_existing:
+        description: 'Allow overwriting an existing stable release tag'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish (Linux x86_64)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig1-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libasound2-dev \
+            libudev-dev \
+            libvulkan-dev \
+            pkg-config
+
+      - name: Resolve release metadata
+        id: meta
+        env:
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_OVERWRITE: ${{ inputs.overwrite_existing }}
+        run: |
+          set -eu
+
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF#refs/tags/v}" != "${GITHUB_REF}" ]; then
+            CHANNEL="stable"
+            TAG="${GITHUB_REF_NAME}"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            CHANNEL="${INPUT_CHANNEL:-rolling}"
+            if [ "$CHANNEL" = "stable" ]; then
+              TAG="${INPUT_TAG:-}"
+              if [ -z "$TAG" ] || [ "${TAG#v}" = "$TAG" ]; then
+                echo "Error: 'tag' input (starting with 'v', e.g. v0.1.0) is required when dispatching a stable release." >&2
+                exit 1
+              fi
+            else
+              TAG="rolling"
+            fi
+          else
+            CHANNEL="rolling"
+            TAG="rolling"
+          fi
+
+          SHORT_SHA=$(printf '%s' "${GITHUB_SHA}" | cut -c1-12)
+          PKG_VER=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+
+          if [ "$CHANNEL" = "stable" ]; then
+            BUILD_VERSION="${TAG#v}"
+          else
+            BUILD_VERSION="${PKG_VER}-rolling.${SHORT_SHA}"
+          fi
+
+          BUILD_TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+
+          {
+            echo "DOLPHIN_BUILD_CHANNEL=$CHANNEL"
+            echo "DOLPHIN_BUILD_VERSION=$BUILD_VERSION"
+            echo "DOLPHIN_BUILD_COMMIT=$SHORT_SHA"
+            echo "DOLPHIN_BUILD_TIMESTAMP=$BUILD_TIMESTAMP"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "channel=$CHANNEL"
+            echo "tag=$TAG"
+            echo "version=$BUILD_VERSION"
+            echo "commit=$SHORT_SHA"
+            echo "overwrite=${INPUT_OVERWRITE:-false}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build release binary
+        run: cargo build --release --bin hyperx-launcher
+
+      - name: Verify GLIBC <= 2.35 compatibility
+        run: |
+          set -eu
+          BIN="target/release/hyperx-launcher"
+          MAX_GLIBC=$(readelf -V "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
+          echo "Detected max GLIBC symbol version: ${MAX_GLIBC:-none}"
+          if [ -n "$MAX_GLIBC" ]; then
+            HIGHEST=$(printf '%s\n2.35\n' "$MAX_GLIBC" | sort -V | tail -n 1)
+            if [ "$HIGHEST" != "2.35" ]; then
+              echo "Error: binary requires GLIBC_$MAX_GLIBC which exceeds the 2.35 floor!" >&2
+              exit 1
+            fi
+          fi
+
+      - name: Package release archive and manifest
+        run: |
+          sh scripts/package-release.sh \
+            --binary target/release/hyperx-launcher \
+            --channel "${{ steps.meta.outputs.channel }}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --commit "${{ steps.meta.outputs.commit }}" \
+            --repo "${{ github.repository }}" \
+            --notes "Dolphin Launcher ${{ steps.meta.outputs.version }} (${{ steps.meta.outputs.channel }}, commit ${{ steps.meta.outputs.commit }})" \
+            --out-dir dist
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          COMMIT: ${{ steps.meta.outputs.commit }}
+          OVERWRITE: ${{ steps.meta.outputs.overwrite }}
+        run: |
+          set -eu
+          if [ "$CHANNEL" = "stable" ]; then
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              if [ "$OVERWRITE" != "true" ]; then
+                echo "Error: stable release '$TAG' already exists and overwrite_existing is false." >&2
+                exit 1
+              fi
+              gh release upload "$TAG" dist/* --clobber
+              gh release edit "$TAG" --latest
+            else
+              gh release create "$TAG" dist/* \
+                --title "Dolphin Launcher $TAG" \
+                --generate-notes \
+                --latest
+            fi
+          else
+            NOTES="Rolling build from commit ${COMMIT} (${VERSION})."
+            if gh release view rolling >/dev/null 2>&1; then
+              gh release upload rolling dist/* --clobber
+              gh release edit rolling --prerelease --notes "$NOTES"
+            else
+              gh release create rolling dist/* \
+                --title "Dolphin Launcher Rolling" \
+                --notes "$NOTES" \
+                --prerelease
+            fi
+          fi
