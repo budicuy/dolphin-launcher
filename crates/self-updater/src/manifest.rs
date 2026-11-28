@@ -68,6 +68,12 @@ pub fn resolve_manifest_url(channel: UpdateChannel) -> Result<String, BackendErr
     Ok(url)
 }
 
+fn manifest_override_active() -> bool {
+    std::env::var("DOLPHIN_UPDATE_MANIFEST_URL")
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
+}
+
 pub(crate) fn validate_manifest(manifest: &ReleaseManifest) -> Result<(), BackendError> {
     if manifest.schema_version != 1 {
         return Err(BackendError::Validation(format!(
@@ -86,7 +92,11 @@ pub(crate) fn validate_manifest(manifest: &ReleaseManifest) -> Result<(), Backen
             "Manifest sha256 must be a 64-character hex string".to_string(),
         ));
     }
-    validate_url(&manifest.download_url, true, "Download URL")?;
+    validate_url(
+        &manifest.download_url,
+        manifest_override_active(),
+        "Download URL",
+    )?;
     Ok(())
 }
 

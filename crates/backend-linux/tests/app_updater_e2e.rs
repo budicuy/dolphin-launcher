@@ -422,3 +422,32 @@ async fn switching_channel_persists_and_resets_stale_update_state() {
     );
     assert!(!reloaded_snap.global_settings.auto_check_updates);
 }
+
+#[tokio::test]
+async fn check_app_update_preserves_ready_to_restart_state() {
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let layout = setup_managed_install(&tmp);
+    let new_binary = b"#!/bin/sh\necho new-dolphin-99.0.0\n";
+    let (archive_bytes, sha256) = build_mock_release_tar_gz(new_binary);
+    let manifest_url =
+        start_mock_update_server("stable", "99.0.0", "deadbeef1234", archive_bytes, sha256).await;
+
+    let _env = EnvGuard::set(&[
+        ("XDG_DATA_HOME", Some(layout.data_home.to_str().unwrap())),
+        ("HOME", Some(tmp.path().to_str().unwrap())),
+        ("FLATPAK_ID", None),
+        ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", Some("1")),
+        ("DOLPHIN_UPDATE_MANIFEST_URL", Some(&manifest_url)),
+    ]);
+
+    let backend = LinuxBackend::with_config(create_test_config(&tmp)).unwrap();
+    backend.check_app_update().await.unwrap();
+    let installed = backend.install_app_update().await.unwrap();
+    assert_eq!(installed.operation, AppUpdateOperationState::ReadyToRestart);
+
+    let rechecked = backend.check_app_update().await.unwrap();
+    assert_eq!(rechecked.operation, AppUpdateOperationState::ReadyToRestart);
+
+    backend.request_restart_for_update().await.unwrap();
+}

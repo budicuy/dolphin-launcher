@@ -27,15 +27,18 @@ EOF
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --channel)
-            CHANNEL="${2:-}"
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { printf 'Error: --channel requires a non-empty value.\n' >&2; exit 1; }
+            CHANNEL="$2"
             shift 2
             ;;
         --repo)
-            REPO="${2:-}"
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { printf 'Error: --repo requires a non-empty value.\n' >&2; exit 1; }
+            REPO="$2"
             shift 2
             ;;
         --manifest-url)
-            MANIFEST_URL="${2:-}"
+            [ "$#" -ge 2 ] && [ -n "$2" ] || { printf 'Error: --manifest-url requires a non-empty value.\n' >&2; exit 1; }
+            MANIFEST_URL="$2"
             shift 2
             ;;
         --uninstall)
@@ -294,10 +297,16 @@ done
 ICON_512="$ICONS_HICOLOR_DIR/512x512/apps/dolphin-launcher.png"
 DESKTOP_TEMPLATE="$BUNDLE_EXTRACTED/share/applications/dolphin-launcher.desktop.in"
 
+sed_escape_replacement() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/[&|]/\\&/g'
+}
+
 if [ -f "$DESKTOP_TEMPLATE" ]; then
+    ESC_EXEC=$(sed_escape_replacement "$INSTALLED_BIN")
+    ESC_ICON=$(sed_escape_replacement "$ICON_512")
     sed \
-        -e "s|@EXEC_PATH@|$INSTALLED_BIN|g" \
-        -e "s|@ICON_PATH@|$ICON_512|g" \
+        -e "s|@EXEC_PATH@|$ESC_EXEC|g" \
+        -e "s|@ICON_PATH@|$ESC_ICON|g" \
         "$DESKTOP_TEMPLATE" >"$DESKTOP_FILE"
 else
     cat >"$DESKTOP_FILE" <<EOF

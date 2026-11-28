@@ -66,6 +66,9 @@ impl LinuxBackend {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone();
+            if status.operation == AppUpdateOperationState::ReadyToRestart {
+                return Ok(status);
+            }
             status.channel = channel;
             status.operation = AppUpdateOperationState::Checking;
             emit_app_update_status(&inner, status.clone());
