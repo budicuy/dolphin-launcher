@@ -28,6 +28,7 @@ members = [
     "crates/gamepad",
     "crates/ui-sfx",
     "crates/gamepad-ui-ctrl",
+    "crates/video-player",
     "components",
     "ui",
     "app",
@@ -66,6 +67,7 @@ hyperx-system-tray = { path = "crates/system-tray" }
 hyperx-gamepad = { path = "crates/gamepad" }
 hyperx-ui-sfx = { path = "crates/ui-sfx" }
 hyperx-gamepad-ui-ctrl = { path = "crates/gamepad-ui-ctrl" }
+hyperx-video-player = { path = "crates/video-player" }
 hyperx-components = { path = "components" }
 hyperx-ui = { path = "ui" }
 gpui = { package = "gpui-ce", version = "0.3.0" }
@@ -92,6 +94,8 @@ ksni = { version = "0.3", features = ["blocking"] }
 # gilrs-core 0.6.8 requires default `wgi` feature to avoid compile_error!; `wgi` is Windows-only, so Linux still uses evdev+libudev without force-feedback.
 gilrs = "0.11.2"
 rodio = { version = "0.20", default-features = false }
+zune-jpeg = "0.5"
+zune-core = "0.5"
 
 # Fast incremental workspace rebuilds while keeping file:line panic backtraces
 [profile.dev]

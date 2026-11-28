@@ -1,0 +1,14 @@
+[package]
+name = "hyperx-video-player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+zune-jpeg = { workspace = true }
+zune-core = { workspace = true }
+zstd = { workspace = true }
+rodio = { workspace = true }
+
+[dev-dependencies]
+image = { workspace = true }

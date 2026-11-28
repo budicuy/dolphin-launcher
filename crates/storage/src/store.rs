@@ -78,9 +78,15 @@ pub struct PersistedGlobalSettings {
     pub gamepad_mode_ui: bool,
     #[serde(default = "default_ui_sound_effects")]
     pub ui_sound_effects: bool,
+    #[serde(default = "default_startup_video_enabled")]
+    pub startup_video_enabled: bool,
 }
 
 fn default_ui_sound_effects() -> bool {
+    true
+}
+
+fn default_startup_video_enabled() -> bool {
     true
 }
 
@@ -98,6 +104,7 @@ impl Default for PersistedGlobalSettings {
             setup_completed: false,
             gamepad_mode_ui: false,
             ui_sound_effects: true,
+            startup_video_enabled: true,
         }
     }
 }
@@ -116,6 +123,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             setup_completed: s.setup_completed,
             gamepad_mode_ui: s.gamepad_mode_ui,
             ui_sound_effects: s.ui_sound_effects,
+            startup_video_enabled: s.startup_video_enabled,
         }
     }
 }
@@ -142,6 +150,7 @@ impl PersistedGlobalSettings {
             setup_completed: self.setup_completed,
             gamepad_mode_ui: self.gamepad_mode_ui,
             ui_sound_effects: self.ui_sound_effects,
+            startup_video_enabled: self.startup_video_enabled,
         }
     }
 }

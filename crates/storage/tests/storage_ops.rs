@@ -235,3 +235,19 @@ fn test_legacy_global_settings_defaults_gamepad_ui_false_and_sfx_true() {
     assert!(reloaded_domain.gamepad_mode_ui);
     assert!(!reloaded_domain.ui_sound_effects);
 }
+
+#[test]
+fn legacy_config_without_startup_video_defaults_to_true() {
+    let parsed: hyperx_storage::PersistedGlobalSettings =
+        serde_json::from_str("{}").expect("empty legacy PersistedGlobalSettings must deserialize");
+    let domain = parsed.to_domain();
+    assert!(domain.startup_video_enabled);
+
+    let mut updated = domain;
+    updated.startup_video_enabled = false;
+    let persisted = hyperx_storage::PersistedGlobalSettings::from(&updated);
+    let serialized = serde_json::to_string(&persisted).expect("serialize");
+    let reloaded: hyperx_storage::PersistedGlobalSettings =
+        serde_json::from_str(&serialized).expect("reload");
+    assert!(!reloaded.to_domain().startup_video_enabled);
+}
