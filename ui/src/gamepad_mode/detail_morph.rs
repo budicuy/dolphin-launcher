@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, ease_out_quint, img, linear_color_stop, linear_gradient, point, relative, svg, Animation,
-    AnimationExt, AnyElement, BoxShadow, Entity, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
+    AnimationExt, AnyElement, BoxShadow, ColorExt, Entity, ImageSource, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::{ButtonTone, ButtonType};
@@ -19,10 +19,16 @@ use super::overview_tab::{render_overview_tab, OverviewViewModel};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DetailFocusZone {
     ActionPrimary,
+    ActionCheckUpdate,
     ActionSecondary,
     Tab(GamepadDetailTab),
     OverviewLink(usize),
     EmbeddedTabContent,
+}
+
+/// Computes Layer B (target hero banner) crossfade opacity from morph progress `p` in `[0.0, 1.0]`.
+pub fn hero_crossfade_alpha(p: f32) -> f32 {
+    ((p - 0.12) / 0.58).clamp(0.0, 1.0)
 }
 
 pub struct DetailMorphProps<'a> {
@@ -41,6 +47,8 @@ pub struct DetailMorphProps<'a> {
     pub button_type: ButtonType,
     pub is_installed: bool,
     pub cta_presentation: PrimaryButtonPresentation,
+    pub is_checking_update: bool,
+    pub check_update_disabled: bool,
     pub show_hide_to_tray: bool,
     pub version_label: &'a str,
     pub size_label: &'a str,
@@ -57,6 +65,7 @@ pub struct DetailMorphProps<'a> {
 pub fn render_detail_morph(
     props: DetailMorphProps<'_>,
     on_primary_cta: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_check_update: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_import_game: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_hide_to_tray: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_select_tab: impl Fn(GamepadDetailTab, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
@@ -125,8 +134,14 @@ pub fn render_detail_morph(
         inset: false,
     }];
 
-    // Prefer full-resolution artwork from BackgroundStage, falling back to cached card poster.
-    let hero_media = props.hero_image.clone().or(props.poster_image.clone());
+    // Layer B (Target Hero Banner): full-resolution artwork, or non-grayscale poster fallback for catalog games.
+    let layer_b = props.hero_image.clone().or_else(|| {
+        if !props.is_installed {
+            props.poster_image.clone()
+        } else {
+            None
+        }
+    });
 
     // Brand bar inside Hero Banner: morphs smoothly from card bottom-left -> Hero Banner bottom-left
     let hero_brand: AnyElement = if is_animating {
@@ -134,7 +149,7 @@ pub fn render_detail_morph(
         let detail_icon_px = f32::from(t.scale.gamepad_detail_icon());
         let home_icon_radius = f32::from(t.radius.md);
         let detail_icon_radius = f32::from(t.radius.lg);
-        let home_title_px = f32::from(t.typography.lg());
+        let home_title_px = f32::from(t.typography.body());
         let detail_title_px = f32::from(t.scale.gamepad_hero_title());
         let home_pad_x = f32::from(t.scale.space_md());
         let detail_pad_x = f32::from(t.scale.space_xxl());
@@ -242,6 +257,34 @@ pub fn render_detail_morph(
 
     // Top Hero Banner inside the SAME morphing card:
     // Height glides smoothly from 100% of card (origin.height) -> 46% of viewport (hero_target_h)
+    let poster_layer = props.poster_image.clone();
+    let top_scrim = div()
+        .id("gamepad-morph-top-scrim")
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .h(t.scale.gamepad_topbar_height())
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(t.colors.bg_hero_scrim, 0.0),
+            linear_color_stop(t.colors.transparent, 1.0),
+        ));
+    let top_scrim_el: AnyElement = if is_animating {
+        top_scrim
+            .with_animation(
+                ("gamepad-morph-top-scrim", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    el.opacity(p.clamp(0.0, 1.0))
+                },
+            )
+            .into_any_element()
+    } else {
+        top_scrim.into_any_element()
+    };
+
     let hero_banner_base = div()
         .id("gamepad-morph-hero-banner")
         .w_full()
@@ -252,55 +295,82 @@ pub fn render_detail_morph(
         .bg(t.colors.bg_canvas)
         .flex()
         .items_end()
-        // Bright, full-color artwork cropped cleanly inside the 46% Hero Banner with parallax zoom-out!
-        .when_some(hero_media, |this, handle| {
-            if is_animating {
-                this.child(
-                    div()
-                        .id("gamepad-morph-hero-parallax")
-                        .absolute()
-                        .child(
+        // 2-Layer Crossfade Hero Banner: Layer A (origin poster) -> Layer B (target hero banner)
+        .when(is_animating, |this| {
+            this.child(
+                div()
+                    .id("gamepad-morph-hero-parallax")
+                    .absolute()
+                    .when_some(poster_layer.clone(), |d, handle| {
+                        d.child(
                             img(ImageSource::Render(handle))
+                                .absolute()
+                                .inset_0()
                                 .size_full()
-                                .object_fit(ObjectFit::Cover),
+                                .object_fit(ObjectFit::Cover)
+                                .grayscale(!props.is_installed),
                         )
-                        .with_animation(
-                            ("gamepad-morph-hero-img", props.morph_gen),
-                            Animation::new(card_morph_dur).with_easing(ease_out_quint()),
-                            move |el, delta| {
-                                let p = if is_collapsing { 1.0 - delta } else { delta };
-                                let inv = 1.0 - p;
-                                el.left(relative(-0.04 * inv))
-                                    .right(relative(-0.04 * inv))
-                                    .top(relative(-0.02 * inv))
-                                    .bottom(relative(-0.06 * inv))
-                            },
-                        ),
-                )
-            } else {
-                this.child(
+                    })
+                    .when_some(layer_b.clone(), |d, handle| {
+                        d.child(
+                            div()
+                                .id("gamepad-morph-hero-layer-b")
+                                .absolute()
+                                .inset_0()
+                                .child(
+                                    img(ImageSource::Render(handle))
+                                        .size_full()
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                                .with_animation(
+                                    ("gamepad-morph-hero-xfade", props.morph_gen),
+                                    Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                                    move |el, delta| {
+                                        let p = if is_collapsing { 1.0 - delta } else { delta };
+                                        el.opacity(hero_crossfade_alpha(p))
+                                    },
+                                ),
+                        )
+                    })
+                    .with_animation(
+                        ("gamepad-morph-hero-img", props.morph_gen),
+                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                        move |el, delta| {
+                            let p = if is_collapsing { 1.0 - delta } else { delta };
+                            let breath = -(p * std::f32::consts::PI).sin() * 0.015;
+                            el.left(relative(breath))
+                                .right(relative(breath))
+                                .top(relative(breath))
+                                .bottom(relative(breath))
+                        },
+                    ),
+            )
+        })
+        .when(!is_animating, |this| {
+            this.when(layer_b.is_none(), |d| {
+                d.when_some(poster_layer, |d, handle| {
+                    d.child(
+                        img(ImageSource::Render(handle))
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .grayscale(!props.is_installed),
+                    )
+                })
+            })
+            .when_some(layer_b, |d, handle| {
+                d.child(
                     img(ImageSource::Render(handle))
                         .absolute()
                         .inset_0()
                         .size_full()
                         .object_fit(ObjectFit::Cover),
                 )
-            }
+            })
         })
         // Gentle top scrim only so top-right status chips stay crisp without darkening artwork
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .h(t.scale.gamepad_topbar_height())
-                .bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(t.colors.bg_hero_scrim, 0.0),
-                    linear_color_stop(t.colors.transparent, 1.0),
-                )),
-        )
+        .child(top_scrim_el)
         // Smooth bottom gradient blending cleanly into the solid obsidian Detail Sheet
         .child(
             div()
@@ -507,6 +577,66 @@ pub fn render_detail_morph(
                                         )
                                         .into_any_element()
                                 })
+                                .when(props.is_installed, |this| {
+                                    let check_focused = props.show_focus_ring
+                                        && props.focused_zone
+                                            == Some(DetailFocusZone::ActionCheckUpdate);
+                                    let check_label = if props.is_checking_update {
+                                        "Checking..."
+                                    } else {
+                                        "Check Update"
+                                    };
+                                    this.child(
+                                        div()
+                                            .id("gamepad-detail-check-update-btn")
+                                            .px(t.scale.space_lg())
+                                            .py(t.scale.space_md())
+                                            .rounded(t.radius.md)
+                                            .bg(t.colors.bg_surface_elevated)
+                                            .border_2()
+                                            .border_color(if check_focused {
+                                                t.colors.border_focus
+                                            } else {
+                                                t.colors.border_subtle
+                                            })
+                                            .when(check_focused, |d| {
+                                                d.shadow(crate::gamepad::focus_glow_shadow(t))
+                                            })
+                                            .when(props.check_update_disabled, |d| d.opacity(0.55))
+                                            .when(
+                                                !props.check_update_disabled && !is_animating,
+                                                |d| {
+                                                    d.cursor_pointer()
+                                                        .hover(|s| {
+                                                            s.bg(t.colors.bg_surface_hover)
+                                                                .border_color(
+                                                                    t.colors.accent_primary,
+                                                                )
+                                                        })
+                                                        .on_click(move |_, window, cx| {
+                                                            on_check_update(window, cx)
+                                                        })
+                                                },
+                                            )
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(t.scale.space_sm())
+                                            .child(
+                                                svg()
+                                                    .path("icons/refresh.svg")
+                                                    .size(t.scale.icon_sm())
+                                                    .text_color(t.colors.text_primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_base()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .child(check_label),
+                                            ),
+                                    )
+                                })
                                 .when(props.is_installed && props.show_hide_to_tray, |this| {
                                     this.child(
                                         div()
@@ -701,13 +831,12 @@ pub fn render_detail_morph(
         sheet_inner.into_any_element()
     };
 
-    let morph_glow = vec![BoxShadow {
-        color: t.colors.accent_glow.into(),
-        offset: point(t.scale.pixels(0.0), t.scale.space_sm()),
-        blur_radius: t.scale.space_xxl(),
-        spread_radius: t.scale.border_focus(),
-        inset: false,
-    }];
+    let glow_color = t.colors.accent_glow;
+    let border_col = t.colors.border_gamepad_card_focus;
+    let glow_offset_x = t.scale.pixels(0.0);
+    let glow_offset_y = t.scale.space_sm();
+    let glow_blur = t.scale.space_xxl();
+    let glow_spread = t.scale.border_focus();
 
     let shell = div()
         .id("gamepad-detail-morph-shell")
@@ -725,9 +854,6 @@ pub fn render_detail_morph(
     }
 
     shell
-        .border_2()
-        .border_color(t.colors.border_gamepad_card_focus)
-        .shadow(morph_glow)
         .with_animation(
             ("gamepad-card-morph", props.morph_gen),
             Animation::new(card_morph_dur).with_easing(ease_out_quint()),
@@ -744,6 +870,15 @@ pub fn render_detail_morph(
                     .w(gpui::Pixels::from(cur_w))
                     .h(gpui::Pixels::from(cur_h))
                     .rounded(gpui::Pixels::from(cur_r))
+                    .border_2()
+                    .border_color(border_col.opacity(inv))
+                    .shadow(vec![BoxShadow {
+                        color: glow_color.opacity(inv).into(),
+                        offset: point(glow_offset_x, glow_offset_y),
+                        blur_radius: glow_blur,
+                        spread_radius: glow_spread,
+                        inset: false,
+                    }])
             },
         )
         .into_any_element()

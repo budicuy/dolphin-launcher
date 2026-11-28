@@ -40,6 +40,10 @@ pub fn dispatch_backend_event_sync(
             library.set_details(details);
             DispatchTarget::Library
         }
+        BackendEvent::InstallDetailsUpdated(details) => {
+            library.set_details(details);
+            DispatchTarget::Library
+        }
         BackendEvent::InstallSettingsUpdated {
             install_id,
             settings,
@@ -440,5 +444,44 @@ mod tests {
             &mut session,
         );
         assert_eq!(target, DispatchTarget::Exit);
+    }
+
+    #[test]
+    fn install_details_updated_stores_optional_packages_without_changing_active_install() {
+        let mut library = LibraryState::default();
+        let mut queue = QueueState::default();
+        let mut session = SessionState::default();
+
+        library.select_install("game-a".into());
+        let details_b = InstallDetails {
+            id: "game-b".into(),
+            game_id: "wuwa".into(),
+            display_name: "Wuthering Waves".into(),
+            version: "2.0.0".into(),
+            latest_version: Some("2.0.0".into()),
+            icon_url: None,
+            background_image_path: None,
+            version_synced: true,
+            install_path: "/games/wuwa".into(),
+            installed_size_bytes: 1024,
+            selected_optional_packages: vec!["audio_jp".into(), "quality_hd".into()],
+        };
+
+        let target = dispatch_backend_event_sync(
+            BackendEvent::InstallDetailsUpdated(details_b),
+            &mut library,
+            &mut queue,
+            &mut session,
+        );
+
+        assert_eq!(target, DispatchTarget::Library);
+        assert_eq!(library.active_install_id.as_deref(), Some("game-a"));
+        assert_eq!(
+            library
+                .details
+                .get("game-b")
+                .map(|d| d.selected_optional_packages.as_slice()),
+            Some(&["audio_jp".to_string(), "quality_hd".to_string()][..])
+        );
     }
 }

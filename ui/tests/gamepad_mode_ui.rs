@@ -1729,3 +1729,192 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
         .detach();
     });
 }
+
+#[test]
+fn pending_download_count_includes_paused_queued_and_running_jobs() {
+    use hyperx_domain::{QueueJob, QueueSnapshot};
+    use hyperx_ui::gamepad_mode::pending_download_count;
+
+    let make_job = |id: &str| QueueJob {
+        id: id.to_string(),
+        install_id: format!("inst-{id}"),
+        title: format!("Job {id}"),
+        progress: 0.25,
+        bytes_downloaded: 256,
+        total_bytes: 1024,
+        speed_bps: 0,
+    };
+
+    let empty = QueueSnapshot::default();
+    assert_eq!(pending_download_count(&empty), 0);
+
+    let paused_only = QueueSnapshot {
+        paused_jobs: vec![make_job("p1"), make_job("p2")],
+        ..Default::default()
+    };
+    assert_eq!(pending_download_count(&paused_only), 2);
+
+    let mixed = QueueSnapshot {
+        running: Some(make_job("r1")),
+        queued: vec![make_job("q1")],
+        paused_jobs: vec![make_job("p1")],
+        ..Default::default()
+    };
+    assert_eq!(pending_download_count(&mixed), 3);
+}
+
+#[test]
+fn hero_crossfade_alpha_starts_at_zero_and_ends_at_one() {
+    use hyperx_ui::gamepad_mode::detail_morph::hero_crossfade_alpha;
+
+    assert_eq!(hero_crossfade_alpha(0.0), 0.0);
+    assert_eq!(hero_crossfade_alpha(0.12), 0.0);
+    let mid = hero_crossfade_alpha(0.41);
+    assert!(mid > 0.0 && mid < 1.0);
+    assert_eq!(hero_crossfade_alpha(0.70), 1.0);
+    assert_eq!(hero_crossfade_alpha(1.0), 1.0);
+}
+
+#[test]
+fn gamepad_shell_detail_action_bar_navigates_primary_check_update_and_secondary() {
+    use hyperx_domain::AfterLaunchAction;
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, session) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let nav_w = navigation.clone();
+                let sess_w = session.clone();
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                nav_w,
+                                library,
+                                queue,
+                                sess_w,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("enter detail succeeds");
+
+                (shell_window, session)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        // Idle: [ActionPrimary, ActionCheckUpdate]
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
+
+                        // Right at end of action bar stays on ActionCheckUpdate when Hide to Tray is hidden
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+                    })
+                    .expect("idle action bar nav succeeds");
+
+                // Enable Hide to Tray (Running + SystemTray): [ActionPrimary, ActionCheckUpdate, ActionSecondary]
+                session.update(cx, |sess, cx| {
+                    sess.running_state = RunningState::Running;
+                    sess.global_settings.after_launch = AfterLaunchAction::SystemTray;
+                    cx.notify();
+                });
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionSecondary);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionCheckUpdate);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.detail_focus(),
+                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
+                        );
+                    })
+                    .expect("running action bar nav with secondary succeeds");
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}

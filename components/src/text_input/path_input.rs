@@ -1,21 +1,42 @@
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
+use gpui::prelude::FluentBuilder;
 use gpui::{
     App, AppContext, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathPromptOptions, Pixels, Point,
-    Render, Styled, UTF16Selection, Window, div,
+    Render, StatefulInteractiveElement, Styled, UTF16Selection, Window, div,
 };
 
 use crate::button::{Button, ButtonTone};
-use crate::tokens::ThemeExt;
+use crate::tokens::{ThemeExt, focus_glow_shadow};
 
 use super::TextInput;
+
+type BoundsCallback = Rc<dyn Fn(Bounds<Pixels>)>;
+
+#[derive(Default)]
+struct PathFocusRings {
+    text: Cell<bool>,
+    browse: Cell<bool>,
+}
+
+impl PathFocusRings {
+    fn set(&self, text_focused: bool, browse_focused: bool) {
+        self.text.set(text_focused);
+        self.browse.set(browse_focused);
+    }
+}
 
 /// Path input picker composed of text input and native file dialog prompt.
 pub struct PathInput {
     pub input: Entity<TextInput>,
     pub pick_directories: bool,
     browse_focus_handle: FocusHandle,
+    focus_rings: PathFocusRings,
+    on_text_bounds: Option<BoundsCallback>,
+    on_browse_bounds: Option<BoundsCallback>,
 }
 
 impl PathInput {
@@ -27,7 +48,28 @@ impl PathInput {
             input,
             pick_directories: directories_only,
             browse_focus_handle,
+            focus_rings: PathFocusRings::default(),
+            on_text_bounds: None,
+            on_browse_bounds: None,
         }
+    }
+
+    /// Updates independent focus ring flags for the text field and `Browse` button.
+    ///
+    /// Uses interior mutability (`Cell::set`) so parents can update ring state inside `render()`
+    /// without triggering re-entrant entity updates or `cx.notify()`.
+    pub fn set_focus_rings(&self, text_focused: bool, browse_focused: bool) {
+        self.focus_rings.set(text_focused, browse_focused);
+    }
+
+    /// Registers callbacks invoked during prepaint with the actual bounds of the text field and `Browse` button.
+    pub fn set_bounds_callbacks(
+        &mut self,
+        on_text: impl Fn(Bounds<Pixels>) + 'static,
+        on_browse: impl Fn(Bounds<Pixels>) + 'static,
+    ) {
+        self.on_text_bounds = Some(Rc::new(on_text));
+        self.on_browse_bounds = Some(Rc::new(on_browse));
     }
 
     /// Returns the focus handle for the `Browse` button.
@@ -165,25 +207,55 @@ impl EntityInputHandler for PathInput {
 impl Render for PathInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.tokens();
-        let browse_focused = self.browse_focus_handle.is_focused(window);
+        let text_ring = self.focus_rings.text.get();
+        let browse_ring =
+            self.focus_rings.browse.get() || self.browse_focus_handle.is_focused(window);
+        let on_text_bounds = self.on_text_bounds.clone();
+        let on_browse_bounds = self.on_browse_bounds.clone();
 
         div()
             .flex()
             .items_center()
             .gap(t.scale.space_xs())
             .w_full()
-            .child(div().flex_1().min_w_0().overflow_hidden().child(self.input.clone()))
+            .child(
+                div()
+                    .id("path-input-text")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .rounded(t.radius.md)
+                    .border_2()
+                    .border_color(if text_ring {
+                        t.colors.border_focus
+                    } else {
+                        t.colors.transparent
+                    })
+                    .when(text_ring, |d| d.shadow(focus_glow_shadow(t)))
+                    .when_some(on_text_bounds, |d, cb| {
+                        d.on_prepaint(move |info, _window, _cx| {
+                            cb(info.bounds);
+                        })
+                    })
+                    .child(self.input.clone()),
+            )
             .child(
                 div()
                     .id("path-input-browse")
                     .flex_shrink_0()
                     .track_focus(&self.browse_focus_handle)
                     .rounded(t.radius.md)
-                    .border(t.scale.border_focus())
-                    .border_color(if browse_focused {
+                    .border_2()
+                    .border_color(if browse_ring {
                         t.colors.border_focus
                     } else {
                         t.colors.transparent
+                    })
+                    .when(browse_ring, |d| d.shadow(focus_glow_shadow(t)))
+                    .when_some(on_browse_bounds, |d, cb| {
+                        d.on_prepaint(move |info, _window, _cx| {
+                            cb(info.bounds);
+                        })
                     })
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                         let key = event.keystroke.key.as_str();
@@ -200,6 +272,30 @@ impl Render for PathInput {
                             })),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PathFocusRings;
+
+    #[test]
+    fn path_focus_rings_updates_text_and_browse_independently() {
+        let rings = PathFocusRings::default();
+        assert!(!rings.text.get());
+        assert!(!rings.browse.get());
+
+        rings.set(true, false);
+        assert!(rings.text.get());
+        assert!(!rings.browse.get());
+
+        rings.set(false, true);
+        assert!(!rings.text.get());
+        assert!(rings.browse.get());
+
+        rings.set(false, false);
+        assert!(!rings.text.get());
+        assert!(!rings.browse.get());
     }
 }
 

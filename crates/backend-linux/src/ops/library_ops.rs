@@ -425,7 +425,7 @@ impl LinuxBackend {
                 (None, None) => (game_id.clone(), None),
             };
 
-            let (install_id, cards, details, install_settings, prefixes) = {
+            let (install_id, cards, details, is_selected, install_settings, prefixes) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -470,21 +470,23 @@ impl LinuxBackend {
                 }
                 inner.store.save_atomic(&guard)?;
 
-                let (cards, selected_opt) = inner.sync_cards_and_selected_details(&guard);
-                let details = selected_opt.unwrap_or_else(|| {
-                    let mut d = install.to_details(Some(install.installed_version.clone()));
-                    apply_cached_media_to_details(&mut d, &inner.media_cache);
-                    d
-                });
+                let (cards, _) = inner.sync_cards_and_selected_details(&guard);
+                let is_selected = guard.selected_install_id.as_deref() == Some(&id);
+                let mut new_details = install.to_details(Some(install.installed_version.clone()));
+                apply_cached_media_to_details(&mut new_details, &inner.media_cache);
                 let install_settings = install.settings.to_domain(&id, &install.executable_path);
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
-                (id, cards, details, install_settings, prefixes)
+                (id, cards, new_details, is_selected, install_settings, prefixes)
             };
 
             let catalog = inner.build_catalog(&cards);
             inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::CatalogSynced(catalog));
-            inner.emit(BackendEvent::InstallSelected(details));
+            if is_selected {
+                inner.emit(BackendEvent::InstallSelected(details));
+            } else {
+                inner.emit(BackendEvent::InstallDetailsUpdated(details));
+            }
             inner.emit(BackendEvent::InstallSettingsUpdated {
                 install_id: install_id.clone(),
                 settings: install_settings,
@@ -745,5 +747,101 @@ impl LinuxBackend {
 
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hyperx_backend_api::LauncherBackend;
+    use hyperx_domain::{BackendEvent, CreateInstallRequest};
+    use tempfile::tempdir;
+
+    use crate::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
+
+    #[tokio::test]
+    async fn import_existing_non_selected_game_emits_install_details_updated_with_optional_packages()
+    {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        // Create fake game A and import it first so it becomes the selected install.
+        let dir_a = tmp.path().join("GameA");
+        std::fs::create_dir_all(&dir_a).expect("dir_a");
+        std::fs::write(dir_a.join("GenshinImpact.exe"), b"exe").expect("exe_a");
+        let id_a = backend
+            .add_install(CreateInstallRequest {
+                game_id: "genshin".into(),
+                install_dir: dir_a.to_string_lossy().to_string(),
+                executable_path: "GenshinImpact.exe".into(),
+                prefix_dir: String::new(),
+                existing_install: true,
+                skip_hash: true,
+                ..Default::default()
+            })
+            .await
+            .expect("import game A");
+
+        let rx = backend.subscribe_events();
+
+        // Create fake game B and import with optional packages while game A remains selected.
+        let dir_b = tmp.path().join("GameB");
+        std::fs::create_dir_all(&dir_b).expect("dir_b");
+        std::fs::write(dir_b.join("Wuthering Waves.exe"), b"exe").expect("exe_b");
+        let id_b = backend
+            .add_install(CreateInstallRequest {
+                game_id: "wuwa".into(),
+                install_dir: dir_b.to_string_lossy().to_string(),
+                executable_path: "Wuthering Waves.exe".into(),
+                prefix_dir: String::new(),
+                existing_install: true,
+                skip_hash: true,
+                selected_optional_packages: vec!["audio_jp".into(), "quality_hd".into()],
+                ..Default::default()
+            })
+            .await
+            .expect("import game B");
+
+        assert_ne!(id_a, id_b);
+
+        let mut updated_b = None;
+        let mut selected_b = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                BackendEvent::InstallDetailsUpdated(details) if details.id == id_b => {
+                    updated_b = Some(details);
+                }
+                BackendEvent::InstallSelected(details) if details.id == id_b => {
+                    selected_b = true;
+                }
+                _ => {}
+            }
+        }
+
+        assert!(
+            !selected_b,
+            "importing existing game B when game A is selected must not hijack selection"
+        );
+        let details_b = updated_b.expect("InstallDetailsUpdated emitted for game B");
+        assert!(
+            details_b
+                .selected_optional_packages
+                .iter()
+                .any(|p| p == "audio_jp"),
+            "expected audio_jp in {:?}",
+            details_b.selected_optional_packages
+        );
+        assert!(
+            details_b
+                .selected_optional_packages
+                .iter()
+                .any(|p| p == "quality_hd"),
+            "expected quality_hd in {:?}",
+            details_b.selected_optional_packages
+        );
     }
 }

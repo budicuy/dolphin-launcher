@@ -22,7 +22,8 @@ use hyperx_app_state::format_bytes;
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::{
-    ButtonType, GameAction, GameId, GameSettingTab, InstallId, QueueCommand, RunningState,
+    ButtonType, GameAction, GameId, GameSettingTab, InstallId, QueueCommand, QueueSnapshot,
+    RunningState,
 };
 use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
 use hyperx_gamepad_ui_ctrl::{
@@ -57,6 +58,11 @@ use self::overview_tab::OverviewViewModel;
 use self::poster_cache::{PosterCache, load_poster_blocking};
 use self::settings_panel::GamepadSettingsPanel;
 use self::top_bar::render_top_bar;
+
+/// Returns total pending downloads including queued, paused, and running jobs.
+pub fn pending_download_count(snapshot: &QueueSnapshot) -> usize {
+    snapshot.queued.len() + snapshot.paused_jobs.len() + usize::from(snapshot.running.is_some())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum GamepadCardRef {
@@ -97,6 +103,8 @@ pub struct GamepadShell {
     opened_target: Option<GamepadCardRef>,
     detail_focus: DetailFocusZone,
     is_launch_pending: bool,
+    is_checking_update: bool,
+    checking_update_install_id: Option<InstallId>,
     prev_focused_index: usize,
     focus_anim_gen: usize,
     morph_gen: usize,
@@ -152,28 +160,36 @@ impl GamepadShell {
         });
 
         cx.observe(&library, |this, library, cx| {
-            let lib = library.read(cx);
-            let cards = build_card_refs(lib);
-            let game_count = cards.len();
-            let mut opened_exists = false;
-            match this.opened_target.clone() {
-                Some(GamepadCardRef::Installed(id)) => {
-                    opened_exists = lib.installs.iter().any(|i| i.id == id);
-                }
-                Some(GamepadCardRef::Catalog(gid)) => {
-                    if let Some(install) = lib.installs.iter().find(|i| i.game_id == gid) {
-                        let install_id = install.id.clone();
-                        this.opened_target = Some(GamepadCardRef::Installed(install_id.clone()));
-                        this.controller.set_opened_is_installed(true);
-                        this.game_settings_modal.update(cx, |m, cx| {
-                            m.sync_for_install(&install_id, GameSettingTab::Launch, cx);
-                        });
-                        opened_exists = true;
-                    } else {
-                        opened_exists = lib.catalog.iter().any(|g| g.id == gid);
+            let (game_count, mut opened_exists, upgrade_install_id) = {
+                let lib = library.read(cx);
+                let cards = build_card_refs(lib);
+                let game_count = cards.len();
+                let mut opened_exists = false;
+                let mut upgrade_install_id = None;
+                match this.opened_target.clone() {
+                    Some(GamepadCardRef::Installed(id)) => {
+                        opened_exists = lib.installs.iter().any(|i| i.id == id);
                     }
+                    Some(GamepadCardRef::Catalog(gid)) => {
+                        if let Some(install) = lib.installs.iter().find(|i| i.game_id == gid) {
+                            upgrade_install_id = Some(install.id.clone());
+                            opened_exists = true;
+                        } else {
+                            opened_exists = lib.catalog.iter().any(|g| g.id == gid);
+                        }
+                    }
+                    None => {}
                 }
-                None => {}
+                (game_count, opened_exists, upgrade_install_id)
+            };
+            if let Some(install_id) = upgrade_install_id {
+                this.opened_target = Some(GamepadCardRef::Installed(install_id.clone()));
+                this.controller.set_opened_is_installed(true);
+                this.sync_selected_install(&install_id, cx);
+                this.game_settings_modal.update(cx, |m, cx| {
+                    m.sync_for_install(&install_id, GameSettingTab::Launch, cx);
+                });
+                opened_exists = true;
             }
             this.controller.sync_game_count(game_count, opened_exists);
             if !opened_exists {
@@ -224,6 +240,8 @@ impl GamepadShell {
             opened_target: None,
             detail_focus: DetailFocusZone::Tab(GamepadDetailTab::Overview),
             is_launch_pending: false,
+            is_checking_update: false,
+            checking_update_install_id: None,
             prev_focused_index: 0,
             focus_anim_gen: 0,
             morph_gen: 0,
@@ -306,6 +324,8 @@ impl GamepadShell {
         self.game_settings_modal
             .update(cx, |m, cx| m.clear_gamepad_focus(cx));
         self.is_launch_pending = false;
+        self.is_checking_update = false;
+        self.checking_update_install_id = None;
         self.prev_focused_index = 0;
         self.morph_timer_task = None;
         self.closing_drawer = None;
@@ -516,24 +536,33 @@ impl GamepadShell {
         true
     }
 
-    fn current_detail_has_secondary_action(&self, cx: &App) -> bool {
+    fn detail_action_zones(&self, cx: &App) -> Vec<DetailFocusZone> {
         match &self.opened_target {
-            Some(GamepadCardRef::Catalog(_)) => true,
+            Some(GamepadCardRef::Catalog(_)) => vec![
+                DetailFocusZone::ActionPrimary,
+                DetailFocusZone::ActionSecondary,
+            ],
             Some(GamepadCardRef::Installed(install_id)) => {
+                let mut zones = vec![
+                    DetailFocusZone::ActionPrimary,
+                    DetailFocusZone::ActionCheckUpdate,
+                ];
                 let lib = self.library.read(cx);
-                let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) else {
-                    return false;
-                };
-                let queue = self.queue.read(cx);
-                let action_state = resolve_active_action_state(install, None, None, queue);
-                let sess = self.session.read(cx);
-                should_show_hide_to_tray_button(
-                    action_state.button_type,
-                    sess.running_state,
-                    sess.global_settings.after_launch,
-                )
+                if let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) {
+                    let queue = self.queue.read(cx);
+                    let action_state = resolve_active_action_state(install, None, None, queue);
+                    let sess = self.session.read(cx);
+                    if should_show_hide_to_tray_button(
+                        action_state.button_type,
+                        sess.running_state,
+                        sess.global_settings.after_launch,
+                    ) {
+                        zones.push(DetailFocusZone::ActionSecondary);
+                    }
+                }
+                zones
             }
-            None => false,
+            None => Vec::new(),
         }
     }
 
@@ -588,11 +617,21 @@ impl GamepadShell {
         }
 
         match self.detail_focus {
-            DetailFocusZone::ActionPrimary => match cmd {
-                GamepadCommand::Navigate(Direction::Right) => {
-                    if self.current_detail_has_secondary_action(cx) {
-                        self.detail_focus = DetailFocusZone::ActionSecondary;
-                        self.play_sfx(Some(UiSfxKind::Move));
+            zone @ (DetailFocusZone::ActionPrimary
+            | DetailFocusZone::ActionCheckUpdate
+            | DetailFocusZone::ActionSecondary) => match cmd {
+                GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
+                    let zones = self.detail_action_zones(cx);
+                    if let Some(cur_idx) = zones.iter().position(|&z| z == zone) {
+                        let next_idx = if matches!(cmd, GamepadCommand::Navigate(Direction::Left)) {
+                            cur_idx.saturating_sub(1)
+                        } else {
+                            (cur_idx + 1).min(zones.len().saturating_sub(1))
+                        };
+                        if next_idx != cur_idx {
+                            self.detail_focus = zones[next_idx];
+                            self.play_sfx(Some(UiSfxKind::Move));
+                        }
                     }
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
@@ -600,25 +639,15 @@ impl GamepadShell {
                     self.scroll_overview_to_top();
                     self.play_sfx(Some(UiSfxKind::Move));
                 }
-                GamepadCommand::Confirm => {
-                    self.trigger_primary_cta(cx);
-                }
-                _ => {}
-            },
-            DetailFocusZone::ActionSecondary => match cmd {
-                GamepadCommand::Navigate(Direction::Left) => {
-                    self.detail_focus = DetailFocusZone::ActionPrimary;
-                    self.play_sfx(Some(UiSfxKind::Move));
-                }
-                GamepadCommand::Navigate(Direction::Down) => {
-                    self.detail_focus = DetailFocusZone::Tab(active_tab);
-                    self.scroll_overview_to_top();
-                    self.play_sfx(Some(UiSfxKind::Move));
-                }
-                GamepadCommand::Confirm => {
-                    match self.opened_target.clone() {
+                GamepadCommand::Confirm => match zone {
+                    DetailFocusZone::ActionPrimary => self.trigger_primary_cta(cx),
+                    DetailFocusZone::ActionCheckUpdate => self.start_check_update(cx),
+                    DetailFocusZone::ActionSecondary => match self.opened_target.clone() {
                         Some(GamepadCardRef::Installed(_)) => {
-                            if self.current_detail_has_secondary_action(cx) {
+                            if self
+                                .detail_action_zones(cx)
+                                .contains(&DetailFocusZone::ActionSecondary)
+                            {
                                 self.play_sfx(Some(UiSfxKind::Confirm));
                                 self.session.update(cx, |s, cx| {
                                     s.request_hide_to_tray();
@@ -631,8 +660,9 @@ impl GamepadShell {
                             self.open_download_modal(game_id, true, cx);
                         }
                         None => {}
-                    }
-                }
+                    },
+                    _ => {}
+                },
                 _ => {}
             },
             DetailFocusZone::Tab(tab) => match cmd {
@@ -790,11 +820,25 @@ impl GamepadShell {
         let fut = self.backend.select_install(&id);
         let library = self.library.clone();
         let task = cx.background_executor().spawn(fut);
-        cx.spawn(async move |_, cx| {
+        cx.spawn(async move |weak_self, cx| {
             if let Ok(details) = task.await {
+                let id_for_sync = id.clone();
                 library.update(cx, |lib, cx| {
                     lib.details.insert(id, details);
                     cx.notify();
+                });
+                let _ = weak_self.update(cx, |this, cx| {
+                    if this.opened_target.as_ref()
+                        == Some(&GamepadCardRef::Installed(id_for_sync.clone()))
+                    {
+                        let tab = map_detail_tab_to_game_setting_tab(
+                            this.controller.active_detail_tab(),
+                        )
+                        .unwrap_or(GameSettingTab::Launch);
+                        this.game_settings_modal.update(cx, |m, cx| {
+                            m.sync_for_install(&id_for_sync, tab, cx);
+                        });
+                    }
                 });
             }
         })
@@ -888,7 +932,10 @@ impl GamepadShell {
 
                 match cta_presentation.action {
                     Some(GameAction::Launch) => {
-                        if self.is_launch_pending || running_state != RunningState::Idle {
+                        if self.is_launch_pending
+                            || self.is_checking_update
+                            || running_state != RunningState::Idle
+                        {
                             return;
                         }
                         self.is_launch_pending = true;
@@ -950,6 +997,60 @@ impl GamepadShell {
                 }
             }
         }
+    }
+
+    fn start_check_update(&mut self, cx: &mut Context<Self>) {
+        if self.is_morphing() {
+            return;
+        }
+        let Some(GamepadCardRef::Installed(install_id)) = self.opened_target.clone() else {
+            return;
+        };
+        let lib = self.library.read(cx);
+        let Some(install) = lib.installs.iter().find(|i| i.id == install_id) else {
+            return;
+        };
+        let queue = self.queue.read(cx);
+        let action_state = resolve_active_action_state(install, None, None, queue);
+        let running_state = self.session.read(cx).running_state;
+        let check_update_disabled = self.is_checking_update
+            || self.is_launch_pending
+            || matches!(
+                action_state.button_type,
+                ButtonType::Pause | ButtonType::Resume | ButtonType::Queued
+            )
+            || running_state != RunningState::Idle;
+        if check_update_disabled {
+            return;
+        }
+
+        self.is_checking_update = true;
+        self.checking_update_install_id = Some(install_id.clone());
+        self.play_sfx(Some(UiSfxKind::Confirm));
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let task = cx.background_executor().spawn(async move {
+            backend
+                .trigger_game_action(&install_id, GameAction::CheckUpdate)
+                .await
+        });
+        cx.spawn(async move |weak_self, cx| {
+            let res = task.await;
+            if let Err(err) = res {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(err.to_string(), true);
+                    cx.notify();
+                });
+            }
+            let _ = weak_self.update(cx, |this, cx| {
+                this.is_checking_update = false;
+                this.checking_update_install_id = None;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn dispatch_backend_error_toast<T: Send + 'static>(
@@ -1156,8 +1257,7 @@ impl Render for GamepadShell {
         let sess = self.session.read(cx);
         let running_state = sess.running_state;
         let after_launch = sess.global_settings.after_launch;
-        let active_download_count =
-            queue.snapshot.queued.len() + usize::from(queue.snapshot.running.is_some());
+        let active_download_count = pending_download_count(&queue.snapshot);
         let notification_count = sess.notification_history().len();
 
         let cards: Vec<CarouselCardItem> = card_refs
@@ -1208,8 +1308,6 @@ impl Render for GamepadShell {
         } else {
             None
         };
-        let home_hidden_for_detail =
-            self.controller.is_detail_underlying() && morph_phase == CardMorphPhase::Open;
 
         let mut root = div()
             .id("gamepad-shell-root")
@@ -1225,7 +1323,8 @@ impl Render for GamepadShell {
                 prev_focused_index,
                 focus_anim_gen,
                 morph_hidden_card_idx,
-                home_hidden_for_detail,
+                morph_phase,
+                self.morph_gen,
                 move |idx, window, cx| {
                     carousel_entity.update(cx, |this, cx| {
                         if this.controller.morph_phase() != CardMorphPhase::Closed {
@@ -1257,12 +1356,17 @@ impl Render for GamepadShell {
             let poster_image = poster_requests
                 .get(idx)
                 .and_then(|(key, _)| self.poster_cache.get(key));
-            let hero_image = self
-                .background_stage
-                .as_ref()
-                .and_then(|stage| stage.read(cx).current_image());
+            let expected_path = poster_requests
+                .get(idx)
+                .and_then(|(_, path)| path.as_deref());
+            let hero_image = expected_path.and_then(|path| {
+                self.background_stage
+                    .as_ref()
+                    .and_then(|stage| stage.read(cx).image_for_path(path))
+            });
 
             let cta_entity = cx.entity().clone();
+            let check_update_entity = cx.entity().clone();
             let import_entity = cx.entity().clone();
             let tray_entity = cx.entity().clone();
             let tab_entity = cx.entity().clone();
@@ -1321,6 +1425,16 @@ impl Render for GamepadShell {
                             &size_str,
                         );
                         let desc = game.map(|g| g.description.as_str()).unwrap_or("");
+                        let is_checking_this = self.is_checking_update
+                            && self.checking_update_install_id.as_deref()
+                                == Some(install.id.as_str());
+                        let check_update_disabled = self.is_checking_update
+                            || self.is_launch_pending
+                            || matches!(
+                                btn_type,
+                                ButtonType::Pause | ButtonType::Resume | ButtonType::Queued
+                            )
+                            || running_state != RunningState::Idle;
 
                         root = root.child(render_detail_morph(
                             DetailMorphProps {
@@ -1337,6 +1451,8 @@ impl Render for GamepadShell {
                                 button_type: btn_type,
                                 is_installed: true,
                                 cta_presentation,
+                                is_checking_update: is_checking_this,
+                                check_update_disabled,
                                 show_hide_to_tray,
                                 version_label: &install.installed_version,
                                 size_label: &size_str,
@@ -1351,6 +1467,11 @@ impl Render for GamepadShell {
                             move |_, cx| {
                                 cta_entity.update(cx, |this, cx| {
                                     this.trigger_primary_cta(cx);
+                                });
+                            },
+                            move |_, cx| {
+                                check_update_entity.update(cx, |this, cx| {
+                                    this.start_check_update(cx);
                                 });
                             },
                             move |_, _| {},
@@ -1426,6 +1547,8 @@ impl Render for GamepadShell {
                                 button_type: ButtonType::Download,
                                 is_installed: false,
                                 cta_presentation,
+                                is_checking_update: false,
+                                check_update_disabled: true,
                                 show_hide_to_tray: false,
                                 version_label: &game.latest_version,
                                 size_label: &size_str,
@@ -1446,6 +1569,7 @@ impl Render for GamepadShell {
                                     this.open_download_modal(install_gid.clone(), false, cx);
                                 });
                             },
+                            move |_, _| {},
                             move |_, cx| {
                                 import_entity.update(cx, |this, cx| {
                                     if this.is_morphing() {
@@ -1510,42 +1634,6 @@ impl Render for GamepadShell {
                                     this.notifications_panel
                                         .update(cx, |p, _| p.reset_gamepad_focus());
                                     this.close_drawer_anim(ClosingDrawer::Notifications, cx);
-                                }
-                                _ => {}
-                            }
-                            this.play_sfx(res.sfx);
-                            cx.notify();
-                        });
-                    },
-                    &t,
-                )),
-        );
-
-        let guide_settings_entity = cx.entity().clone();
-        // Persistent bottom console controller guide bar (visible on both Home & Detail, beneath Drawers)
-        root = root.child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .right_0()
-                .child(render_controller_guide_bar(
-                    surface,
-                    current_input_mode(cx),
-                    move |_, cx| {
-                        guide_settings_entity.update(cx, |this, cx| {
-                            if this.is_morphing() {
-                                return;
-                            }
-                            let open = this.controller.surface() != GamepadSurface::SettingsDrawer;
-                            let res = this.controller.toggle_settings_drawer(open);
-                            match res.effect {
-                                GamepadUiEffect::OpenSettingsDrawer => {
-                                    this.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
-                                    this.open_drawer_anim();
-                                }
-                                GamepadUiEffect::CloseSettingsDrawer => {
-                                    this.close_drawer_anim(ClosingDrawer::Settings, cx);
                                 }
                                 _ => {}
                             }
@@ -1629,6 +1717,42 @@ impl Render for GamepadShell {
                 cx,
             ));
         }
+
+        let guide_settings_entity = cx.entity().clone();
+        // Persistent bottom console controller guide bar painted AFTER drawers so backdrop_blur never blurs it.
+        root = root.child(
+            div()
+                .absolute()
+                .bottom_0()
+                .left_0()
+                .right_0()
+                .child(render_controller_guide_bar(
+                    surface,
+                    current_input_mode(cx),
+                    move |_, cx| {
+                        guide_settings_entity.update(cx, |this, cx| {
+                            if this.is_morphing() {
+                                return;
+                            }
+                            let open = this.controller.surface() != GamepadSurface::SettingsDrawer;
+                            let res = this.controller.toggle_settings_drawer(open);
+                            match res.effect {
+                                GamepadUiEffect::OpenSettingsDrawer => {
+                                    this.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
+                                    this.open_drawer_anim();
+                                }
+                                GamepadUiEffect::CloseSettingsDrawer => {
+                                    this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                                }
+                                _ => {}
+                            }
+                            this.play_sfx(res.sfx);
+                            cx.notify();
+                        });
+                    },
+                    &t,
+                )),
+        );
 
         root
     }

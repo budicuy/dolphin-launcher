@@ -46,16 +46,13 @@ impl GuideIcon {
         }
     }
 
-    /// Returns `true` for wide keycap icons that need a 1.55x width aspect ratio.
-    pub const fn is_wide(self) -> bool {
-        matches!(
-            self,
-            Self::KeyTab
-                | Self::KeyArrowsLr
-                | Self::KeyArrows4Way
-                | Self::KeyEnter
-                | Self::KeyEsc
-        )
+    /// Returns the width-to-height aspect ratio multiplier for this guide icon.
+    pub const fn width_multiplier(self) -> f32 {
+        match self {
+            Self::KeyEnter => 2.1,
+            Self::KeyTab | Self::KeyEsc | Self::KeyArrowsLr | Self::KeyArrows4Way => 1.55,
+            _ => 1.0,
+        }
     }
 }
 
@@ -190,11 +187,7 @@ fn icon_color(icon: GuideIcon, t: &DesignTokens) -> gpui::Hsla {
 
 fn render_guide_prompt(prompt: GuidePrompt, t: &DesignTokens) -> AnyElement {
     let height = t.scale.gamepad_badge_height();
-    let width = if prompt.icon.is_wide() {
-        height * 1.55
-    } else {
-        height
-    };
+    let width = height * prompt.icon.width_multiplier();
 
     div()
         .flex()
@@ -333,6 +326,38 @@ mod tests {
             assert!(
                 !xml.contains("<text") && !xml.contains("<tspan"),
                 "SVG must not contain <text> or <tspan>: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn width_multiplier_matches_keycap_proportions() {
+        assert!((GuideIcon::KeyEnter.width_multiplier() - 2.1).abs() < f32::EPSILON);
+        for wide in [
+            GuideIcon::KeyTab,
+            GuideIcon::KeyEsc,
+            GuideIcon::KeyArrowsLr,
+            GuideIcon::KeyArrows4Way,
+        ] {
+            assert!(
+                (wide.width_multiplier() - 1.55).abs() < f32::EPSILON,
+                "expected 1.55 for {wide:?}"
+            );
+        }
+        for square in [
+            GuideIcon::GpStart,
+            GuideIcon::GpDpad,
+            GuideIcon::GpDpadLr,
+            GuideIcon::GpA,
+            GuideIcon::GpB,
+            GuideIcon::GpX,
+            GuideIcon::GpY,
+            GuideIcon::KeyD,
+            GuideIcon::KeyN,
+        ] {
+            assert!(
+                (square.width_multiplier() - 1.0).abs() < f32::EPSILON,
+                "expected 1.0 for {square:?}"
             );
         }
     }

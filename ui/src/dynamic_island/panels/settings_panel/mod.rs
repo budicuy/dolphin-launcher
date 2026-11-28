@@ -88,14 +88,51 @@ impl IslandSettingsPanel {
             input
         });
 
+        let focus_bounds = new_focus_bounds_map();
         let default_install_dir_input = cx.new(|cx| {
             let mut input = PathInput::new(true, cx);
             input.set_path(&initial_settings.default_install_dir, cx);
+            let text_map = std::rc::Rc::clone(&focus_bounds);
+            let browse_map = std::rc::Rc::clone(&focus_bounds);
+            input.set_bounds_callbacks(
+                move |bounds| {
+                    crate::gamepad::record_focus_bounds(
+                        &text_map,
+                        SettingsPanelFocusTarget::InstallDirText,
+                        bounds,
+                    );
+                },
+                move |bounds| {
+                    crate::gamepad::record_focus_bounds(
+                        &browse_map,
+                        SettingsPanelFocusTarget::InstallDirBrowse,
+                        bounds,
+                    );
+                },
+            );
             input
         });
         let default_prefix_dir_input = cx.new(|cx| {
             let mut input = PathInput::new(true, cx);
             input.set_path(&initial_settings.default_prefix_dir, cx);
+            let text_map = std::rc::Rc::clone(&focus_bounds);
+            let browse_map = std::rc::Rc::clone(&focus_bounds);
+            input.set_bounds_callbacks(
+                move |bounds| {
+                    crate::gamepad::record_focus_bounds(
+                        &text_map,
+                        SettingsPanelFocusTarget::PrefixDirText,
+                        bounds,
+                    );
+                },
+                move |bounds| {
+                    crate::gamepad::record_focus_bounds(
+                        &browse_map,
+                        SettingsPanelFocusTarget::PrefixDirBrowse,
+                        bounds,
+                    );
+                },
+            );
             input
         });
 
@@ -150,7 +187,7 @@ impl IslandSettingsPanel {
             gamepad_mode_ui_toggle,
             ui_sound_effects_toggle,
             focused_target: None,
-            focus_bounds: new_focus_bounds_map(),
+            focus_bounds,
             scroll_handle: ScrollHandle::new(),
             pending_scroll_to_focus: false,
             text_edit: TwoStageEditState::default(),

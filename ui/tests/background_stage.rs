@@ -375,6 +375,20 @@ fn ui_shell_views_have_no_infinite_repeat_animations() {
 
     for file in files {
         let src = std::fs::read_to_string(&file).expect("read view file");
+        let is_bg_stage = file.ends_with("home_stage/background_stage.rs");
+        if is_bg_stage {
+            // Only the gated 30fps ambient Ken Burns animation is permitted to use `.repeat()`.
+            let repeat_count = src.matches(".repeat(").count();
+            assert!(
+                repeat_count <= 1,
+                "Expected at most one gated .repeat() in background_stage.rs, found {repeat_count}"
+            );
+            assert!(
+                src.contains("ambient_motion_paused") && src.contains(".with_max_fps(30.0)"),
+                "background_stage.rs .repeat() must be gated by ambient_motion_paused and capped with .with_max_fps(30.0)"
+            );
+            continue;
+        }
         for (idx, line) in src.lines().enumerate() {
             assert!(
                 !line.contains(".repeat("),
@@ -639,4 +653,128 @@ fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_r
             })
             .detach();
         });
+}
+
+#[test]
+fn background_stage_image_for_path_never_returns_stale_previous_image() {
+    let temp_dir = create_temp_dir("image_for_path_safe");
+    let png_a = temp_dir.join("a.png");
+    let png_b = temp_dir.join("b.png");
+    write_solid_png(&png_a, 8, 8, [255, 0, 0, 255]);
+    write_solid_png(&png_b, 8, 8, [0, 255, 0, 255]);
+    let path_a = png_a.to_string_lossy().to_string();
+    let path_b = png_b.to_string_lossy().to_string();
+
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(BackgroundStage::new);
+        let stage_async = stage.clone();
+
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_image(Some(path_a.clone()), cx);
+                });
+            });
+
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+
+            let handle_a = cx.update(|cx| {
+                let s = stage_async.read(cx);
+                let h = s.image_for_path(&path_a).expect("path_a should resolve");
+                assert!(s.image_for_path(&path_b).is_none(), "uncached path_b must return None");
+                h
+            });
+
+            // Switch to uncached B: previous_image holds A, active_image is None while decoding.
+            // image_for_path(&path_b) MUST return None instead of falling back to A!
+            cx.update(|cx| {
+                stage_async.update(cx, |s, cx| {
+                    s.set_background_image(Some(path_b.clone()), cx);
+                    assert!(s.has_previous_image());
+                    assert!(
+                        s.image_for_path(&path_b).is_none(),
+                        "image_for_path must never fall back to stale previous_image of another game"
+                    );
+                    let cached_a = s
+                        .image_for_path(&path_a)
+                        .expect("path_a remains accessible via non-mutating LRU peek");
+                    assert!(Arc::ptr_eq(&cached_a, &handle_a));
+                });
+            });
+
+            for _ in 0..30 {
+                let ready = cx.update(|cx| stage_async.read(cx).has_active_image());
+                if ready {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(10)).await;
+            }
+
+            cx.update(|cx| {
+                let s = stage_async.read(cx);
+                assert!(s.image_for_path(&path_b).is_some(), "decoded path_b must resolve");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}
+
+#[test]
+fn background_stage_set_ambient_paused_toggles_and_is_idempotent() {
+    let app = gpui_platform::headless()
+        .with_assets(HyperxAssetSource)
+        .with_quit_mode(QuitMode::Explicit);
+    app.run(move |cx| {
+        cx.set_global(DesignTokens::default());
+        let stage = cx.new(BackgroundStage::new);
+        let notify_count = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let notify_count_obs = std::rc::Rc::clone(&notify_count);
+        cx.observe(&stage, move |_, _| {
+            notify_count_obs.set(notify_count_obs.get() + 1);
+        })
+        .detach();
+
+        cx.spawn(async move |cx| {
+            cx.update(|cx| {
+                assert!(!stage.read(cx).is_ambient_paused());
+                stage.update(cx, |s, cx| s.set_ambient_paused(false, cx));
+            });
+            assert_eq!(notify_count.get(), 0, "idempotent false must not notify");
+
+            cx.update(|cx| {
+                stage.update(cx, |s, cx| s.set_ambient_paused(true, cx));
+                assert!(stage.read(cx).is_ambient_paused());
+            });
+            assert_eq!(notify_count.get(), 1, "changing to true must notify once");
+
+            cx.update(|cx| {
+                stage.update(cx, |s, cx| s.set_ambient_paused(true, cx));
+            });
+            assert_eq!(notify_count.get(), 1, "idempotent true must not notify");
+
+            cx.update(|cx| {
+                stage.update(cx, |s, cx| s.set_ambient_paused(false, cx));
+                assert!(!stage.read(cx).is_ambient_paused());
+            });
+            assert_eq!(notify_count.get(), 2, "changing back to false must notify once");
+
+            cx.update(|cx| {
+                cx.quit();
+            });
+        })
+        .detach();
+    });
 }

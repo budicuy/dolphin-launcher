@@ -200,7 +200,29 @@ impl GameSettingsModal {
         let close_button_focus = cx.focus_handle();
         let save_button_focus = cx.focus_handle();
 
-        let executable_path_input = cx.new(|cx| PathInput::new(false, cx));
+        let focus_bounds = new_focus_bounds_map();
+        let executable_path_input = cx.new(|cx| {
+            let mut input = PathInput::new(false, cx);
+            let text_map = std::rc::Rc::clone(&focus_bounds);
+            let browse_map = std::rc::Rc::clone(&focus_bounds);
+            input.set_bounds_callbacks(
+                move |bounds| {
+                    crate::gamepad::record_focus_bounds(
+                        &text_map,
+                        SettingsFocusTarget::ExecutableText,
+                        bounds,
+                    );
+                },
+                move |bounds| {
+                    crate::gamepad::record_focus_bounds(
+                        &browse_map,
+                        SettingsFocusTarget::ExecutableBrowse,
+                        bounds,
+                    );
+                },
+            );
+            input
+        });
 
         let launch_args_input = cx.new(|cx| {
             let mut ti = TextInput::new(cx);
@@ -302,7 +324,7 @@ impl GameSettingsModal {
             confirm_overlay_confirm_selected: false,
             gamepad_focus: None,
             pending_scroll_to_focus: false,
-            focus_bounds: new_focus_bounds_map(),
+            focus_bounds,
             embedded_mode: false,
 
             executable_path_input,

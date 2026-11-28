@@ -501,7 +501,7 @@ impl Render for GamepadNotificationsPanel {
             .child(self.focus_ring(
                 "gp_notif_open_log_focus",
                 NotificationsFocusTarget::OpenLogDir,
-                Button::new("Open Log Dir")
+                Button::new("Open Log Directory")
                     .id("gp_notif_open_log_btn")
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)

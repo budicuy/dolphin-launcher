@@ -30,6 +30,7 @@ impl RootPalette {
 
     // Translucent Backdrop & Scrim Overlays
     pub const OVERLAY_DIM: Hsla = gpui::hsla(0.66, 0.28, 0.03, 0.74);
+    pub const OVERLAY_DRAWER_BACKDROP: Hsla = gpui::hsla(0.66, 0.28, 0.03, 0.56);
     pub const OVERLAY_HERO_SCRIM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.48);
     pub const OVERLAY_GAMEPAD_SCRIM_BOTTOM: Hsla = gpui::hsla(0.66, 0.26, 0.04, 0.88);
     pub const OVERLAY_DETAIL_FOCUS_DIM: Hsla = gpui::hsla(225.0 / 360.0, 0.45, 0.03, 0.48);
@@ -70,6 +71,7 @@ impl RootPalette {
     pub const ANIM_CARET_BLINK_MS: u64 = 500;
     pub const ANIM_PROGRESS_THROTTLE_MS: u64 = 80;
     pub const ANIM_BG_CROSSFADE_MS: u64 = 520;
+    pub const ANIM_BG_AMBIENT_CYCLE_MS: u64 = 24_000;
 
     // Opacity Constants
     pub const OPACITY_HOVER_SUBTLE: f32 = 0.90;
@@ -120,6 +122,7 @@ pub struct ColorTokens {
     pub bg_input: Hsla,
     pub bg_input_disabled: Hsla,
     pub bg_overlay_dim: Hsla,
+    pub bg_drawer_backdrop: Hsla,
     pub bg_hero_scrim: Hsla,
     pub bg_detail_focus_dim: Hsla,
     pub bg_hud_pill: Hsla,
@@ -213,6 +216,7 @@ impl ColorTokens {
             bg_input: with_alpha(RootPalette::SURFACE_950, 0.85),
             bg_input_disabled: with_alpha(RootPalette::SURFACE_900, 0.55),
             bg_overlay_dim: RootPalette::OVERLAY_DIM,
+            bg_drawer_backdrop: RootPalette::OVERLAY_DRAWER_BACKDROP,
             bg_hero_scrim: RootPalette::OVERLAY_HERO_SCRIM,
             bg_detail_focus_dim: RootPalette::OVERLAY_DETAIL_FOCUS_DIM,
             bg_hud_pill: with_alpha(RootPalette::SURFACE_950, 0.68),
@@ -332,6 +336,8 @@ pub struct ScaleTokens {
     pub island_chart_height_px: f32,
     pub toast_card_max_height_px: f32,
     pub island_backdrop_blur_px: f32,
+    pub drawer_backdrop_blur_px: f32,
+    pub detail_backdrop_blur_px: f32,
     pub toast_drag_threshold_px: f32,
     pub avatar_sm_px: f32,
     pub avatar_preset_px: f32,
@@ -433,6 +439,8 @@ impl Default for ScaleTokens {
             island_chart_height_px: 112.0,
             toast_card_max_height_px: 96.0,
             island_backdrop_blur_px: 16.0,
+            drawer_backdrop_blur_px: 16.0,
+            detail_backdrop_blur_px: 16.0,
             toast_drag_threshold_px: 4.0,
             avatar_sm_px: 26.0,
             avatar_preset_px: 36.0,
@@ -799,6 +807,14 @@ impl ScaleTokens {
         px(self.island_backdrop_blur_px)
     }
 
+    pub const fn drawer_backdrop_blur(&self) -> Pixels {
+        px(self.drawer_backdrop_blur_px)
+    }
+
+    pub const fn detail_backdrop_blur(&self) -> Pixels {
+        px(self.detail_backdrop_blur_px)
+    }
+
     pub const fn toast_drag_threshold(&self) -> Pixels {
         px(self.toast_drag_threshold_px)
     }
@@ -970,6 +986,7 @@ pub struct MotionTokens {
     pub caret_blink_ms: u64,
     pub progress_throttle_ms: u64,
     pub bg_crossfade_ms: u64,
+    pub bg_ambient_cycle_ms: u64,
 }
 
 impl Default for MotionTokens {
@@ -988,6 +1005,7 @@ impl Default for MotionTokens {
             caret_blink_ms: RootPalette::ANIM_CARET_BLINK_MS,
             progress_throttle_ms: RootPalette::ANIM_PROGRESS_THROTTLE_MS,
             bg_crossfade_ms: RootPalette::ANIM_BG_CROSSFADE_MS,
+            bg_ambient_cycle_ms: RootPalette::ANIM_BG_AMBIENT_CYCLE_MS,
         }
     }
 }
@@ -1015,6 +1033,10 @@ impl MotionTokens {
 
     pub const fn bg_crossfade(&self) -> Duration {
         Duration::from_millis(self.bg_crossfade_ms)
+    }
+
+    pub const fn bg_ambient_cycle(&self) -> Duration {
+        Duration::from_millis(self.bg_ambient_cycle_ms)
     }
 
     pub const fn drawer_slide(&self) -> Duration {
@@ -1151,6 +1173,26 @@ pub fn init_design_system(cx: &mut App) {
     if !cx.has_global::<DesignTokens>() {
         cx.set_global(DesignTokens::default());
     }
+}
+
+/// Returns a theme-colored glowing `BoxShadow` stack for active D-Pad / keyboard focus rings.
+pub fn focus_glow_shadow(t: &DesignTokens) -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: t.colors.border_focus.into(),
+            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
+            blur_radius: t.scale.space_sm(),
+            spread_radius: t.scale.border_thin(),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: t.colors.accent_glow.into(),
+            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
+            blur_radius: t.scale.space_xl(),
+            spread_radius: t.scale.border_focus(),
+            inset: false,
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -1297,5 +1339,16 @@ mod tests {
     #[test]
     fn color_tokens_exposes_detail_focus_dim_overlay() {
         assert!((DesignTokens::default().colors.bg_detail_focus_dim.alpha - 0.48).abs() < 1e-4);
+    }
+
+    #[test]
+    fn backdrop_and_ambient_tokens_expose_expected_values() {
+        let t = DesignTokens::default();
+        assert!((t.colors.bg_drawer_backdrop.alpha - 0.56).abs() < 1e-4);
+        assert!(t.colors.bg_drawer_backdrop.alpha < t.colors.bg_overlay_dim.alpha);
+        assert_eq!(t.scale.drawer_backdrop_blur(), px(16.0));
+        assert_eq!(t.scale.detail_backdrop_blur(), px(16.0));
+        assert_eq!(t.motion.bg_ambient_cycle(), Duration::from_secs(24));
+        assert_eq!(focus_glow_shadow(&t).len(), 2);
     }
 }

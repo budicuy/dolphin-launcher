@@ -5,14 +5,15 @@ use std::sync::Arc;
 
 use gpui::{
     App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, img, svg,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, svg,
 };
 use hyperx_backend_api::LauncherBackend;
 use hyperx_domain::{JobId, QueueCommand, QueueJob, TelemetrySample};
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, SpeedChartCanvas, ThemeExt};
 
 use hyperx_app_state::{
-    format_bytes, format_eta, format_speed, format_speed_bps, move_job_down, move_job_up,
+    LibraryState, format_bytes, format_eta, format_speed, format_speed_bps, move_job_down,
+    move_job_up,
 };
 use hyperx_gamepad::GamepadCommand;
 
@@ -301,35 +302,38 @@ impl IslandDownloadsPanel {
         self.send_queue_command(QueueCommand::RemoveCompleted(job_id), cx);
     }
 
-    fn resolve_icon_path(&self, install_id: &str, cx: &App) -> Option<String> {
-        self.library
-            .read(cx)
-            .icon_for_install(install_id)
-            .map(str::to_string)
+    fn resolve_icon_path(&self, job: &QueueJob, cx: &App) -> Option<String> {
+        resolve_queue_job_icon_path(self.library.read(cx), job)
     }
 
-    fn render_job_icon(&self, icon_path: Option<String>, t: &DesignTokens) -> impl IntoElement {
-        let box_el = div()
-            .w(t.scale.control_height_sm())
-            .h(t.scale.control_height_sm())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_surface_elevated)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .overflow_hidden()
-            .flex()
-            .items_center()
-            .justify_center();
-
+    fn render_job_icon(&self, icon_path: Option<String>, t: &DesignTokens) -> gpui::Div {
         if let Some(path) = icon_path {
-            box_el.child(img(path).size_full())
-        } else {
-            box_el.child(
-                svg()
-                    .path("icons/download.svg")
-                    .size(t.scale.icon_sm())
-                    .text_color(t.colors.accent_primary),
+            crate::render_game_icon_badge(
+                Some(path.as_str()),
+                t.scale.control_height_sm(),
+                t.radius.md,
+                t.scale.icon_sm(),
+                t.colors.bg_surface_elevated,
+                t,
             )
+        } else {
+            div()
+                .size(t.scale.control_height_sm())
+                .flex_shrink_0()
+                .rounded(t.radius.md)
+                .bg(t.colors.bg_surface_elevated)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    svg()
+                        .path("icons/download.svg")
+                        .size(t.scale.icon_sm())
+                        .text_color(t.colors.accent_primary),
+                )
         }
     }
 
@@ -487,7 +491,7 @@ impl Render for IslandDownloadsPanel {
             let pct = (progress.clamp(0.0, 1.0) * 100.0).round() as u8;
             let pause_id = job.id.clone();
             let cancel_id = job.id.clone();
-            let icon = self.resolve_icon_path(&job.install_id, cx);
+            let icon = self.resolve_icon_path(&job, cx);
 
             root = root.child(
                 div()
@@ -641,6 +645,7 @@ impl Render for IslandDownloadsPanel {
                 let resume_id = job.id.clone();
                 let cancel_id = job.id.clone();
                 let pct = (job.progress.clamp(0.0, 1.0) * 100.0).round() as u8;
+                let icon = self.resolve_icon_path(job, cx);
                 paused_list = paused_list.child(
                     div()
                         .p(t.scale.space_xs())
@@ -656,19 +661,29 @@ impl Render for IslandDownloadsPanel {
                             div()
                                 .min_w_0()
                                 .flex_1()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_sm())
+                                .child(self.render_job_icon(icon, &t))
                                 .child(
                                     div()
-                                        .text_size(t.typography.xs())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.colors.text_primary)
-                                        .truncate()
-                                        .child(job.title.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(t.typography.xs())
-                                        .text_color(t.colors.text_muted)
-                                        .child(format!("{pct}% paused")),
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(t.typography.xs())
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(t.colors.text_primary)
+                                                .truncate()
+                                                .child(job.title.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(t.typography.xs())
+                                                .text_color(t.colors.text_muted)
+                                                .child(format!("{pct}% paused")),
+                                        ),
                                 ),
                         )
                         .child(
@@ -757,6 +772,7 @@ impl Render for IslandDownloadsPanel {
                 let remove_id = job.id.clone();
                 let remove_target = DownloadsFocusTarget::RemoveCompleted(job.id.clone());
                 let remove_focused = self.active_focus_target(cx).as_ref() == Some(&remove_target);
+                let icon = self.resolve_icon_path(job, cx);
                 completed_list = completed_list.child(
                     div()
                         .p(t.scale.space_xs())
@@ -772,10 +788,19 @@ impl Render for IslandDownloadsPanel {
                             div()
                                 .min_w_0()
                                 .flex_1()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_primary)
-                                .truncate()
-                                .child(job.title.clone()),
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_sm())
+                                .child(self.render_job_icon(icon, &t))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(job.title.clone()),
+                                ),
                         )
                         .child(self.focus_ring(
                             ("focus_dl_remove_done", idx),
@@ -833,6 +858,7 @@ impl IslandDownloadsPanel {
         let cancel_id = job.id.clone();
         let can_up = idx > 0;
         let can_down = idx + 1 < all_queued.len();
+        let icon = self.resolve_icon_path(job, cx);
 
         let active_target = self.active_focus_target(cx);
         let focus_box = |id: (&'static str, usize), target: DownloadsFocusTarget, btn: Button| {
@@ -854,19 +880,29 @@ impl IslandDownloadsPanel {
                 div()
                     .min_w_0()
                     .flex_1()
+                    .flex()
+                    .items_center()
+                    .gap(t.scale.space_sm())
+                    .child(self.render_job_icon(icon, t))
                     .child(
                         div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .truncate()
-                            .child(job.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(format_bytes(job.total_bytes)),
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .truncate()
+                                    .child(job.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(format_bytes(job.total_bytes)),
+                            ),
                     ),
             )
             .child(
@@ -944,6 +980,18 @@ impl IslandDownloadsPanel {
     }
 }
 
+fn resolve_queue_job_icon_path(library: &LibraryState, job: &QueueJob) -> Option<String> {
+    if !job.install_id.trim().is_empty()
+        && let Some(icon) = library.icon_for_install(&job.install_id)
+    {
+        return Some(icon.to_string());
+    }
+    job.id
+        .strip_prefix("game:")
+        .and_then(|id| library.icon_for_install(id))
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1015,6 +1063,64 @@ mod tests {
                 Direction::Down,
             ),
             SpatialNavResult::Moved(DownloadsFocusTarget::RemoveCompleted("c-1".into()))
+        );
+    }
+
+    #[test]
+    fn resolve_queue_job_icon_path_handles_install_id_and_game_prefix_fallback() {
+        use hyperx_domain::{InstallCard, InstallDetails};
+
+        let mut library = LibraryState::default();
+        library.installs.push(InstallCard {
+            id: "wuwa-1".into(),
+            game_id: "wuwa".into(),
+            display_name: "Wuthering Waves".into(),
+            icon_path: Some("/icons/wuwa.png".into()),
+            background_image_path: None,
+            installed_version: "2.0.0".into(),
+            latest_version: "2.0.0".into(),
+            sort_order: 0,
+        });
+        library.set_details(InstallDetails {
+            id: "genshin-1".into(),
+            game_id: "genshin".into(),
+            display_name: "Genshin Impact".into(),
+            version: "5.0.0".into(),
+            latest_version: Some("5.0.0".into()),
+            icon_url: Some("/icons/genshin.png".into()),
+            background_image_path: None,
+            version_synced: true,
+            install_path: "/games/genshin".into(),
+            installed_size_bytes: 0,
+            selected_optional_packages: Vec::new(),
+        });
+
+        let verify_job = QueueJob {
+            id: "verify:wuwa-1".into(),
+            install_id: "wuwa-1".into(),
+            title: "Verify & Repair Wuthering Waves".into(),
+            progress: 0.5,
+            bytes_downloaded: 50,
+            total_bytes: 100,
+            speed_bps: 10,
+        };
+        assert_eq!(
+            resolve_queue_job_icon_path(&library, &verify_job).as_deref(),
+            Some("/icons/wuwa.png")
+        );
+
+        let pack_job_fallback = QueueJob {
+            id: "game:genshin-1".into(),
+            install_id: String::new(),
+            title: "Install Audio Pack".into(),
+            progress: 0.0,
+            bytes_downloaded: 0,
+            total_bytes: 100,
+            speed_bps: 0,
+        };
+        assert_eq!(
+            resolve_queue_job_icon_path(&library, &pack_job_fallback).as_deref(),
+            Some("/icons/genshin.png")
         );
     }
 }
