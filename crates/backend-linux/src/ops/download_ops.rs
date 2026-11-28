@@ -280,7 +280,7 @@ impl LinuxBackend {
                         let _ = game_downloader::save_managed_manifest(&install_dir, &manifest);
                     }
 
-                    let (updated_details, updated_settings) = {
+                    let (updated_details, is_selected, updated_settings) = {
                         let mut guard = inner
                             .schema
                             .lock()
@@ -311,6 +311,7 @@ impl LinuxBackend {
                         }
 
                         let inst_clone = inst.clone();
+                        let is_selected = guard.selected_install_id.as_deref() == Some(install_id.as_str());
                         inner.store.save_atomic(&guard)?;
                         let latest = inner
                             .latest_versions
@@ -325,7 +326,7 @@ impl LinuxBackend {
                                 .settings
                                 .to_domain(&inst_clone.id, &inst_clone.executable_path)
                         });
-                        (details, updated_settings)
+                        (details, is_selected, updated_settings)
                     };
 
                     if let Some(settings) = updated_settings {
@@ -334,7 +335,11 @@ impl LinuxBackend {
                             settings,
                         });
                     }
-                    inner.emit(BackendEvent::InstallSelected(updated_details));
+                    if is_selected {
+                        inner.emit(BackendEvent::InstallSelected(updated_details));
+                    } else {
+                        inner.emit(BackendEvent::InstallDetailsUpdated(updated_details));
+                    }
                     inner.emit(BackendEvent::info_toast(format!(
                         "Removed optional pack '{}' from {}",
                         pkg, inst.display_name
@@ -823,12 +828,13 @@ fn spawn_game_download_task_with_control(
                         .unwrap_or_else(|p| p.into_inner());
                     lv.insert(spec.game_id.clone(), version.clone());
                 }
-                let (cards, selected_details, updated_settings) = {
+                let (cards, modified_details, is_selected, updated_settings) = {
                     let mut guard = inner
                         .schema
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
                     let mut updated_settings = None;
+                    let mut modified_inst = None;
                     if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
                         if mode == game_downloader::GameDownloadMode::PackInstall {
                             let mut combined = inst.selected_optional_packages.clone();
@@ -856,10 +862,24 @@ fn spawn_game_download_task_with_control(
                             inst.installed_version = version.clone();
                         }
                         inst.installed_size_bytes = size;
+                        modified_inst = Some(inst.clone());
                     }
-                    let (cards, sel) = inner.sync_cards_and_selected_details(&guard);
+                    let (cards, _) = inner.sync_cards_and_selected_details(&guard);
+                    let is_selected = guard.selected_install_id.as_deref() == Some(install_id.as_str());
+                    let modified_details = modified_inst.map(|inst| {
+                        let latest = inner
+                            .latest_versions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .get(&inst.game_id)
+                            .cloned()
+                            .or_else(|| Some(inst.installed_version.clone()));
+                        let mut d = inst.to_details(latest);
+                        apply_cached_media_to_details(&mut d, &inner.media_cache);
+                        d
+                    });
                     let _ = inner.store.save_atomic(&guard);
-                    (cards, sel, updated_settings)
+                    (cards, modified_details, is_selected, updated_settings)
                 };
                 inner.queue.complete(&job_id, &|ev| inner.emit(ev));
                 inner.download_slots.notify.notify_waiters();
@@ -872,8 +892,12 @@ fn spawn_game_download_task_with_control(
                         settings,
                     });
                 }
-                if let Some(d) = selected_details {
-                    inner.emit(BackendEvent::InstallSelected(d));
+                if let Some(d) = modified_details {
+                    if is_selected {
+                        inner.emit(BackendEvent::InstallSelected(d));
+                    } else {
+                        inner.emit(BackendEvent::InstallDetailsUpdated(d));
+                    }
                 }
                 inner.emit(BackendEvent::info_toast(format!(
                     "{} ({version}) ready",

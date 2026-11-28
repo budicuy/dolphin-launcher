@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt, Context, ElementId, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, Render, Styled, StyledImage, Task, Window, div, ease_out_quint,
-    img, linear_color_stop, linear_gradient, relative,
+    Animation, AnimationExt, ColorExt, Context, ElementId, ImageSource, InteractiveElement,
+    IntoElement, Motion, ObjectFit, ParentElement, Render, Styled, StyledImage, Task, Window, div,
+    ease_out_quint, img, linear_color_stop, linear_gradient, relative,
 };
 use hyperx_components::ThemeExt;
 use hyperx_components::tokens::DesignTokens;
@@ -52,6 +52,7 @@ pub struct BackgroundStage {
     crossfade_cleanup_task: Option<Task<()>>,
     detail_focus_active: bool,
     detail_focus_gen: u64,
+    ambient_motion_paused: bool,
 }
 
 impl BackgroundStage {
@@ -70,6 +71,7 @@ impl BackgroundStage {
             crossfade_cleanup_task: None,
             detail_focus_active: false,
             detail_focus_gen: 0,
+            ambient_motion_paused: false,
         }
     }
 
@@ -214,6 +216,28 @@ impl BackgroundStage {
         cx.notify();
     }
 
+    /// Pauses or resumes the ambient Ken Burns motion on the Home background.
+    pub fn set_ambient_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.ambient_motion_paused == paused {
+            return;
+        }
+        self.ambient_motion_paused = paused;
+        cx.notify();
+    }
+
+    /// Returns whether ambient Ken Burns motion is currently paused.
+    pub fn is_ambient_paused(&self) -> bool {
+        self.ambient_motion_paused
+    }
+
+    /// Returns the decoded image handle matching `path` without falling back to another game's stale frame.
+    pub fn image_for_path(&self, path: &str) -> Option<CachedImageHandle> {
+        if self.state.image_path() == Some(path) && self.active_image.is_some() {
+            return self.active_image.clone();
+        }
+        self.image_cache.peek(path).cloned()
+    }
+
     /// Returns the currently active (or held previous) image handle for Hero Banner sharing.
     pub fn current_image(&self) -> Option<CachedImageHandle> {
         self.active_image
@@ -271,10 +295,16 @@ impl Render for BackgroundStage {
                 linear_color_stop(t.colors.bg_fallback_end, 1.0),
             ));
 
+        let mut image_layers = div()
+            .id("bg_image_layers")
+            .size_full()
+            .absolute()
+            .inset_0();
+
         if let Some(prev_handle) = self.previous_image.clone() {
             self.uploaded_frames
                 .insert(Arc::as_ptr(&prev_handle) as usize);
-            root = root.child(
+            image_layers = image_layers.child(
                 div()
                     .id("background_previous_image_layer")
                     .size_full()
@@ -321,8 +351,69 @@ impl Render for BackgroundStage {
                             },
                         ),
                 );
-            root = root.child(active_layer);
+            image_layers = image_layers.child(active_layer);
         }
+
+        let ambient_base = div()
+            .id("bg_ambient_ken_burns")
+            .absolute()
+            .overflow_hidden()
+            .child(image_layers);
+
+        let ambient_layer = if !self.detail_focus_active && !self.ambient_motion_paused {
+            let ambient_dur = t.motion.bg_ambient_cycle();
+            ambient_base
+                .with_animation(
+                    "bg_ambient_ken_burns_anim",
+                    Animation::new(Motion::new(ambient_dur).alternate())
+                        .repeat()
+                        .with_max_fps(30.0),
+                    |el, delta| {
+                        let ease = 0.5 - 0.5 * (delta * std::f32::consts::PI).cos();
+                        let overscan = 0.03 + 0.03 * ease;
+                        let pan_x = 0.016 * (ease * 2.0 - 1.0);
+                        let pan_y = 0.009 * (delta * std::f32::consts::PI).sin();
+                        el.left(relative(-overscan + pan_x))
+                            .right(relative(-overscan - pan_x))
+                            .top(relative(-overscan + pan_y))
+                            .bottom(relative(-overscan - pan_y))
+                    },
+                )
+                .into_any_element()
+        } else {
+            ambient_base.inset_0().into_any_element()
+        };
+
+        let detail_zoom_base = div()
+            .id("bg_detail_zoom")
+            .absolute()
+            .overflow_hidden()
+            .child(ambient_layer);
+
+        let detail_zoom_layer = if self.detail_focus_gen > 0 || self.detail_focus_active {
+            let active = self.detail_focus_active;
+            let zoom_anim_id =
+                ElementId::NamedInteger("bg_detail_zoom_anim".into(), self.detail_focus_gen);
+            let zoom_dur = t.motion.card_morph();
+            detail_zoom_base
+                .with_animation(
+                    zoom_anim_id,
+                    Animation::new(zoom_dur).with_easing(ease_out_quint()),
+                    move |el, delta| {
+                        let p = if active { delta } else { 1.0 - delta };
+                        let overscan = -0.06 * p;
+                        el.left(relative(overscan))
+                            .right(relative(overscan))
+                            .top(relative(overscan))
+                            .bottom(relative(overscan))
+                    },
+                )
+                .into_any_element()
+        } else {
+            detail_zoom_base.inset_0().into_any_element()
+        };
+
+        root = root.child(detail_zoom_layer);
 
         let left_scrim = div()
             .id("hero_scrim_left")
@@ -357,16 +448,21 @@ impl Render for BackgroundStage {
             let focus_anim_id =
                 ElementId::NamedInteger("bg_focus_dim".into(), self.detail_focus_gen);
             let focus_dur = t.motion.card_morph();
+            let blur_px = t.scale.detail_backdrop_blur_px;
+            let dim_color = t.colors.bg_detail_focus_dim;
             root = root.child(
                 div()
                     .id("bg_detail_focus_dim")
                     .absolute()
                     .inset_0()
-                    .bg(t.colors.bg_detail_focus_dim)
                     .with_animation(
                         focus_anim_id,
                         Animation::new(focus_dur).with_easing(ease_out_quint()),
-                        move |el, delta| el.opacity(if active { delta } else { 1.0 - delta }),
+                        move |el, delta| {
+                            let p = if active { delta } else { 1.0 - delta };
+                            el.backdrop_blur(gpui::Pixels::from(blur_px * p))
+                                .bg(dim_color.opacity(p))
+                        },
                     ),
             );
         }

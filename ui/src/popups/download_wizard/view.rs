@@ -89,21 +89,13 @@ impl Render for DownloadGameModal {
                         "Target Installation Directory *"
                     }),
             )
-            .child(
-                div()
-                    .rounded(t.radius.md)
-                    .border_1()
-                    .border_color(
-                        if is_gp_focused(DownloadFocusTarget::InstallDirText)
-                            || is_gp_focused(DownloadFocusTarget::InstallDirBrowse)
-                        {
-                            t.colors.border_focus
-                        } else {
-                            t.colors.transparent
-                        },
-                    )
-                    .child(self.install_dir_input.clone()),
-            );
+            .child({
+                self.install_dir_input.read(cx).set_focus_rings(
+                    is_gp_focused(DownloadFocusTarget::InstallDirText),
+                    is_gp_focused(DownloadFocusTarget::InstallDirBrowse),
+                );
+                self.install_dir_input.clone()
+            });
 
         body = body.child(install_path_row);
 
@@ -264,21 +256,13 @@ impl Render for DownloadGameModal {
                                 .text_color(t.colors.text_secondary)
                                 .child("Executable Override (.exe, optional)"),
                         )
-                        .child(
-                            div()
-                                .rounded(t.radius.md)
-                                .border_1()
-                                .border_color(
-                                    if is_gp_focused(DownloadFocusTarget::ExePathText)
-                                        || is_gp_focused(DownloadFocusTarget::ExePathBrowse)
-                                    {
-                                        t.colors.border_focus
-                                    } else {
-                                        t.colors.transparent
-                                    },
-                                )
-                                .child(self.executable_path_input.clone()),
-                        ),
+                        .child({
+                            self.executable_path_input.read(cx).set_focus_rings(
+                                is_gp_focused(DownloadFocusTarget::ExePathText),
+                                is_gp_focused(DownloadFocusTarget::ExePathBrowse),
+                            );
+                            self.executable_path_input.clone()
+                        }),
                 );
             }
 

@@ -1,12 +1,39 @@
 use gpui::{
-    Animation, AnimationExt, AnyElement, Entity, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, ease_out_quint, svg,
+    Animation, AnimationExt, AnyElement, ColorExt, Entity, InteractiveElement, IntoElement,
+    ParentElement, StatefulInteractiveElement, Styled, div, ease_out_quint, svg,
 };
 use hyperx_components::tokens::DesignTokens;
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
 use crate::gamepad_mode::notifications_panel::GamepadNotificationsPanel;
 use crate::gamepad_mode::settings_panel::GamepadSettingsPanel;
+
+fn render_drawer_backdrop(
+    id: &'static str,
+    anim_id: (&'static str, usize),
+    closing: bool,
+    t: &DesignTokens,
+) -> AnyElement {
+    let slide_dur = t.motion.drawer_slide();
+    let blur_radius = t.scale.drawer_backdrop_blur();
+    let backdrop_color = t.colors.bg_drawer_backdrop;
+
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .with_animation(
+            anim_id,
+            Animation::new(slide_dur).with_easing(ease_out_quint()),
+            move |this, delta| {
+                let p = (if closing { 1.0 - delta } else { delta }).clamp(0.0, 1.0);
+                // Never set `.opacity(p)` on a `backdrop_blur` node (avoids per-frame offscreen snapshot_backdrop).
+                this.backdrop_blur(blur_radius * p)
+                    .bg(backdrop_color.opacity(p))
+            },
+        )
+        .into_any_element()
+}
 
 /// Full-width top edge-to-edge slide-down Downloads & Queue sheet matching Mockup v20.
 pub fn render_downloads_drawer(
@@ -24,28 +51,21 @@ pub fn render_downloads_drawer(
     div()
         .id("gamepad-downloads-drawer-backdrop")
         .absolute()
-        .inset_0()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(t.scale.gamepad_guide_bar_height())
         .overflow_hidden()
         .flex()
         .flex_col()
         .items_stretch()
         .on_click(move |_, window, cx| on_close(window, cx))
-        // Smooth fading translucent dim backdrop
-        .child(
-            div()
-                .id("gamepad-downloads-backdrop-dim")
-                .absolute()
-                .inset_0()
-                .bg(t.colors.bg_overlay_dim)
-                .with_animation(
-                    ("gp-dl-backdrop", anim_gen),
-                    Animation::new(slide_dur).with_easing(ease_out_quint()),
-                    move |this, delta| {
-                        let p = if closing { 1.0 - delta } else { delta };
-                        this.opacity(p.clamp(0.0, 1.0))
-                    },
-                ),
-        )
+        .child(render_drawer_backdrop(
+            "gamepad-downloads-backdrop-dim",
+            ("gp-dl-backdrop", anim_gen),
+            closing,
+            t,
+        ))
         // Full-width top slide-down sheet (edge-to-edge, rounded bottom corners, bottom grab handle)
         .child(
             div()
@@ -166,27 +186,20 @@ pub fn render_settings_drawer(
     div()
         .id("gamepad-settings-drawer-backdrop")
         .absolute()
-        .inset_0()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(t.scale.gamepad_guide_bar_height())
         .overflow_hidden()
         .flex()
         .items_stretch()
         .on_click(move |_, window, cx| on_close(window, cx))
-        // Smooth fading translucent dim backdrop
-        .child(
-            div()
-                .id("gamepad-settings-backdrop-dim")
-                .absolute()
-                .inset_0()
-                .bg(t.colors.bg_overlay_dim)
-                .with_animation(
-                    ("gp-set-backdrop", anim_gen),
-                    Animation::new(slide_dur).with_easing(ease_out_quint()),
-                    move |this, delta| {
-                        let p = if closing { 1.0 - delta } else { delta };
-                        this.opacity(p.clamp(0.0, 1.0))
-                    },
-                ),
-        )
+        .child(render_drawer_backdrop(
+            "gamepad-settings-backdrop-dim",
+            ("gp-set-backdrop", anim_gen),
+            closing,
+            t,
+        ))
         // Full slide-in sidebar from left edge
         .child(
             div()
@@ -290,7 +303,10 @@ pub fn render_notifications_drawer(
     div()
         .id("gamepad-notifications-drawer-backdrop")
         .absolute()
-        .inset_0()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(t.scale.gamepad_guide_bar_height())
         .overflow_hidden()
         .flex()
         .flex_col()
@@ -298,22 +314,12 @@ pub fn render_notifications_drawer(
         .pt(t.scale.gamepad_topbar_height())
         .pr(t.scale.space_xl())
         .on_click(move |_, window, cx| on_close(window, cx))
-        // Smooth fading translucent dim backdrop
-        .child(
-            div()
-                .id("gamepad-notifications-backdrop-dim")
-                .absolute()
-                .inset_0()
-                .bg(t.colors.bg_overlay_dim)
-                .with_animation(
-                    ("gp-notif-backdrop", anim_gen),
-                    Animation::new(slide_dur).with_easing(ease_out_quint()),
-                    move |this, delta| {
-                        let p = if closing { 1.0 - delta } else { delta };
-                        this.opacity(p.clamp(0.0, 1.0))
-                    },
-                ),
-        )
+        .child(render_drawer_backdrop(
+            "gamepad-notifications-backdrop-dim",
+            ("gp-notif-backdrop", anim_gen),
+            closing,
+            t,
+        ))
         // Compact top-right slide-down notifications sheet
         .child(
             div()

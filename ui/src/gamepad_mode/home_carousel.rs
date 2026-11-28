@@ -5,6 +5,7 @@ use gpui::{
     ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use hyperx_components::tokens::DesignTokens;
+use hyperx_gamepad_ui_ctrl::CardMorphPhase;
 
 use crate::assets::CachedImageHandle;
 use crate::render_game_icon_badge_with_grayscale;
@@ -91,7 +92,8 @@ pub fn render_home_carousel(
     prev_focused_index: usize,
     focus_anim_gen: usize,
     morph_hidden_card_idx: Option<usize>,
-    home_hidden_for_detail: bool,
+    detail_morph_phase: CardMorphPhase,
+    morph_gen: usize,
     on_select_card: impl Fn(usize, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
@@ -268,6 +270,7 @@ pub fn render_home_carousel(
     };
 
     let content = div()
+        .id("gamepad-home-carousel-content")
         .w_full()
         .flex_1()
         .relative()
@@ -275,7 +278,9 @@ pub fn render_home_carousel(
         .flex()
         .flex_col()
         .justify_end()
-        .when(home_hidden_for_detail, |this| this.opacity(0.0))
+        .when(detail_morph_phase == CardMorphPhase::Open, |this| {
+            this.opacity(0.0)
+        })
         // Cinematic bottom vignette scrim behind Hero Caption & Carousel
         .child(
             div()
@@ -309,7 +314,24 @@ pub fn render_home_carousel(
                 .child(div().w_full().overflow_hidden().child(track_el)),
         );
 
-    content.into_any_element()
+    if matches!(
+        detail_morph_phase,
+        CardMorphPhase::Expanding | CardMorphPhase::Collapsing
+    ) {
+        let is_collapsing = detail_morph_phase == CardMorphPhase::Collapsing;
+        content
+            .with_animation(
+                ("gp-home-detail-fade", morph_gen),
+                Animation::new(t.motion.card_morph()).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    this.opacity((1.0 - p).clamp(0.0, 1.0))
+                },
+            )
+            .into_any_element()
+    } else {
+        content.into_any_element()
+    }
 }
 
 fn render_hero_caption(
@@ -406,6 +428,7 @@ fn render_hero_caption(
 mod tests {
     use super::*;
     use hyperx_components::tokens::DesignTokens;
+use hyperx_gamepad_ui_ctrl::CardMorphPhase;
 
     #[test]
     fn carousel_card_rect_computes_deterministic_morph_origin() {
@@ -441,8 +464,27 @@ mod tests {
             },
         ];
 
-        let _installed_focused = render_home_carousel(&items, 0, 0, 0, None, false, |_, _, _| {}, &t);
-        let _uninstalled_focused =
-            render_home_carousel(&items, 1, 0, 1, None, false, |_, _, _| {}, &t);
+        let _installed_focused = render_home_carousel(
+            &items,
+            0,
+            0,
+            0,
+            None,
+            CardMorphPhase::Closed,
+            0,
+            |_, _, _| {},
+            &t,
+        );
+        let _uninstalled_focused = render_home_carousel(
+            &items,
+            1,
+            0,
+            1,
+            None,
+            CardMorphPhase::Closed,
+            0,
+            |_, _, _| {},
+            &t,
+        );
     }
 }

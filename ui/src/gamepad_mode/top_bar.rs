@@ -50,68 +50,20 @@ pub fn render_top_bar(
                 .items_center()
                 .justify_end()
                 .gap(t.scale.space_sm())
-                .child(
-                    div()
-                        .id("gamepad-top-downloads-chip")
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .p(t.scale.space_xs())
-                        .text_color(t.colors.text_primary)
-                        .hover(|s| s.text_color(t.colors.accent_primary))
-                        .on_click(move |_, window, cx| on_toggle_downloads(window, cx))
-                        .child(
-                            svg()
-                                .path("icons/download.svg")
-                                .size(t.scale.icon_md())
-                                .text_color(t.colors.text_primary)
-                                .hover(|s| s.text_color(t.colors.accent_primary)),
-                        )
-                        .when(active_download_count > 0, |this| {
-                            this.child(
-                                div()
-                                    .px(t.scale.space_xs())
-                                    .rounded(t.radius.full)
-                                    .bg(t.colors.accent_primary)
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.colors.text_on_accent)
-                                    .child(active_download_count.to_string()),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .id("gamepad-top-notifications-chip")
-                        .cursor_pointer()
-                        .flex()
-                        .items_center()
-                        .gap(t.scale.space_xs())
-                        .p(t.scale.space_xs())
-                        .text_color(t.colors.text_primary)
-                        .hover(|s| s.text_color(t.colors.accent_primary))
-                        .on_click(move |_, window, cx| on_toggle_notifications(window, cx))
-                        .child(
-                            svg()
-                                .path("icons/bell.svg")
-                                .size(t.scale.icon_md())
-                                .text_color(t.colors.text_primary)
-                                .hover(|s| s.text_color(t.colors.accent_primary)),
-                        )
-                        .when(notification_count > 0, |this| {
-                            this.child(
-                                div()
-                                    .px(t.scale.space_xs())
-                                    .rounded(t.radius.full)
-                                    .bg(t.colors.accent_primary)
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.colors.text_on_accent)
-                                    .child(notification_count.to_string()),
-                            )
-                        }),
-                )
+                .child(render_top_icon_chip(
+                    "gamepad-top-downloads-chip",
+                    "icons/download.svg",
+                    active_download_count,
+                    on_toggle_downloads,
+                    t,
+                ))
+                .child(render_top_icon_chip(
+                    "gamepad-top-notifications-chip",
+                    "icons/bell.svg",
+                    notification_count,
+                    on_toggle_notifications,
+                    t,
+                ))
                 .child(
                     div()
                         .pl(t.scale.space_xs())
@@ -121,6 +73,59 @@ pub fn render_top_bar(
                         .child(time_str),
                 ),
         )
+        .into_any_element()
+}
+
+fn render_top_icon_chip(
+    id: &'static str,
+    icon_path: &'static str,
+    count: usize,
+    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    t: &DesignTokens,
+) -> AnyElement {
+    div()
+        .id(id)
+        .relative()
+        .size(t.scale.control_height_sm())
+        .cursor_pointer()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_color(t.colors.text_primary)
+        .hover(|s| s.text_color(t.colors.accent_primary))
+        .on_click(move |_, window, cx| on_click(window, cx))
+        .child(
+            svg()
+                .path(icon_path)
+                .size(t.scale.icon_md())
+                .text_color(t.colors.text_primary)
+                .hover(|s| s.text_color(t.colors.accent_primary)),
+        )
+        .when(count > 0, |this| {
+            let label = if count > 99 {
+                "99+".to_string()
+            } else {
+                count.to_string()
+            };
+            this.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .px(t.scale.space_xxs())
+                    .min_w(t.scale.badge_size())
+                    .h(t.scale.badge_size())
+                    .rounded(t.radius.full)
+                    .bg(t.colors.accent_primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.colors.text_on_accent)
+                    .child(label),
+            )
+        })
         .into_any_element()
 }
 

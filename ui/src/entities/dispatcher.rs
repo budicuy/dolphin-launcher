@@ -22,6 +22,7 @@ pub fn spawn_event_dispatcher(
                 BackendEvent::LibrarySynced(_)
                 | BackendEvent::CatalogSynced(_)
                 | BackendEvent::InstallSelected(_)
+                | BackendEvent::InstallDetailsUpdated(_)
                 | BackendEvent::InstallSettingsUpdated { .. }
                 | BackendEvent::MediaCacheUpdated { .. }
                 | BackendEvent::GamePatchDateUpdated { .. } => {

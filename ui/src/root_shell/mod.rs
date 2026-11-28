@@ -419,8 +419,13 @@ impl RootShell {
         self.gamepad_gate = Arc::clone(&gate);
 
         let gate_for_win = Arc::clone(&gate);
-        cx.observe_window_activation(window, move |_this, window, _cx| {
-            gate_for_win.set_window_active(window.is_window_active());
+        cx.observe_window_activation(window, move |this, window, cx| {
+            let active = window.is_window_active();
+            gate_for_win.set_window_active(active);
+            let running = this._session.read(cx).running_state != RunningState::Idle;
+            this.background_stage.update(cx, |stage, cx| {
+                stage.set_ambient_paused(running || !active, cx);
+            });
         })
         .detach();
 
@@ -687,6 +692,11 @@ impl Focusable for RootShell {
 impl Render for RootShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
+        let ambient_paused =
+            self._session.read(cx).running_state != RunningState::Idle || !window.is_window_active();
+        self.background_stage.update(cx, |stage, cx| {
+            stage.set_ambient_paused(ambient_paused, cx);
+        });
 
         if !self._session.read(cx).global_settings.setup_completed {
             let mut setup_root = div()

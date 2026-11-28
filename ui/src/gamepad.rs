@@ -137,25 +137,7 @@ pub fn scroll_handle_by_gamepad(handle: &ScrollHandle, delta_y: i8, step_px: Pix
     handle.set_offset(offset);
 }
 
-/// Returns a theme-colored glowing `BoxShadow` stack for active D-Pad / keyboard focus rings.
-pub fn focus_glow_shadow(t: &hyperx_components::tokens::DesignTokens) -> Vec<gpui::BoxShadow> {
-    vec![
-        gpui::BoxShadow {
-            color: t.colors.border_focus.into(),
-            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
-            blur_radius: t.scale.space_sm(),
-            spread_radius: t.scale.border_thin(),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: t.colors.accent_glow.into(),
-            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
-            blur_radius: t.scale.space_xl(),
-            spread_radius: t.scale.border_focus(),
-            inset: false,
-        },
-    ]
-}
+pub use hyperx_components::tokens::focus_glow_shadow;
 
 /// Pure calculation for the next vertical scroll offset `y` (in `[-max_y, 0.0]`) to keep
 /// `rect` comfortably inside `[vp_top, vp_top + vp_h]`, snapping cleanly to top/bottom on first/last row.

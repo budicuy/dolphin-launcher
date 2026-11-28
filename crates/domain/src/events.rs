@@ -84,6 +84,7 @@ pub enum BackendEvent {
     CatalogSynced(Vec<GameEntry>),
     NativeProtonUpdated(NativeProtonStatus),
     InstallSelected(InstallDetails),
+    InstallDetailsUpdated(InstallDetails),
     InstallSettingsUpdated {
         install_id: InstallId,
         settings: InstallSettings,

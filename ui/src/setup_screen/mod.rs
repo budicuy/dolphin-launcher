@@ -657,21 +657,13 @@ impl Render for SetupScreen {
                                         )
                                         .child(self.info_install_dir.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .rounded(t.radius.md)
-                                        .when(
-                                            matches!(
-                                                active_target,
-                                                Some(
-                                                    SetupFocusTarget::InstallDirText
-                                                        | SetupFocusTarget::InstallDirBrowse
-                                                )
-                                            ),
-                                            |s| s.border_2().border_color(t.colors.border_focus),
-                                        )
-                                        .child(self.default_install_dir_input.clone()),
-                                ),
+                                .child({
+                                    self.default_install_dir_input.read(cx).set_focus_rings(
+                                        active_target == Some(SetupFocusTarget::InstallDirText),
+                                        active_target == Some(SetupFocusTarget::InstallDirBrowse),
+                                    );
+                                    self.default_install_dir_input.clone()
+                                }),
                         )
                         .child(
                             div()
@@ -692,21 +684,13 @@ impl Render for SetupScreen {
                                         )
                                         .child(self.info_prefix_dir.clone()),
                                 )
-                                .child(
-                                    div()
-                                        .rounded(t.radius.md)
-                                        .when(
-                                            matches!(
-                                                active_target,
-                                                Some(
-                                                    SetupFocusTarget::PrefixDirText
-                                                        | SetupFocusTarget::PrefixDirBrowse
-                                                )
-                                            ),
-                                            |s| s.border_2().border_color(t.colors.border_focus),
-                                        )
-                                        .child(self.default_prefix_dir_input.clone()),
-                                ),
+                                .child({
+                                    self.default_prefix_dir_input.read(cx).set_focus_rings(
+                                        active_target == Some(SetupFocusTarget::PrefixDirText),
+                                        active_target == Some(SetupFocusTarget::PrefixDirBrowse),
+                                    );
+                                    self.default_prefix_dir_input.clone()
+                                }),
                         ),
                 ),
             )

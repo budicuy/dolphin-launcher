@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, point, relative, size,
+    Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
 };
 use hyperx_app_state::format_bytes_compact;
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
@@ -371,41 +371,14 @@ impl Render for IslandSettingsPanel {
                             .child("Default Install Directory"),
                     )
                     .child({
-                        let map = Rc::clone(&self.focus_bounds);
-                        let focused = self
-                            .is_target_focused(&SettingsPanelFocusTarget::InstallDirText, cx)
-                            || self
-                                .is_target_focused(&SettingsPanelFocusTarget::InstallDirBrowse, cx);
-                        let mut wrap = div()
-                            .id("focus_install_dir_path")
-                            .rounded(t.radius.sm)
-                            .border_2()
-                            .border_color(if focused {
-                                t.colors.border_focus
-                            } else {
-                                t.colors.transparent
-                            });
-                        if focused {
-                            wrap = wrap.shadow(crate::gamepad::focus_glow_shadow(&t));
-                        }
-                        wrap.on_prepaint(move |info, _, _| {
-                                let b = info.bounds;
-                                let split_w = b.size.width * 0.75;
-                                record_focus_bounds(
-                                    &map,
-                                    SettingsPanelFocusTarget::InstallDirText,
-                                    Bounds::new(b.origin, size(split_w, b.size.height)),
-                                );
-                                record_focus_bounds(
-                                    &map,
-                                    SettingsPanelFocusTarget::InstallDirBrowse,
-                                    Bounds::new(
-                                        point(b.origin.x + split_w, b.origin.y),
-                                        size(b.size.width - split_w, b.size.height),
-                                    ),
-                                );
-                            })
-                            .child(self.default_install_dir_input.clone())
+                        let text_focused =
+                            self.is_target_focused(&SettingsPanelFocusTarget::InstallDirText, cx);
+                        let browse_focused =
+                            self.is_target_focused(&SettingsPanelFocusTarget::InstallDirBrowse, cx);
+                        self.default_install_dir_input
+                            .read(cx)
+                            .set_focus_rings(text_focused, browse_focused);
+                        self.default_install_dir_input.clone()
                     }),
             )
             .child(
@@ -420,41 +393,14 @@ impl Render for IslandSettingsPanel {
                             .child("Default Prefix Directory"),
                     )
                     .child({
-                        let map = Rc::clone(&self.focus_bounds);
-                        let focused = self
-                            .is_target_focused(&SettingsPanelFocusTarget::PrefixDirText, cx)
-                            || self
-                                .is_target_focused(&SettingsPanelFocusTarget::PrefixDirBrowse, cx);
-                        let mut wrap = div()
-                            .id("focus_prefix_dir_path")
-                            .rounded(t.radius.sm)
-                            .border_2()
-                            .border_color(if focused {
-                                t.colors.border_focus
-                            } else {
-                                t.colors.transparent
-                            });
-                        if focused {
-                            wrap = wrap.shadow(crate::gamepad::focus_glow_shadow(&t));
-                        }
-                        wrap.on_prepaint(move |info, _, _| {
-                                let b = info.bounds;
-                                let split_w = b.size.width * 0.75;
-                                record_focus_bounds(
-                                    &map,
-                                    SettingsPanelFocusTarget::PrefixDirText,
-                                    Bounds::new(b.origin, size(split_w, b.size.height)),
-                                );
-                                record_focus_bounds(
-                                    &map,
-                                    SettingsPanelFocusTarget::PrefixDirBrowse,
-                                    Bounds::new(
-                                        point(b.origin.x + split_w, b.origin.y),
-                                        size(b.size.width - split_w, b.size.height),
-                                    ),
-                                );
-                            })
-                            .child(self.default_prefix_dir_input.clone())
+                        let text_focused =
+                            self.is_target_focused(&SettingsPanelFocusTarget::PrefixDirText, cx);
+                        let browse_focused =
+                            self.is_target_focused(&SettingsPanelFocusTarget::PrefixDirBrowse, cx);
+                        self.default_prefix_dir_input
+                            .read(cx)
+                            .set_focus_rings(text_focused, browse_focused);
+                        self.default_prefix_dir_input.clone()
                     }),
             );
 

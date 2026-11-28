@@ -174,7 +174,7 @@ impl NotificationIsland {
             .justify_between()
             .gap(t.scale.space_xs())
             .child(history_focus_ring(
-                Button::new("Open Log Dir")
+                Button::new("Open Log Directory")
                     .id("island_open_log_dir_btn")
                     .tone(ButtonTone::Secondary)
                     .size(ButtonSize::Sm)
