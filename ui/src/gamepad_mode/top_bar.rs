@@ -1,8 +1,9 @@
 use chrono::Local;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
-    div, linear_color_stop, linear_gradient, svg,
+    AnyElement, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
+    svg,
 };
 use hyperx_components::tokens::DesignTokens;
 
@@ -12,8 +13,9 @@ pub fn format_clock_12h(dt: chrono::DateTime<Local>) -> String {
 }
 
 /// Renders the top status bar for Gamepad Mode with a subtle top black shadow gradient scrim.
-/// Top-left is 100% empty/open artwork; top-right holds icon-only Downloads & Notifications buttons and a 12h AM/PM clock.
+/// Top-left displays the transparent horizontal brand logo on Home; top-right holds icon-only Downloads & Notifications buttons and a 12h AM/PM clock.
 pub fn render_top_bar(
+    show_brand_logo: bool,
     active_download_count: usize,
     notification_count: usize,
     on_toggle_downloads: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -48,29 +50,49 @@ pub fn render_top_bar(
                 .pt(t.scale.space_sm())
                 .flex()
                 .items_center()
-                .justify_end()
-                .gap(t.scale.space_sm())
-                .child(render_top_icon_chip(
-                    "gamepad-top-downloads-chip",
-                    "icons/download.svg",
-                    active_download_count,
-                    on_toggle_downloads,
-                    t,
-                ))
-                .child(render_top_icon_chip(
-                    "gamepad-top-notifications-chip",
-                    "icons/bell.svg",
-                    notification_count,
-                    on_toggle_notifications,
-                    t,
-                ))
+                .justify_between()
                 .child(
                     div()
-                        .pl(t.scale.space_xs())
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.colors.text_primary)
-                        .child(time_str),
+                        .id("gamepad-top-brand-logo")
+                        .flex()
+                        .items_center()
+                        .flex_shrink_0()
+                        .when(show_brand_logo, |this| {
+                            this.child(
+                                img("logo/logo-horizontal.png")
+                                    .w(t.scale.home_brand_logo_width())
+                                    .h(t.scale.home_brand_logo_height())
+                                    .object_fit(ObjectFit::Contain),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_sm())
+                        .child(render_top_icon_chip(
+                            "gamepad-top-downloads-chip",
+                            "icons/download.svg",
+                            active_download_count,
+                            on_toggle_downloads,
+                            t,
+                        ))
+                        .child(render_top_icon_chip(
+                            "gamepad-top-notifications-chip",
+                            "icons/bell.svg",
+                            notification_count,
+                            on_toggle_notifications,
+                            t,
+                        ))
+                        .child(
+                            div()
+                                .pl(t.scale.space_xs())
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(time_str),
+                        ),
                 ),
         )
         .into_any_element()

@@ -1588,7 +1588,9 @@ impl Render for GamepadShell {
             }
         }
 
-        // Top Status Bar overlaid above both Home & Detail Hero Banner (matches Mockup v20)
+        // Top Status Bar overlaid above both Home & Detail Hero Banner (brand logo shown on Home)
+        let show_home_brand_logo = !self.controller.is_detail_underlying()
+            && self.controller.morph_phase() == CardMorphPhase::Closed;
         root = root.child(
             div()
                 .absolute()
@@ -1596,6 +1598,7 @@ impl Render for GamepadShell {
                 .left_0()
                 .right_0()
                 .child(render_top_bar(
+                    show_home_brand_logo,
                     active_download_count,
                     notification_count,
                     move |_, cx| {

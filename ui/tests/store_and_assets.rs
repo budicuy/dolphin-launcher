@@ -26,6 +26,14 @@ fn asset_source_lists_and_loads_embedded_assets() {
         .expect("logo load should not error")
         .expect("expected embedded icons/hyperx-logo.png");
     assert!(!logo_bytes.is_empty(), "icons/hyperx-logo.png must not be empty");
+    let horizontal_logo_bytes = source
+        .load("logo/logo-horizontal.png")
+        .expect("horizontal logo load should not error")
+        .expect("expected embedded logo/logo-horizontal.png");
+    assert!(
+        !horizontal_logo_bytes.is_empty(),
+        "logo/logo-horizontal.png must not be empty"
+    );
     for game_icon in [
         "game_icons/genshin.png",
         "game_icons/hsr.png",
