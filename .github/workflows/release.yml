@@ -52,8 +52,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
+            clang \
+            lld \
             libfontconfig1-dev \
+            libwayland-dev \
+            libx11-dev \
             libxcb1-dev \
+            libxcb-xkb-dev \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             libasound2-dev \
@@ -116,6 +121,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - name: Build release binary
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
         run: cargo build --release --bin hyperx-launcher
 
       - name: Verify GLIBC <= 2.35 compatibility
