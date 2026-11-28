@@ -357,3 +357,70 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
         );
     }
 }
+
+#[test]
+fn cli_version_prints_dolphin_launcher_version_without_starting_supervisor() {
+    let bin = env!("CARGO_BIN_EXE_hyperx-launcher");
+    for flag in ["--version", "-V"] {
+        let out = std::process::Command::new(bin)
+            .arg(flag)
+            .output()
+            .expect("run hyperx-launcher --version");
+        assert!(out.status.success(), "{flag} failed: {:?}", out.status);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("Dolphin Launcher "),
+            "expected Dolphin Launcher version string, got: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn cli_uninstall_purge_data_removes_launcher_and_preserves_games_and_prefixes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let data_home = tmp.path().join("data");
+    let config_home = tmp.path().join("config");
+    let cache_home = tmp.path().join("cache");
+    let state_home = tmp.path().join("state");
+
+    let dolphin_bin = data_home.join("dolphin-launcher/bin/dolphin-launcher");
+    std::fs::create_dir_all(dolphin_bin.parent().unwrap()).unwrap();
+    std::fs::write(&dolphin_bin, b"binary").unwrap();
+
+    let cfg_dir = config_home.join("hyperx-launcher");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::write(cfg_dir.join("config.json"), b"{}").unwrap();
+
+    let games_dir = data_home.join("hyperx-launcher/games");
+    let prefixes_dir = data_home.join("hyperx-launcher/prefixes");
+    std::fs::create_dir_all(&games_dir).unwrap();
+    std::fs::create_dir_all(&prefixes_dir).unwrap();
+    std::fs::write(games_dir.join("keep.txt"), b"game").unwrap();
+    std::fs::write(prefixes_dir.join("keep.txt"), b"prefix").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_hyperx-launcher");
+    let out = std::process::Command::new(bin)
+        .args(["--uninstall", "--purge-data"])
+        .env("HOME", &home)
+        .env("XDG_DATA_HOME", &data_home)
+        .env("XDG_CONFIG_HOME", &config_home)
+        .env("XDG_CACHE_HOME", &cache_home)
+        .env("XDG_STATE_HOME", &state_home)
+        .output()
+        .expect("run hyperx-launcher --uninstall --purge-data");
+
+    assert!(
+        out.status.success(),
+        "--uninstall failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Dolphin Launcher uninstalled"));
+    assert!(stdout.contains("Preserved games directory:"));
+    assert!(stdout.contains("Preserved prefixes directory:"));
+    assert!(!data_home.join("dolphin-launcher").exists());
+    assert!(!cfg_dir.exists());
+    assert!(games_dir.join("keep.txt").exists());
+    assert!(prefixes_dir.join("keep.txt").exists());
+}

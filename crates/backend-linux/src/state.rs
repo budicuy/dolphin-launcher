@@ -37,6 +37,9 @@ pub struct LinuxBackendInner {
     pub(crate) handle: tokio::runtime::Handle,
     pub(crate) proton_op_in_progress: std::sync::atomic::AtomicBool,
     pub(crate) proton_status: std::sync::Mutex<hyperx_domain::NativeProtonStatus>,
+    pub(crate) app_update_op_in_progress: std::sync::atomic::AtomicBool,
+    pub(crate) app_update_status: std::sync::Mutex<hyperx_domain::AppUpdateStatus>,
+    pub(crate) cached_app_manifest: std::sync::Mutex<Option<hyperx_self_updater::ReleaseManifest>>,
 }
 
 impl LinuxBackendInner {

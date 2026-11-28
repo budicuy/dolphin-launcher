@@ -21,7 +21,63 @@ struct GamepadServiceGlobal(#[allow(dead_code)] GamepadServiceHandle);
 
 impl gpui::Global for GamepadServiceGlobal {}
 
+fn resolve_xdg_base(var: &str, fallback_subpath: &str) -> std::path::PathBuf {
+    if let Some(val) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(val);
+    }
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(home).join(fallback_subpath);
+    }
+    std::path::PathBuf::from("/tmp/dolphin-launcher")
+}
+
+fn handle_cli_flags() -> Option<i32> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        let info = hyperx_self_updater::BuildInfo::current();
+        println!("{}", info.format_cli_version());
+        return Some(0);
+    }
+    if args.iter().any(|a| a == "--uninstall") {
+        let purge_data = args.iter().any(|a| a == "--purge-data");
+        let layout = hyperx_self_updater::InstallLayout::resolve_from_env();
+        let config_home = resolve_xdg_base("XDG_CONFIG_HOME", ".config");
+        let cache_home = resolve_xdg_base("XDG_CACHE_HOME", ".cache");
+        let state_home = resolve_xdg_base("XDG_STATE_HOME", ".local/state");
+        match hyperx_self_updater::perform_uninstall(
+            &layout,
+            &config_home,
+            &cache_home,
+            &state_home,
+            purge_data,
+        ) {
+            Ok(report) => {
+                println!(
+                    "Dolphin Launcher uninstalled ({} item(s) removed).",
+                    report.removed_paths.len()
+                );
+                if let Some(games_dir) = report.preserved_games_dir {
+                    println!("Preserved games directory: {}", games_dir.display());
+                }
+                if let Some(prefixes_dir) = report.preserved_prefixes_dir {
+                    println!("Preserved prefixes directory: {}", prefixes_dir.display());
+                }
+                return Some(0);
+            }
+            Err(err) => {
+                eprintln!("Uninstall failed: {err}");
+                return Some(1);
+            }
+        }
+    }
+    None
+}
+
 fn main() {
+    if let Some(code) = handle_cli_flags() {
+        std::process::exit(code);
+    }
+
     if !is_ui_child_process() {
         std::process::exit(run_tray_supervisor());
     }

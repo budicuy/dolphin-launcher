@@ -137,6 +137,37 @@ impl LinuxBackend {
 
         let initial_workers = schema.global.download_workers;
         let initial_speed_kbps = schema.global.max_download_speed_kbps;
+
+        let update_layout = hyperx_self_updater::InstallLayout::resolve_from_env();
+        if schema.global.update_channel.is_none()
+            && let Some(meta) = hyperx_self_updater::read_install_meta(&update_layout.meta_file)
+        {
+            schema.global.update_channel = Some(meta.channel.into());
+        }
+        let initial_update_channel = schema.global.to_domain().update_channel;
+        let build_info = hyperx_self_updater::BuildInfo::current();
+        let current_exe = std::env::current_exe().unwrap_or_default();
+        let (managed_install, unmanaged_reason) =
+            match hyperx_self_updater::detect_install_manageability(&current_exe, &update_layout) {
+                hyperx_self_updater::InstallManageability::Managed => (true, None),
+                hyperx_self_updater::InstallManageability::Unmanaged(reason) => (false, Some(reason)),
+            };
+        let initial_app_update = hyperx_domain::AppUpdateStatus {
+            current_version: build_info.version.to_string(),
+            current_commit: build_info.commit.to_string(),
+            current_channel: build_info.channel.to_string(),
+            channel: initial_update_channel,
+            latest_version: None,
+            latest_commit: None,
+            update_available: false,
+            is_channel_switch: false,
+            release_notes: None,
+            published_at: None,
+            managed_install,
+            unmanaged_reason,
+            operation: hyperx_domain::AppUpdateOperationState::Idle,
+        };
+
         let inner = Arc::new(LinuxBackendInner {
             config,
             store,
@@ -156,6 +187,9 @@ impl LinuxBackend {
             handle: handle.clone(),
             proton_op_in_progress: std::sync::atomic::AtomicBool::new(false),
             proton_status: std::sync::Mutex::new(hyperx_domain::NativeProtonStatus::default()),
+            app_update_op_in_progress: std::sync::atomic::AtomicBool::new(false),
+            app_update_status: std::sync::Mutex::new(initial_app_update),
+            cached_app_manifest: std::sync::Mutex::new(None),
         });
 
         if let Some(info) = recovered_session {
@@ -249,6 +283,14 @@ impl LinuxBackend {
                 )),
             }
         })
+    }
+
+    #[doc(hidden)]
+    pub fn test_enqueue_job_for_e2e(&self, job: QueueJob) {
+        let inner = Arc::clone(&self.inner);
+        self.inner
+            .queue
+            .enqueue(vec![job], &move |ev| inner.emit(ev));
     }
 }
 
@@ -367,6 +409,22 @@ impl LauncherBackend for LinuxBackend {
         &self,
     ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
         self.repair_proton_impl()
+    }
+
+    fn check_app_update(
+        &self,
+    ) -> BackendFuture<Result<hyperx_domain::AppUpdateStatus, BackendError>> {
+        self.check_app_update_impl()
+    }
+
+    fn install_app_update(
+        &self,
+    ) -> BackendFuture<Result<hyperx_domain::AppUpdateStatus, BackendError>> {
+        self.install_app_update_impl()
+    }
+
+    fn request_restart_for_update(&self) -> BackendFuture<Result<(), BackendError>> {
+        self.request_restart_for_update_impl()
     }
 
     fn get_shader_cache_info(

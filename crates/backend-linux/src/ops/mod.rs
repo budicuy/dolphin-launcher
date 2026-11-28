@@ -1,3 +1,4 @@
+pub mod app_update_ops;
 pub mod download_ops;
 pub mod launch_ops;
 pub mod library_ops;

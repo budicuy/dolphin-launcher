@@ -17,6 +17,7 @@ use hyperx_domain::{AfterLaunchAction, RunningState};
 use hyperx_gamepad::{GamepadFocusGate, GamepadServiceEvent};
 use hyperx_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
+    EXIT_RESTART_FOR_UPDATE,
 };
 use hyperx_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
@@ -84,10 +85,10 @@ fn open_launcher_window(
         ))),
         window_min_size: Some(window_size),
         titlebar: Some(TitlebarOptions {
-            title: Some("HyperX Gaming Launcher".into()),
+            title: Some("Dolphin Launcher".into()),
             ..Default::default()
         }),
-        app_id: Some("hyperx-launcher".to_string()),
+        app_id: Some("dolphin-launcher".to_string()),
         ..Default::default()
     };
 
@@ -198,16 +199,30 @@ pub fn init_after_launch_coordinator(
     let queue_obs = deps.queue.clone();
     let session_for_toast = deps.session.clone();
     let mut last_manual_hide_nonce = deps.session.read(cx).manual_tray_hide_nonce;
+    let mut last_restart_nonce = deps.session.read(cx).restart_for_update_nonce;
     let mut last_observed_running = deps.session.read(cx).running_state;
     cx.observe(&deps.session, move |sess_entity, cx| {
-        let (running_state, action, manual_hide_nonce) = {
+        let (running_state, action, manual_hide_nonce, restart_nonce) = {
             let sess = sess_entity.read(cx);
             (
                 sess.running_state,
                 sess.global_settings.after_launch,
                 sess.manual_tray_hide_nonce,
+                sess.restart_for_update_nonce,
             )
         };
+        if restart_nonce != last_restart_nonce {
+            last_restart_nonce = restart_nonce;
+            if let Some(logger) = sess_entity.read(cx).file_logger() {
+                logger.flush();
+            }
+            if let Some(win) = shared_obs.borrow_mut().window.take() {
+                let _ = win.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            }
+            std::process::exit(EXIT_RESTART_FOR_UPDATE);
+        }
         let has_active_downloads = queue_obs.read(cx).has_running_or_queued_downloads();
         let active_token = (running_state == RunningState::Running)
             .then(|| PersistedSessionInfo::load_from_file(&session_file))

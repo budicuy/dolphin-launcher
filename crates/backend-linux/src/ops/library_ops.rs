@@ -136,12 +136,18 @@ impl LinuxBackend {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+            let app_update = inner
+                .app_update_status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+
             let snapshot = BootstrapSnapshot {
                 installs,
                 active_install_id,
                 queue: inner.queue.snapshot(),
                 native_proton,
-                app_update: hyperx_domain::AppUpdateStatus::default(),
+                app_update,
                 catalog,
                 install_settings,
                 install_details,

@@ -22,6 +22,7 @@ hyperx-user-profile = { workspace = true }
 hyperx-app-state = { workspace = true }
 hyperx-components = { workspace = true }
 hyperx-gamepad = { workspace = true }
+hyperx-self-updater = { workspace = true }
 hyperx-ui = { workspace = true }
 async-channel = { workspace = true }
 gpui = { workspace = true }

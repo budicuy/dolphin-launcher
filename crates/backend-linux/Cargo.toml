@@ -21,6 +21,7 @@ hyperx-game-import = { workspace = true }
 hyperx-media-cache = { workspace = true }
 hyperx-wine-prefix = { workspace = true }
 hyperx-game-launcher = { workspace = true }
+hyperx-self-updater = { workspace = true }
 async-channel = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }
