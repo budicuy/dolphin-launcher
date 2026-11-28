@@ -1,7 +1,7 @@
 //! Pure headless After Launch lifecycle controller and lightweight `ksni` System Tray
 //! supervisor process (zero GPUI).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -17,6 +17,10 @@ use ksni::blocking::TrayMethods;
 /// Exit status emitted by the UI child process to hand off an active game session to the
 /// lightweight System Tray supervisor (releasing GPU/Vulkan/VRAM completely).
 pub const EXIT_HIDE_TO_TRAY: i32 = 42;
+
+/// Exit status emitted by the UI child process after staging an in-place self-update so the
+/// supervisor `exec()`s the newly replaced binary with the original arguments.
+pub const EXIT_RESTART_FOR_UPDATE: i32 = 43;
 
 /// Environment flag indicating the current process should run the GPUI UI child rather than the
 /// lightweight tray supervisor.
@@ -460,6 +464,31 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
     outcome
 }
 
+/// Strips the Linux `/proc/self/exe` `" (deleted)"` suffix if the running binary was
+/// atomically replaced on disk before resolving `current_exe()`.
+pub fn sanitize_executable_path(path: &Path) -> PathBuf {
+    if let Some(s) = path.to_str()
+        && let Some(stripped) = s.strip_suffix(" (deleted)")
+    {
+        return PathBuf::from(stripped);
+    }
+    path.to_path_buf()
+}
+
+/// Builds the `Command` used by the tray supervisor to `exec()` the updated launcher binary
+/// with the original CLI arguments and all supervisor child environment flags cleared.
+pub fn build_restart_exec_command(
+    exe: &Path,
+    args: &[std::ffi::OsString],
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args);
+    cmd.env_remove(ENV_UI_CHILD);
+    cmd.env_remove(ENV_TRAY_REOPEN);
+    cmd.env_remove(ENV_SKIP_TRAY_SESSION_TOKEN);
+    cmd
+}
+
 /// Runs the lightweight parent supervisor process without initializing GPUI or Vulkan/WGPU.
 ///
 /// Spawns the GPUI UI child (`HYPERX_UI_CHILD=1`) and holds only the `ksni` System Tray icon
@@ -467,12 +496,13 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
 /// a game runs. Returns the process exit code once the user closes or quits the launcher.
 pub fn run_tray_supervisor() -> i32 {
     let exe = match std::env::current_exe() {
-        Ok(path) => path,
+        Ok(path) => sanitize_executable_path(&path),
         Err(err) => {
             eprintln!("Failed to resolve launcher executable path: {err}");
             return 1;
         }
     };
+    let orig_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let session_file = LinuxDirs::resolve_from_env().active_session_file();
     let mut skip_token_for_next_child: Option<String> = None;
     let mut is_tray_reopen = false;
@@ -506,6 +536,31 @@ pub fn run_tray_supervisor() -> i32 {
                     continue;
                 }
                 TrayStandbyOutcome::Quit(code) => return code,
+            }
+        }
+
+        if status.code() == Some(EXIT_RESTART_FOR_UPDATE) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::CommandExt;
+                let err = build_restart_exec_command(&exe, &orig_args).exec();
+                eprintln!(
+                    "Failed to exec updated launcher executable '{}': {err}",
+                    exe.display()
+                );
+                return 1;
+            }
+            #[cfg(not(unix))]
+            {
+                let mut cmd = build_restart_exec_command(&exe, &orig_args);
+                if let Err(err) = cmd.spawn() {
+                    eprintln!(
+                        "Failed to spawn updated launcher executable '{}': {err}",
+                        exe.display()
+                    );
+                    return 1;
+                }
+                return 0;
             }
         }
 
@@ -772,5 +827,47 @@ mod tests {
         assert!(!parse_env_truthy(Some(OsStr::new("0"))));
         assert!(parse_env_truthy(Some(OsStr::new("1"))));
         assert!(parse_env_truthy(Some(OsStr::new("true"))));
+    }
+
+    #[test]
+    fn exit_restart_for_update_constant_and_exe_path_sanitization() {
+        use std::path::PathBuf;
+
+        assert_eq!(EXIT_RESTART_FOR_UPDATE, 43);
+        assert_ne!(EXIT_RESTART_FOR_UPDATE, EXIT_HIDE_TO_TRAY);
+
+        assert_eq!(
+            sanitize_executable_path(Path::new(
+                "/home/u/.local/share/dolphin-launcher/bin/dolphin-launcher (deleted)"
+            )),
+            PathBuf::from("/home/u/.local/share/dolphin-launcher/bin/dolphin-launcher")
+        );
+        assert_eq!(
+            sanitize_executable_path(Path::new(
+                "/home/u/.local/share/dolphin-launcher/bin/dolphin-launcher"
+            )),
+            PathBuf::from("/home/u/.local/share/dolphin-launcher/bin/dolphin-launcher")
+        );
+    }
+
+    #[test]
+    fn build_restart_exec_command_clears_child_env_flags() {
+        use std::ffi::{OsStr, OsString};
+
+        let exe = Path::new("/home/u/.local/share/dolphin-launcher/bin/dolphin-launcher");
+        let args = vec![OsString::from("--minimized"), OsString::from("--profile=test")];
+        let cmd = build_restart_exec_command(exe, &args);
+
+        assert_eq!(cmd.get_program(), exe.as_os_str());
+        let collected_args: Vec<&OsStr> = cmd.get_args().collect();
+        assert_eq!(
+            collected_args,
+            vec![OsStr::new("--minimized"), OsStr::new("--profile=test")]
+        );
+
+        let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+        assert!(envs.contains(&(OsStr::new(ENV_UI_CHILD), None)));
+        assert!(envs.contains(&(OsStr::new(ENV_TRAY_REOPEN), None)));
+        assert!(envs.contains(&(OsStr::new(ENV_SKIP_TRAY_SESSION_TOKEN), None)));
     }
 }
