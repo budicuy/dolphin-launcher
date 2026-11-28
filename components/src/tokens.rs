@@ -383,6 +383,8 @@ pub struct ScaleTokens {
     pub gamepad_top_scrim_height_px: f32,
     pub gamepad_handle_width_px: f32,
     pub gamepad_downloads_full_max_height_px: f32,
+    pub home_brand_logo_width_px: f32,
+    pub home_brand_logo_height_px: f32,
 }
 
 impl Default for ScaleTokens {
@@ -486,6 +488,8 @@ impl Default for ScaleTokens {
             gamepad_top_scrim_height_px: 120.0,
             gamepad_handle_width_px: 44.0,
             gamepad_downloads_full_max_height_px: 580.0,
+            home_brand_logo_width_px: 118.0,
+            home_brand_logo_height_px: 44.0,
         }
     }
 }
@@ -601,6 +605,14 @@ impl ScaleTokens {
 
     pub const fn gamepad_topbar_height(&self) -> Pixels {
         px(self.gamepad_topbar_height_px)
+    }
+
+    pub const fn home_brand_logo_width(&self) -> Pixels {
+        px(self.home_brand_logo_width_px)
+    }
+
+    pub const fn home_brand_logo_height(&self) -> Pixels {
+        px(self.home_brand_logo_height_px)
     }
 
     pub const fn gamepad_detail_sheet_min_height(&self) -> Pixels {

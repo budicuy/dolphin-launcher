@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Task, Window, div, relative, svg,
+    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, div, img,
+    relative, svg,
 };
 pub use hyperx_app_state::{
     format_bytes, format_bytes_compact, format_gb, format_speed, format_speed_bps,
@@ -284,6 +285,39 @@ impl HomeOverlaysView {
                             .child(banner.message),
                     ),
             )
+    }
+
+    fn render_top_left_brand_and_banner(
+        &self,
+        banner_opt: Option<ConnectivityBannerInfo>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = *cx.tokens();
+        let mut cluster = div()
+            .id("home_overlays_top_brand_cluster")
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .id("home_overlays_brand_logo")
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(
+                        img("logo/logo-horizontal.png")
+                            .w(t.scale.home_brand_logo_width())
+                            .h(t.scale.home_brand_logo_height())
+                            .object_fit(ObjectFit::Contain),
+                    ),
+            );
+
+        if let Some(banner) = banner_opt {
+            cluster = cluster.child(self.render_limited_banner(banner, cx));
+        }
+
+        cluster
     }
 
     fn render_game_info_overlay(
@@ -950,11 +984,7 @@ impl Render for HomeOverlaysView {
                 .items_start()
                 .justify_between()
                 .gap(t.scale.space_lg())
-                .child(if let Some(banner) = banner_opt {
-                    self.render_limited_banner(banner, cx).into_any_element()
-                } else {
-                    div().id("home_overlays_top_spacer").into_any_element()
-                });
+                .child(self.render_top_left_brand_and_banner(banner_opt, cx));
 
             let game_info = self.render_game_info_overlay(
                 &synthetic_card,
@@ -1015,19 +1045,12 @@ impl Render for HomeOverlaysView {
             .or_else(|| library_read.installs.first().cloned());
 
         let Some(card) = card_opt else {
-            let mut empty_stage = div().id("home_overlays_root").size_full().relative();
-
-            if let Some(banner) = banner_opt {
-                empty_stage = empty_stage.child(
-                    div()
-                        .id("limited_banner_anchor")
-                        .absolute()
-                        .top(t.scale.space_md())
-                        .left(t.scale.space_xl())
-                        .child(self.render_limited_banner(banner, cx)),
-                );
-            }
-            return empty_stage;
+            return div()
+                .id("home_overlays_root")
+                .size_full()
+                .relative()
+                .p(t.scale.space_xl())
+                .child(self.render_top_left_brand_and_banner(banner_opt, cx));
         };
 
         let details_opt = library_read.details.get(&card.id).cloned();
@@ -1057,20 +1080,15 @@ impl Render for HomeOverlaysView {
             .flex_col()
             .justify_between();
 
-        // Top HUD row: LimitedBanner (left) & active SessionStatusOverlay (right)
-        let mut top_row = div()
+        // Top HUD row: Horizontal Brand Logo + optional LimitedBanner (left)
+        let top_row = div()
             .id("home_overlays_top_row")
             .w_full()
             .flex()
             .items_start()
             .justify_between()
-            .gap(t.scale.space_lg());
-
-        if let Some(banner) = banner_opt {
-            top_row = top_row.child(self.render_limited_banner(banner, cx));
-        } else {
-            top_row = top_row.child(div().id("home_overlays_top_spacer"));
-        }
+            .gap(t.scale.space_lg())
+            .child(self.render_top_left_brand_and_banner(banner_opt, cx));
 
         // Bottom HUD row: GameInfoOverlay (left) & ActionBar (right)
         let game_info = self.render_game_info_overlay(
