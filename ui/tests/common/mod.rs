@@ -115,6 +115,7 @@ impl LauncherBackend for StubBackend {
                 path: Some("/usr/share/hyperx-proton".into()),
                 ..Default::default()
             },
+            app_update: hyperx_domain::AppUpdateStatus::default(),
             catalog: builtin_catalog_entries(),
             install_settings: self
                 .install_settings

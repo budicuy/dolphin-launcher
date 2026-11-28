@@ -116,6 +116,14 @@ pub fn dispatch_backend_event_sync(
             session.set_native_proton(status);
             DispatchTarget::Session
         }
+        BackendEvent::AppUpdateUpdated(status) => {
+            session.set_app_update(status);
+            DispatchTarget::Session
+        }
+        BackendEvent::RestartForUpdateRequested => {
+            session.request_restart_for_update();
+            DispatchTarget::Session
+        }
         BackendEvent::GlobalSettingsUpdated(settings) => {
             session.set_global_settings(settings);
             DispatchTarget::Session
@@ -483,5 +491,51 @@ mod tests {
                 .map(|d| d.selected_optional_packages.as_slice()),
             Some(&["audio_jp".to_string(), "quality_hd".to_string()][..])
         );
+    }
+
+    #[test]
+    fn dispatch_app_update_and_restart_nonce_updates_session() {
+        let mut library = LibraryState::default();
+        let mut queue = QueueState::default();
+        let mut session = SessionState::default();
+
+        let status = hyperx_domain::AppUpdateStatus {
+            current_version: "0.1.0".into(),
+            current_commit: "abc123def456".into(),
+            current_channel: "stable".into(),
+            channel: hyperx_domain::UpdateChannel::Rolling,
+            latest_version: Some("0.1.0-rolling.deadbeef1234".into()),
+            latest_commit: Some("deadbeef1234".into()),
+            update_available: true,
+            is_channel_switch: true,
+            release_notes: Some("Rolling build".into()),
+            published_at: None,
+            managed_install: true,
+            unmanaged_reason: None,
+            operation: hyperx_domain::AppUpdateOperationState::ReadyToRestart,
+        };
+
+        assert_eq!(
+            dispatch_backend_event_sync(
+                BackendEvent::AppUpdateUpdated(status.clone()),
+                &mut library,
+                &mut queue,
+                &mut session,
+            ),
+            DispatchTarget::Session
+        );
+        assert_eq!(session.app_update, status);
+        assert_eq!(session.restart_for_update_nonce, 0);
+
+        assert_eq!(
+            dispatch_backend_event_sync(
+                BackendEvent::RestartForUpdateRequested,
+                &mut library,
+                &mut queue,
+                &mut session,
+            ),
+            DispatchTarget::Session
+        );
+        assert_eq!(session.restart_for_update_nonce, 1);
     }
 }

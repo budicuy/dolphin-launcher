@@ -141,6 +141,7 @@ impl LinuxBackend {
                 active_install_id,
                 queue: inner.queue.snapshot(),
                 native_proton,
+                app_update: hyperx_domain::AppUpdateStatus::default(),
                 catalog,
                 install_settings,
                 install_details,

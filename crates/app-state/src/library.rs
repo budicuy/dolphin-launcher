@@ -237,6 +237,7 @@ mod tests {
             active_install_id: Some("i1".into()),
             queue: QueueSnapshot::default(),
             native_proton: NativeProtonStatus::default(),
+            app_update: hyperx_domain::AppUpdateStatus::default(),
             catalog: Vec::new(),
             install_details: install_details.clone(),
             install_settings: HashMap::new(),

@@ -164,6 +164,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             ..Default::default()
         },
         native_proton: NativeProtonStatus::default(),
+        app_update: hyperx_domain::AppUpdateStatus::default(),
         catalog: Vec::new(),
         install_details: HashMap::from([(
             "fresh-game".into(),

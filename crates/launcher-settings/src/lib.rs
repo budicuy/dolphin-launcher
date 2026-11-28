@@ -2,7 +2,7 @@
 //! for global launcher settings.
 
 use hyperx_domain::{
-    AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo,
+    AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, UpdateChannel,
 };
 
 /// Validates download workers count string (`1..=8`).
@@ -75,6 +75,8 @@ pub struct SettingsSyncDiff {
     pub gamepad_mode_ui: Option<bool>,
     pub ui_sound_effects: Option<bool>,
     pub startup_video_enabled: Option<bool>,
+    pub update_channel: Option<UpdateChannel>,
+    pub auto_check_updates: Option<bool>,
 }
 
 impl SettingsSyncDiff {
@@ -89,6 +91,8 @@ impl SettingsSyncDiff {
             || self.gamepad_mode_ui.is_some()
             || self.ui_sound_effects.is_some()
             || self.startup_video_enabled.is_some()
+            || self.update_channel.is_some()
+            || self.auto_check_updates.is_some()
     }
 }
 
@@ -116,6 +120,10 @@ pub fn compute_settings_sync_diff(
             .then_some(next.ui_sound_effects),
         startup_video_enabled: (prev.startup_video_enabled != next.startup_video_enabled)
             .then_some(next.startup_video_enabled),
+        update_channel: (prev.update_channel != next.update_channel)
+            .then_some(next.update_channel),
+        auto_check_updates: (prev.auto_check_updates != next.auto_check_updates)
+            .then_some(next.auto_check_updates),
     }
 }
 
@@ -350,6 +358,40 @@ impl LauncherSettingsState {
         })
     }
 
+    /// Returns the configured launcher update channel in the last synced baseline.
+    pub fn update_channel(&self) -> UpdateChannel {
+        self.last_synced_settings.update_channel
+    }
+
+    /// Updates `update_channel` baseline and returns a patch when changed.
+    pub fn set_update_channel(&mut self, channel: UpdateChannel) -> Option<GlobalSettingsPatch> {
+        if self.last_synced_settings.update_channel == channel {
+            return None;
+        }
+        self.last_synced_settings.update_channel = channel;
+        Some(GlobalSettingsPatch {
+            update_channel: Some(channel),
+            ..Default::default()
+        })
+    }
+
+    /// Returns whether automatic startup update checks are enabled in the last synced baseline.
+    pub fn auto_check_updates(&self) -> bool {
+        self.last_synced_settings.auto_check_updates
+    }
+
+    /// Updates `auto_check_updates` baseline and returns a patch when changed.
+    pub fn set_auto_check_updates(&mut self, enabled: bool) -> Option<GlobalSettingsPatch> {
+        if self.last_synced_settings.auto_check_updates == enabled {
+            return None;
+        }
+        self.last_synced_settings.auto_check_updates = enabled;
+        Some(GlobalSettingsPatch {
+            auto_check_updates: Some(enabled),
+            ..Default::default()
+        })
+    }
+
     /// Arms confirmation for deleting an entire prefix (clearing any pending game-data confirmation).
     pub fn request_delete_prefix(&mut self, prefix: PrefixEntryInfo) {
         self.confirm_delete_game_in_prefix = None;
@@ -433,6 +475,8 @@ mod tests {
                 gamepad_mode_ui: None,
                 ui_sound_effects: None,
                 startup_video_enabled: None,
+                update_channel: None,
+                auto_check_updates: None,
             }
         );
 
@@ -637,5 +681,48 @@ mod tests {
         assert_eq!(step_speed_limit_kbps(3_000, -1), 0);
         assert_eq!(step_speed_limit_kbps(200_000, -1), 102_400);
         assert_eq!(step_speed_limit_kbps(200_000, 1), 102_400);
+    }
+
+    #[test]
+    fn test_launcher_settings_update_channel_and_auto_check_patches() {
+        let mut state = LauncherSettingsState::default();
+        assert_eq!(state.update_channel(), hyperx_domain::UpdateChannel::Stable);
+        assert!(state.auto_check_updates());
+
+        assert_eq!(
+            state.set_update_channel(hyperx_domain::UpdateChannel::Stable),
+            None
+        );
+        assert_eq!(
+            state.set_update_channel(hyperx_domain::UpdateChannel::Rolling),
+            Some(GlobalSettingsPatch {
+                update_channel: Some(hyperx_domain::UpdateChannel::Rolling),
+                ..Default::default()
+            })
+        );
+        assert_eq!(state.update_channel(), hyperx_domain::UpdateChannel::Rolling);
+
+        assert_eq!(state.set_auto_check_updates(true), None);
+        assert_eq!(
+            state.set_auto_check_updates(false),
+            Some(GlobalSettingsPatch {
+                auto_check_updates: Some(false),
+                ..Default::default()
+            })
+        );
+        assert!(!state.auto_check_updates());
+
+        let old = GlobalSettings::default();
+        let new = GlobalSettings {
+            update_channel: hyperx_domain::UpdateChannel::Rolling,
+            auto_check_updates: false,
+            ..GlobalSettings::default()
+        };
+        let diff = compute_settings_sync_diff(&old, &new);
+        assert_eq!(
+            diff.update_channel,
+            Some(hyperx_domain::UpdateChannel::Rolling)
+        );
+        assert_eq!(diff.auto_check_updates, Some(false));
     }
 }

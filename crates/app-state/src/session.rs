@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hyperx_domain::{
-    BootstrapSnapshot, ConnectivityStatus, GlobalSettings, NativeProtonStatus,
+    AppUpdateStatus, BootstrapSnapshot, ConnectivityStatus, GlobalSettings, NativeProtonStatus,
     PrefixEntryInfo, RunningState,
 };
 pub use hyperx_notifications::{
@@ -20,12 +20,15 @@ pub struct SessionState {
     pub running_state: RunningState,
     pub global_settings: GlobalSettings,
     pub native_proton: NativeProtonStatus,
+    pub app_update: AppUpdateStatus,
     pub prefixes: Vec<PrefixEntryInfo>,
     pub notifications: NotificationState,
     pub user_profile: UserProfile,
     pub startup_warning: Option<String>,
     /// Monotonic counter incremented when the user explicitly requests hiding the launcher window.
     pub manual_tray_hide_nonce: u64,
+    /// Monotonic counter incremented when the backend signals a restart to apply a launcher update.
+    pub restart_for_update_nonce: u64,
 }
 
 impl SessionState {
@@ -78,11 +81,20 @@ impl SessionState {
         self.running_state = snapshot.running_state;
         self.global_settings = snapshot.global_settings.clone();
         self.native_proton = snapshot.native_proton.clone();
+        self.app_update = snapshot.app_update.clone();
         self.prefixes = snapshot.prefixes.clone();
     }
 
     pub fn set_native_proton(&mut self, status: NativeProtonStatus) {
         self.native_proton = status;
+    }
+
+    pub fn set_app_update(&mut self, status: AppUpdateStatus) {
+        self.app_update = status;
+    }
+
+    pub fn request_restart_for_update(&mut self) {
+        self.restart_for_update_nonce = self.restart_for_update_nonce.wrapping_add(1);
     }
 
     pub fn set_prefixes(&mut self, prefixes: Vec<PrefixEntryInfo>) {

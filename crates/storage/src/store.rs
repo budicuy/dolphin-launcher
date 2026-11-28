@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use hyperx_domain::{
     AfterLaunchAction, BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings,
-    WuwaQualityTier, is_version_synced,
+    UpdateChannel, WuwaQualityTier, is_version_synced,
 };
 
 use crate::fs_ops::atomic_write_bytes;
@@ -53,6 +53,32 @@ impl From<PersistedAfterLaunchAction> for AfterLaunchAction {
     }
 }
 
+/// Persisted release update channel serialized in `config.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PersistedUpdateChannel {
+    Stable,
+    Rolling,
+}
+
+impl From<UpdateChannel> for PersistedUpdateChannel {
+    fn from(value: UpdateChannel) -> Self {
+        match value {
+            UpdateChannel::Stable => Self::Stable,
+            UpdateChannel::Rolling => Self::Rolling,
+        }
+    }
+}
+
+impl From<PersistedUpdateChannel> for UpdateChannel {
+    fn from(value: PersistedUpdateChannel) -> Self {
+        match value {
+            PersistedUpdateChannel::Stable => Self::Stable,
+            PersistedUpdateChannel::Rolling => Self::Rolling,
+        }
+    }
+}
+
 /// Global launcher settings as serialized in `config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedGlobalSettings {
@@ -80,6 +106,10 @@ pub struct PersistedGlobalSettings {
     pub ui_sound_effects: bool,
     #[serde(default = "default_startup_video_enabled")]
     pub startup_video_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<PersistedUpdateChannel>,
+    #[serde(default = "default_auto_check_updates")]
+    pub auto_check_updates: bool,
 }
 
 fn default_ui_sound_effects() -> bool {
@@ -87,6 +117,10 @@ fn default_ui_sound_effects() -> bool {
 }
 
 fn default_startup_video_enabled() -> bool {
+    true
+}
+
+fn default_auto_check_updates() -> bool {
     true
 }
 
@@ -105,6 +139,8 @@ impl Default for PersistedGlobalSettings {
             gamepad_mode_ui: false,
             ui_sound_effects: true,
             startup_video_enabled: true,
+            update_channel: None,
+            auto_check_updates: true,
         }
     }
 }
@@ -124,6 +160,8 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             gamepad_mode_ui: s.gamepad_mode_ui,
             ui_sound_effects: s.ui_sound_effects,
             startup_video_enabled: s.startup_video_enabled,
+            update_channel: Some(s.update_channel.into()),
+            auto_check_updates: s.auto_check_updates,
         }
     }
 }
@@ -151,6 +189,11 @@ impl PersistedGlobalSettings {
             gamepad_mode_ui: self.gamepad_mode_ui,
             ui_sound_effects: self.ui_sound_effects,
             startup_video_enabled: self.startup_video_enabled,
+            update_channel: self
+                .update_channel
+                .map(Into::into)
+                .unwrap_or(UpdateChannel::Stable),
+            auto_check_updates: self.auto_check_updates,
         }
     }
 }
@@ -612,5 +655,27 @@ mod tests {
             "sd"
         );
         assert!(!parsed.installs[1].to_details(None).version_synced);
+    }
+
+    #[test]
+    fn persisted_global_settings_legacy_json_defaults_update_fields() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "global": {
+                "download_workers": 4,
+                "locale": "en_US"
+            },
+            "installs": []
+        }"#;
+
+        let parsed: ConfigFileSchema =
+            serde_json::from_str(legacy_json).expect("deserialize legacy config.json");
+        assert_eq!(parsed.global.update_channel, None);
+        assert!(parsed.global.auto_check_updates);
+        assert_eq!(
+            parsed.global.to_domain().update_channel,
+            hyperx_domain::UpdateChannel::Stable
+        );
+        assert!(parsed.global.to_domain().auto_check_updates);
     }
 }
