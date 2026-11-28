@@ -120,6 +120,19 @@ pub enum InstallManageability {
     Unmanaged(String),
 }
 
+fn sanitize_deleted_exe_suffix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+        PathBuf::from(stripped)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn is_dir_writable(dir: &Path) -> bool {
+    dir.is_dir() && tempfile::tempfile_in(dir).is_ok()
+}
+
 pub fn detect_install_manageability(
     current_exe: &Path,
     layout: &InstallLayout,
@@ -136,11 +149,12 @@ pub fn detect_install_manageability(
         return InstallManageability::Managed;
     }
 
-    let exe_str = current_exe.to_string_lossy();
-    let is_system_or_dev = current_exe.starts_with("/usr/local/bin")
-        || current_exe.starts_with("/usr/bin")
-        || current_exe.starts_with("/bin")
-        || current_exe.starts_with("/opt")
+    let sanitized_exe = sanitize_deleted_exe_suffix(current_exe);
+    let exe_str = sanitized_exe.to_string_lossy();
+    let is_system_or_dev = sanitized_exe.starts_with("/usr/local/bin")
+        || sanitized_exe.starts_with("/usr/bin")
+        || sanitized_exe.starts_with("/bin")
+        || sanitized_exe.starts_with("/opt")
         || exe_str.contains("/target/debug/")
         || exe_str.contains("/target/release/");
 
@@ -150,13 +164,22 @@ pub fn detect_install_manageability(
         );
     }
 
-    let matches_active = current_exe == layout.active_binary
+    let matches_active = sanitized_exe == layout.active_binary
         || matches!(
-            (fs::canonicalize(current_exe), fs::canonicalize(&layout.active_binary)),
+            (fs::canonicalize(&sanitized_exe), fs::canonicalize(&layout.active_binary)),
             (Ok(a), Ok(b)) if a == b
         );
 
     if matches_active {
+        let bin_dir = layout
+            .active_binary
+            .parent()
+            .unwrap_or(&layout.install_root);
+        if !is_dir_writable(&layout.install_root) || !is_dir_writable(bin_dir) {
+            return InstallManageability::Unmanaged(
+                "Install directory is read-only or not writable by current user".to_string(),
+            );
+        }
         InstallManageability::Managed
     } else {
         InstallManageability::Unmanaged(

@@ -260,9 +260,14 @@ fn stable_semver_and_rolling_commit_comparisons() {
     );
 }
 
-#[test]
-fn rejects_non_https_manifest_and_download_urls_unless_localhost_override() {
-    let _lock = ENV_LOCK.lock().unwrap();
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn rejects_non_https_manifest_and_download_urls_unless_localhost_override() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp = tempfile::tempdir().unwrap();
+    let layout = InstallLayout::from_roots(tmp.path().join("share"), tmp.path().join("bin"));
+    let client = reqwest::Client::new();
+
     {
         let _guard = EnvGuard::set(&[(
             "DOLPHIN_UPDATE_MANIFEST_URL",
@@ -279,15 +284,35 @@ fn rejects_non_https_manifest_and_download_urls_unless_localhost_override() {
             resolve_manifest_url(UpdateChannel::Stable).unwrap(),
             "http://127.0.0.1:8080/latest.json"
         );
+
+        let mut evil_dl = dummy_manifest("stable", "0.2.0", "1111");
+        evil_dl.download_url = "http://evil.example/dolphin.tar.gz".to_string();
+        assert!(
+            download_and_apply_update(&client, &evil_dl, &layout, |_| {})
+                .await
+                .is_err()
+        );
+    }
+    {
+        let _guard = EnvGuard::set(&[("DOLPHIN_UPDATE_MANIFEST_URL", None)]);
+        let mut loopback_without_override = dummy_manifest("stable", "0.2.0", "1111");
+        loopback_without_override.download_url =
+            "http://127.0.0.1:8080/dolphin.tar.gz".to_string();
+        assert!(
+            download_and_apply_update(&client, &loopback_without_override, &layout, |_| {})
+                .await
+                .is_err()
+        );
     }
 }
 
 #[test]
 fn detect_install_manageability_flags_flatpak_and_system_paths() {
-    let _lock = ENV_LOCK.lock().unwrap();
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();
     let layout = InstallLayout::from_roots(tmp.path().join("share"), tmp.path().join("bin"));
-    fs::create_dir_all(layout.active_binary.parent().unwrap()).unwrap();
+    let bin_dir = layout.active_binary.parent().unwrap();
+    fs::create_dir_all(bin_dir).unwrap();
     fs::write(&layout.active_binary, b"bin").unwrap();
 
     {
@@ -314,6 +339,18 @@ fn detect_install_manageability_flags_flatpak_and_system_paths() {
             detect_install_manageability(&layout.active_binary, &layout),
             InstallManageability::Managed
         );
+
+        let deleted_exe = Path::new(&format!("{} (deleted)", layout.active_binary.display())).to_path_buf();
+        assert_eq!(
+            detect_install_manageability(&deleted_exe, &layout),
+            InstallManageability::Managed
+        );
+
+        // Read-only bin directory must be flagged as Unmanaged
+        fs::set_permissions(bin_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_result = detect_install_manageability(&layout.active_binary, &layout);
+        fs::set_permissions(bin_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(ro_result, InstallManageability::Unmanaged(_)));
     }
 }
 
@@ -344,17 +381,14 @@ async fn end_to_end_download_verify_and_atomic_apply_with_rollback_backup() {
     manifest.download_url = format!("{base_url}/dolphin-launcher-linux-x86_64.tar.gz");
 
     let manifest_url = format!("{base_url}/latest.json");
-    {
-        let _lock = ENV_LOCK.lock().unwrap();
-        let _guard = EnvGuard::set(&[("DOLPHIN_UPDATE_MANIFEST_URL", Some(&manifest_url))]);
-        let client = reqwest::Client::new();
-        let fetched = fetch_manifest(&client, UpdateChannel::Stable)
-            .await
-            .unwrap();
-        assert_eq!(fetched.version, "0.2.0");
-    }
-
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = EnvGuard::set(&[("DOLPHIN_UPDATE_MANIFEST_URL", Some(&manifest_url))]);
     let client = reqwest::Client::new();
+    let fetched = fetch_manifest(&client, UpdateChannel::Stable)
+        .await
+        .unwrap();
+    assert_eq!(fetched.version, "0.2.0");
+
     let mut states = Vec::new();
     download_and_apply_update(&client, &manifest, &layout, |state| {
         states.push(state);
@@ -398,6 +432,7 @@ async fn end_to_end_download_verify_and_atomic_apply_with_rollback_backup() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn sha256_mismatch_and_tar_path_traversal_leave_active_binary_untouched() {
     let tmp = tempfile::tempdir().unwrap();
     let layout = InstallLayout::from_roots(tmp.path().join("share"), tmp.path().join("bin"));
@@ -430,6 +465,9 @@ async fn sha256_mismatch_and_tar_path_traversal_leave_active_binary_untouched() 
     routes.insert("/good.tar.gz".to_string(), good_tarball.clone());
     routes.insert("/evil.tar.gz".to_string(), evil_tarball.clone());
     let base_url = spawn_mock_server(routes).await;
+    let override_url = format!("{base_url}/latest.json");
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = EnvGuard::set(&[("DOLPHIN_UPDATE_MANIFEST_URL", Some(&override_url))]);
 
     let client = reqwest::Client::new();
 

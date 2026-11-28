@@ -101,11 +101,6 @@ PY
 
 echo "[2/5] Starting local HTTP server and running install.sh..."
 PORT_FILE="$WORK_DIR/http_port"
-python3 - "$PKG_DIR" "$PORT_FILE" >"$WORK_DIR/http.log" 2>&1 &
-HTTP_PID=$!
-# Wait: python3 -m http.server doesn't write PORT_FILE; let's use a tiny inline HTTP server script!
-kill "$HTTP_PID" 2>/dev/null || true
-wait "$HTTP_PID" 2>/dev/null || true
 
 python3 - "$PKG_DIR" "$PORT_FILE" >"$WORK_DIR/http.log" 2>&1 <<'PY' &
 import functools, http.server, os, sys
