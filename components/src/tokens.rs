@@ -360,7 +360,6 @@ pub struct ScaleTokens {
     pub gamepad_card_gap_px: f32,
     pub gamepad_hero_icon_px: f32,
     pub gamepad_detail_icon_px: f32,
-    pub gamepad_action_icon_btn_px: f32,
     pub gamepad_settings_drawer_width_px: f32,
     pub gamepad_overview_audio_card_width_px: f32,
     pub gamepad_downloads_drawer_max_height_px: f32,
@@ -459,7 +458,6 @@ impl Default for ScaleTokens {
             gamepad_card_gap_px: 18.0,
             gamepad_hero_icon_px: 64.0,
             gamepad_detail_icon_px: 52.0,
-            gamepad_action_icon_btn_px: 44.0,
             gamepad_settings_drawer_width_px: 640.0,
             gamepad_overview_audio_card_width_px: 420.0,
             gamepad_downloads_drawer_max_height_px: 460.0,
@@ -561,10 +559,6 @@ impl ScaleTokens {
 
     pub const fn gamepad_detail_icon(&self) -> Pixels {
         px(self.gamepad_detail_icon_px)
-    }
-
-    pub const fn gamepad_action_icon_btn(&self) -> Pixels {
-        px(self.gamepad_action_icon_btn_px)
     }
 
     pub const fn gamepad_settings_drawer_width(&self) -> Pixels {

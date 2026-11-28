@@ -6,40 +6,117 @@ use hyperx_components::tokens::DesignTokens;
 use hyperx_gamepad::InputMode;
 use hyperx_gamepad_ui_ctrl::GamepadSurface;
 
-/// Returns `(left_glyph, left_label, right_prompts)` for the given surface, input mode, and install state.
-pub fn guide_prompt_labels(
+/// Strongly-typed input icon identifier for the bottom controller/keyboard guide bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideIcon {
+    GpStart,
+    GpDpad,
+    GpDpadLr,
+    GpA,
+    GpB,
+    GpY,
+    KeyTab,
+    KeyArrowsLr,
+    KeyArrows4Way,
+    KeyEnter,
+    KeyEsc,
+    KeyD,
+}
+
+impl GuideIcon {
+    /// Returns the embedded SVG asset path under `assets/`.
+    pub const fn svg_path(self) -> &'static str {
+        match self {
+            Self::GpStart => "icons/input/gp-start.svg",
+            Self::GpDpad => "icons/input/gp-dpad.svg",
+            Self::GpDpadLr => "icons/input/gp-dpad-lr.svg",
+            Self::GpA => "icons/input/gp-btn-a.svg",
+            Self::GpB => "icons/input/gp-btn-b.svg",
+            Self::GpY => "icons/input/gp-btn-y.svg",
+            Self::KeyTab => "icons/input/key-tab.svg",
+            Self::KeyArrowsLr => "icons/input/key-arrows-lr.svg",
+            Self::KeyArrows4Way => "icons/input/key-arrows-4way.svg",
+            Self::KeyEnter => "icons/input/key-enter.svg",
+            Self::KeyEsc => "icons/input/key-esc.svg",
+            Self::KeyD => "icons/input/key-d.svg",
+        }
+    }
+
+    /// Returns `true` for wide keycap icons that need a 1.55x width aspect ratio.
+    pub const fn is_wide(self) -> bool {
+        matches!(
+            self,
+            Self::KeyTab
+                | Self::KeyArrowsLr
+                | Self::KeyArrows4Way
+                | Self::KeyEnter
+                | Self::KeyEsc
+        )
+    }
+}
+
+/// A single icon + action label entry rendered in the guide bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuidePrompt {
+    pub icon: GuideIcon,
+    pub label: &'static str,
+}
+
+impl GuidePrompt {
+    const fn new(icon: GuideIcon, label: &'static str) -> Self {
+        Self { icon, label }
+    }
+}
+
+/// Returns `(left_prompt, right_prompts)` for the given surface and input mode.
+pub fn guide_prompts(
     surface: GamepadSurface,
     input_mode: InputMode,
-    detail_is_installed: bool,
-) -> (&'static str, &'static str, Vec<(&'static str, &'static str)>) {
+) -> (GuidePrompt, Vec<GuidePrompt>) {
     match input_mode {
         InputMode::Gamepad => {
+            let left = GuidePrompt::new(GuideIcon::GpStart, "SETTINGS");
             let right = match surface {
-                GamepadSurface::Home => vec![("< >", "BROWSE"), ("A", "OPEN GAME"), ("Y", "DOWNLOADS")],
-                GamepadSurface::Detail if detail_is_installed => {
-                    vec![("LB RB", "TABS"), ("A", "SELECT"), ("B", "BACK")]
-                }
-                GamepadSurface::Detail => vec![("A", "INSTALL"), ("B", "BACK")],
-                GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => {
-                    vec![("D-PAD", "NAVIGATE"), ("A", "SELECT"), ("B", "CLOSE")]
-                }
+                GamepadSurface::Home => vec![
+                    GuidePrompt::new(GuideIcon::GpDpadLr, "BROWSE"),
+                    GuidePrompt::new(GuideIcon::GpA, "OPEN GAME"),
+                    GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                ],
+                GamepadSurface::Detail => vec![
+                    GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
+                    GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                    GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                    GuidePrompt::new(GuideIcon::GpB, "BACK"),
+                ],
+                GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => vec![
+                    GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
+                    GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                    GuidePrompt::new(GuideIcon::GpB, "CLOSE"),
+                ],
             };
-            ("MENU", "MENU / SETTINGS", right)
+            (left, right)
         }
         InputMode::Pointer => {
+            let left = GuidePrompt::new(GuideIcon::KeyTab, "SETTINGS");
             let right = match surface {
-                GamepadSurface::Home => {
-                    vec![("[← →]", "BROWSE"), ("[Enter]", "OPEN GAME"), ("[D]", "DOWNLOADS")]
-                }
-                GamepadSurface::Detail if detail_is_installed => {
-                    vec![("[Q / E]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
-                }
-                GamepadSurface::Detail => vec![("[Enter]", "INSTALL"), ("[Esc]", "BACK")],
-                GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => {
-                    vec![("[↑ ↓]", "NAVIGATE"), ("[Enter]", "SELECT"), ("[Esc]", "CLOSE")]
-                }
+                GamepadSurface::Home => vec![
+                    GuidePrompt::new(GuideIcon::KeyArrowsLr, "BROWSE"),
+                    GuidePrompt::new(GuideIcon::KeyEnter, "OPEN GAME"),
+                    GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                ],
+                GamepadSurface::Detail => vec![
+                    GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
+                    GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                    GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                    GuidePrompt::new(GuideIcon::KeyEsc, "BACK"),
+                ],
+                GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => vec![
+                    GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
+                    GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                    GuidePrompt::new(GuideIcon::KeyEsc, "CLOSE"),
+                ],
             };
-            ("[Tab]", "SETTINGS", right)
+            (left, right)
         }
     }
 }
@@ -48,70 +125,22 @@ pub fn guide_prompt_labels(
 pub fn render_controller_guide_bar(
     surface: GamepadSurface,
     input_mode: InputMode,
-    detail_is_installed: bool,
     on_open_settings: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
-    let (left_glyph, left_label, right_prompts) =
-        guide_prompt_labels(surface, input_mode, detail_is_installed);
+    let (left_prompt, right_prompts) = guide_prompts(surface, input_mode);
 
     let mut right_row = div().flex().items_center().gap(t.scale.space_lg());
-    for (glyph, label) in right_prompts {
-        let hint = match input_mode {
-            InputMode::Gamepad => match glyph {
-                "A" => render_circle_hint(glyph, label, t.colors.success_soft, t.colors.success, t),
-                "B" => render_circle_hint(glyph, label, t.colors.danger_soft, t.colors.danger, t),
-                "Y" => render_circle_hint(glyph, label, t.colors.info_soft, t.colors.info, t),
-                _ => render_pill_hint(glyph, label, t),
-            },
-            InputMode::Pointer => render_keycap_hint(glyph, label, t),
-        };
-        right_row = right_row.child(hint);
+    for prompt in right_prompts {
+        right_row = right_row.child(render_guide_prompt(prompt, t));
     }
 
-    let left_btn = match input_mode {
-        InputMode::Gamepad => div()
-            .id("gamepad-guide-menu-btn")
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_xs())
-            .hover(|s| s.opacity(0.9))
-            .on_click(move |_, window, cx| on_open_settings(window, cx))
-            .child(
-                div()
-                    .size(t.scale.gamepad_badge_height())
-                    .rounded(t.radius.full)
-                    .bg(t.colors.warning_soft)
-                    .border_1()
-                    .border_color(t.colors.warning)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(
-                        svg()
-                            .path("icons/menu.svg")
-                            .size(t.scale.space_md())
-                            .text_color(t.colors.warning),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(t.colors.text_secondary)
-                    .child(left_label),
-            ),
-        InputMode::Pointer => div()
-            .id("gamepad-guide-menu-btn")
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_xs())
-            .hover(|s| s.opacity(0.9))
-            .on_click(move |_, window, cx| on_open_settings(window, cx))
-            .child(render_keycap_hint(left_glyph, left_label, t)),
-    };
+    let left_btn = div()
+        .id("gamepad-guide-menu-btn")
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.9))
+        .on_click(move |_, window, cx| on_open_settings(window, cx))
+        .child(render_guide_prompt(left_prompt, t));
 
     div()
         .id("gamepad-controller-guide-bar")
@@ -129,100 +158,47 @@ pub fn render_controller_guide_bar(
         .into_any_element()
 }
 
-fn render_circle_hint(
-    glyph: &'static str,
-    label: &'static str,
-    bg: gpui::Hsla,
-    accent: gpui::Hsla,
-    t: &DesignTokens,
-) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(t.scale.space_xs())
-        .child(
-            div()
-                .size(t.scale.gamepad_badge_height())
-                .rounded(t.radius.full)
-                .bg(bg)
-                .border_1()
-                .border_color(accent)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                .text_color(accent)
-                .child(glyph),
-        )
-        .child(
-            div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(t.colors.text_secondary)
-                .child(label),
-        )
-        .into_any_element()
+fn icon_color(icon: GuideIcon, t: &DesignTokens) -> gpui::Hsla {
+    match icon {
+        GuideIcon::GpA => t.colors.success,
+        GuideIcon::GpB => t.colors.danger,
+        GuideIcon::GpY | GuideIcon::GpStart => t.colors.warning,
+        GuideIcon::GpDpad
+        | GuideIcon::GpDpadLr
+        | GuideIcon::KeyTab
+        | GuideIcon::KeyArrowsLr
+        | GuideIcon::KeyArrows4Way
+        | GuideIcon::KeyEnter
+        | GuideIcon::KeyEsc
+        | GuideIcon::KeyD => t.colors.text_primary,
+    }
 }
 
-fn render_pill_hint(glyph: &'static str, label: &'static str, t: &DesignTokens) -> AnyElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(t.scale.space_xs())
-        .child(
-            div()
-                .h(t.scale.gamepad_badge_height())
-                .px(t.scale.space_xs())
-                .rounded(t.radius.full)
-                .bg(t.colors.bg_surface_elevated)
-                .border_1()
-                .border_color(t.colors.border_strong)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(t.colors.text_primary)
-                .child(glyph),
-        )
-        .child(
-            div()
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(t.colors.text_secondary)
-                .child(label),
-        )
-        .into_any_element()
-}
+fn render_guide_prompt(prompt: GuidePrompt, t: &DesignTokens) -> AnyElement {
+    let height = t.scale.gamepad_badge_height();
+    let width = if prompt.icon.is_wide() {
+        height * 1.55
+    } else {
+        height
+    };
 
-fn render_keycap_hint(glyph: &'static str, label: &'static str, t: &DesignTokens) -> AnyElement {
     div()
         .flex()
         .items_center()
         .gap(t.scale.space_xs())
         .child(
-            div()
-                .h(t.scale.gamepad_badge_height())
-                .px(t.scale.space_xs())
-                .rounded(t.radius.sm)
-                .bg(t.colors.bg_surface_elevated)
-                .border_1()
-                .border_color(t.colors.border_strong)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .font_weight(gpui::FontWeight::BOLD)
-                .text_color(t.colors.text_primary)
-                .child(glyph),
+            svg()
+                .path(prompt.icon.svg_path())
+                .w(width)
+                .h(height)
+                .text_color(icon_color(prompt.icon, t)),
         )
         .child(
             div()
                 .text_xs()
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(t.colors.text_secondary)
-                .child(label),
+                .child(prompt.label),
         )
         .into_any_element()
 }
@@ -230,63 +206,114 @@ fn render_keycap_hint(glyph: &'static str, label: &'static str, t: &DesignTokens
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::assets::HyperxAssets;
 
     #[test]
-    fn guide_prompt_labels_switch_between_gamepad_and_pointer() {
-        let (left_g, left_lbl, right) =
-            guide_prompt_labels(GamepadSurface::Home, InputMode::Gamepad, false);
-        assert_eq!(left_g, "MENU");
-        assert_eq!(left_lbl, "MENU / SETTINGS");
-        assert_eq!(
-            right,
-            vec![("< >", "BROWSE"), ("A", "OPEN GAME"), ("Y", "DOWNLOADS")]
-        );
-
-        let (left_g, left_lbl, right) =
-            guide_prompt_labels(GamepadSurface::Home, InputMode::Pointer, false);
-        assert_eq!(left_g, "[Tab]");
-        assert_eq!(left_lbl, "SETTINGS");
+    fn guide_prompts_cover_all_surfaces_and_modes() {
+        let (left, right) = guide_prompts(GamepadSurface::Home, InputMode::Gamepad);
+        assert_eq!(left, GuidePrompt::new(GuideIcon::GpStart, "SETTINGS"));
         assert_eq!(
             right,
             vec![
-                ("[← →]", "BROWSE"),
-                ("[Enter]", "OPEN GAME"),
-                ("[D]", "DOWNLOADS")
+                GuidePrompt::new(GuideIcon::GpDpadLr, "BROWSE"),
+                GuidePrompt::new(GuideIcon::GpA, "OPEN GAME"),
+                GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
             ]
         );
 
-        let (_, _, detail_installed_gp) =
-            guide_prompt_labels(GamepadSurface::Detail, InputMode::Gamepad, true);
+        let (left, right) = guide_prompts(GamepadSurface::Home, InputMode::Pointer);
+        assert_eq!(left, GuidePrompt::new(GuideIcon::KeyTab, "SETTINGS"));
         assert_eq!(
-            detail_installed_gp,
-            vec![("LB RB", "TABS"), ("A", "SELECT"), ("B", "BACK")]
-        );
-
-        let (detail_left_g, detail_left_lbl, detail_installed_kb) =
-            guide_prompt_labels(GamepadSurface::Detail, InputMode::Pointer, true);
-        assert_eq!(detail_left_g, "[Tab]");
-        assert_eq!(detail_left_lbl, "SETTINGS");
-        assert_eq!(
-            detail_installed_kb,
-            vec![("[Q / E]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
-        );
-
-        let (_, _, detail_uninstalled_kb) =
-            guide_prompt_labels(GamepadSurface::Detail, InputMode::Pointer, false);
-        assert_eq!(
-            detail_uninstalled_kb,
-            vec![("[Enter]", "INSTALL"), ("[Esc]", "BACK")]
-        );
-
-        let (_, _, drawer_kb) =
-            guide_prompt_labels(GamepadSurface::DownloadsDrawer, InputMode::Pointer, false);
-        assert_eq!(
-            drawer_kb,
+            right,
             vec![
-                ("[↑ ↓]", "NAVIGATE"),
-                ("[Enter]", "SELECT"),
-                ("[Esc]", "CLOSE")
+                GuidePrompt::new(GuideIcon::KeyArrowsLr, "BROWSE"),
+                GuidePrompt::new(GuideIcon::KeyEnter, "OPEN GAME"),
+                GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
             ]
         );
+
+        let (left, right) = guide_prompts(GamepadSurface::Detail, InputMode::Gamepad);
+        assert_eq!(left, GuidePrompt::new(GuideIcon::GpStart, "SETTINGS"));
+        assert_eq!(
+            right,
+            vec![
+                GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
+                GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                GuidePrompt::new(GuideIcon::GpB, "BACK"),
+            ]
+        );
+
+        let (left, right) = guide_prompts(GamepadSurface::Detail, InputMode::Pointer);
+        assert_eq!(left, GuidePrompt::new(GuideIcon::KeyTab, "SETTINGS"));
+        assert_eq!(
+            right,
+            vec![
+                GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
+                GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                GuidePrompt::new(GuideIcon::KeyEsc, "BACK"),
+            ]
+        );
+
+        for drawer in [
+            GamepadSurface::DownloadsDrawer,
+            GamepadSurface::SettingsDrawer,
+        ] {
+            let (left_gp, right_gp) = guide_prompts(drawer, InputMode::Gamepad);
+            assert_eq!(left_gp, GuidePrompt::new(GuideIcon::GpStart, "SETTINGS"));
+            assert_eq!(
+                right_gp,
+                vec![
+                    GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
+                    GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                    GuidePrompt::new(GuideIcon::GpB, "CLOSE"),
+                ]
+            );
+
+            let (left_kb, right_kb) = guide_prompts(drawer, InputMode::Pointer);
+            assert_eq!(left_kb, GuidePrompt::new(GuideIcon::KeyTab, "SETTINGS"));
+            assert_eq!(
+                right_kb,
+                vec![
+                    GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
+                    GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                    GuidePrompt::new(GuideIcon::KeyEsc, "CLOSE"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn all_input_svgs_are_embedded_valid_and_free_of_text_tags() {
+        let expected_svgs = [
+            "icons/input/key-arrows-lr.svg",
+            "icons/input/key-arrows-4way.svg",
+            "icons/input/key-tab.svg",
+            "icons/input/key-enter.svg",
+            "icons/input/key-esc.svg",
+            "icons/input/key-d.svg",
+            "icons/input/gp-dpad.svg",
+            "icons/input/gp-dpad-lr.svg",
+            "icons/input/gp-btn-a.svg",
+            "icons/input/gp-btn-b.svg",
+            "icons/input/gp-btn-x.svg",
+            "icons/input/gp-btn-y.svg",
+            "icons/input/gp-start.svg",
+            "icons/input/gp-back.svg",
+        ];
+
+        for path in expected_svgs {
+            let file = HyperxAssets::get(path)
+                .unwrap_or_else(|| panic!("missing embedded SVG asset: {path}"));
+            let xml = std::str::from_utf8(file.data.as_ref())
+                .unwrap_or_else(|e| panic!("non-UTF8 SVG {path}: {e}"));
+            assert!(!xml.trim().is_empty(), "empty SVG: {path}");
+            assert!(xml.contains("<svg") && xml.contains("</svg>"), "invalid SVG wrapper: {path}");
+            assert!(
+                !xml.contains("<text") && !xml.contains("<tspan"),
+                "SVG must not contain <text> or <tspan>: {path}"
+            );
+        }
     }
 }

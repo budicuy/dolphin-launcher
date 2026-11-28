@@ -2,12 +2,17 @@
 
 use std::sync::Arc;
 
-use gpui::{Context, IntoElement, ParentElement, Styled, div};
+use gpui::{
+    Context, ElementId, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, div,
+};
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens};
 use hyperx_domain::AfterLaunchAction;
 use hyperx_launcher_settings::after_launch_options;
 
-use super::IslandSettingsPanel;
+use crate::gamepad::record_focus_bounds;
+
+use super::{IslandSettingsPanel, SettingsPanelFocusTarget};
 
 impl IslandSettingsPanel {
     /// Returns the configured [`AfterLaunchAction`] for launching games.
@@ -58,18 +63,24 @@ impl IslandSettingsPanel {
 
         for (idx, &(label, id, action)) in after_launch_options().iter().enumerate() {
             let active = self.state.after_launch() == action;
-            let focused = self.is_target_focused(
-                &super::SettingsPanelFocusTarget::AfterLaunchOption(idx),
-                cx,
-            );
+            let target = SettingsPanelFocusTarget::AfterLaunchOption(idx);
+            let focused = self.is_target_focused(&target, cx);
+            let bounds_map = std::rc::Rc::clone(&self.focus_bounds);
             lifecycle_pill = lifecycle_pill.child(
                 div()
+                    .id(ElementId::NamedInteger(
+                        "island_after_launch_focus".into(),
+                        idx as u64,
+                    ))
                     .rounded(t.radius.sm)
                     .border_2()
                     .border_color(if focused {
                         t.colors.border_focus
                     } else {
                         t.colors.transparent
+                    })
+                    .on_prepaint(move |info, _, _| {
+                        record_focus_bounds(&bounds_map, target.clone(), info.bounds);
                     })
                     .child(
                         Button::new(label)

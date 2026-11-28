@@ -1,15 +1,16 @@
 //! Shared UI gamepad primitives: input mode state, pointer jitter threshold,
 //! two-stage text edit state, scroll/index helpers, and contextual hint builder.
 
-use gpui::{App, Global, Pixels, Point, ScrollHandle};
+use gpui::{App, Bounds, Global, Pixels, Point, ScrollHandle};
 use hyperx_components::{GamepadGlyph, GamepadHint};
-use hyperx_gamepad::InputMode;
+use hyperx_gamepad::{Direction, InputMode};
 
 /// Global input mode state tracking whether the user is navigating via pointer or gamepad.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GamepadInputMode {
     pub mode: InputMode,
     pub last_gamepad_pointer_pos: Option<Point<Pixels>>,
+    pub directional_focus_visible: bool,
 }
 
 impl Default for GamepadInputMode {
@@ -17,6 +18,7 @@ impl Default for GamepadInputMode {
         Self {
             mode: InputMode::Pointer,
             last_gamepad_pointer_pos: None,
+            directional_focus_visible: false,
         }
     }
 }
@@ -49,7 +51,28 @@ pub fn set_input_mode(
     let changed = state.mode != mode;
     state.mode = mode;
     state.last_gamepad_pointer_pos = pointer_pos;
+    match mode {
+        InputMode::Gamepad => state.directional_focus_visible = true,
+        InputMode::Pointer => state.directional_focus_visible = false,
+    }
     changed
+}
+
+/// Explicitly toggles directional focus ring visibility (e.g. for keyboard navigation).
+/// Returns `true` if the visibility flag changed.
+pub fn set_directional_focus_visible(visible: bool, cx: &mut App) -> bool {
+    init_gamepad_input_mode(cx);
+    let state = cx.global_mut::<GamepadInputMode>();
+    let changed = state.directional_focus_visible != visible;
+    state.directional_focus_visible = visible;
+    changed
+}
+
+/// Returns `true` when focus rings should be rendered (gamepad mode or directional focus active).
+pub fn should_show_focus_ring(cx: &App) -> bool {
+    cx.try_global::<GamepadInputMode>()
+        .map(|state| state.mode == InputMode::Gamepad || state.directional_focus_visible)
+        .unwrap_or(false)
 }
 
 /// Returns `true` when pointer movement from `last_pos` to `next_pos` meets or exceeds `threshold_px`.
@@ -251,6 +274,206 @@ pub fn build_gamepad_hints(ctx: GamepadHintContext<'_>) -> Vec<GamepadHint> {
     }
 }
 
+/// Screen-space or synthesized layout rectangle for 2D spatial focus navigation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FocusRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl FocusRect {
+    pub fn from_bounds(bounds: Bounds<Pixels>) -> Self {
+        Self {
+            x: f32::from(bounds.origin.x),
+            y: f32::from(bounds.origin.y),
+            w: f32::from(bounds.size.width),
+            h: f32::from(bounds.size.height),
+        }
+    }
+
+    pub fn center_x(&self) -> f32 {
+        self.x + self.w * 0.5
+    }
+
+    pub fn center_y(&self) -> f32 {
+        self.y + self.h * 0.5
+    }
+
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+}
+
+pub type FocusBoundsMap<K> = std::rc::Rc<std::cell::RefCell<std::collections::HashMap<K, FocusRect>>>;
+
+pub fn new_focus_bounds_map<K>() -> FocusBoundsMap<K> {
+    std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new()))
+}
+
+pub fn record_focus_bounds<K: Eq + std::hash::Hash>(
+    map: &FocusBoundsMap<K>,
+    key: K,
+    bounds: Bounds<Pixels>,
+) {
+    map.borrow_mut().insert(key, FocusRect::from_bounds(bounds));
+}
+
+/// Synthesizes fallback 2D rectangles from logical rows (`y = r * 100`, `h = 60`, `w = 1000 / cols`).
+pub fn synthesize_grid_rects<K: Eq + std::hash::Hash + Clone>(
+    rows: &[Vec<K>],
+) -> std::collections::HashMap<K, FocusRect> {
+    let mut rects = std::collections::HashMap::new();
+    for (r, row) in rows.iter().enumerate() {
+        let n = row.len();
+        if n == 0 {
+            continue;
+        }
+        let col_w = 1000.0 / n as f32;
+        let y = r as f32 * 100.0;
+        for (c, key) in row.iter().enumerate() {
+            rects.insert(
+                key.clone(),
+                FocusRect {
+                    x: c as f32 * col_w,
+                    y,
+                    w: col_w,
+                    h: 60.0,
+                },
+            );
+        }
+    }
+    rects
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpatialNavResult<K> {
+    Moved(K),
+    Stayed,
+    Boundary(Direction),
+}
+
+fn interval_distance(a_start: f32, a_end: f32, b_start: f32, b_end: f32) -> f32 {
+    if a_end < b_start {
+        b_start - a_end
+    } else if b_end < a_start {
+        a_start - b_end
+    } else {
+        0.0
+    }
+}
+
+/// Console/W3C-style 2D spatial focus navigation across logical rows and optional live bounds.
+pub fn navigate_spatial_2d<K: Eq + std::hash::Hash + Clone>(
+    current: Option<&K>,
+    rows: &[Vec<K>],
+    live_bounds: &std::collections::HashMap<K, FocusRect>,
+    dir: Direction,
+) -> SpatialNavResult<K> {
+    let valid_targets: Vec<K> = rows.iter().flat_map(|row| row.iter().cloned()).collect();
+    if valid_targets.is_empty() {
+        return SpatialNavResult::Stayed;
+    }
+
+    let Some(cur_key) = current.filter(|k| valid_targets.contains(k)) else {
+        let initial = match dir {
+            Direction::Up | Direction::Left => valid_targets.last().expect("non-empty"),
+            Direction::Down | Direction::Right => valid_targets.first().expect("non-empty"),
+        };
+        return SpatialNavResult::Moved(initial.clone());
+    };
+
+    let use_live = live_bounds.contains_key(cur_key)
+        && valid_targets
+            .iter()
+            .filter(|k| live_bounds.contains_key(*k))
+            .count()
+            >= 2;
+
+    let synthesized;
+    let rects = if use_live {
+        live_bounds
+    } else {
+        synthesized = synthesize_grid_rects(rows);
+        &synthesized
+    };
+
+    let Some(cur) = rects.get(cur_key) else {
+        return SpatialNavResult::Stayed;
+    };
+
+    let mut best: Option<(f32, &K)> = None;
+    for cand_key in &valid_targets {
+        if cand_key == cur_key {
+            continue;
+        }
+        let Some(cand) = rects.get(cand_key) else {
+            continue;
+        };
+
+        let score = match dir {
+            Direction::Up => {
+                if cand.center_y() >= cur.center_y() - 2.0 {
+                    continue;
+                }
+                let primary = (cur.y - cand.bottom()).max(0.0)
+                    + (cur.center_y() - cand.center_y()) * 0.01;
+                let ortho = interval_distance(cur.x, cur.right(), cand.x, cand.right());
+                let center_tie = (cand.center_x() - cur.center_x()).abs();
+                primary + ortho * 2.5 + center_tie * 0.05
+            }
+            Direction::Down => {
+                if cand.center_y() <= cur.center_y() + 2.0 {
+                    continue;
+                }
+                let primary = (cand.y - cur.bottom()).max(0.0)
+                    + (cand.center_y() - cur.center_y()) * 0.01;
+                let ortho = interval_distance(cur.x, cur.right(), cand.x, cand.right());
+                let center_tie = (cand.center_x() - cur.center_x()).abs();
+                primary + ortho * 2.5 + center_tie * 0.05
+            }
+            Direction::Left => {
+                let vertical_overlap =
+                    cand.y < cur.bottom() - 2.0 && cand.bottom() > cur.y + 2.0;
+                if !vertical_overlap || cand.center_x() >= cur.center_x() - 2.0 {
+                    continue;
+                }
+                let primary = (cur.x - cand.right()).max(0.0)
+                    + (cur.center_x() - cand.center_x()) * 0.01;
+                let ortho = interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom());
+                let center_tie = (cand.center_y() - cur.center_y()).abs();
+                primary + ortho * 2.5 + center_tie * 0.05
+            }
+            Direction::Right => {
+                let vertical_overlap =
+                    cand.y < cur.bottom() - 2.0 && cand.bottom() > cur.y + 2.0;
+                if !vertical_overlap || cand.center_x() <= cur.center_x() + 2.0 {
+                    continue;
+                }
+                let primary = (cand.x - cur.right()).max(0.0)
+                    + (cand.center_x() - cur.center_x()) * 0.01;
+                let ortho = interval_distance(cur.y, cur.bottom(), cand.y, cand.bottom());
+                let center_tie = (cand.center_y() - cur.center_y()).abs();
+                primary + ortho * 2.5 + center_tie * 0.05
+            }
+        };
+
+        if best.is_none_or(|(best_score, _)| score < best_score) {
+            best = Some((score, cand_key));
+        }
+    }
+
+    match best {
+        Some((_, next_key)) => SpatialNavResult::Moved(next_key.clone()),
+        None => SpatialNavResult::Boundary(dir),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -386,5 +609,141 @@ mod tests {
 
         scroll_handle_by_gamepad(&handle, -1, Pixels::from(40.0));
         assert_eq!(handle.offset().y, Pixels::ZERO);
+    }
+
+    #[test]
+    fn should_show_focus_ring_tracks_input_mode_and_directional_focus() {
+        gpui_platform::headless().run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    init_gamepad_input_mode(cx);
+                    assert!(!should_show_focus_ring(cx));
+
+                    // Switching to Gamepad enables directional_focus_visible and shows focus ring
+                    assert!(set_input_mode(InputMode::Gamepad, None, cx));
+                    assert!(should_show_focus_ring(cx));
+
+                    // Switching to Pointer clears directional_focus_visible and hides focus ring
+                    assert!(set_input_mode(InputMode::Pointer, None, cx));
+                    assert!(!should_show_focus_ring(cx));
+
+                    // Keyboard directional navigation can show focus ring even in Pointer mode
+                    assert!(set_directional_focus_visible(true, cx));
+                    assert!(!set_directional_focus_visible(true, cx));
+                    assert!(should_show_focus_ring(cx));
+
+                    // Pointer activity resets directional_focus_visible
+                    set_input_mode(InputMode::Pointer, None, cx);
+                    assert!(!should_show_focus_ring(cx));
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn spatial_2d_multi_column_row_and_horizontal_boundaries() {
+        // Row 0: [Swatch0, Swatch1, Swatch2, Swatch3]
+        // Row 1: [Save]
+        let rows = vec![vec![0, 1, 2, 3], vec![4]];
+        let empty_bounds = std::collections::HashMap::new();
+
+        // Entry from None
+        assert_eq!(
+            navigate_spatial_2d(None, &rows, &empty_bounds, Direction::Down),
+            SpatialNavResult::Moved(0)
+        );
+        assert_eq!(
+            navigate_spatial_2d(None, &rows, &empty_bounds, Direction::Up),
+            SpatialNavResult::Moved(4)
+        );
+
+        // Move right across swatches, then hit Boundary(Right) without wrapping/jumping rows
+        assert_eq!(
+            navigate_spatial_2d(Some(&0), &rows, &empty_bounds, Direction::Right),
+            SpatialNavResult::Moved(1)
+        );
+        assert_eq!(
+            navigate_spatial_2d(Some(&3), &rows, &empty_bounds, Direction::Right),
+            SpatialNavResult::Boundary(Direction::Right)
+        );
+        assert_eq!(
+            navigate_spatial_2d(Some(&0), &rows, &empty_bounds, Direction::Left),
+            SpatialNavResult::Boundary(Direction::Left)
+        );
+
+        // Single item on row 1 hits Left/Right boundaries instead of jumping to row 0
+        assert_eq!(
+            navigate_spatial_2d(Some(&4), &rows, &empty_bounds, Direction::Left),
+            SpatialNavResult::Boundary(Direction::Left)
+        );
+        assert_eq!(
+            navigate_spatial_2d(Some(&4), &rows, &empty_bounds, Direction::Right),
+            SpatialNavResult::Boundary(Direction::Right)
+        );
+
+        // Up/Down boundaries at top and bottom edges
+        assert_eq!(
+            navigate_spatial_2d(Some(&1), &rows, &empty_bounds, Direction::Up),
+            SpatialNavResult::Boundary(Direction::Up)
+        );
+        assert_eq!(
+            navigate_spatial_2d(Some(&4), &rows, &empty_bounds, Direction::Down),
+            SpatialNavResult::Boundary(Direction::Down)
+        );
+    }
+
+    #[test]
+    fn spatial_2d_wide_button_above_two_narrow_buttons() {
+        // Row 0: [Wide]
+        // Row 1: [LeftBtn, RightBtn]
+        let rows = vec![vec!["wide"], vec!["left", "right"]];
+        let empty_bounds = std::collections::HashMap::new();
+
+        // Both LeftBtn and RightBtn go Up to Wide
+        assert_eq!(
+            navigate_spatial_2d(Some(&"left"), &rows, &empty_bounds, Direction::Up),
+            SpatialNavResult::Moved("wide")
+        );
+        assert_eq!(
+            navigate_spatial_2d(Some(&"right"), &rows, &empty_bounds, Direction::Up),
+            SpatialNavResult::Moved("wide")
+        );
+
+        // Live bounds override grid: Wide positioned on the right side prefers RightBtn
+        let mut live = std::collections::HashMap::new();
+        live.insert(
+            "wide",
+            FocusRect {
+                x: 600.0,
+                y: 0.0,
+                w: 300.0,
+                h: 50.0,
+            },
+        );
+        live.insert(
+            "left",
+            FocusRect {
+                x: 0.0,
+                y: 100.0,
+                w: 400.0,
+                h: 50.0,
+            },
+        );
+        live.insert(
+            "right",
+            FocusRect {
+                x: 500.0,
+                y: 100.0,
+                w: 400.0,
+                h: 50.0,
+            },
+        );
+        assert_eq!(
+            navigate_spatial_2d(Some(&"wide"), &rows, &live, Direction::Down),
+            SpatialNavResult::Moved("right")
+        );
     }
 }

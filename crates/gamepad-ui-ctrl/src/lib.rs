@@ -53,40 +53,15 @@ impl GamepadDetailTab {
             Self::Uninstall => "UNINSTALL",
         }
     }
-
-    pub const fn next(self) -> Self {
-        match self {
-            Self::Overview => Self::Launch,
-            Self::Launch => Self::Compatibility,
-            Self::Compatibility => Self::Shader,
-            Self::Shader => Self::Manage,
-            Self::Manage => Self::Uninstall,
-            Self::Uninstall => Self::Overview,
-        }
-    }
-
-    pub const fn prev(self) -> Self {
-        match self {
-            Self::Overview => Self::Uninstall,
-            Self::Launch => Self::Overview,
-            Self::Compatibility => Self::Launch,
-            Self::Shader => Self::Compatibility,
-            Self::Manage => Self::Shader,
-            Self::Uninstall => Self::Manage,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GamepadUiEffect {
     None,
     SelectCard(usize),
-    OpenAddGameModal,
     EnterDetail { card_idx: usize },
     CollapseDetail,
-    SwitchDetailTab(GamepadDetailTab),
-    TriggerPrimaryAction,
-    OpenGameFolder,
+    DetailInput(GamepadCommand),
     OpenDownloadsDrawer,
     CloseDownloadsDrawer,
     OpenSettingsDrawer,
@@ -361,88 +336,72 @@ impl GamepadUiController {
                     }
                 }
                 GamepadCommand::Confirm => self.enter_detail(game_count),
-                GamepadCommand::Submit | GamepadCommand::OpenSettings | GamepadCommand::NextTab => {
-                    self.toggle_settings_drawer(true)
-                }
-                GamepadCommand::PrevTab => self.toggle_downloads_drawer(true),
-                GamepadCommand::OpenContextMenu | GamepadCommand::CheckUpdate => {
-                    self.toggle_downloads_drawer(true)
-                }
+                GamepadCommand::Submit => self.toggle_settings_drawer(true),
+                GamepadCommand::CheckUpdate => self.toggle_downloads_drawer(true),
                 _ => GamepadActionResult::none(),
             },
-            GamepadSurface::Detail => {
-                if cmd == GamepadCommand::Back {
+            GamepadSurface::Detail => match cmd {
+                GamepadCommand::Back => {
                     if embedded_capturing_back
                         && self.active_detail_tab != GamepadDetailTab::Overview
                     {
-                        return GamepadActionResult {
+                        GamepadActionResult {
                             effect: GamepadUiEffect::DelegateToEmbeddedSettings(
                                 GamepadCommand::Back,
                             ),
                             sfx: None,
-                        };
+                        }
+                    } else {
+                        self.begin_collapse_detail()
                     }
-                    return self.begin_collapse_detail();
                 }
-                if cmd == GamepadCommand::Submit && !embedded_capturing_back {
-                    return self.toggle_settings_drawer(true);
-                }
-
-                match cmd {
-                    GamepadCommand::NextTab => {
-                        if !self.opened_is_installed {
-                            return GamepadActionResult::none();
-                        }
-                        let next_tab = self.active_detail_tab.next();
-                        let sfx = self.set_detail_tab(next_tab);
+                GamepadCommand::Submit => {
+                    if !embedded_capturing_back {
+                        self.toggle_settings_drawer(true)
+                    } else if self.active_detail_tab != GamepadDetailTab::Overview {
                         GamepadActionResult {
-                            effect: GamepadUiEffect::SwitchDetailTab(next_tab),
-                            sfx,
-                        }
-                    }
-                    GamepadCommand::PrevTab => {
-                        if !self.opened_is_installed {
-                            return GamepadActionResult::none();
-                        }
-                        let prev_tab = self.active_detail_tab.prev();
-                        let sfx = self.set_detail_tab(prev_tab);
-                        GamepadActionResult {
-                            effect: GamepadUiEffect::SwitchDetailTab(prev_tab),
-                            sfx,
-                        }
-                    }
-                    GamepadCommand::Confirm if self.active_detail_tab == GamepadDetailTab::Overview => {
-                        GamepadActionResult {
-                            effect: GamepadUiEffect::TriggerPrimaryAction,
+                            effect: GamepadUiEffect::DelegateToEmbeddedSettings(
+                                GamepadCommand::Submit,
+                            ),
                             sfx: None,
                         }
+                    } else {
+                        GamepadActionResult::none()
                     }
-                    GamepadCommand::OpenContextMenu
-                        if self.active_detail_tab == GamepadDetailTab::Overview
-                            && self.opened_is_installed =>
-                    {
-                        GamepadActionResult::with_sfx(
-                            GamepadUiEffect::OpenGameFolder,
-                            UiSfxKind::Confirm,
-                        )
-                    }
-                    other if self.active_detail_tab != GamepadDetailTab::Overview => {
+                }
+                GamepadCommand::CheckUpdate => {
+                    if !embedded_capturing_back {
+                        self.toggle_downloads_drawer(true)
+                    } else if self.active_detail_tab != GamepadDetailTab::Overview {
                         GamepadActionResult {
-                            effect: GamepadUiEffect::DelegateToEmbeddedSettings(other),
+                            effect: GamepadUiEffect::DelegateToEmbeddedSettings(
+                                GamepadCommand::CheckUpdate,
+                            ),
                             sfx: None,
                         }
+                    } else {
+                        GamepadActionResult::none()
                     }
-                    _ => GamepadActionResult::none(),
                 }
-            }
+                GamepadCommand::Navigate(_) | GamepadCommand::Confirm | GamepadCommand::ScrollY(_) => {
+                    GamepadActionResult {
+                        effect: GamepadUiEffect::DetailInput(cmd),
+                        sfx: None,
+                    }
+                }
+                _ => GamepadActionResult::none(),
+            },
             GamepadSurface::DownloadsDrawer => {
-                if cmd == GamepadCommand::Back && !embedded_capturing_back {
-                    return self.toggle_downloads_drawer(false);
-                }
-                if cmd == GamepadCommand::OpenSettings
-                    || (cmd == GamepadCommand::Submit && !embedded_capturing_back)
-                {
-                    return self.toggle_settings_drawer(true);
+                if !embedded_capturing_back {
+                    match cmd {
+                        GamepadCommand::Back | GamepadCommand::CheckUpdate => {
+                            return self.toggle_downloads_drawer(false);
+                        }
+                        GamepadCommand::Submit => {
+                            return self.toggle_settings_drawer(true);
+                        }
+                        _ => {}
+                    }
                 }
                 GamepadActionResult {
                     effect: GamepadUiEffect::DelegateToDownloads(cmd),
@@ -450,12 +409,16 @@ impl GamepadUiController {
                 }
             }
             GamepadSurface::SettingsDrawer => {
-                if (cmd == GamepadCommand::Back
-                    || cmd == GamepadCommand::OpenSettings
-                    || cmd == GamepadCommand::Submit)
-                    && !embedded_capturing_back
-                {
-                    return self.toggle_settings_drawer(false);
+                if !embedded_capturing_back {
+                    match cmd {
+                        GamepadCommand::Back | GamepadCommand::Submit => {
+                            return self.toggle_settings_drawer(false);
+                        }
+                        GamepadCommand::CheckUpdate => {
+                            return self.toggle_downloads_drawer(true);
+                        }
+                        _ => {}
+                    }
                 }
                 GamepadActionResult {
                     effect: GamepadUiEffect::DelegateToSettings(cmd),
@@ -587,18 +550,20 @@ mod tests {
             GamepadDetailTab::Uninstall,
             GamepadDetailTab::Overview,
         ] {
-            let res = ctrl.handle_command(GamepadCommand::NextTab, 3, false);
-            assert_eq!(res.effect, GamepadUiEffect::SwitchDetailTab(expected));
-            assert_eq!(res.sfx, Some(UiSfxKind::Move));
+            let sfx = ctrl.set_detail_tab(expected);
+            assert_eq!(sfx, Some(UiSfxKind::Move));
             assert_eq!(ctrl.active_detail_tab(), expected);
         }
 
-        let res = ctrl.handle_command(GamepadCommand::PrevTab, 3, false);
+        // PrevTab / NextTab are removed in Detail (pure D-Pad navigation)
         assert_eq!(
-            res.effect,
-            GamepadUiEffect::SwitchDetailTab(GamepadDetailTab::Uninstall)
+            ctrl.handle_command(GamepadCommand::NextTab, 3, false),
+            GamepadActionResult::none()
         );
-        assert_eq!(res.sfx, Some(UiSfxKind::Move));
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::PrevTab, 3, false),
+            GamepadActionResult::none()
+        );
 
         let res = ctrl.handle_command(GamepadCommand::Back, 3, false);
         assert_eq!(res.effect, GamepadUiEffect::CollapseDetail);
@@ -679,14 +644,99 @@ mod tests {
     }
 
     #[test]
-    fn open_context_menu_on_home_opens_downloads_drawer_with_confirm_sfx() {
+    fn home_ignores_legacy_context_menu_bumpers_and_open_settings() {
         let mut ctrl = GamepadUiController::new();
         assert_eq!(ctrl.surface(), GamepadSurface::Home);
 
-        let res = ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        for cmd in [
+            GamepadCommand::Back,
+            GamepadCommand::OpenContextMenu,
+            GamepadCommand::PrevTab,
+            GamepadCommand::NextTab,
+            GamepadCommand::OpenSettings,
+        ] {
+            assert_eq!(
+                ctrl.handle_command(cmd, 2, false),
+                GamepadActionResult::none(),
+                "Home should ignore {cmd:?}"
+            );
+            assert_eq!(ctrl.surface(), GamepadSurface::Home);
+        }
+    }
+
+    #[test]
+    fn check_update_y_toggles_downloads_drawer_from_home_and_detail() {
+        // From Home -> DownloadsDrawer -> Home
+        let mut ctrl = GamepadUiController::new();
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 2, false);
         assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
         assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
         assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Home);
+
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseDownloadsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Home);
+
+        // From Detail (Launch tab) -> DownloadsDrawer -> Detail (Launch tab preserved)
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Launch);
+
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseDownloadsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Launch);
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+
+        // Switch between SettingsDrawer and DownloadsDrawer via Y / Start preserving Detail
+        ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+    }
+
+    #[test]
+    fn detail_forwards_navigate_confirm_scroll_to_detail_input_and_ignores_legacy_actions() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+
+        for tab in [GamepadDetailTab::Overview, GamepadDetailTab::Launch] {
+            ctrl.set_detail_tab(tab);
+            for cmd in [
+                GamepadCommand::Navigate(Direction::Down),
+                GamepadCommand::Navigate(Direction::Right),
+                GamepadCommand::Confirm,
+                GamepadCommand::ScrollY(-1),
+            ] {
+                let res = ctrl.handle_command(cmd, 2, false);
+                assert_eq!(res.effect, GamepadUiEffect::DetailInput(cmd));
+                assert_eq!(res.sfx, None);
+            }
+
+            for ignored in [
+                GamepadCommand::PrevTab,
+                GamepadCommand::NextTab,
+                GamepadCommand::OpenContextMenu,
+                GamepadCommand::OpenSettings,
+            ] {
+                assert_eq!(
+                    ctrl.handle_command(ignored, 2, false),
+                    GamepadActionResult::none()
+                );
+            }
+        }
     }
 
     #[test]

@@ -16,6 +16,15 @@ use crate::render_game_icon_badge;
 use super::home_carousel::CardRect;
 use super::overview_tab::{render_overview_tab, OverviewViewModel};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetailFocusZone {
+    ActionPrimary,
+    ActionSecondary,
+    Tab(GamepadDetailTab),
+    OverviewLink(usize),
+    EmbeddedTabContent,
+}
+
 pub struct DetailMorphProps<'a> {
     pub phase: CardMorphPhase,
     pub morph_gen: usize,
@@ -37,6 +46,8 @@ pub struct DetailMorphProps<'a> {
     pub size_label: &'a str,
     pub status_label: &'a str,
     pub active_tab: GamepadDetailTab,
+    pub focused_zone: Option<DetailFocusZone>,
+    pub show_focus_ring: bool,
     pub overview_vm: &'a OverviewViewModel,
     pub game_settings_modal: &'a Entity<GameSettingsModal>,
 }
@@ -47,9 +58,6 @@ pub fn render_detail_morph(
     on_primary_cta: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_import_game: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_hide_to_tray: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-    on_verify_repair: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-    on_open_folder: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-    on_open_settings: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_select_tab: impl Fn(GamepadDetailTab, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
@@ -66,6 +74,15 @@ pub fn render_detail_morph(
         ButtonType::Download | ButtonType::Queued => t.colors.text_secondary,
     };
 
+    let focused_link_idx = if props.show_focus_ring {
+        match props.focused_zone {
+            Some(DetailFocusZone::OverviewLink(idx)) => Some(idx),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
     let tab_content: AnyElement =
         if !props.is_installed || props.active_tab == GamepadDetailTab::Overview {
             div()
@@ -78,6 +95,7 @@ pub fn render_detail_morph(
                     props.title,
                     props.description,
                     props.overview_vm,
+                    focused_link_idx,
                     t,
                 ))
                 .into_any_element()
@@ -229,6 +247,11 @@ pub fn render_detail_morph(
         hero_banner_base.into_any_element()
     };
 
+    let primary_focused =
+        props.show_focus_ring && props.focused_zone == Some(DetailFocusZone::ActionPrimary);
+    let secondary_focused =
+        props.show_focus_ring && props.focused_zone == Some(DetailFocusZone::ActionSecondary);
+
     // Lower ~54% Detail Overlay Sheet INSIDE the same card — 100% solid opaque obsidian (`bg_canvas`)
     let sheet_inner = div()
         .id("gamepad-detail-sheet-body")
@@ -317,6 +340,12 @@ pub fn render_detail_morph(
                                         .px(t.scale.space_xl())
                                         .py(t.scale.space_md())
                                         .rounded(t.radius.md)
+                                        .border_2()
+                                        .border_color(if primary_focused {
+                                            t.colors.border_focus
+                                        } else {
+                                            t.colors.transparent
+                                        })
                                         .bg(cta_bg)
                                         .when(use_glow, |d| d.shadow(cta_glow.clone()))
                                         .when(!props.cta_presentation.disabled && !is_animating, |d| {
@@ -352,6 +381,12 @@ pub fn render_detail_morph(
                                         .px(t.scale.space_xl())
                                         .py(t.scale.space_md())
                                         .rounded(t.radius.md)
+                                        .border_2()
+                                        .border_color(if primary_focused {
+                                            t.colors.border_focus
+                                        } else {
+                                            t.colors.transparent
+                                        })
                                         .bg(t.colors.accent_primary)
                                         .shadow(cta_glow)
                                         .when(!is_animating, |d| {
@@ -388,8 +423,12 @@ pub fn render_detail_morph(
                                             .py(t.scale.space_md())
                                             .rounded(t.radius.md)
                                             .bg(t.colors.bg_surface_elevated)
-                                            .border_1()
-                                            .border_color(t.colors.border_subtle)
+                                            .border_2()
+                                            .border_color(if secondary_focused {
+                                                t.colors.border_focus
+                                            } else {
+                                                t.colors.border_subtle
+                                            })
                                             .when(!is_animating, |d| {
                                                 d.cursor_pointer()
                                                     .hover(|s| {
@@ -427,8 +466,12 @@ pub fn render_detail_morph(
                                             .py(t.scale.space_md())
                                             .rounded(t.radius.md)
                                             .bg(t.colors.bg_surface_elevated)
-                                            .border_1()
-                                            .border_color(t.colors.border_subtle)
+                                            .border_2()
+                                            .border_color(if secondary_focused {
+                                                t.colors.border_focus
+                                            } else {
+                                                t.colors.border_subtle
+                                            })
                                             .when(!is_animating, |d| {
                                                 d.cursor_pointer()
                                                     .hover(|s| {
@@ -477,37 +520,7 @@ pub fn render_detail_morph(
                             status_color,
                             t,
                         )),
-                )
-                // Right: 3 square SVG icon buttons (Verify shield, Open Folder, Settings gear) — installed only
-                .when(props.is_installed, |this| {
-                    this.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(t.scale.space_sm())
-                            .child(render_square_icon_btn(
-                                "gamepad-detail-verify-btn",
-                                "icons/shield-check.svg",
-                                !is_animating,
-                                on_verify_repair,
-                                t,
-                            ))
-                            .child(render_square_icon_btn(
-                                "gamepad-detail-folder-btn",
-                                "icons/folder.svg",
-                                !is_animating,
-                                on_open_folder,
-                                t,
-                            ))
-                            .child(render_square_icon_btn(
-                                "gamepad-detail-settings-btn",
-                                "icons/settings.svg",
-                                !is_animating,
-                                on_open_settings,
-                                t,
-                            )),
-                    )
-                }),
+                ),
         )
         // Centered pill tabs (all 6 when installed, OVERVIEW-only when uninstalled)
         .child(
@@ -527,6 +540,8 @@ pub fn render_detail_morph(
                     .copied()
                     .map(|tab| {
                         let is_active = !props.is_installed || tab == props.active_tab;
+                        let is_tab_focused = props.show_focus_ring
+                            && props.focused_zone == Some(DetailFocusZone::Tab(tab));
                         let on_tab = on_select_tab.clone();
                         div()
                             .id(("gamepad-detail-tab", tab as usize))
@@ -538,8 +553,10 @@ pub fn render_detail_morph(
                             } else {
                                 t.colors.transparent
                             })
-                            .border_1()
-                            .border_color(if is_active {
+                            .border_2()
+                            .border_color(if is_tab_focused {
+                                t.colors.border_focus
+                            } else if is_active {
                                 t.colors.border_strong
                             } else {
                                 t.colors.transparent
@@ -653,40 +670,6 @@ fn render_inline_meta(
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(value_color)
                 .child(value.to_string()),
-        )
-        .into_any_element()
-}
-
-fn render_square_icon_btn(
-    id: &'static str,
-    icon_path: &'static str,
-    interactive: bool,
-    on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
-    t: &DesignTokens,
-) -> AnyElement {
-    div()
-        .id(id)
-        .size(t.scale.gamepad_action_icon_btn())
-        .rounded(t.radius.md)
-        .bg(t.colors.bg_surface)
-        .border_1()
-        .border_color(t.colors.border_subtle)
-        .when(interactive, |d| {
-            d.cursor_pointer()
-                .hover(|s| {
-                    s.bg(t.colors.bg_surface_hover)
-                        .border_color(t.colors.accent_primary)
-                })
-                .on_click(move |_, window, cx| on_click(window, cx))
-        })
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            svg()
-                .path(icon_path)
-                .size(t.scale.icon_md())
-                .text_color(t.colors.text_primary),
         )
         .into_any_element()
 }

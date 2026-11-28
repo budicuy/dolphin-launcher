@@ -1,4 +1,4 @@
-use gpui::{Context, ParentElement, Styled, Window, div};
+use gpui::{Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div};
 use hyperx_app_state::format_bytes;
 use hyperx_components::RadioItem;
 use hyperx_components::tokens::DesignTokens;
@@ -45,16 +45,44 @@ impl GameSettingsModal {
                             .text_color(t.colors.text_secondary)
                             .child("Game Executable Path (.exe)"),
                     )
-                    .child(self.gamepad_focus_ring(
-                        if self.is_gamepad_target_focused(SettingsFocusTarget::ExecutableBrowse, cx) {
-                            SettingsFocusTarget::ExecutableBrowse
-                        } else {
-                            SettingsFocusTarget::ExecutableText
-                        },
-                        t,
-                        cx,
-                        self.executable_path_input.clone(),
-                    )),
+                    .child({
+                        let bounds_map = std::rc::Rc::clone(&self.focus_bounds);
+                        let exec_focused = self
+                            .is_gamepad_target_focused(SettingsFocusTarget::ExecutableText, cx)
+                            || self.is_gamepad_target_focused(
+                                SettingsFocusTarget::ExecutableBrowse,
+                                cx,
+                            );
+                        div()
+                            .id("gs_exec_path_focus_ring")
+                            .rounded(t.radius.md)
+                            .border_2()
+                            .border_color(if exec_focused {
+                                t.colors.border_focus
+                            } else {
+                                t.colors.transparent
+                            })
+                            .on_prepaint(move |info, _window, _cx| {
+                                let bounds = info.bounds;
+                                let mut left_bounds = bounds;
+                                left_bounds.size.width = bounds.size.width * 0.75;
+                                let mut right_bounds = bounds;
+                                right_bounds.origin.x =
+                                    bounds.origin.x + left_bounds.size.width;
+                                right_bounds.size.width = bounds.size.width * 0.25;
+                                crate::gamepad::record_focus_bounds(
+                                    &bounds_map,
+                                    SettingsFocusTarget::ExecutableText,
+                                    left_bounds,
+                                );
+                                crate::gamepad::record_focus_bounds(
+                                    &bounds_map,
+                                    SettingsFocusTarget::ExecutableBrowse,
+                                    right_bounds,
+                                );
+                            })
+                            .child(self.executable_path_input.clone())
+                    }),
             )
             .child(
                 div()

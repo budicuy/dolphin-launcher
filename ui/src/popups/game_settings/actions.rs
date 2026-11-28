@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use gpui::{App, Context, Focusable, ParentElement, Pixels, Point, Styled, Window};
+use gpui::{
+    App, Context, ElementId, Focusable, InteractiveElement, ParentElement, Pixels, Point,
+    StatefulInteractiveElement, Styled, Window,
+};
 use hyperx_components::tokens::ThemeExt;
 use hyperx_domain::{
     ExternalTarget, GameSettingTab, InstallSettingPatch, OptionalPackAction, VerifyScope,
@@ -8,10 +11,13 @@ use hyperx_domain::{
 use hyperx_game_settings_ctrl::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
+use hyperx_gamepad::{Direction, GamepadCommand};
 
-use super::{GameSettingsModal, SettingsFocusTarget};
-use crate::gamepad::{current_input_mode, cycle_index, scroll_handle_by_gamepad};
+use super::{EmbeddedNavOutcome, GameSettingsModal, SettingsFocusTarget};
+use crate::gamepad::{
+    SpatialNavResult, navigate_spatial_2d, record_focus_bounds, scroll_handle_by_gamepad,
+    should_show_focus_ring,
+};
 
 impl GameSettingsModal {
     pub fn verify_files(&mut self, scope: VerifyScope, cx: &mut Context<Self>) {
@@ -443,6 +449,9 @@ impl GameSettingsModal {
         self.edit_state.reset();
         self.confirm_overlay_confirm_selected = false;
         self.gamepad_focus = None;
+        self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+            dd.close(cx);
+        });
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();
@@ -461,7 +470,7 @@ impl GameSettingsModal {
     }
 
     pub(crate) fn is_gamepad_target_focused(&self, target: SettingsFocusTarget, cx: &App) -> bool {
-        current_input_mode(cx) == InputMode::Gamepad && self.gamepad_focus == Some(target)
+        should_show_focus_ring(cx) && self.gamepad_focus == Some(target)
     }
 
     pub(crate) fn gamepad_focus_ring(
@@ -470,15 +479,20 @@ impl GameSettingsModal {
         t: &hyperx_components::tokens::DesignTokens,
         cx: &App,
         child: impl gpui::IntoElement,
-    ) -> gpui::Div {
+    ) -> gpui::Stateful<gpui::Div> {
         let focused = self.is_gamepad_target_focused(target, cx);
+        let bounds_map = std::rc::Rc::clone(&self.focus_bounds);
         gpui::div()
+            .id(ElementId::Name(format!("gs_focus_{target:?}").into()))
             .rounded(t.radius.md)
             .border_2()
             .border_color(if focused {
                 t.colors.border_focus
             } else {
                 t.colors.transparent
+            })
+            .on_prepaint(move |info, _window, _cx| {
+                record_focus_bounds(&bounds_map, target, info.bounds);
             })
             .child(child)
     }
@@ -500,40 +514,45 @@ impl GameSettingsModal {
             .unwrap_or_default()
     }
 
-    pub fn focus_targets_for_active_tab(&self, cx: &App) -> Vec<SettingsFocusTarget> {
-        let mut targets = if self.embedded_mode {
-            Vec::new()
-        } else {
-            vec![SettingsFocusTarget::Tab(self.ctrl.active_tab)]
-        };
+    pub fn focus_rows_for_active_tab(&self, cx: &App) -> Vec<Vec<SettingsFocusTarget>> {
+        let mut rows = Vec::new();
+        if !self.embedded_mode {
+            rows.push(vec![SettingsFocusTarget::Tab(self.ctrl.active_tab)]);
+        }
         match self.ctrl.active_tab {
             GameSettingTab::Launch => {
-                targets.push(SettingsFocusTarget::ExecutableText);
-                targets.push(SettingsFocusTarget::ExecutableBrowse);
-                targets.push(SettingsFocusTarget::LaunchArgs);
-                targets.push(SettingsFocusTarget::EnvVars);
+                rows.push(vec![
+                    SettingsFocusTarget::ExecutableText,
+                    SettingsFocusTarget::ExecutableBrowse,
+                ]);
+                rows.push(vec![SettingsFocusTarget::LaunchArgs]);
+                rows.push(vec![SettingsFocusTarget::EnvVars]);
                 if self.active_game_id(cx).eq_ignore_ascii_case("wuwa") {
-                    targets.push(SettingsFocusTarget::WuwaQuality(0));
-                    targets.push(SettingsFocusTarget::WuwaQuality(1));
-                    targets.push(SettingsFocusTarget::WuwaQuality(2));
+                    rows.push(vec![SettingsFocusTarget::WuwaQuality(0)]);
+                    rows.push(vec![SettingsFocusTarget::WuwaQuality(1)]);
+                    rows.push(vec![SettingsFocusTarget::WuwaQuality(2)]);
                 }
             }
             GameSettingTab::Compat => {
-                targets.push(SettingsFocusTarget::Mangohud);
-                targets.push(SettingsFocusTarget::Gamemode);
-                targets.push(SettingsFocusTarget::Gamescope);
-                targets.push(SettingsFocusTarget::GamescopeArgs);
+                rows.push(vec![SettingsFocusTarget::Mangohud]);
+                rows.push(vec![SettingsFocusTarget::Gamemode]);
+                rows.push(vec![SettingsFocusTarget::Gamescope]);
+                rows.push(vec![SettingsFocusTarget::GamescopeArgs]);
             }
             GameSettingTab::Shader => {
-                targets.push(SettingsFocusTarget::ShaderSizeDropdown);
-                targets.push(SettingsFocusTarget::ShaderOpenFolder);
-                targets.push(SettingsFocusTarget::ShaderClearCache);
+                rows.push(vec![SettingsFocusTarget::ShaderSizeDropdown]);
+                rows.push(vec![
+                    SettingsFocusTarget::ShaderOpenFolder,
+                    SettingsFocusTarget::ShaderClearCache,
+                ]);
             }
             GameSettingTab::Manage => {
-                targets.push(SettingsFocusTarget::RepairCoreOnly);
-                targets.push(SettingsFocusTarget::RepairAll);
+                rows.push(vec![
+                    SettingsFocusTarget::RepairCoreOnly,
+                    SettingsFocusTarget::RepairAll,
+                ]);
                 if self.ctrl.packs_error.is_some() {
-                    targets.push(SettingsFocusTarget::PreflightRetry);
+                    rows.push(vec![SettingsFocusTarget::PreflightRetry]);
                 }
                 for (idx, pack) in self.ctrl.available_optional_packages.iter().enumerate() {
                     let is_installed = self
@@ -542,27 +561,132 @@ impl GameSettingsModal {
                         .iter()
                         .any(|id| id.eq_ignore_ascii_case(&pack.id));
                     if is_installed {
-                        targets.push(SettingsFocusTarget::PackRepair(idx));
-                        targets.push(SettingsFocusTarget::PackRemove(idx));
+                        rows.push(vec![
+                            SettingsFocusTarget::PackRepair(idx),
+                            SettingsFocusTarget::PackRemove(idx),
+                        ]);
                     } else {
-                        targets.push(SettingsFocusTarget::PackInstall(idx));
+                        rows.push(vec![SettingsFocusTarget::PackInstall(idx)]);
                     }
                 }
-                targets.push(SettingsFocusTarget::OpenInstallDir);
-                targets.push(SettingsFocusTarget::OpenPrefixDir);
+                rows.push(vec![SettingsFocusTarget::OpenInstallDir]);
+                rows.push(vec![SettingsFocusTarget::OpenPrefixDir]);
             }
             GameSettingTab::Uninstall => {
-                targets.push(SettingsFocusTarget::DeleteGameFiles);
-                targets.push(SettingsFocusTarget::DeletePrefix);
-                targets.push(SettingsFocusTarget::AckToggle);
-                targets.push(SettingsFocusTarget::ConfirmUninstall);
+                rows.push(vec![SettingsFocusTarget::DeleteGameFiles]);
+                rows.push(vec![SettingsFocusTarget::DeletePrefix]);
+                rows.push(vec![SettingsFocusTarget::AckToggle]);
+                rows.push(vec![SettingsFocusTarget::ConfirmUninstall]);
             }
         }
-        if !self.embedded_mode {
-            targets.push(SettingsFocusTarget::Close);
+        if !self.embedded_mode
+            || matches!(
+                self.ctrl.active_tab,
+                GameSettingTab::Launch | GameSettingTab::Compat
+            )
+        {
+            if self.embedded_mode {
+                rows.push(vec![SettingsFocusTarget::Save]);
+            } else {
+                rows.push(vec![
+                    SettingsFocusTarget::Close,
+                    SettingsFocusTarget::Save,
+                ]);
+            }
         }
-        targets.push(SettingsFocusTarget::Save);
-        targets
+        rows
+    }
+
+    pub fn focus_targets_for_active_tab(&self, cx: &App) -> Vec<SettingsFocusTarget> {
+        self.focus_rows_for_active_tab(cx)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    pub fn focus_first_control(&mut self, cx: &mut Context<Self>) -> bool {
+        let rows = self.focus_rows_for_active_tab(cx);
+        let Some(first) = rows.into_iter().flatten().next() else {
+            return false;
+        };
+        self.gamepad_focus = Some(first);
+        self.body_scroll
+            .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
+        cx.notify();
+        true
+    }
+
+    pub fn clear_gamepad_focus(&mut self, cx: &mut Context<Self>) {
+        if self.gamepad_focus.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub fn handle_embedded_navigate(
+        &mut self,
+        dir: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> EmbeddedNavOutcome {
+        if self.has_confirmation_overlay()
+            || self.shader_cache_size_dropdown.read(cx).is_open()
+            || self.edit_state.is_editing()
+        {
+            self.handle_gamepad_command(GamepadCommand::Navigate(dir), window, cx);
+            return EmbeddedNavOutcome::Handled;
+        }
+        let rows = self.focus_rows_for_active_tab(cx);
+        match navigate_spatial_2d(
+            self.gamepad_focus.as_ref(),
+            &rows,
+            &self.focus_bounds.borrow(),
+            dir,
+        ) {
+            SpatialNavResult::Moved(next) => {
+                self.gamepad_focus = Some(next);
+                self.ensure_focused_visible(next);
+                cx.notify();
+                EmbeddedNavOutcome::Handled
+            }
+            SpatialNavResult::Boundary(Direction::Up) => {
+                self.gamepad_focus = None;
+                cx.notify();
+                EmbeddedNavOutcome::ExitTop
+            }
+            SpatialNavResult::Boundary(_) | SpatialNavResult::Stayed => EmbeddedNavOutcome::Handled,
+        }
+    }
+
+    pub(crate) fn ensure_focused_visible(&self, target: SettingsFocusTarget) {
+        let bounds_map = self.focus_bounds.borrow();
+        let Some(rect) = bounds_map.get(&target) else {
+            return;
+        };
+        let vp = self.body_scroll.bounds();
+        let vp_h = f32::from(vp.size.height);
+        if vp_h <= 0.0 {
+            return;
+        }
+        let vp_top = f32::from(vp.origin.y);
+        let vp_bottom = vp_top + vp_h;
+        let margin = 12.0;
+        let mut offset = self.body_scroll.offset();
+        let max_y = f32::from(self.body_scroll.max_offset().y);
+        let cur_y = f32::from(offset.y);
+        let next_y = if rect.y < vp_top + margin {
+            cur_y + (vp_top + margin - rect.y)
+        } else if rect.bottom() > vp_bottom - margin {
+            cur_y - (rect.bottom() - (vp_bottom - margin))
+        } else {
+            return;
+        };
+        let clamped = if max_y > 0.0 {
+            next_y.clamp(-max_y, 0.0)
+        } else {
+            0.0
+        };
+        offset.y = Pixels::from(clamped);
+        self.body_scroll.set_offset(offset);
     }
 
     pub fn handle_gamepad_command(
@@ -618,6 +742,45 @@ impl GameSettingsModal {
             }
         }
 
+        if self.shader_cache_size_dropdown.read(cx).is_open() {
+            match cmd {
+                GamepadCommand::Navigate(Direction::Up) => {
+                    self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                        dd.move_highlight(-1, cx);
+                    });
+                    return true;
+                }
+                GamepadCommand::Navigate(Direction::Down) => {
+                    self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                        dd.move_highlight(1, cx);
+                    });
+                    return true;
+                }
+                GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
+                    return true;
+                }
+                GamepadCommand::Confirm => {
+                    if let Some(selected_gb) = self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                        let on_select = dd.on_select.take();
+                        let res = dd.confirm_highlighted(window, cx);
+                        dd.on_select = on_select;
+                        res
+                    }) {
+                        self.select_shader_cache_size(selected_gb, cx);
+                    }
+                    return true;
+                }
+                GamepadCommand::Back => {
+                    self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                        dd.close(cx);
+                    });
+                    cx.notify();
+                    return true;
+                }
+                _ => return true,
+            }
+        }
+
         match cmd {
             GamepadCommand::PrevTab | GamepadCommand::NextTab => {
                 if self.embedded_mode {
@@ -628,6 +791,9 @@ impl GameSettingsModal {
                 if next_tab == GameSettingTab::Shader {
                     self.refresh_shader_cache_info(cx);
                 }
+                self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                    dd.close(cx);
+                });
                 self.edit_state.reset();
                 self.body_scroll.set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
                 let targets = self.focus_targets_for_active_tab(cx);
@@ -643,78 +809,40 @@ impl GameSettingsModal {
                 true
             }
             GamepadCommand::Navigate(dir) => {
-                let targets = self.focus_targets_for_active_tab(cx);
-                if targets.is_empty() {
+                if !self.embedded_mode
+                    && matches!(self.gamepad_focus, Some(SettingsFocusTarget::Tab(_)))
+                    && matches!(dir, Direction::Left | Direction::Right)
+                {
+                    let is_left = matches!(dir, Direction::Left);
+                    let next_tab = self.ctrl.step_tab(is_left);
+                    if next_tab == GameSettingTab::Shader {
+                        self.refresh_shader_cache_info(cx);
+                    }
+                    self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                        dd.close(cx);
+                    });
+                    self.edit_state.reset();
+                    self.body_scroll
+                        .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
+                    self.gamepad_focus = Some(SettingsFocusTarget::Tab(next_tab));
+                    cx.notify();
+                    return true;
+                }
+                let rows = self.focus_rows_for_active_tab(cx);
+                if rows.is_empty() {
                     return false;
                 }
-                let current_idx = self
-                    .gamepad_focus
-                    .and_then(|t| targets.iter().position(|&item| item == t));
-
-                match dir {
-                    Direction::Left | Direction::Right => {
-                        let is_left = matches!(dir, Direction::Left);
-                        if matches!(
-                            self.gamepad_focus,
-                            Some(SettingsFocusTarget::Tab(_))
-                        ) {
-                            let next_tab = self.ctrl.step_tab(is_left);
-                            if next_tab == GameSettingTab::Shader {
-                                self.refresh_shader_cache_info(cx);
-                            }
-                            self.edit_state.reset();
-                            self.body_scroll
-                                .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
-                            self.gamepad_focus = Some(SettingsFocusTarget::Tab(next_tab));
-                            cx.notify();
-                            return true;
-                        }
-                        let paired = match self.gamepad_focus {
-                            Some(SettingsFocusTarget::ExecutableText) => {
-                                Some(SettingsFocusTarget::ExecutableBrowse)
-                            }
-                            Some(SettingsFocusTarget::ExecutableBrowse) => {
-                                Some(SettingsFocusTarget::ExecutableText)
-                            }
-                            Some(SettingsFocusTarget::RepairCoreOnly) => {
-                                Some(SettingsFocusTarget::RepairAll)
-                            }
-                            Some(SettingsFocusTarget::RepairAll) => {
-                                Some(SettingsFocusTarget::RepairCoreOnly)
-                            }
-                            Some(SettingsFocusTarget::PackRepair(i)) => {
-                                Some(SettingsFocusTarget::PackRemove(i))
-                            }
-                            Some(SettingsFocusTarget::PackRemove(i)) => {
-                                Some(SettingsFocusTarget::PackRepair(i))
-                            }
-                            Some(SettingsFocusTarget::Close) => Some(SettingsFocusTarget::Save),
-                            Some(SettingsFocusTarget::Save) => Some(SettingsFocusTarget::Close),
-                            _ => None,
-                        };
-                        if let Some(pair_target) = paired
-                            && targets.contains(&pair_target)
-                        {
-                            self.gamepad_focus = Some(pair_target);
-                            cx.notify();
-                            return true;
-                        }
-                        let delta = if is_left { -1 } else { 1 };
-                        if let Some(next_idx) = cycle_index(current_idx, targets.len(), delta) {
-                            self.gamepad_focus = Some(targets[next_idx]);
-                            cx.notify();
-                        }
-                        true
-                    }
-                    Direction::Up | Direction::Down => {
-                        let delta = if matches!(dir, Direction::Up) { -1 } else { 1 };
-                        if let Some(next_idx) = cycle_index(current_idx, targets.len(), delta) {
-                            self.gamepad_focus = Some(targets[next_idx]);
-                            cx.notify();
-                        }
-                        true
-                    }
+                if let SpatialNavResult::Moved(next) = navigate_spatial_2d(
+                    self.gamepad_focus.as_ref(),
+                    &rows,
+                    &self.focus_bounds.borrow(),
+                    dir,
+                ) {
+                    self.gamepad_focus = Some(next);
+                    self.ensure_focused_visible(next);
+                    cx.notify();
                 }
+                true
             }
             GamepadCommand::Confirm => {
                 let targets = self.focus_targets_for_active_tab(cx);
@@ -912,15 +1040,10 @@ impl GameSettingsModal {
                 self.save_settings(cx);
             }
             SettingsFocusTarget::ShaderSizeDropdown => {
-                let current_idx = hyperx_game_settings_ctrl::shader_cache_size_index(
-                    self.ctrl.active_shader_cache_size_gb,
-                );
-                let next_idx = (current_idx + 1) % hyperx_domain::SHADER_CACHE_SIZE_OPTIONS_GB.len();
-                let next_gb = hyperx_domain::SHADER_CACHE_SIZE_OPTIONS_GB[next_idx];
                 self.shader_cache_size_dropdown.update(cx, |dd, cx| {
-                    dd.set_selected_index(Some(next_idx), cx);
+                    dd.open_menu(cx);
                 });
-                self.select_shader_cache_size(next_gb, cx);
+                cx.notify();
             }
             SettingsFocusTarget::ShaderOpenFolder => {
                 self.open_shader_cache_folder(cx);

@@ -21,11 +21,20 @@ use hyperx_game_settings_ctrl::{
     game_setting_tab_label, resolve_active_wuwa_quality, shader_cache_size_index,
     shader_cache_size_option_label,
 };
-use hyperx_gamepad::InputMode;
 
 use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
-use crate::gamepad::{TwoStageEditState, current_input_mode};
+use crate::gamepad::{
+    FocusBoundsMap, TwoStageEditState, new_focus_bounds_map, record_focus_bounds,
+    should_show_focus_ring,
+};
+
+/// Outcome of 2D directional navigation inside an embedded `GameSettingsModal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmbeddedNavOutcome {
+    Handled,
+    ExitTop,
+}
 
 /// Focus targets navigable by gamepad across all 5 tabs of `GameSettingsModal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +74,29 @@ pub enum SettingsFocusTarget {
     Save,
 }
 
+impl std::hash::Hash for SettingsFocusTarget {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            Self::Tab(tab) => {
+                let idx: u8 = match tab {
+                    GameSettingTab::Launch => 0,
+                    GameSettingTab::Compat => 1,
+                    GameSettingTab::Shader => 2,
+                    GameSettingTab::Manage => 3,
+                    GameSettingTab::Uninstall => 4,
+                };
+                idx.hash(state);
+            }
+            Self::WuwaQuality(i)
+            | Self::PackInstall(i)
+            | Self::PackRepair(i)
+            | Self::PackRemove(i) => i.hash(state),
+            _ => {}
+        }
+    }
+}
+
 /// 5-tab Linux Game Settings modal view.
 pub mod actions;
 pub mod tabs;
@@ -95,6 +127,7 @@ pub struct GameSettingsModal {
     pub(crate) edit_state: TwoStageEditState,
     pub(crate) confirm_overlay_confirm_selected: bool,
     pub(crate) gamepad_focus: Option<SettingsFocusTarget>,
+    pub(crate) focus_bounds: FocusBoundsMap<SettingsFocusTarget>,
     pub(crate) embedded_mode: bool,
 
     // Inputs & toggles allocated once in `new()`
@@ -277,6 +310,7 @@ impl GameSettingsModal {
             edit_state: TwoStageEditState::default(),
             confirm_overlay_confirm_selected: false,
             gamepad_focus: None,
+            focus_bounds: new_focus_bounds_map(),
             embedded_mode: false,
 
             executable_path_input,
@@ -535,6 +569,7 @@ impl Focusable for GameSettingsModal {
 
 impl Render for GameSettingsModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus_bounds.borrow_mut().clear();
         let t = *cx.tokens();
 
         let active_tab = self.ctrl.active_tab;
@@ -617,6 +652,7 @@ impl Render for GameSettingsModal {
                 }))
                 .child(tab_label);
 
+            let tab_bounds_map = std::rc::Rc::clone(&self.focus_bounds);
             let focused_tab_wrapper = div()
                 .id(gpui::ElementId::Name(format!("tab_focus_{:?}", tab).into()))
                 .track_focus(tab_focus)
@@ -626,6 +662,9 @@ impl Render for GameSettingsModal {
                     t.colors.border_focus
                 } else {
                     t.colors.transparent
+                })
+                .on_prepaint(move |info, _window, _cx| {
+                    record_focus_bounds(&tab_bounds_map, SettingsFocusTarget::Tab(tab), info.bounds);
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
@@ -704,6 +743,7 @@ impl Render for GameSettingsModal {
             },
         );
         let save_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Save, cx);
+        let save_bounds_map = std::rc::Rc::clone(&self.focus_bounds);
 
         let mut root = if self.embedded_mode {
             let mut embedded_root = div()
@@ -728,12 +768,20 @@ impl Render for GameSettingsModal {
                         .pt(t.scale.space_xs())
                         .child(
                             div()
+                                .id("game_settings_embedded_save_ring")
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(if save_gp_focused {
                                     t.colors.border_focus
                                 } else {
                                     t.colors.transparent
+                                })
+                                .on_prepaint(move |info, _window, _cx| {
+                                    record_focus_bounds(
+                                        &save_bounds_map,
+                                        SettingsFocusTarget::Save,
+                                        info.bounds,
+                                    );
                                 })
                                 .child(save_btn),
                         ),
@@ -759,6 +807,7 @@ impl Render for GameSettingsModal {
                 },
             );
             let close_gp_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Close, cx);
+            let close_bounds_map = std::rc::Rc::clone(&self.focus_bounds);
 
             let footer = div()
                 .flex()
@@ -768,6 +817,7 @@ impl Render for GameSettingsModal {
                 .w_full()
                 .child(
                     div()
+                        .id("game_settings_close_ring")
                         .rounded(t.radius.md)
                         .border_2()
                         .border_color(if close_gp_focused {
@@ -775,16 +825,31 @@ impl Render for GameSettingsModal {
                         } else {
                             t.colors.transparent
                         })
+                        .on_prepaint(move |info, _window, _cx| {
+                            record_focus_bounds(
+                                &close_bounds_map,
+                                SettingsFocusTarget::Close,
+                                info.bounds,
+                            );
+                        })
                         .child(close_btn),
                 )
                 .child(
                     div()
+                        .id("game_settings_save_ring")
                         .rounded(t.radius.md)
                         .border_2()
                         .border_color(if save_gp_focused {
                             t.colors.border_focus
                         } else {
                             t.colors.transparent
+                        })
+                        .on_prepaint(move |info, _window, _cx| {
+                            record_focus_bounds(
+                                &save_bounds_map,
+                                SettingsFocusTarget::Save,
+                                info.bounds,
+                            );
                         })
                         .child(save_btn),
                 );
@@ -903,7 +968,7 @@ impl Render for GameSettingsModal {
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(
-                                    if current_input_mode(cx) == InputMode::Gamepad
+                                    if should_show_focus_ring(cx)
                                         && !self.confirm_overlay_confirm_selected
                                     {
                                         t.colors.border_focus
@@ -918,7 +983,7 @@ impl Render for GameSettingsModal {
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(
-                                    if current_input_mode(cx) == InputMode::Gamepad
+                                    if should_show_focus_ring(cx)
                                         && self.confirm_overlay_confirm_selected
                                     {
                                         t.colors.border_focus
@@ -1019,7 +1084,7 @@ impl Render for GameSettingsModal {
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(
-                                    if current_input_mode(cx) == InputMode::Gamepad
+                                    if should_show_focus_ring(cx)
                                         && !self.confirm_overlay_confirm_selected
                                     {
                                         t.colors.border_focus
@@ -1034,7 +1099,7 @@ impl Render for GameSettingsModal {
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(
-                                    if current_input_mode(cx) == InputMode::Gamepad
+                                    if should_show_focus_ring(cx)
                                         && self.confirm_overlay_confirm_selected
                                     {
                                         t.colors.border_focus
@@ -1114,7 +1179,7 @@ impl Render for GameSettingsModal {
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(
-                                    if current_input_mode(cx) == InputMode::Gamepad
+                                    if should_show_focus_ring(cx)
                                         && !self.confirm_overlay_confirm_selected
                                     {
                                         t.colors.border_focus
@@ -1129,7 +1194,7 @@ impl Render for GameSettingsModal {
                                 .rounded(t.radius.md)
                                 .border_2()
                                 .border_color(
-                                    if current_input_mode(cx) == InputMode::Gamepad
+                                    if should_show_focus_ring(cx)
                                         && self.confirm_overlay_confirm_selected
                                     {
                                         t.colors.border_focus
@@ -1206,6 +1271,9 @@ impl GameSettingsModal {
         if tab == GameSettingTab::Shader {
             self.refresh_shader_cache_info(cx);
         }
+        self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+            dd.close(cx);
+        });
         self.edit_state.reset();
         self.body_scroll
             .set_offset(gpui::Point::new(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
@@ -1213,12 +1281,14 @@ impl GameSettingsModal {
         cx.notify();
     }
 
-    /// Returns `true` when Back/Escape should be consumed by text editing or an inline overlay.
-    pub fn is_capturing_back(&self) -> bool {
+    /// Returns `true` when Back/Escape should be consumed by text editing, an open dropdown,
+    /// or an inline confirmation overlay.
+    pub fn is_capturing_back(&self, cx: &App) -> bool {
         Self::compute_is_capturing_back(&self.edit_state, &self.ctrl)
+            || self.shader_cache_size_dropdown.read(cx).is_open()
     }
 
-    /// Dismisses any active confirmation overlay or text edit state, returning `true` if handled.
+    /// Dismisses any active confirmation overlay, open dropdown, or text edit state, returning `true` if handled.
     pub fn dismiss_back_capture(&mut self, cx: &mut Context<Self>) -> bool {
         if self.ctrl.pending_shader_clear {
             self.cancel_clear_shader_cache(cx);
@@ -1232,35 +1302,18 @@ impl GameSettingsModal {
             self.cancel_wuwa_quality_download(cx);
             return true;
         }
+        if self.shader_cache_size_dropdown.read(cx).is_open() {
+            self.shader_cache_size_dropdown.update(cx, |dd, cx| {
+                dd.close(cx);
+            });
+            cx.notify();
+            return true;
+        }
         if self.edit_state.exit() {
             cx.notify();
             return true;
         }
         false
-    }
-
-    /// Triggers file verification/repair for the currently loaded install.
-    pub fn trigger_verify_repair(
-        &mut self,
-        scope: hyperx_domain::VerifyScope,
-        cx: &mut Context<Self>,
-    ) {
-        self.verify_files(scope, cx);
-    }
-
-    /// Opens the install directory of the currently loaded game in the system file manager.
-    pub fn trigger_open_install_dir(&mut self, cx: &mut Context<Self>) {
-        let id = self.ctrl.install_id.clone();
-        if let Some(path) = self
-            .library
-            .read(cx)
-            .details
-            .get(&id)
-            .map(|d| d.install_path.clone())
-            .filter(|p| !p.trim().is_empty())
-        {
-            self.open_directory(path, cx);
-        }
     }
 
     pub(crate) fn compute_is_capturing_back(
@@ -1331,8 +1384,13 @@ impl GameSettingsModal {
         }
         if !embedded_mode {
             targets.push(SettingsFocusTarget::Close);
+            targets.push(SettingsFocusTarget::Save);
+        } else if matches!(
+            ctrl.active_tab,
+            GameSettingTab::Launch | GameSettingTab::Compat
+        ) {
+            targets.push(SettingsFocusTarget::Save);
         }
-        targets.push(SettingsFocusTarget::Save);
         targets
     }
 }
@@ -1464,6 +1522,22 @@ mod tests {
         );
         assert!(!embedded_targets.contains(&SettingsFocusTarget::Close));
         assert!(embedded_targets.contains(&SettingsFocusTarget::Save));
+
+        for tab in [
+            GameSettingTab::Shader,
+            GameSettingTab::Manage,
+            GameSettingTab::Uninstall,
+        ] {
+            let tab_ctrl = GameSettingsController {
+                active_tab: tab,
+                ..Default::default()
+            };
+            let targets = GameSettingsModal::compute_focus_targets(&tab_ctrl, true);
+            assert!(
+                !targets.contains(&SettingsFocusTarget::Save),
+                "embedded tab {tab:?} must not include phantom Save target"
+            );
+        }
 
         let desktop_targets = GameSettingsModal::compute_focus_targets(&ctrl, false);
         assert!(desktop_targets.contains(&SettingsFocusTarget::Tab(GameSettingTab::Launch)));

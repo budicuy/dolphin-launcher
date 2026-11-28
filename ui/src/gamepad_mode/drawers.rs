@@ -14,6 +14,7 @@ pub fn render_downloads_drawer(
     closing: bool,
     on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
+    cx: &gpui::App,
 ) -> AnyElement {
     let slide_dur = t.motion.drawer_slide();
     let max_h = f32::from(t.scale.gamepad_downloads_full_max_height());
@@ -105,7 +106,7 @@ pub fn render_downloads_drawer(
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(t.colors.text_primary)
-                                        .child("Close (B / Esc)"),
+                                        .child("Close"),
                                 ),
                         ),
                 )
@@ -117,6 +118,7 @@ pub fn render_downloads_drawer(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(panel.read(cx).scroll_handle())
                         .child(panel.clone()),
                 )
                 // Subtle centered bottom grab-handle pill
@@ -155,6 +157,7 @@ pub fn render_settings_drawer(
     closing: bool,
     on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
+    cx: &gpui::App,
 ) -> AnyElement {
     let slide_dur = t.motion.drawer_slide();
     let drawer_w = f32::from(t.scale.gamepad_settings_drawer_width());
@@ -255,6 +258,7 @@ pub fn render_settings_drawer(
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .track_scroll(panel.read(cx).scroll_handle())
                         .child(panel.clone()),
                 )
                 .with_animation(
