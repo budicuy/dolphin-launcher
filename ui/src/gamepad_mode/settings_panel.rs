@@ -12,8 +12,9 @@ use hyperx_app_state::format_bytes_compact;
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt, ToggleSwitch};
 use hyperx_domain::{
-    AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, NativeProtonStatus, ProtonHealth,
-    ProtonOperationState, RunningState,
+    AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, GlobalSettings,
+    GlobalSettingsPatch, NativeProtonStatus, ProtonHealth, ProtonOperationState, RunningState,
+    UpdateChannel,
 };
 use hyperx_gamepad::{Direction, GamepadCommand};
 use hyperx_launcher_settings::{
@@ -36,16 +37,18 @@ pub enum SettingsCategory {
     Storage,
     Proton,
     Prefixes,
+    Updates,
 }
 
 impl SettingsCategory {
     /// Ordered list of all settings categories in the left rail.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::General,
         Self::Downloads,
         Self::Storage,
         Self::Proton,
         Self::Prefixes,
+        Self::Updates,
     ];
 
     /// Display label for the category rail item and content header.
@@ -56,6 +59,7 @@ impl SettingsCategory {
             Self::Storage => "Paths & Storage",
             Self::Proton => "HyperX-Proton",
             Self::Prefixes => "Prefix Management",
+            Self::Updates => "Launcher Updates",
         }
     }
 
@@ -67,6 +71,7 @@ impl SettingsCategory {
             Self::Storage => "Default game installation and Wine prefix directories.",
             Self::Proton => "Managed Wine/Proton runtime status and updates.",
             Self::Prefixes => "Shared prefix overview and per-game Wine data cleanup.",
+            Self::Updates => "Update channel, startup check, and in-place launcher updates.",
         }
     }
 
@@ -78,6 +83,7 @@ impl SettingsCategory {
             Self::Storage => "icons/folder.svg",
             Self::Proton => "icons/cpu.svg",
             Self::Prefixes => "icons/layers.svg",
+            Self::Updates => "icons/refresh.svg",
         }
     }
 }
@@ -106,6 +112,10 @@ pub enum GamepadSettingsRow {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    UpdateChannel,
+    AutoCheckUpdates,
+    CheckForUpdates,
+    InstallOrRestart,
     DeleteGameInPrefix(String, String),
     DeleteLegacyPrefix(String),
 }
@@ -114,7 +124,11 @@ impl GamepadSettingsRow {
     fn is_horizontal_control(&self) -> bool {
         matches!(
             self,
-            Self::AccentTheme | Self::AfterLaunch | Self::DownloadWorkers | Self::SpeedLimit
+            Self::AccentTheme
+                | Self::AfterLaunch
+                | Self::DownloadWorkers
+                | Self::SpeedLimit
+                | Self::UpdateChannel
         )
     }
 }
@@ -136,6 +150,7 @@ pub struct GamepadSettingsPanel {
     startup_video_toggle: Entity<ToggleSwitch>,
     popup_notif_toggle: Entity<ToggleSwitch>,
     allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
+    auto_check_updates_toggle: Entity<ToggleSwitch>,
 
     focus_bounds: FocusBoundsMap<GamepadSettingsRow>,
     scroll_handle: ScrollHandle,
@@ -167,6 +182,8 @@ impl GamepadSettingsPanel {
         let popup_notif_toggle = cx.new(|_| ToggleSwitch::new(initial_popup_notif));
         let allow_downloads_while_playing_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.allow_downloads_while_playing));
+        let auto_check_updates_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.auto_check_updates));
 
         cx.observe(&gamepad_mode_ui_toggle, |this, toggle, cx| {
             let checked = toggle.read(cx).checked;
@@ -208,6 +225,14 @@ impl GamepadSettingsPanel {
         })
         .detach();
 
+        cx.observe(&auto_check_updates_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.state.auto_check_updates() {
+                this.set_auto_check_updates(checked, cx);
+            }
+        })
+        .detach();
+
         cx.observe(&session, |this, sess, cx| {
             let (next_settings, popup_enabled) = {
                 let s = sess.read(cx);
@@ -238,6 +263,7 @@ impl GamepadSettingsPanel {
             startup_video_toggle,
             popup_notif_toggle,
             allow_downloads_while_playing_toggle,
+            auto_check_updates_toggle,
             focus_bounds: new_focus_bounds_map(),
             scroll_handle: ScrollHandle::new(),
             pending_scroll_to_focus: false,
@@ -360,6 +386,21 @@ impl GamepadSettingsPanel {
                     if !pfx.is_shared {
                         rows.push(GamepadSettingsRow::DeleteLegacyPrefix(pfx.name.clone()));
                     }
+                }
+                rows
+            }
+            SettingsCategory::Updates => {
+                let app_update = &self.session.read(cx).app_update;
+                let op_active = Self::app_update_operation_active(app_update);
+                let mut rows = vec![
+                    GamepadSettingsRow::UpdateChannel,
+                    GamepadSettingsRow::AutoCheckUpdates,
+                ];
+                if !op_active {
+                    rows.push(GamepadSettingsRow::CheckForUpdates);
+                }
+                if Self::app_update_install_enabled(app_update) {
+                    rows.push(GamepadSettingsRow::InstallOrRestart);
                 }
                 rows
             }
@@ -628,6 +669,17 @@ impl GamepadSettingsPanel {
                 let next = step_speed_limit_kbps(current, delta);
                 self.set_speed_limit_kbps(next, cx);
             }
+            GamepadSettingsRow::UpdateChannel => {
+                let current = self.state.update_channel();
+                let next = if delta < 0 {
+                    UpdateChannel::Stable
+                } else {
+                    UpdateChannel::Rolling
+                };
+                if next != current {
+                    self.set_update_channel(next, cx);
+                }
+            }
             _ => {}
         }
     }
@@ -731,6 +783,27 @@ impl GamepadSettingsPanel {
             GamepadSettingsRow::ProtonRepair => {
                 self.repair_proton(cx);
             }
+            GamepadSettingsRow::UpdateChannel => {
+                let next = match self.state.update_channel() {
+                    UpdateChannel::Stable => UpdateChannel::Rolling,
+                    UpdateChannel::Rolling => UpdateChannel::Stable,
+                };
+                self.set_update_channel(next, cx);
+            }
+            GamepadSettingsRow::AutoCheckUpdates => {
+                let next = !self.auto_check_updates_toggle.read(cx).checked;
+                self.auto_check_updates_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_auto_check_updates(next, cx);
+            }
+            GamepadSettingsRow::CheckForUpdates => {
+                self.check_app_update(cx);
+            }
+            GamepadSettingsRow::InstallOrRestart => {
+                self.install_or_restart_app_update(cx);
+            }
             GamepadSettingsRow::DeleteGameInPrefix(prefix_name, install_id) => {
                 self.state
                     .request_delete_game_in_prefix(prefix_name, install_id);
@@ -807,6 +880,12 @@ impl GamepadSettingsPanel {
             if let Some(startup_video) = diff.startup_video_enabled {
                 self.startup_video_toggle.update(cx, |t, cx| {
                     t.checked = startup_video;
+                    cx.notify();
+                });
+            }
+            if let Some(auto_check) = diff.auto_check_updates {
+                self.auto_check_updates_toggle.update(cx, |t, cx| {
+                    t.checked = auto_check;
                     cx.notify();
                 });
             }
@@ -1100,6 +1179,152 @@ impl GamepadSettingsPanel {
         let env_managed = proton.externally_managed
             && proton.path.as_deref() != Some("/usr/share/hyperx-proton");
         op_active || game_running || env_managed
+    }
+
+    fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_update_channel(channel) else {
+            return;
+        };
+        self.session.update(cx, |sess, cx| {
+            sess.global_settings.update_channel = channel;
+            sess.app_update.channel = channel;
+            cx.notify();
+        });
+        self.spawn_update_global_settings(patch, "Failed to update launcher update channel", cx);
+        cx.notify();
+    }
+
+    fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_auto_check_updates(enabled) else {
+            return;
+        };
+        self.session.update(cx, |sess, cx| {
+            sess.global_settings.auto_check_updates = enabled;
+            cx.notify();
+        });
+        self.spawn_update_global_settings(
+            patch,
+            "Failed to update startup update check setting",
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn app_update_operation_active(status: &AppUpdateStatus) -> bool {
+        matches!(
+            status.operation,
+            AppUpdateOperationState::Checking
+                | AppUpdateOperationState::Downloading { .. }
+                | AppUpdateOperationState::Verifying
+                | AppUpdateOperationState::Applying
+        )
+    }
+
+    fn app_update_install_label(status: &AppUpdateStatus) -> &'static str {
+        if status.operation == AppUpdateOperationState::ReadyToRestart {
+            "Restart Now"
+        } else if status.is_channel_switch {
+            match status.channel {
+                UpdateChannel::Stable => "Switch to Stable & Restart",
+                UpdateChannel::Rolling => "Switch to Rolling & Restart",
+            }
+        } else {
+            "Update & Restart"
+        }
+    }
+
+    fn app_update_install_enabled(status: &AppUpdateStatus) -> bool {
+        status.managed_install
+            && !Self::app_update_operation_active(status)
+            && (status.operation == AppUpdateOperationState::ReadyToRestart
+                || status.update_available)
+    }
+
+    fn check_app_update(&mut self, cx: &mut Context<Self>) {
+        if Self::app_update_operation_active(&self.session.read(cx).app_update) {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| match backend.check_app_update().await {
+            Ok(status) => {
+                session.update(cx, |sess, cx| {
+                    sess.app_update = status;
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to check for launcher updates",
+                        true,
+                        Some(err.to_string()),
+                        "ui::gamepad_settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn install_or_restart_app_update(&mut self, cx: &mut Context<Self>) {
+        let status = self.session.read(cx).app_update.clone();
+        if !Self::app_update_install_enabled(&status) {
+            return;
+        }
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        if status.operation == AppUpdateOperationState::ReadyToRestart {
+            cx.spawn(async move |_, cx| {
+                if let Err(err) = backend.request_restart_for_update().await {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            "Update ready — close active game or downloads to restart",
+                            false,
+                            Some(err.to_string()),
+                            "ui::gamepad_settings",
+                        );
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+            return;
+        }
+
+        cx.spawn(async move |_, cx| match backend.install_app_update().await {
+            Ok(next_status) => {
+                let ready = next_status.operation == AppUpdateOperationState::ReadyToRestart;
+                session.update(cx, |sess, cx| {
+                    sess.app_update = next_status;
+                    cx.notify();
+                });
+                if ready && let Err(err) = backend.request_restart_for_update().await {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            "Update ready — close active game or downloads to restart",
+                            false,
+                            Some(err.to_string()),
+                            "ui::gamepad_settings",
+                        );
+                        cx.notify();
+                    });
+                }
+            }
+            Err(err) => {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to install launcher update",
+                        true,
+                        Some(err.to_string()),
+                        "ui::gamepad_settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn delete_prefix_confirmed(&mut self, prefix_name: String, cx: &mut Context<Self>) {
@@ -2263,6 +2488,346 @@ impl GamepadSettingsPanel {
         items
     }
 
+    fn render_updates_category(&self, t: &DesignTokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let app_update = self.session.read(cx).app_update.clone();
+        let op_active = Self::app_update_operation_active(&app_update);
+        let install_enabled = Self::app_update_install_enabled(&app_update);
+        let active_channel = self.state.update_channel();
+
+        let (badge_text, badge_color): (SharedString, _) = match &app_update.operation {
+            AppUpdateOperationState::Checking => ("Checking".into(), t.colors.accent_primary),
+            AppUpdateOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                ..
+            } => {
+                let label = if *total_bytes > 0 {
+                    let pct = ((*bytes_downloaded as f64 / *total_bytes as f64) * 100.0)
+                        .clamp(0.0, 100.0)
+                        .round() as u8;
+                    format!("Downloading {pct}%")
+                } else {
+                    "Downloading".to_string()
+                };
+                (label.into(), t.colors.accent_primary)
+            }
+            AppUpdateOperationState::Verifying => ("Verifying".into(), t.colors.accent_primary),
+            AppUpdateOperationState::Applying => ("Applying".into(), t.colors.accent_primary),
+            AppUpdateOperationState::ReadyToRestart => {
+                ("Ready to Restart".into(), t.colors.success)
+            }
+            AppUpdateOperationState::Failed(_) => ("Failed".into(), t.colors.danger),
+            AppUpdateOperationState::Idle => {
+                if !app_update.managed_install {
+                    ("Managed Externally".into(), t.colors.warning)
+                } else if app_update.update_available {
+                    ("Update Available".into(), t.colors.accent_primary)
+                } else {
+                    ("Up to Date".into(), t.colors.success)
+                }
+            }
+        };
+
+        let cur_ver = if app_update.current_version.is_empty() {
+            env!("CARGO_PKG_VERSION")
+        } else {
+            app_update.current_version.as_str()
+        };
+        let version_line = if app_update.current_commit.is_empty() {
+            format!("v{cur_ver}")
+        } else {
+            format!("v{cur_ver} · {}", app_update.current_commit)
+        };
+
+        let mut status_card = div()
+            .id("gp_set_updates_status_card")
+            .w_full()
+            .p(t.scale.space_md())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child("Launcher Version"),
+                    )
+                    .child(
+                        div()
+                            .px(t.scale.space_xs())
+                            .py(t.scale.space_xxs())
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.bg_surface_elevated)
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(badge_color)
+                            .child(badge_text),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child(version_line),
+            );
+
+        if app_update.update_available
+            && let Some(ref latest) = app_update.latest_version
+        {
+            let latest_line = match app_update.latest_commit.as_deref() {
+                Some(commit) if !commit.is_empty() => format!("Available: v{latest} · {commit}"),
+                _ => format!("Available: v{latest}"),
+            };
+            status_card = status_card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.accent_primary)
+                    .child(latest_line),
+            );
+        }
+
+        if app_update.update_available
+            && let Some(ref notes) = app_update.release_notes
+            && !notes.trim().is_empty()
+        {
+            let preview: String = notes.trim().chars().take(180).collect();
+            let preview = if notes.trim().chars().count() > 180 {
+                format!("{preview}...")
+            } else {
+                preview
+            };
+            status_card = status_card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(preview),
+            );
+        }
+
+        if !app_update.managed_install {
+            let reason = app_update
+                .unmanaged_reason
+                .as_deref()
+                .unwrap_or("Self-updates are disabled for externally managed installations.");
+            status_card = status_card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.warning)
+                    .child(reason.to_string()),
+            );
+        }
+
+        if let AppUpdateOperationState::Failed(ref err_msg) = app_update.operation {
+            status_card = status_card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.danger)
+                    .child(err_msg.clone()),
+            );
+        }
+
+        match &app_update.operation {
+            AppUpdateOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                speed_bps,
+            } => {
+                let ratio = if *total_bytes > 0 {
+                    (*bytes_downloaded as f64 / *total_bytes as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                let pct = (ratio * 100.0).round() as u8;
+                let mb_done = *bytes_downloaded as f64 / (1024.0 * 1024.0);
+                let mb_total = *total_bytes as f64 / (1024.0 * 1024.0);
+                let mb_speed = *speed_bps as f64 / (1024.0 * 1024.0);
+                let progress_label = if *total_bytes > 0 {
+                    format!("{pct}% · {mb_done:.1} MB / {mb_total:.1} MB · {mb_speed:.1} MB/s")
+                } else {
+                    format!("{mb_done:.1} MB · {mb_speed:.1} MB/s")
+                };
+                status_card = status_card.child(Self::render_progress_block(progress_label, ratio, t));
+            }
+            AppUpdateOperationState::Verifying => {
+                status_card = status_card.child(Self::render_progress_block(
+                    "Verifying SHA256 checksum...".to_string(),
+                    1.0,
+                    t,
+                ));
+            }
+            AppUpdateOperationState::Applying => {
+                status_card = status_card.child(Self::render_progress_block(
+                    "Applying launcher update atomically...".to_string(),
+                    1.0,
+                    t,
+                ));
+            }
+            _ => {}
+        }
+
+        let mut channel_pill = div()
+            .p(t.scale.space_xxs())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_input)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xxs());
+        for channel in [UpdateChannel::Stable, UpdateChannel::Rolling] {
+            let active = active_channel == channel;
+            channel_pill = channel_pill.child(
+                Button::new(channel.label())
+                    .id(format!("gp_set_update_channel_{}", channel.as_str()))
+                    .tone(if active {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_update_channel(channel, cx);
+                    })),
+            );
+        }
+
+        let install_label = Self::app_update_install_label(&app_update);
+        let install_primary = install_enabled;
+
+        vec![
+            status_card.into_any_element(),
+            self.row_container(
+                "gp_set_row_update_channel",
+                GamepadSettingsRow::UpdateChannel,
+                cx,
+                t,
+            )
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child("Update Channel"),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child("Stable releases or Rolling builds from main"),
+                    ),
+            )
+            .child(channel_pill)
+            .into_any_element(),
+            self.render_toggle_row(
+                "gp_set_row_auto_check_updates",
+                GamepadSettingsRow::AutoCheckUpdates,
+                "Check on Startup",
+                "Automatically check for launcher updates when opening",
+                &self.auto_check_updates_toggle,
+                cx,
+            ),
+            self.row_container(
+                "gp_set_row_app_check_update",
+                GamepadSettingsRow::CheckForUpdates,
+                cx,
+                t,
+            )
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .text_size(t.typography.sm())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_primary)
+                    .child("Check for Updates"),
+            )
+            .child(
+                Button::new("Check Update")
+                    .id("gp_set_app_check_btn")
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .disabled(op_active)
+                    .icon(
+                        svg()
+                            .path("icons/refresh.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_primary),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.check_app_update(cx);
+                    })),
+            )
+            .into_any_element(),
+            self.row_container(
+                "gp_set_row_app_install_restart",
+                GamepadSettingsRow::InstallOrRestart,
+                cx,
+                t,
+            )
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .text_size(t.typography.sm())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_primary)
+                    .child(install_label),
+            )
+            .child(
+                Button::new(install_label)
+                    .id("gp_set_app_install_restart_btn")
+                    .tone(if install_primary {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Secondary
+                    })
+                    .size(ButtonSize::Sm)
+                    .disabled(!install_enabled)
+                    .icon(
+                        svg()
+                            .path("icons/download.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(if install_primary {
+                                t.colors.text_on_accent
+                            } else {
+                                t.colors.text_primary
+                            }),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.install_or_restart_app_update(cx);
+                    })),
+            )
+            .into_any_element(),
+        ]
+    }
+
     fn render_confirm_banner(
         &self,
         id: &'static str,
@@ -2493,6 +3058,7 @@ impl Render for GamepadSettingsPanel {
             SettingsCategory::Storage => self.render_storage_category(cx),
             SettingsCategory::Proton => self.render_proton_category(&t, cx),
             SettingsCategory::Prefixes => self.render_prefixes_category(&t, cx),
+            SettingsCategory::Updates => self.render_updates_category(&t, cx),
         };
 
         let mut content = div()
@@ -2532,22 +3098,34 @@ mod tests {
     use gpui::{AppContext, WindowOptions};
     use hyperx_backend_api::BackendFuture;
     use hyperx_domain::{
-        BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, ExternalTarget,
-        GameAction, GamePreflightInfo, InstallCard, InstallDetails, InstallId,
-        InstallSettingPatch, OptionalPackAction, PrefixEntryInfo, QueueCommand, ShaderCacheInfo,
-        UninstallOptions, VerifyScope,
+        AppUpdateOperationState, AppUpdateStatus, BackendError, BackendEvent, BootstrapSnapshot,
+        CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo, InstallCard,
+        InstallDetails, InstallId, InstallSettingPatch, OptionalPackAction, PrefixEntryInfo,
+        QueueCommand, ShaderCacheInfo, UninstallOptions, UpdateChannel, VerifyScope,
     };
 
     use crate::assets::HyperxAssets;
 
     struct MockSettingsBackend {
         patches: Mutex<Vec<GlobalSettingsPatch>>,
+        check_app_update_calls: Mutex<usize>,
+        install_app_update_calls: Mutex<usize>,
+        request_restart_calls: Mutex<usize>,
+        check_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
+        install_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
+        request_restart_result: Mutex<Result<(), BackendError>>,
     }
 
     impl MockSettingsBackend {
         fn new() -> Self {
             Self {
                 patches: Mutex::new(Vec::new()),
+                check_app_update_calls: Mutex::new(0),
+                install_app_update_calls: Mutex::new(0),
+                request_restart_calls: Mutex::new(0),
+                check_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
+                install_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
+                request_restart_result: Mutex::new(Ok(())),
             }
         }
 
@@ -2556,6 +3134,27 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .clone()
+        }
+
+        fn check_app_update_count(&self) -> usize {
+            *self
+                .check_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn install_app_update_count(&self) -> usize {
+            *self
+                .install_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn request_restart_count(&self) -> usize {
+            *self
+                .request_restart_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
         }
     }
 
@@ -2683,6 +3282,42 @@ mod tests {
         fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
             ready(Ok(NativeProtonStatus::default()))
         }
+        fn check_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+            *self
+                .check_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .check_app_update_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
+        fn install_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+            *self
+                .install_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .install_app_update_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
+        fn request_restart_for_update(&self) -> BackendFuture<Result<(), BackendError>> {
+            *self
+                .request_restart_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .request_restart_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
         fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
             async_channel::unbounded().1
         }
@@ -2735,6 +3370,7 @@ mod tests {
                             SettingsCategory::Storage,
                             SettingsCategory::Proton,
                             SettingsCategory::Prefixes,
+                            SettingsCategory::Updates,
                         ] {
                             assert!(panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
@@ -2747,6 +3383,14 @@ mod tests {
                         // Clamp at bottom of rail
                         assert!(panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_category(), SettingsCategory::Updates);
+
+                        // Step back up to Prefixes to verify empty Prefixes stays in Rail
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
                             window,
                             cx
                         ));
@@ -3172,6 +3816,188 @@ mod tests {
                     .expect("panel read succeeds");
                     cx.quit();
                 });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn gamepad_settings_launcher_updates_rows_and_action_labels() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        *backend.install_app_update_result.lock().unwrap() = Ok(AppUpdateStatus {
+            managed_install: true,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..Default::default()
+        });
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) =
+                    cx.update(|cx| open_test_panel(cx, backend_c, Vec::new(), Vec::new()));
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        sess.app_update = AppUpdateStatus {
+                            current_version: "1.0.0".into(),
+                            current_commit: "abc1234".into(),
+                            current_channel: "stable".into(),
+                            channel: UpdateChannel::Stable,
+                            latest_version: Some("1.1.0".into()),
+                            update_available: true,
+                            is_channel_switch: false,
+                            managed_install: true,
+                            operation: AppUpdateOperationState::Idle,
+                            ..Default::default()
+                        };
+                        cx.notify();
+                    });
+                });
+
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        // Navigate rail down to Updates (5 steps from General)
+                        for _ in 0..5 {
+                            panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx,
+                            );
+                        }
+                        assert_eq!(panel.active_category(), SettingsCategory::Updates);
+
+                        let rows = panel.focus_rows(cx);
+                        assert_eq!(
+                            rows,
+                            vec![
+                                GamepadSettingsRow::UpdateChannel,
+                                GamepadSettingsRow::AutoCheckUpdates,
+                                GamepadSettingsRow::CheckForUpdates,
+                                GamepadSettingsRow::InstallOrRestart,
+                            ]
+                        );
+
+                        // Verify action labels across states
+                        assert_eq!(
+                            GamepadSettingsPanel::app_update_install_label(
+                                &session.read(cx).app_update
+                            ),
+                            "Update & Restart"
+                        );
+                        assert_eq!(
+                            GamepadSettingsPanel::app_update_install_label(&AppUpdateStatus {
+                                channel: UpdateChannel::Rolling,
+                                update_available: true,
+                                is_channel_switch: true,
+                                managed_install: true,
+                                ..Default::default()
+                            }),
+                            "Switch to Rolling & Restart"
+                        );
+                        assert_eq!(
+                            GamepadSettingsPanel::app_update_install_label(&AppUpdateStatus {
+                                channel: UpdateChannel::Stable,
+                                update_available: true,
+                                is_channel_switch: true,
+                                managed_install: true,
+                                ..Default::default()
+                            }),
+                            "Switch to Stable & Restart"
+                        );
+                        assert_eq!(
+                            GamepadSettingsPanel::app_update_install_label(&AppUpdateStatus {
+                                managed_install: true,
+                                operation: AppUpdateOperationState::ReadyToRestart,
+                                ..Default::default()
+                            }),
+                            "Restart Now"
+                        );
+                        assert!(!GamepadSettingsPanel::app_update_install_enabled(
+                            &AppUpdateStatus {
+                                managed_install: false,
+                                update_available: true,
+                                ..Default::default()
+                            }
+                        ));
+
+                        // Enter Content -> UpdateChannel -> Right cycles to Rolling
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&GamepadSettingsRow::UpdateChannel)
+                        );
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            session.read(cx).global_settings.update_channel,
+                            UpdateChannel::Rolling
+                        );
+
+                        // Down -> AutoCheckUpdates -> Confirm toggles OFF
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&GamepadSettingsRow::AutoCheckUpdates)
+                        );
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(!session.read(cx).global_settings.auto_check_updates);
+
+                        // Down -> CheckForUpdates -> Confirm triggers check_app_update
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&GamepadSettingsRow::CheckForUpdates)
+                        );
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+
+                        // Down -> InstallOrRestart -> Confirm triggers install + restart
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&GamepadSettingsRow::InstallOrRestart)
+                        );
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.update_channel == Some(UpdateChannel::Rolling)),
+                    "expected update_channel: Some(Rolling), got {patches:?}"
+                );
+                assert!(
+                    patches.iter().any(|p| p.auto_check_updates == Some(false)),
+                    "expected auto_check_updates: Some(false), got {patches:?}"
+                );
+                assert_eq!(backend.check_app_update_count(), 1);
+                assert_eq!(backend.install_app_update_count(), 1);
+                assert_eq!(backend.request_restart_count(), 1);
+
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });
