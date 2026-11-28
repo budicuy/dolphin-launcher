@@ -2,8 +2,8 @@
 
 **Tanggal:** 2026-11-29  
 **Proyek `motlab`:** `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/`  
-**Format:** Landscape 16:9 (`1920×1080`), `30 fps`, durasi total **`120.0s` (`2:00`)**  
-**Status:** Draft (Menunggu Persetujuan Desain)
+**Format:** Landscape 16:9 (`1920×1080`), **`60 fps`**, durasi total **`120.0s` (`2:00`)**  
+**Status:** Disetujui Pengguna (`1080p 60fps`)
 
 ---
 
@@ -58,7 +58,7 @@ Seluruh proyek disimpan terpisah di `/home/budicuy/Dokumen/PROJEK/dolphin-showca
 
 ```text
 dolphin-showcase-video/
-  project.json                    # fps: 30, qp: 20, 9 scenes (120.0s), 1 soundtrack + 1 sfx mix
+  project.json                    # fps: 60, qp: 20, 9 scenes (120.0s), 1 soundtrack + 1 sfx mix
   footage/
     mode-transition.mp4           # copy dari dolpin-transition-1080p60.mp4 (video-only saat mix!)
   assets/
@@ -131,7 +131,7 @@ Setiap scene mengikuti kontrak `motlab` (`canvas #c`, `window.renderAt(t)`, `win
 ## 7. Keputusan yang Diambil oleh Agent (*Agent Calls*)
 
 Hal-hal berikut diputuskan dengan default terbaik untuk video promo web SaaS (pengguna dapat mengubahnya sebelum menyetujui desain):
-1. **Framerate & Resolusi:** `1920×1080 @ 30 fps` (standar web promo 2 menit, halus & cepat di-export; bisa diubah ke `60 fps` jika diinginkan).
+1. **Framerate & Resolusi (Disetujui Pengguna):** `1920×1080 @ 60 fps` untuk gerak super halus di halaman web.
 2. **Musik di 5 Detik Pertama (Startup Intro):** Musik SaaS upbeat mulai mengalun lembut sejak `0:00` mengiringi intro startup (tanpa audio PS5 lama agar keseluruhan video 2 menit punya satu identitas audio yang ceria & konsisten).
 3. **Capture Screenshot Otomatis:** Mengambil screenshot langsung dari `/usr/local/bin/hyperx-launcher` via `grim` + `hyprctl` dengan backup/restore otomatis `config.json`, memotong titlebar OS / `"HyperX Gaming Launcher"`, dan menetralkan info pribadi (`Player` / `~/Games`).
 4. **Badge Penutup:** Menggunakan teks resmi **"Available on Flathub"** bersama **logo vektor resmi Flathub** varian gelap di bawah logo **Dolphin Launcher**.
