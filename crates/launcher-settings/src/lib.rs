@@ -13,6 +13,44 @@ pub fn validate_download_workers(val: &str) -> Result<u8, &'static str> {
     }
 }
 
+/// Ordered download speed limit presets in KB/s (`0` = Unlimited).
+pub const SPEED_LIMIT_PRESETS_KBPS: [u64; 6] = [0, 5_120, 10_240, 25_600, 51_200, 102_400];
+
+/// Steps download worker count by `delta`, clamping to `1..=8`.
+pub fn step_download_workers(current: u8, delta: i8) -> u8 {
+    (i16::from(current.clamp(1, 8)) + i16::from(delta)).clamp(1, 8) as u8
+}
+
+/// Steps download speed limit across [`SPEED_LIMIT_PRESETS_KBPS`], handling custom Classic Mode values.
+pub fn step_speed_limit_kbps(current: u64, delta: i8) -> u64 {
+    if delta > 0 {
+        SPEED_LIMIT_PRESETS_KBPS
+            .iter()
+            .copied()
+            .find(|&preset| preset > current)
+            .unwrap_or(SPEED_LIMIT_PRESETS_KBPS[SPEED_LIMIT_PRESETS_KBPS.len() - 1])
+    } else if delta < 0 {
+        SPEED_LIMIT_PRESETS_KBPS
+            .iter()
+            .copied()
+            .rfind(|&preset| preset < current)
+            .unwrap_or(SPEED_LIMIT_PRESETS_KBPS[0])
+    } else {
+        current
+    }
+}
+
+/// Formats a download speed limit in KB/s for UI display.
+pub fn format_speed_limit_label(kbps: u64) -> String {
+    if kbps == 0 {
+        "Unlimited".to_string()
+    } else if kbps.is_multiple_of(1024) {
+        format!("{} MB/s", kbps / 1024)
+    } else {
+        format!("{kbps} KB/s")
+    }
+}
+
 /// Validates download bandwidth throttle string (`0` = unlimited, otherwise non-negative KB/s).
 pub fn validate_speed_limit_kbps(val: &str) -> Result<u64, &'static str> {
     let trimmed = val.trim();
@@ -538,5 +576,31 @@ mod tests {
         let diff = compute_settings_sync_diff(&old, &new);
         assert_eq!(diff.gamepad_mode_ui, Some(true));
         assert_eq!(diff.ui_sound_effects, Some(false));
+    }
+
+    #[test]
+    fn step_download_workers_clamps_between_1_and_8() {
+        assert_eq!(step_download_workers(1, -1), 1);
+        assert_eq!(step_download_workers(6, 1), 7);
+        assert_eq!(step_download_workers(8, 1), 8);
+        assert_eq!(step_download_workers(0, 1), 2);
+    }
+
+    #[test]
+    fn step_and_format_speed_limit_handles_presets_and_custom_values() {
+        assert_eq!(format_speed_limit_label(0), "Unlimited");
+        assert_eq!(format_speed_limit_label(5_120), "5 MB/s");
+        assert_eq!(format_speed_limit_label(102_400), "100 MB/s");
+        assert_eq!(format_speed_limit_label(3_000), "3000 KB/s");
+
+        assert_eq!(step_speed_limit_kbps(0, -1), 0);
+        assert_eq!(step_speed_limit_kbps(0, 1), 5_120);
+        assert_eq!(step_speed_limit_kbps(51_200, 1), 102_400);
+        assert_eq!(step_speed_limit_kbps(102_400, 1), 102_400);
+        // Custom Classic Mode value steps cleanly into neighboring presets
+        assert_eq!(step_speed_limit_kbps(3_000, 1), 5_120);
+        assert_eq!(step_speed_limit_kbps(3_000, -1), 0);
+        assert_eq!(step_speed_limit_kbps(200_000, -1), 102_400);
+        assert_eq!(step_speed_limit_kbps(200_000, 1), 102_400);
     }
 }

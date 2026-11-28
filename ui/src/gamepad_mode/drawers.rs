@@ -5,8 +5,8 @@ use gpui::{
 use hyperx_components::tokens::DesignTokens;
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
-use crate::dynamic_island::panels::settings_panel::IslandSettingsPanel;
 use crate::gamepad_mode::notifications_panel::GamepadNotificationsPanel;
+use crate::gamepad_mode::settings_panel::GamepadSettingsPanel;
 
 /// Full-width top edge-to-edge slide-down Downloads & Queue sheet matching Mockup v20.
 pub fn render_downloads_drawer(
@@ -153,12 +153,11 @@ pub fn render_downloads_drawer(
 
 /// Left edge slide-in Settings Sidebar Overlay matching Mockup v20.
 pub fn render_settings_drawer(
-    panel: &Entity<IslandSettingsPanel>,
+    panel: &Entity<GamepadSettingsPanel>,
     anim_gen: usize,
     closing: bool,
     on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
     t: &DesignTokens,
-    cx: &gpui::App,
 ) -> AnyElement {
     let slide_dur = t.motion.drawer_slide();
     let drawer_w = f32::from(t.scale.gamepad_settings_drawer_width());
@@ -195,18 +194,20 @@ pub fn render_settings_drawer(
                 .relative()
                 .w(t.scale.gamepad_settings_drawer_width())
                 .h_full()
-                .p(t.scale.space_lg())
                 .bg(t.colors.bg_canvas)
                 .border_r_1()
                 .border_color(t.colors.border_strong)
                 .flex()
                 .flex_col()
-                .gap(t.scale.space_md())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 // Header row: Settings title + Close button
                 .child(
                     div()
                         .w_full()
+                        .px(t.scale.space_lg())
+                        .py(t.scale.space_md())
+                        .border_b_1()
+                        .border_color(t.colors.border_divider)
                         .flex()
                         .items_center()
                         .justify_between()
@@ -254,12 +255,10 @@ pub fn render_settings_drawer(
                 )
                 .child(
                     div()
-                        .id("gamepad-settings-scroll-body")
+                        .id("gamepad-settings-body")
                         .w_full()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(panel.read(cx).scroll_handle())
                         .child(panel.clone()),
                 )
                 .with_animation(

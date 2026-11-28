@@ -5,6 +5,7 @@ pub mod home_carousel;
 pub mod notifications_panel;
 pub mod overview_tab;
 pub mod poster_cache;
+pub mod settings_panel;
 pub mod top_bar;
 
 pub use overview_tab::validate_official_link_url;
@@ -34,7 +35,6 @@ use hyperx_home_stage::{
 use hyperx_ui_sfx::{UiSfxEngine, UiSfxKind};
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
-use crate::dynamic_island::panels::settings_panel::IslandSettingsPanel;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
     GamepadInputMode, current_input_mode, scroll_handle_by_gamepad, set_directional_focus_visible,
@@ -55,6 +55,7 @@ use self::home_carousel::{
 use self::notifications_panel::GamepadNotificationsPanel;
 use self::overview_tab::OverviewViewModel;
 use self::poster_cache::{PosterCache, load_poster_blocking};
+use self::settings_panel::GamepadSettingsPanel;
 use self::top_bar::render_top_bar;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,7 +106,7 @@ pub struct GamepadShell {
     drawer_timer_task: Option<Task<()>>,
     _clock_task: Task<()>,
     downloads_panel: Entity<IslandDownloadsPanel>,
-    settings_panel: Entity<IslandSettingsPanel>,
+    settings_panel: Entity<GamepadSettingsPanel>,
     notifications_panel: Entity<GamepadNotificationsPanel>,
     overview_scroll: ScrollHandle,
     game_settings_modal: Entity<GameSettingsModal>,
@@ -133,8 +134,9 @@ impl GamepadShell {
                 cx,
             )
         });
-        let settings_panel =
-            cx.new(|cx| IslandSettingsPanel::new(Arc::clone(&backend), session.clone(), cx));
+        let settings_panel = cx.new(|cx| {
+            GamepadSettingsPanel::new(Arc::clone(&backend), library.clone(), session.clone(), cx)
+        });
         let notifications_panel =
             cx.new(|cx| GamepadNotificationsPanel::new(session.clone(), cx));
         let game_settings_modal = cx.new(|cx| {
@@ -289,11 +291,16 @@ impl GamepadShell {
         &self.game_settings_modal
     }
 
+    pub fn settings_panel(&self) -> &Entity<GamepadSettingsPanel> {
+        &self.settings_panel
+    }
+
     pub fn reset_overlays(&mut self, cx: &mut Context<Self>) {
         self.controller = GamepadUiController::new();
         self.opened_target = None;
         self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
         self.scroll_overview_to_top();
+        self.settings_panel.update(cx, |p, _| p.reset_state());
         self.notifications_panel
             .update(cx, |p, _| p.reset_gamepad_focus());
         self.game_settings_modal
@@ -407,7 +414,11 @@ impl GamepadShell {
         let embedded_capturing_back = match self.controller.surface() {
             GamepadSurface::SettingsDrawer => {
                 let panel = self.settings_panel.read(cx);
-                panel.is_editing_text() || panel.has_inline_confirmation()
+                if cmd == GamepadCommand::Back {
+                    panel.is_capturing_back()
+                } else {
+                    panel.has_inline_confirmation()
+                }
             }
             GamepadSurface::Detail
                 if self.controller.active_detail_tab() != GamepadDetailTab::Overview =>
@@ -461,9 +472,11 @@ impl GamepadShell {
             GamepadUiEffect::DetailInput(sub_cmd) => {
                 self.handle_detail_input(sub_cmd, window, cx);
             }
-            GamepadUiEffect::OpenDownloadsDrawer
-            | GamepadUiEffect::OpenSettingsDrawer
-            | GamepadUiEffect::OpenNotificationsDrawer => {
+            GamepadUiEffect::OpenSettingsDrawer => {
+                self.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
+                self.open_drawer_anim();
+            }
+            GamepadUiEffect::OpenDownloadsDrawer | GamepadUiEffect::OpenNotificationsDrawer => {
                 self.open_drawer_anim();
             }
             GamepadUiEffect::CloseDownloadsDrawer => {
@@ -969,8 +982,7 @@ impl GamepadShell {
         if (is_arrow || keep_on_action) && set_directional_focus_visible(true, cx) {
             cx.notify();
         }
-        let is_editing = self.game_settings_modal.read(cx).is_editing_text()
-            || self.settings_panel.read(cx).is_editing_text();
+        let is_editing = self.game_settings_modal.read(cx).is_editing_text();
         if is_editing && key != "escape" {
             return;
         }
@@ -999,6 +1011,7 @@ impl GamepadShell {
                     let res = self.controller.toggle_settings_drawer(open);
                     match res.effect {
                         GamepadUiEffect::OpenSettingsDrawer => {
+                            self.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
                             self.open_drawer_anim();
                         }
                         GamepadUiEffect::CloseSettingsDrawer => {
@@ -1528,6 +1541,7 @@ impl Render for GamepadShell {
                             let res = this.controller.toggle_settings_drawer(open);
                             match res.effect {
                                 GamepadUiEffect::OpenSettingsDrawer => {
+                                    this.settings_panel.update(cx, |p, cx| p.on_drawer_opened(cx));
                                     this.open_drawer_anim();
                                 }
                                 GamepadUiEffect::CloseSettingsDrawer => {
@@ -1587,7 +1601,6 @@ impl Render for GamepadShell {
                     });
                 },
                 &t,
-                cx,
             ));
         }
 
