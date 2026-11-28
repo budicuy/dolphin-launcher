@@ -14,7 +14,7 @@ use hyperx_launcher_settings::LauncherSettingsState;
 use crate::entities::SessionEntity;
 use crate::gamepad::{
     FocusBoundsMap, SpatialNavResult, TwoStageEditState, navigate_spatial_2d,
-    new_focus_bounds_map, scroll_handle_by_gamepad, should_show_focus_ring,
+    new_focus_bounds_map, scroll_handle_by_gamepad, scroll_rect_into_view, should_show_focus_ring,
 };
 
 /// Unified After Launch settings state and selector UI.
@@ -64,6 +64,7 @@ pub struct IslandSettingsPanel {
     pub(super) focused_target: Option<SettingsPanelFocusTarget>,
     pub(super) focus_bounds: FocusBoundsMap<SettingsPanelFocusTarget>,
     pub(super) scroll_handle: ScrollHandle,
+    pub(super) pending_scroll_to_focus: bool,
     pub(super) text_edit: TwoStageEditState,
 }
 
@@ -151,6 +152,7 @@ impl IslandSettingsPanel {
             focused_target: None,
             focus_bounds: new_focus_bounds_map(),
             scroll_handle: ScrollHandle::new(),
+            pending_scroll_to_focus: false,
             text_edit: TwoStageEditState::default(),
         }
     }
@@ -215,6 +217,7 @@ impl IslandSettingsPanel {
     /// Resets gamepad focus and text-edit state.
     pub fn reset_gamepad_focus(&mut self) {
         self.focused_target = None;
+        self.pending_scroll_to_focus = false;
         self.text_edit.reset();
     }
 
@@ -311,34 +314,23 @@ impl IslandSettingsPanel {
         self.focus_rows(cx).into_iter().flatten().collect()
     }
 
-    fn ensure_focused_visible(&self, target: &SettingsPanelFocusTarget) {
+    pub(super) fn ensure_focused_visible(
+        &mut self,
+        target: &SettingsPanelFocusTarget,
+        cx: &App,
+    ) -> bool {
         let bounds_map = self.focus_bounds.borrow();
         let Some(rect) = bounds_map.get(target) else {
-            return;
+            return false;
         };
-        let vp = self.scroll_handle.bounds();
-        let vp_top = f32::from(vp.origin.y);
-        let vp_h = f32::from(vp.size.height);
-        if vp_h <= 0.0 {
-            return;
-        }
-        let vp_bottom = vp_top + vp_h;
-        let max_y = f32::from(self.scroll_handle.max_offset().y);
-        if max_y <= 0.0 {
-            return;
-        }
-        let mut offset = self.scroll_handle.offset();
-        let cur_y = f32::from(offset.y);
-        let next_y = if rect.y < vp_top {
-            (cur_y + (vp_top - rect.y)).clamp(-max_y, 0.0)
-        } else if rect.bottom() > vp_bottom {
-            (cur_y - (rect.bottom() - vp_bottom)).clamp(-max_y, 0.0)
+        let rows = self.focus_rows(cx);
+        let is_first_row = rows.first().is_some_and(|r| r.contains(target));
+        let is_last_row = rows.last().is_some_and(|r| r.contains(target));
+        if scroll_rect_into_view(&self.scroll_handle, *rect, is_first_row, is_last_row, 28.0) {
+            self.pending_scroll_to_focus = false;
+            true
         } else {
-            cur_y
-        };
-        if (next_y - cur_y).abs() > 0.5 {
-            offset.y = gpui::Pixels::from(next_y);
-            self.scroll_handle.set_offset(offset);
+            false
         }
     }
 
@@ -369,15 +361,17 @@ impl IslandSettingsPanel {
                     self.focused_target = None;
                     return false;
                 }
-                match navigate_spatial_2d(
+                let nav_result = navigate_spatial_2d(
                     self.focused_target.as_ref(),
                     &rows,
                     &self.focus_bounds.borrow(),
                     dir,
-                ) {
+                );
+                match nav_result {
                     SpatialNavResult::Moved(next) => {
                         self.focused_target = Some(next.clone());
-                        self.ensure_focused_visible(&next);
+                        self.pending_scroll_to_focus = true;
+                        let _ = self.ensure_focused_visible(&next, cx);
                         cx.notify();
                         true
                     }

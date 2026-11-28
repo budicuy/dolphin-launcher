@@ -3,10 +3,10 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, anchored, deferred, div,
-    uniform_list,
+    App, Bounds, BoxShadow, Context, ElementId, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, anchored,
+    deferred, div, point, uniform_list,
 };
 
 use crate::tokens::{DesignTokens, ThemeExt};
@@ -371,6 +371,17 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 } else {
                                     t.colors.transparent
                                 };
+                                let row_shadow = if is_highlighted {
+                                    vec![BoxShadow {
+                                        color: t.colors.accent_glow.into(),
+                                        offset: point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
+                                        blur_radius: t.scale.space_md(),
+                                        spread_radius: t.scale.border_thin(),
+                                        inset: false,
+                                    }]
+                                } else {
+                                    Vec::new()
+                                };
 
                                 let entity = entity.clone();
                                 div()
@@ -382,6 +393,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                     .rounded(t.radius.sm)
                                     .border_1()
                                     .border_color(row_border)
+                                    .shadow(row_shadow)
                                     .bg(row_bg)
                                     .text_color(row_color)
                                     .cursor_pointer()

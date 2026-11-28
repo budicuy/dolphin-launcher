@@ -174,7 +174,7 @@ impl GameSettingsModal {
                                 .child(self.shader_cache_size_dropdown.clone()),
                         ),
                     )
-                    // Current Cache Usage row
+                    // Current Cache Usage row (with 1-row inline Open Folder + Clear Cache actions)
                     .child(
                         div()
                             .w_full()
@@ -184,112 +184,95 @@ impl GameSettingsModal {
                             .border_1()
                             .border_color(t.colors.border_subtle)
                             .flex()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_sm())
+                            .flex_col()
+                            .gap(t.scale.space_xs())
                             .child(
                                 div()
+                                    .w_full()
                                     .flex()
-                                    .flex_col()
-                                    .gap(t.scale.space_xs())
-                                    .min_w_0()
-                                    .flex_1()
+                                    .flex_row()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(t.scale.space_sm())
                                     .child(
                                         div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(t.scale.space_xxs())
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap(t.scale.space_xs())
+                                                    .child(
+                                                        div()
+                                                            .text_size(t.typography.sm())
+                                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                                            .text_color(t.colors.text_primary)
+                                                            .child("Current Cache Usage"),
+                                                    )
+                                                    .child(self.shader_usage_tooltip.clone())
+                                                    .child(
+                                                        div()
+                                                            .text_size(t.typography.sm())
+                                                            .font_weight(
+                                                                gpui::FontWeight::SEMIBOLD,
+                                                            )
+                                                            .text_color(if is_error {
+                                                                t.colors.danger
+                                                            } else {
+                                                                t.colors.accent_primary
+                                                            })
+                                                            .child(SharedString::from(
+                                                                size_readout,
+                                                            )),
+                                                    ),
+                                            )
+                                            .when_some(path_subtitle, |el, path| {
+                                                el.child(
+                                                    div()
+                                                        .text_size(t.typography.xs())
+                                                        .text_color(t.colors.text_muted)
+                                                        .truncate()
+                                                        .child(SharedString::from(path)),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
                                             .flex()
                                             .flex_row()
                                             .items_center()
                                             .gap(t.scale.space_xs())
-                                            .child(
-                                                div()
-                                                    .text_size(t.typography.sm())
-                                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                                    .text_color(t.colors.text_primary)
-                                                    .child("Current Cache Usage"),
-                                            )
-                                            .child(self.shader_usage_tooltip.clone()),
-                                    )
-                                    .when_some(path_subtitle, |el, path| {
-                                        el.child(
-                                            div()
-                                                .text_size(t.typography.xs())
-                                                .text_color(t.colors.text_muted)
-                                                .truncate()
-                                                .child(SharedString::from(path)),
-                                        )
-                                    }),
+                                            .child(self.gamepad_focus_ring(
+                                                SettingsFocusTarget::ShaderOpenFolder,
+                                                t,
+                                                cx,
+                                                open_btn,
+                                            ))
+                                            .child(self.gamepad_focus_ring(
+                                                SettingsFocusTarget::ShaderClearCache,
+                                                t,
+                                                cx,
+                                                clear_btn,
+                                            )),
+                                    ),
                             )
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(if is_error {
-                                        t.colors.danger
-                                    } else {
-                                        t.colors.text_primary
-                                    })
-                                    .child(SharedString::from(size_readout)),
-                            ),
+                            .when(is_game_running, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.warning)
+                                        .child(
+                                            "Stop the running game before clearing its shader cache.",
+                                        ),
+                                )
+                            }),
                     ),
-            )
-            // ACTIONS section
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_sm())
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_muted)
-                            .child("ACTIONS"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(t.scale.space_sm())
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(self.gamepad_focus_ring(
-                                        SettingsFocusTarget::ShaderOpenFolder,
-                                        t,
-                                        cx,
-                                        open_btn,
-                                    ))
-                                    .child(self.shader_open_tooltip.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_row()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(self.gamepad_focus_ring(
-                                        SettingsFocusTarget::ShaderClearCache,
-                                        t,
-                                        cx,
-                                        clear_btn,
-                                    ))
-                                    .child(self.shader_clear_tooltip.clone()),
-                            ),
-                    )
-                    .when(is_game_running, |el| {
-                        el.child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.warning)
-                                .child("Stop the running game before clearing its shader cache."),
-                        )
-                    }),
             )
     }
 }

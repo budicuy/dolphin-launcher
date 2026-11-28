@@ -330,7 +330,9 @@ pub fn render_overview_tab(
                                         t.colors.bg_surface
                                     })
                                     .when(is_focused, |d| {
-                                        d.border_2().border_color(t.colors.border_focus)
+                                        d.border_2()
+                                            .border_color(t.colors.border_focus)
+                                            .shadow(crate::gamepad::focus_glow_shadow(t))
                                     })
                                     .when(!is_focused, |d| {
                                         d.border_1().border_color(t.colors.border_subtle)

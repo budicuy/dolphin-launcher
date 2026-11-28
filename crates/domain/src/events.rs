@@ -96,6 +96,10 @@ pub enum BackendEvent {
         game_id: String,
         background_image_path: Option<String>,
     },
+    GamePatchDateUpdated {
+        game_id: String,
+        latest_update: String,
+    },
     SessionChanged {
         connectivity: ConnectivityStatus,
         running: RunningState,

@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div};
 use hyperx_app_state::format_bytes;
 use hyperx_components::RadioItem;
@@ -11,6 +12,7 @@ impl GameSettingsModal {
     pub(crate) fn render_launch_tab(
         &mut self,
         t: &DesignTokens,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let game_id = {
@@ -61,6 +63,9 @@ impl GameSettingsModal {
                                 t.colors.border_focus
                             } else {
                                 t.colors.transparent
+                            })
+                            .when(exec_focused, |d| {
+                                d.shadow(crate::gamepad::focus_glow_shadow(t))
                             })
                             .on_prepaint(move |info, _window, _cx| {
                                 let bounds = info.bounds;
@@ -122,6 +127,10 @@ impl GameSettingsModal {
                         self.env_vars_input.clone(),
                     )),
             );
+
+        if self.embedded_mode {
+            container = container.child(self.render_embedded_save_row(t, window, cx));
+        }
 
         if game_id.eq_ignore_ascii_case("wuwa") {
             let active_tier = resolve_active_wuwa_quality(
@@ -319,5 +328,8 @@ impl GameSettingsModal {
                                 self.gamescope_args_input.clone(),
                             )),
                     )
+                    .when(self.embedded_mode, |this| {
+                        this.child(self.render_embedded_save_row(t, window, cx))
+                    })
     }
 }

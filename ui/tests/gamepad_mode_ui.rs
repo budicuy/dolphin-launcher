@@ -432,8 +432,19 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
                 icon: GuideIcon::KeyD,
                 label: "DOWNLOADS",
             },
+            GuidePrompt {
+                icon: GuideIcon::KeyN,
+                label: "NOTIFS",
+            },
         ]
     );
+
+    let (home_gp_left, home_gp_right) = guide_prompts(GamepadSurface::Home, InputMode::Gamepad);
+    assert_eq!(home_gp_left.icon, GuideIcon::GpStart);
+    assert!(home_gp_right.contains(&GuidePrompt {
+        icon: GuideIcon::GpX,
+        label: "NOTIFS",
+    }));
 
     let (detail_left, detail_right) = guide_prompts(GamepadSurface::Detail, InputMode::Gamepad);
     assert_eq!(detail_left.icon, GuideIcon::GpStart);
@@ -442,6 +453,10 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
         icon: GuideIcon::GpY,
         label: "DOWNLOADS",
     }));
+    assert!(detail_right.contains(&GuidePrompt {
+        icon: GuideIcon::GpX,
+        label: "NOTIFS",
+    }));
 
     let (detail_ptr_left, detail_ptr_right) =
         guide_prompts(GamepadSurface::Detail, InputMode::Pointer);
@@ -449,6 +464,24 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
     assert!(detail_ptr_right.contains(&GuidePrompt {
         icon: GuideIcon::KeyD,
         label: "DOWNLOADS",
+    }));
+    assert!(detail_ptr_right.contains(&GuidePrompt {
+        icon: GuideIcon::KeyN,
+        label: "NOTIFS",
+    }));
+
+    let (_, notif_gp_right) =
+        guide_prompts(GamepadSurface::NotificationsDrawer, InputMode::Gamepad);
+    assert!(notif_gp_right.contains(&GuidePrompt {
+        icon: GuideIcon::GpB,
+        label: "CLOSE",
+    }));
+
+    let (_, notif_ptr_right) =
+        guide_prompts(GamepadSurface::NotificationsDrawer, InputMode::Pointer);
+    assert!(notif_ptr_right.contains(&GuidePrompt {
+        icon: GuideIcon::KeyEsc,
+        label: "CLOSE",
     }));
 }
 
@@ -1079,8 +1112,8 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                 );
                 assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
 
-                // Pressing 'd' or 'tab' while dropdown is open must NOT open drawers
-                for key in ["d", "tab"] {
+                // Pressing 'd', 'n', or 'tab' while dropdown is open must NOT open drawers
+                for key in ["d", "n", "tab"] {
                     cx.update_window(any_win, |_, win, app| {
                         win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
                     })
@@ -1107,6 +1140,286 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                 );
                 assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
 
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and_detail() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        focus_handle.focus(win, app);
+                        // Gamepad X (OpenSettings) opens NotificationsDrawer from Home
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenSettings,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::NotificationsDrawer);
+
+                        // Gamepad X again closes NotificationsDrawer back to Home
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenSettings,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
+                    })
+                    .expect("gamepad X toggle on Home succeeds");
+
+                let any_win: AnyWindowHandle = shell_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("headless window draw succeeds");
+                arena.clear(cx);
+
+                // Keyboard 'n' opens and closes NotificationsDrawer from Home
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("n").unwrap(), app);
+                })
+                .expect("dispatch n open on Home succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::NotificationsDrawer
+                );
+
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("n").unwrap(), app);
+                })
+                .expect("dispatch n close on Home succeeds");
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
+
+                // Enter Detail
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("enter detail succeeds");
+
+                (shell_window, gamepad_shell)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                // Gamepad X opens NotificationsDrawer from Detail and Back returns to Detail
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenSettings,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::NotificationsDrawer);
+
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("gamepad X toggle on Detail succeeds");
+
+                // Keyboard 'n' opens NotificationsDrawer from Detail and closes back to Detail
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("n").unwrap(), app);
+                })
+                .expect("dispatch n open on Detail succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::NotificationsDrawer
+                );
+
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("n").unwrap(), app);
+                })
+                .expect("dispatch n close on Detail succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::Detail
+                );
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
+    use hyperx_ui::popups::game_settings::SettingsFocusTarget;
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, library) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let lib_w = library.clone();
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                lib_w,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("enter detail succeeds");
+
+                (shell_window, library)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        // Switch to Launch tab: Overview -> Launch
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
+
+                        // Check Launch tab rows: Save must be right after EnvVars (index 3)
+                        let launch_rows = shell
+                            .game_settings_modal()
+                            .read(app)
+                            .focus_rows_for_active_tab(app);
+                        assert_eq!(launch_rows[2], vec![SettingsFocusTarget::EnvVars]);
+                        assert_eq!(launch_rows[3], vec![SettingsFocusTarget::Save]);
+
+                        // If WuWa install is active, Save must be before WuwaQuality(0)
+                        shell.game_settings_modal().update(app, |modal, cx| {
+                            let mut wuwa_id = library
+                                .read(cx)
+                                .installs
+                                .iter()
+                                .find(|i| i.game_id.eq_ignore_ascii_case("wuwa"))
+                                .map(|i| i.id.clone());
+                            if wuwa_id.is_none()
+                                && let Some(first_id) =
+                                    library.read(cx).installs.first().map(|i| i.id.clone())
+                            {
+                                library.update(cx, |lib, _| {
+                                    if let Some(inst) =
+                                        lib.installs.iter_mut().find(|i| i.id == first_id)
+                                    {
+                                        inst.game_id = "wuwa".to_string();
+                                    }
+                                    if let Some(detail) = lib.details.get_mut(&first_id) {
+                                        detail.game_id = "wuwa".to_string();
+                                    }
+                                });
+                                wuwa_id = Some(first_id);
+                            }
+                            if let Some(id) = wuwa_id {
+                                modal.sync_for_install(&id, hyperx_domain::GameSettingTab::Launch, cx);
+                            }
+                        });
+                        let wuwa_rows = shell
+                            .game_settings_modal()
+                            .read(app)
+                            .focus_rows_for_active_tab(app);
+                        assert_eq!(wuwa_rows[2], vec![SettingsFocusTarget::EnvVars]);
+                        assert_eq!(wuwa_rows[3], vec![SettingsFocusTarget::Save]);
+                        assert_eq!(wuwa_rows[4], vec![SettingsFocusTarget::WuwaQuality(0)]);
+
+                        // Switch to Shader tab: Launch -> Compatibility -> Shader
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Shader);
+
+                        let shader_rows = shell
+                            .game_settings_modal()
+                            .read(app)
+                            .focus_rows_for_active_tab(app);
+                        assert_eq!(
+                            shader_rows,
+                            vec![
+                                vec![SettingsFocusTarget::ShaderSizeDropdown],
+                                vec![
+                                    SettingsFocusTarget::ShaderOpenFolder,
+                                    SettingsFocusTarget::ShaderClearCache,
+                                ],
+                            ]
+                        );
+                    })
+                    .expect("embedded launch save & shader rows assertions succeed");
                 cx.quit();
             });
         })

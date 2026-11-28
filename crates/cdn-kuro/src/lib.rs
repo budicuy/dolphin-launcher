@@ -621,6 +621,82 @@ pub async fn resolve_kuro_pack_only(
     })
 }
 
+/// Parses an HTTP `Last-Modified` RFC 2822 header (e.g. `"Fri, 16 Oct 2026 15:18:05 GMT"`)
+/// into `"YYYY-MM-DD"`.
+pub fn parse_rfc2822_last_modified(header: &str) -> Option<String> {
+    let body = match header.split_once(',') {
+        Some((_, rest)) => rest.trim(),
+        None => header.trim(),
+    };
+    let mut parts = body.split_whitespace();
+    let day_str = parts.next()?;
+    let month_str = parts.next()?;
+    let year_str = parts.next()?;
+
+    let day: u8 = day_str.parse().ok()?;
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+
+    let month = match month_str.to_ascii_lowercase().as_str() {
+        "jan" => "01",
+        "feb" => "02",
+        "mar" => "03",
+        "apr" => "04",
+        "may" => "05",
+        "jun" => "06",
+        "jul" => "07",
+        "aug" => "08",
+        "sep" => "09",
+        "oct" => "10",
+        "nov" => "11",
+        "dec" => "12",
+        _ => return None,
+    };
+
+    if year_str.len() != 4 || !year_str.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let year: u16 = year_str.parse().ok()?;
+    if year < 1970 {
+        return None;
+    }
+
+    Some(format!("{year:04}-{month}-{day:02}"))
+}
+
+/// Fetches the latest official patch date (`YYYY-MM-DD`) for a Kuro Games title by issuing a
+/// lightweight `HEAD` request to its launcher index URL and reading `Last-Modified`.
+pub async fn fetch_kuro_latest_patch_date(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+) -> Option<String> {
+    let target_url = if spec.global_app_id == "G153" {
+        format!(
+            "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/{}/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json",
+            spec.global_app_id
+        )
+    } else {
+        spec.pack_index_urls
+            .first()
+            .cloned()
+            .unwrap_or_else(|| spec.endpoint_url.clone())
+    };
+    if target_url.trim().is_empty() {
+        return None;
+    }
+    let resp = http.head(&target_url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let last_mod = resp
+        .headers()
+        .get(reqwest::header::LAST_MODIFIED)?
+        .to_str()
+        .ok()?;
+    parse_rfc2822_last_modified(last_mod)
+}
+
 /// Fetches latest background image (`firstFrameImage` or `backgroundFile` when `backgroundFileType == 1`)
 /// from Kuro starter JSON or direct manifest `media_image_url`.
 pub async fn fetch_kuro_media(
@@ -696,4 +772,43 @@ pub fn detect_kuro_local_version(install_dir: &Path) -> Option<String> {
         return Some(parsed.version);
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_rfc2822_last_modified_handles_all_months_and_invalid_inputs() {
+        let months = [
+            ("Jan", "01"),
+            ("Feb", "02"),
+            ("Mar", "03"),
+            ("Apr", "04"),
+            ("May", "05"),
+            ("Jun", "06"),
+            ("Jul", "07"),
+            ("Aug", "08"),
+            ("Sep", "09"),
+            ("Oct", "10"),
+            ("Nov", "11"),
+            ("Dec", "12"),
+        ];
+        for (mon, num) in months {
+            let input = format!("Fri, 16 {mon} 2026 09:00:00 GMT");
+            assert_eq!(
+                parse_rfc2822_last_modified(&input).as_deref(),
+                Some(format!("2026-{num}-16").as_str())
+            );
+        }
+
+        assert_eq!(
+            parse_rfc2822_last_modified("Sun, 3 Jan 2026 00:00:00 GMT").as_deref(),
+            Some("2026-01-03")
+        );
+        assert_eq!(parse_rfc2822_last_modified(""), None);
+        assert_eq!(parse_rfc2822_last_modified("invalid"), None);
+        assert_eq!(parse_rfc2822_last_modified("Fri, 32 Oct 2026 00:00:00 GMT"), None);
+        assert_eq!(parse_rfc2822_last_modified("Fri, 16 Xyz 2026 00:00:00 GMT"), None);
+    }
 }

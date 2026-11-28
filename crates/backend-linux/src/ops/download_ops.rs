@@ -563,12 +563,14 @@ pub(crate) fn spawn_media_sync_task(
     spec: hyperx_domain::GameManifestSpec,
 ) {
     let handle = inner.handle.clone();
+    let inner_media = Arc::clone(&inner);
+    let spec_media = spec.clone();
     handle.spawn(async move {
-        let inner_cb = Arc::clone(&inner);
-        let gid = spec.game_id.clone();
-        let _ = inner
+        let inner_cb = Arc::clone(&inner_media);
+        let gid = spec_media.game_id.clone();
+        let _ = inner_media
             .media_cache
-            .sync_media_staged(&inner.http, &spec, move |cached| {
+            .sync_media_staged(&inner_media.http, &spec_media, move |cached| {
                 inner_cb.emit(BackendEvent::MediaCacheUpdated {
                     game_id: gid.clone(),
                     background_image_path: cached
@@ -578,6 +580,23 @@ pub(crate) fn spawn_media_sync_task(
                 });
             })
             .await;
+    });
+
+    handle.spawn(async move {
+        let latest_update = match spec.provider {
+            hyperx_domain::ManifestProviderKind::HoyoverseSophon => {
+                sophon::fetch_hoyo_latest_patch_date(&inner.http, &spec).await
+            }
+            hyperx_domain::ManifestProviderKind::KuroCdn => {
+                kuro_cdn::fetch_kuro_latest_patch_date(&inner.http, &spec).await
+            }
+        };
+        if let Some(latest_update) = latest_update {
+            inner.emit(BackendEvent::GamePatchDateUpdated {
+                game_id: spec.game_id,
+                latest_update,
+            });
+        }
     });
 }
 

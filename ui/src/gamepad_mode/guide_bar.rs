@@ -14,6 +14,7 @@ pub enum GuideIcon {
     GpDpadLr,
     GpA,
     GpB,
+    GpX,
     GpY,
     KeyTab,
     KeyArrowsLr,
@@ -21,6 +22,7 @@ pub enum GuideIcon {
     KeyEnter,
     KeyEsc,
     KeyD,
+    KeyN,
 }
 
 impl GuideIcon {
@@ -32,6 +34,7 @@ impl GuideIcon {
             Self::GpDpadLr => "icons/input/gp-dpad-lr.svg",
             Self::GpA => "icons/input/gp-btn-a.svg",
             Self::GpB => "icons/input/gp-btn-b.svg",
+            Self::GpX => "icons/input/gp-btn-x.svg",
             Self::GpY => "icons/input/gp-btn-y.svg",
             Self::KeyTab => "icons/input/key-tab.svg",
             Self::KeyArrowsLr => "icons/input/key-arrows-lr.svg",
@@ -39,6 +42,7 @@ impl GuideIcon {
             Self::KeyEnter => "icons/input/key-enter.svg",
             Self::KeyEsc => "icons/input/key-esc.svg",
             Self::KeyD => "icons/input/key-d.svg",
+            Self::KeyN => "icons/input/key-n.svg",
         }
     }
 
@@ -81,14 +85,18 @@ pub fn guide_prompts(
                     GuidePrompt::new(GuideIcon::GpDpadLr, "BROWSE"),
                     GuidePrompt::new(GuideIcon::GpA, "OPEN GAME"),
                     GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                    GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
                 ],
                 GamepadSurface::Detail => vec![
                     GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::GpA, "SELECT"),
                     GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                    GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
                     GuidePrompt::new(GuideIcon::GpB, "BACK"),
                 ],
-                GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => vec![
+                GamepadSurface::DownloadsDrawer
+                | GamepadSurface::SettingsDrawer
+                | GamepadSurface::NotificationsDrawer => vec![
                     GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::GpA, "SELECT"),
                     GuidePrompt::new(GuideIcon::GpB, "CLOSE"),
@@ -103,14 +111,18 @@ pub fn guide_prompts(
                     GuidePrompt::new(GuideIcon::KeyArrowsLr, "BROWSE"),
                     GuidePrompt::new(GuideIcon::KeyEnter, "OPEN GAME"),
                     GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                    GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
                 ],
                 GamepadSurface::Detail => vec![
                     GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
                     GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                    GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
                     GuidePrompt::new(GuideIcon::KeyEsc, "BACK"),
                 ],
-                GamepadSurface::DownloadsDrawer | GamepadSurface::SettingsDrawer => vec![
+                GamepadSurface::DownloadsDrawer
+                | GamepadSurface::SettingsDrawer
+                | GamepadSurface::NotificationsDrawer => vec![
                     GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
                     GuidePrompt::new(GuideIcon::KeyEsc, "CLOSE"),
@@ -162,6 +174,7 @@ fn icon_color(icon: GuideIcon, t: &DesignTokens) -> gpui::Hsla {
     match icon {
         GuideIcon::GpA => t.colors.success,
         GuideIcon::GpB => t.colors.danger,
+        GuideIcon::GpX => t.colors.info,
         GuideIcon::GpY | GuideIcon::GpStart => t.colors.warning,
         GuideIcon::GpDpad
         | GuideIcon::GpDpadLr
@@ -170,7 +183,8 @@ fn icon_color(icon: GuideIcon, t: &DesignTokens) -> gpui::Hsla {
         | GuideIcon::KeyArrows4Way
         | GuideIcon::KeyEnter
         | GuideIcon::KeyEsc
-        | GuideIcon::KeyD => t.colors.text_primary,
+        | GuideIcon::KeyD
+        | GuideIcon::KeyN => t.colors.text_primary,
     }
 }
 
@@ -218,6 +232,7 @@ mod tests {
                 GuidePrompt::new(GuideIcon::GpDpadLr, "BROWSE"),
                 GuidePrompt::new(GuideIcon::GpA, "OPEN GAME"),
                 GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
             ]
         );
 
@@ -229,6 +244,7 @@ mod tests {
                 GuidePrompt::new(GuideIcon::KeyArrowsLr, "BROWSE"),
                 GuidePrompt::new(GuideIcon::KeyEnter, "OPEN GAME"),
                 GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
             ]
         );
 
@@ -240,6 +256,7 @@ mod tests {
                 GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
                 GuidePrompt::new(GuideIcon::GpA, "SELECT"),
                 GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
+                GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
                 GuidePrompt::new(GuideIcon::GpB, "BACK"),
             ]
         );
@@ -252,6 +269,7 @@ mod tests {
                 GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
                 GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
                 GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
+                GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
                 GuidePrompt::new(GuideIcon::KeyEsc, "BACK"),
             ]
         );
@@ -259,6 +277,7 @@ mod tests {
         for drawer in [
             GamepadSurface::DownloadsDrawer,
             GamepadSurface::SettingsDrawer,
+            GamepadSurface::NotificationsDrawer,
         ] {
             let (left_gp, right_gp) = guide_prompts(drawer, InputMode::Gamepad);
             assert_eq!(left_gp, GuidePrompt::new(GuideIcon::GpStart, "SETTINGS"));
@@ -293,6 +312,7 @@ mod tests {
             "icons/input/key-enter.svg",
             "icons/input/key-esc.svg",
             "icons/input/key-d.svg",
+            "icons/input/key-n.svg",
             "icons/input/gp-dpad.svg",
             "icons/input/gp-dpad-lr.svg",
             "icons/input/gp-btn-a.svg",

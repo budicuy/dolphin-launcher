@@ -11,6 +11,7 @@ pub enum GamepadSurface {
     Detail,
     DownloadsDrawer,
     SettingsDrawer,
+    NotificationsDrawer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,9 +67,12 @@ pub enum GamepadUiEffect {
     CloseDownloadsDrawer,
     OpenSettingsDrawer,
     CloseSettingsDrawer,
+    OpenNotificationsDrawer,
+    CloseNotificationsDrawer,
     DelegateToEmbeddedSettings(GamepadCommand),
     DelegateToDownloads(GamepadCommand),
     DelegateToSettings(GamepadCommand),
+    DelegateToNotifications(GamepadCommand),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,6 +298,15 @@ impl GamepadUiController {
         )
     }
 
+    pub fn toggle_notifications_drawer(&mut self, open: bool) -> GamepadActionResult {
+        self.toggle_drawer(
+            open,
+            GamepadSurface::NotificationsDrawer,
+            GamepadUiEffect::OpenNotificationsDrawer,
+            GamepadUiEffect::CloseNotificationsDrawer,
+        )
+    }
+
     pub fn primary_cta_sfx(button_type: ButtonType) -> UiSfxKind {
         match button_type {
             ButtonType::Launch => UiSfxKind::Play,
@@ -338,6 +351,7 @@ impl GamepadUiController {
                 GamepadCommand::Confirm => self.enter_detail(game_count),
                 GamepadCommand::Submit => self.toggle_settings_drawer(true),
                 GamepadCommand::CheckUpdate => self.toggle_downloads_drawer(true),
+                GamepadCommand::OpenSettings => self.toggle_notifications_drawer(true),
                 _ => GamepadActionResult::none(),
             },
             GamepadSurface::Detail => match cmd {
@@ -383,6 +397,20 @@ impl GamepadUiController {
                         GamepadActionResult::none()
                     }
                 }
+                GamepadCommand::OpenSettings => {
+                    if !embedded_capturing_back {
+                        self.toggle_notifications_drawer(true)
+                    } else if self.active_detail_tab != GamepadDetailTab::Overview {
+                        GamepadActionResult {
+                            effect: GamepadUiEffect::DelegateToEmbeddedSettings(
+                                GamepadCommand::OpenSettings,
+                            ),
+                            sfx: None,
+                        }
+                    } else {
+                        GamepadActionResult::none()
+                    }
+                }
                 GamepadCommand::Navigate(_) | GamepadCommand::Confirm | GamepadCommand::ScrollY(_) => {
                     GamepadActionResult {
                         effect: GamepadUiEffect::DetailInput(cmd),
@@ -399,6 +427,9 @@ impl GamepadUiController {
                         }
                         GamepadCommand::Submit => {
                             return self.toggle_settings_drawer(true);
+                        }
+                        GamepadCommand::OpenSettings => {
+                            return self.toggle_notifications_drawer(true);
                         }
                         _ => {}
                     }
@@ -417,11 +448,34 @@ impl GamepadUiController {
                         GamepadCommand::CheckUpdate => {
                             return self.toggle_downloads_drawer(true);
                         }
+                        GamepadCommand::OpenSettings => {
+                            return self.toggle_notifications_drawer(true);
+                        }
                         _ => {}
                     }
                 }
                 GamepadActionResult {
                     effect: GamepadUiEffect::DelegateToSettings(cmd),
+                    sfx: None,
+                }
+            }
+            GamepadSurface::NotificationsDrawer => {
+                if !embedded_capturing_back {
+                    match cmd {
+                        GamepadCommand::Back | GamepadCommand::OpenSettings => {
+                            return self.toggle_notifications_drawer(false);
+                        }
+                        GamepadCommand::CheckUpdate => {
+                            return self.toggle_downloads_drawer(true);
+                        }
+                        GamepadCommand::Submit => {
+                            return self.toggle_settings_drawer(true);
+                        }
+                        _ => {}
+                    }
+                }
+                GamepadActionResult {
+                    effect: GamepadUiEffect::DelegateToNotifications(cmd),
                     sfx: None,
                 }
             }
@@ -644,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn home_ignores_legacy_context_menu_bumpers_and_open_settings() {
+    fn home_ignores_legacy_context_menu_and_bumpers() {
         let mut ctrl = GamepadUiController::new();
         assert_eq!(ctrl.surface(), GamepadSurface::Home);
 
@@ -653,7 +707,6 @@ mod tests {
             GamepadCommand::OpenContextMenu,
             GamepadCommand::PrevTab,
             GamepadCommand::NextTab,
-            GamepadCommand::OpenSettings,
         ] {
             assert_eq!(
                 ctrl.handle_command(cmd, 2, false),
@@ -729,7 +782,6 @@ mod tests {
                 GamepadCommand::PrevTab,
                 GamepadCommand::NextTab,
                 GamepadCommand::OpenContextMenu,
-                GamepadCommand::OpenSettings,
             ] {
                 assert_eq!(
                     ctrl.handle_command(ignored, 2, false),
@@ -893,5 +945,135 @@ mod tests {
         let res = ctrl.handle_command(GamepadCommand::Submit, 1, false);
         assert_eq!(res.effect, GamepadUiEffect::CloseSettingsDrawer);
         assert_eq!(ctrl.surface(), GamepadSurface::Home);
+    }
+
+    #[test]
+    fn open_settings_x_toggles_notifications_drawer_from_home_and_detail() {
+        // From Home -> NotificationsDrawer -> Home
+        let mut ctrl = GamepadUiController::new();
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenNotificationsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Home);
+        assert!(!ctrl.is_detail_underlying());
+
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseNotificationsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Home);
+
+        // From Detail (Compatibility tab) -> NotificationsDrawer -> Detail (tab & morph preserved)
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Compatibility);
+
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenNotificationsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+        assert!(ctrl.is_detail_underlying());
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+
+        let res = ctrl.handle_command(GamepadCommand::Back, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseNotificationsDrawer);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Compatibility);
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+    }
+
+    #[test]
+    fn switching_between_downloads_notifications_and_settings_preserves_return_surface() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail(3);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Shader);
+
+        // Detail -> DownloadsDrawer -> NotificationsDrawer -> SettingsDrawer -> NotificationsDrawer -> Detail
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenNotificationsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::Submit, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenNotificationsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        let res = ctrl.handle_command(GamepadCommand::Back, 3, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseDownloadsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Shader);
+    }
+
+    #[test]
+    fn embedded_capturing_back_blocks_x_open_settings_and_delegates_in_notifications_drawer() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+
+        // In Detail Overview tab with embedded_capturing_back = true -> None
+        assert_eq!(
+            ctrl.handle_command(GamepadCommand::OpenSettings, 2, true),
+            GamepadActionResult::none()
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+
+        // In Detail non-Overview tab with embedded_capturing_back = true -> DelegateToEmbeddedSettings
+        ctrl.set_detail_tab(GamepadDetailTab::Launch);
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToEmbeddedSettings(GamepadCommand::OpenSettings)
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+
+        // In DownloadsDrawer with embedded_capturing_back = true -> DelegateToDownloads
+        ctrl.toggle_downloads_drawer(true);
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToDownloads(GamepadCommand::OpenSettings)
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+
+        // In SettingsDrawer with embedded_capturing_back = true -> DelegateToSettings
+        ctrl.toggle_settings_drawer(true);
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToSettings(GamepadCommand::OpenSettings)
+        );
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+
+        // In NotificationsDrawer with embedded_capturing_back = true -> DelegateToNotifications
+        ctrl.toggle_notifications_drawer(true);
+        for cmd in [
+            GamepadCommand::OpenSettings,
+            GamepadCommand::Back,
+            GamepadCommand::Navigate(Direction::Down),
+        ] {
+            let res = ctrl.handle_command(cmd, 2, true);
+            assert_eq!(res.effect, GamepadUiEffect::DelegateToNotifications(cmd));
+            assert_eq!(res.sfx, None);
+            assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        }
     }
 }

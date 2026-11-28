@@ -2,6 +2,7 @@ pub mod detail_morph;
 pub mod drawers;
 pub mod guide_bar;
 pub mod home_carousel;
+pub mod notifications_panel;
 pub mod overview_tab;
 pub mod poster_cache;
 pub mod top_bar;
@@ -14,7 +15,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, Styled, Task, Window, div,
+    KeyDownEvent, ParentElement, Render, ScrollHandle, Styled, Task, Window, div,
 };
 use hyperx_app_state::format_bytes;
 use hyperx_backend_api::LauncherBackend;
@@ -36,19 +37,22 @@ use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
 use crate::dynamic_island::panels::settings_panel::IslandSettingsPanel;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
-    GamepadInputMode, current_input_mode, set_directional_focus_visible, set_input_mode,
-    should_show_focus_ring,
+    GamepadInputMode, current_input_mode, scroll_handle_by_gamepad, set_directional_focus_visible,
+    set_input_mode, should_show_focus_ring,
 };
 use crate::home_stage::BackgroundStage;
 use crate::popups::download_wizard::DownloadGameModal;
 use crate::popups::game_settings::{EmbeddedNavOutcome, GameSettingsModal};
 
 use self::detail_morph::{DetailFocusZone, DetailMorphProps, render_detail_morph};
-use self::drawers::{render_downloads_drawer, render_settings_drawer};
+use self::drawers::{
+    render_downloads_drawer, render_notifications_drawer, render_settings_drawer,
+};
 use self::guide_bar::render_controller_guide_bar;
 use self::home_carousel::{
     CarouselCardItem, carousel_card_rect_in_viewport, render_home_carousel,
 };
+use self::notifications_panel::GamepadNotificationsPanel;
 use self::overview_tab::OverviewViewModel;
 use self::poster_cache::{PosterCache, load_poster_blocking};
 use self::top_bar::render_top_bar;
@@ -77,6 +81,7 @@ fn build_card_refs(lib: &LibraryEntity) -> Vec<GamepadCardRef> {
 enum ClosingDrawer {
     Downloads,
     Settings,
+    Notifications,
 }
 
 pub struct GamepadShell {
@@ -101,6 +106,8 @@ pub struct GamepadShell {
     _clock_task: Task<()>,
     downloads_panel: Entity<IslandDownloadsPanel>,
     settings_panel: Entity<IslandSettingsPanel>,
+    notifications_panel: Entity<GamepadNotificationsPanel>,
+    overview_scroll: ScrollHandle,
     game_settings_modal: Entity<GameSettingsModal>,
     download_game_modal: Option<Entity<DownloadGameModal>>,
     background_stage: Option<Entity<BackgroundStage>>,
@@ -128,6 +135,8 @@ impl GamepadShell {
         });
         let settings_panel =
             cx.new(|cx| IslandSettingsPanel::new(Arc::clone(&backend), session.clone(), cx));
+        let notifications_panel =
+            cx.new(|cx| GamepadNotificationsPanel::new(session.clone(), cx));
         let game_settings_modal = cx.new(|cx| {
             let mut modal = GameSettingsModal::new(
                 Arc::clone(&backend),
@@ -223,6 +232,8 @@ impl GamepadShell {
             _clock_task: clock_task,
             downloads_panel,
             settings_panel,
+            notifications_panel,
+            overview_scroll: ScrollHandle::new(),
             game_settings_modal,
             download_game_modal: None,
             background_stage: None,
@@ -282,6 +293,9 @@ impl GamepadShell {
         self.controller = GamepadUiController::new();
         self.opened_target = None;
         self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
+        self.scroll_overview_to_top();
+        self.notifications_panel
+            .update(cx, |p, _| p.reset_gamepad_focus());
         self.game_settings_modal
             .update(cx, |m, cx| m.clear_gamepad_focus(cx));
         self.is_launch_pending = false;
@@ -369,6 +383,15 @@ impl GamepadShell {
                 cx.notify();
                 true
             }
+            GamepadSurface::NotificationsDrawer => {
+                let res = self.controller.toggle_notifications_drawer(false);
+                self.notifications_panel
+                    .update(cx, |p, _| p.reset_gamepad_focus());
+                self.play_sfx(res.sfx);
+                self.close_drawer_anim(ClosingDrawer::Notifications, cx);
+                cx.notify();
+                true
+            }
         }
     }
 
@@ -410,6 +433,7 @@ impl GamepadShell {
             GamepadUiEffect::EnterDetail { card_idx } => {
                 if let Some(card) = cards.get(card_idx).cloned() {
                     self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
+                    self.scroll_overview_to_top();
                     self.game_settings_modal
                         .update(cx, |m, cx| m.clear_gamepad_focus(cx));
                     match &card {
@@ -437,7 +461,9 @@ impl GamepadShell {
             GamepadUiEffect::DetailInput(sub_cmd) => {
                 self.handle_detail_input(sub_cmd, window, cx);
             }
-            GamepadUiEffect::OpenDownloadsDrawer | GamepadUiEffect::OpenSettingsDrawer => {
+            GamepadUiEffect::OpenDownloadsDrawer
+            | GamepadUiEffect::OpenSettingsDrawer
+            | GamepadUiEffect::OpenNotificationsDrawer => {
                 self.open_drawer_anim();
             }
             GamepadUiEffect::CloseDownloadsDrawer => {
@@ -445,6 +471,11 @@ impl GamepadShell {
             }
             GamepadUiEffect::CloseSettingsDrawer => {
                 self.close_drawer_anim(ClosingDrawer::Settings, cx);
+            }
+            GamepadUiEffect::CloseNotificationsDrawer => {
+                self.notifications_panel
+                    .update(cx, |p, _| p.reset_gamepad_focus());
+                self.close_drawer_anim(ClosingDrawer::Notifications, cx);
             }
             GamepadUiEffect::DelegateToEmbeddedSettings(sub_cmd) => {
                 self.game_settings_modal.update(cx, |modal, cx| {
@@ -458,6 +489,11 @@ impl GamepadShell {
             }
             GamepadUiEffect::DelegateToSettings(sub_cmd) => {
                 self.settings_panel.update(cx, |panel, cx| {
+                    panel.handle_gamepad_command(sub_cmd, window, cx);
+                });
+            }
+            GamepadUiEffect::DelegateToNotifications(sub_cmd) => {
+                self.notifications_panel.update(cx, |panel, cx| {
                     panel.handle_gamepad_command(sub_cmd, window, cx);
                 });
             }
@@ -505,6 +541,21 @@ impl GamepadShell {
         vm.official_links.into_iter().map(|l| l.url).collect()
     }
 
+    fn scroll_overview_to_top(&self) {
+        self.overview_scroll
+            .set_offset(gpui::Point::new(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
+    }
+
+    fn scroll_overview_to_bottom(&self) {
+        let max_y = f32::from(self.overview_scroll.max_offset().y);
+        if max_y > 0.0 {
+            self.overview_scroll.set_offset(gpui::Point::new(
+                gpui::Pixels::ZERO,
+                gpui::Pixels::from(-max_y),
+            ));
+        }
+    }
+
     fn handle_detail_input(
         &mut self,
         cmd: GamepadCommand,
@@ -513,6 +564,15 @@ impl GamepadShell {
     ) {
         let is_installed = self.controller.opened_is_installed();
         let active_tab = self.controller.active_detail_tab();
+
+        if let GamepadCommand::ScrollY(delta) = cmd
+            && active_tab == GamepadDetailTab::Overview
+            && !matches!(self.detail_focus, DetailFocusZone::EmbeddedTabContent)
+        {
+            let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
+            scroll_handle_by_gamepad(&self.overview_scroll, delta, step);
+            return;
+        }
 
         match self.detail_focus {
             DetailFocusZone::ActionPrimary => match cmd {
@@ -524,6 +584,7 @@ impl GamepadShell {
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.detail_focus = DetailFocusZone::Tab(active_tab);
+                    self.scroll_overview_to_top();
                     self.play_sfx(Some(UiSfxKind::Move));
                 }
                 GamepadCommand::Confirm => {
@@ -538,6 +599,7 @@ impl GamepadShell {
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     self.detail_focus = DetailFocusZone::Tab(active_tab);
+                    self.scroll_overview_to_top();
                     self.play_sfx(Some(UiSfxKind::Move));
                 }
                 GamepadCommand::Confirm => {
@@ -588,12 +650,14 @@ impl GamepadShell {
                 }
                 GamepadCommand::Navigate(Direction::Up) => {
                     self.detail_focus = DetailFocusZone::ActionPrimary;
+                    self.scroll_overview_to_top();
                     self.play_sfx(Some(UiSfxKind::Move));
                 }
                 GamepadCommand::Navigate(Direction::Down) => {
                     if active_tab == GamepadDetailTab::Overview {
                         if !self.current_overview_links(cx).is_empty() {
                             self.detail_focus = DetailFocusZone::OverviewLink(0);
+                            self.scroll_overview_to_bottom();
                             self.play_sfx(Some(UiSfxKind::Move));
                         }
                     } else if self
@@ -634,6 +698,7 @@ impl GamepadShell {
                     }
                     GamepadCommand::Navigate(Direction::Up) => {
                         self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
+                        self.scroll_overview_to_top();
                         self.play_sfx(Some(UiSfxKind::Move));
                     }
                     GamepadCommand::Confirm => {
@@ -919,21 +984,18 @@ impl GamepadShell {
             let detail_capturing = self.controller.surface() == GamepadSurface::Detail
                 && self.controller.active_detail_tab() != GamepadDetailTab::Overview
                 && self.game_settings_modal.read(cx).is_capturing_back(cx);
+            let settings_confirming = self.controller.surface() == GamepadSurface::SettingsDrawer
+                && self.settings_panel.read(cx).has_inline_confirmation();
             match key {
                 "tab" => {
-                    if detail_capturing {
-                        if was_nav_visible {
+                    if detail_capturing || settings_confirming {
+                        if detail_capturing && was_nav_visible {
                             set_directional_focus_visible(true, cx);
                         }
                         cx.stop_propagation();
                         return;
                     }
-                    let is_open = self.controller.surface() == GamepadSurface::SettingsDrawer;
-                    if is_open && self.settings_panel.read(cx).has_inline_confirmation() {
-                        cx.stop_propagation();
-                        return;
-                    }
-                    let open = !is_open;
+                    let open = self.controller.surface() != GamepadSurface::SettingsDrawer;
                     let res = self.controller.toggle_settings_drawer(open);
                     match res.effect {
                         GamepadUiEffect::OpenSettingsDrawer => {
@@ -951,8 +1013,8 @@ impl GamepadShell {
                     return;
                 }
                 "d" => {
-                    if detail_capturing {
-                        if was_nav_visible {
+                    if detail_capturing || settings_confirming {
+                        if detail_capturing && was_nav_visible {
                             set_directional_focus_visible(true, cx);
                         }
                         cx.stop_propagation();
@@ -966,6 +1028,33 @@ impl GamepadShell {
                         }
                         GamepadUiEffect::CloseDownloadsDrawer => {
                             self.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                            self.focus_handle.focus(window, cx);
+                        }
+                        _ => {}
+                    }
+                    self.play_sfx(res.sfx);
+                    cx.notify();
+                    cx.stop_propagation();
+                    return;
+                }
+                "n" => {
+                    if detail_capturing || settings_confirming {
+                        if detail_capturing && was_nav_visible {
+                            set_directional_focus_visible(true, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    let open = self.controller.surface() != GamepadSurface::NotificationsDrawer;
+                    let res = self.controller.toggle_notifications_drawer(open);
+                    match res.effect {
+                        GamepadUiEffect::OpenNotificationsDrawer => {
+                            self.open_drawer_anim();
+                        }
+                        GamepadUiEffect::CloseNotificationsDrawer => {
+                            self.notifications_panel
+                                .update(cx, |p, _| p.reset_gamepad_focus());
+                            self.close_drawer_anim(ClosingDrawer::Notifications, cx);
                             self.focus_handle.focus(window, cx);
                         }
                         _ => {}
@@ -1056,6 +1145,7 @@ impl Render for GamepadShell {
         let after_launch = sess.global_settings.after_launch;
         let active_download_count =
             queue.snapshot.queued.len() + usize::from(queue.snapshot.running.is_some());
+        let notification_count = sess.notification_history().len();
 
         let cards: Vec<CarouselCardItem> = card_refs
             .iter()
@@ -1097,6 +1187,7 @@ impl Render for GamepadShell {
         let show_focus_ring = should_show_focus_ring(cx);
 
         let downloads_btn_entity = cx.entity().clone();
+        let notifications_btn_entity = cx.entity().clone();
         let carousel_entity = cx.entity().clone();
 
         let morph_hidden_card_idx = if detail_active {
@@ -1241,6 +1332,7 @@ impl Render for GamepadShell {
                                 focused_zone: Some(self.detail_focus),
                                 show_focus_ring,
                                 overview_vm: &overview_vm,
+                                overview_scroll: &self.overview_scroll,
                                 game_settings_modal: &self.game_settings_modal,
                             },
                             move |_, cx| {
@@ -1329,6 +1421,7 @@ impl Render for GamepadShell {
                                 focused_zone: Some(self.detail_focus),
                                 show_focus_ring,
                                 overview_vm: &overview_vm,
+                                overview_scroll: &self.overview_scroll,
                                 game_settings_modal: &self.game_settings_modal,
                             },
                             move |_, cx| {
@@ -1367,6 +1460,7 @@ impl Render for GamepadShell {
                 .right_0()
                 .child(render_top_bar(
                     active_download_count,
+                    notification_count,
                     move |_, cx| {
                         downloads_btn_entity.update(cx, |this, cx| {
                             if this.is_morphing() {
@@ -1380,6 +1474,29 @@ impl Render for GamepadShell {
                                 }
                                 GamepadUiEffect::CloseDownloadsDrawer => {
                                     this.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                                }
+                                _ => {}
+                            }
+                            this.play_sfx(res.sfx);
+                            cx.notify();
+                        });
+                    },
+                    move |_, cx| {
+                        notifications_btn_entity.update(cx, |this, cx| {
+                            if this.is_morphing() {
+                                return;
+                            }
+                            let open =
+                                this.controller.surface() != GamepadSurface::NotificationsDrawer;
+                            let res = this.controller.toggle_notifications_drawer(open);
+                            match res.effect {
+                                GamepadUiEffect::OpenNotificationsDrawer => {
+                                    this.open_drawer_anim();
+                                }
+                                GamepadUiEffect::CloseNotificationsDrawer => {
+                                    this.notifications_panel
+                                        .update(cx, |p, _| p.reset_gamepad_focus());
+                                    this.close_drawer_anim(ClosingDrawer::Notifications, cx);
                                 }
                                 _ => {}
                             }
@@ -1465,6 +1582,32 @@ impl Render for GamepadShell {
                             let res = this.controller.toggle_settings_drawer(false);
                             this.play_sfx(res.sfx);
                             this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                            cx.notify();
+                        }
+                    });
+                },
+                &t,
+                cx,
+            ));
+        }
+
+        if surface == GamepadSurface::NotificationsDrawer
+            || self.closing_drawer == Some(ClosingDrawer::Notifications)
+        {
+            let closing = surface != GamepadSurface::NotificationsDrawer;
+            let close_entity = cx.entity().clone();
+            root = root.child(render_notifications_drawer(
+                &self.notifications_panel,
+                self.drawer_anim_gen,
+                closing,
+                move |_, cx| {
+                    close_entity.update(cx, |this, cx| {
+                        if this.controller.surface() == GamepadSurface::NotificationsDrawer {
+                            let res = this.controller.toggle_notifications_drawer(false);
+                            this.notifications_panel
+                                .update(cx, |p, _| p.reset_gamepad_focus());
+                            this.play_sfx(res.sfx);
+                            this.close_drawer_anim(ClosingDrawer::Notifications, cx);
                             cx.notify();
                         }
                     });

@@ -6,6 +6,7 @@ use hyperx_components::tokens::DesignTokens;
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
 use crate::dynamic_island::panels::settings_panel::IslandSettingsPanel;
+use crate::gamepad_mode::notifications_panel::GamepadNotificationsPanel;
 
 /// Full-width top edge-to-edge slide-down Downloads & Queue sheet matching Mockup v20.
 pub fn render_downloads_drawer(
@@ -269,6 +270,141 @@ pub fn render_settings_drawer(
                         let inv = (1.0 - p).clamp(0.0, 1.0);
                         let x = -inv * (drawer_w + 24.0);
                         this.ml(gpui::Pixels::from(x)).opacity(p.clamp(0.0, 1.0))
+                    },
+                ),
+        )
+        .into_any_element()
+}
+
+/// Compact top-right slide-down Notifications sheet positioned right below the Top Bar bell icon.
+pub fn render_notifications_drawer(
+    panel: &Entity<GamepadNotificationsPanel>,
+    anim_gen: usize,
+    closing: bool,
+    on_close: impl Fn(&mut gpui::Window, &mut gpui::App) + Clone + 'static,
+    t: &DesignTokens,
+    cx: &gpui::App,
+) -> AnyElement {
+    let slide_dur = t.motion.drawer_slide();
+    let on_close_btn = on_close.clone();
+
+    div()
+        .id("gamepad-notifications-drawer-backdrop")
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .flex()
+        .flex_col()
+        .items_end()
+        .pt(t.scale.gamepad_topbar_height())
+        .pr(t.scale.space_xl())
+        .on_click(move |_, window, cx| on_close(window, cx))
+        // Smooth fading translucent dim backdrop
+        .child(
+            div()
+                .id("gamepad-notifications-backdrop-dim")
+                .absolute()
+                .inset_0()
+                .bg(t.colors.bg_overlay_dim)
+                .with_animation(
+                    ("gp-notif-backdrop", anim_gen),
+                    Animation::new(slide_dur).with_easing(ease_out_quint()),
+                    move |this, delta| {
+                        let p = if closing { 1.0 - delta } else { delta };
+                        this.opacity(p.clamp(0.0, 1.0))
+                    },
+                ),
+        )
+        // Compact top-right slide-down notifications sheet
+        .child(
+            div()
+                .id("gamepad-notifications-drawer-sheet")
+                .relative()
+                .w(t.scale.gamepad_notifications_drawer_width())
+                .max_h(t.scale.gamepad_notifications_drawer_max_height())
+                .p(t.scale.space_md())
+                .rounded(t.radius.card_gamepad())
+                .bg(t.colors.bg_canvas)
+                .border_1()
+                .border_color(t.colors.border_strong)
+                .shadow(vec![gpui::BoxShadow {
+                    color: t.colors.bg_overlay_dim.into(),
+                    offset: gpui::point(t.scale.pixels(0.0), t.scale.space_xs()),
+                    blur_radius: t.scale.space_xl(),
+                    spread_radius: t.scale.pixels(0.0),
+                    inset: false,
+                }])
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                // Header row: Bell icon + Notifications title + Close button
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xs())
+                                .child(
+                                    svg()
+                                        .path("icons/bell.svg")
+                                        .size(t.scale.icon_md())
+                                        .text_color(t.colors.accent_primary),
+                                )
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                                        .text_color(t.colors.text_primary)
+                                        .child("Notifications"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("gamepad-notifications-close-btn")
+                                .cursor_pointer()
+                                .px(t.scale.space_sm())
+                                .py(t.scale.space_xxs())
+                                .rounded(t.radius.md)
+                                .bg(t.colors.bg_surface_elevated)
+                                .border_1()
+                                .border_color(t.colors.border_subtle)
+                                .hover(|s| s.bg(t.colors.bg_surface_hover))
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xxs())
+                                .on_click(move |_, window, cx| on_close_btn(window, cx))
+                                .child(
+                                    svg()
+                                        .path("icons/x.svg")
+                                        .size(t.scale.icon_sm())
+                                        .text_color(t.colors.text_secondary),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("gamepad-notifications-scroll-body")
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(panel.read(cx).scroll_handle())
+                        .child(panel.clone()),
+                )
+                .with_animation(
+                    ("gp-notif-slide", anim_gen),
+                    Animation::new(slide_dur).with_easing(ease_out_quint()),
+                    move |this, delta| {
+                        let p = if closing { 1.0 - delta } else { delta };
+                        let inv = (1.0 - p).clamp(0.0, 1.0);
+                        let y = -inv * 24.0;
+                        this.mt(gpui::Pixels::from(y)).opacity(p.clamp(0.0, 1.0))
                     },
                 ),
         )

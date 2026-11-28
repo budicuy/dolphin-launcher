@@ -49,6 +49,7 @@ pub struct DetailMorphProps<'a> {
     pub focused_zone: Option<DetailFocusZone>,
     pub show_focus_ring: bool,
     pub overview_vm: &'a OverviewViewModel,
+    pub overview_scroll: &'a gpui::ScrollHandle,
     pub game_settings_modal: &'a Entity<GameSettingsModal>,
 }
 
@@ -91,6 +92,7 @@ pub fn render_detail_morph(
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
+                .track_scroll(props.overview_scroll)
                 .child(render_overview_tab(
                     props.title,
                     props.description,
@@ -127,32 +129,116 @@ pub fn render_detail_morph(
     let hero_media = props.hero_image.clone().or(props.poster_image.clone());
 
     // Brand bar inside Hero Banner: morphs smoothly from card bottom-left -> Hero Banner bottom-left
-    let hero_brand = div()
-        .id("gamepad-morph-hero-brand")
-        .relative()
-        .w_full()
-        .px(t.scale.space_xxl())
-        .pb(t.scale.space_lg())
-        .flex()
-        .items_center()
-        .gap(t.scale.space_md())
-        .child(render_game_icon_badge(
-            props.icon_path,
-            t.scale.gamepad_detail_icon(),
-            t.radius.lg,
-            t.scale.icon_lg(),
-            t.colors.bg_surface_elevated,
-            t,
-        ))
-        .child(
-            div()
-                .text_size(t.scale.gamepad_hero_title())
-                .line_height(t.scale.gamepad_hero_title())
-                .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                .text_color(t.colors.text_primary)
-                .truncate()
-                .child(props.title.to_uppercase()),
-        );
+    let hero_brand: AnyElement = if is_animating {
+        let home_icon_px = f32::from(t.scale.gamepad_card_icon_focused());
+        let detail_icon_px = f32::from(t.scale.gamepad_detail_icon());
+        let home_icon_radius = f32::from(t.radius.md);
+        let detail_icon_radius = f32::from(t.radius.lg);
+        let home_title_px = f32::from(t.typography.lg());
+        let detail_title_px = f32::from(t.scale.gamepad_hero_title());
+        let home_pad_x = f32::from(t.scale.space_md());
+        let detail_pad_x = f32::from(t.scale.space_xxl());
+        let home_pad_b = f32::from(t.scale.space_md());
+        let detail_pad_b = f32::from(t.scale.space_lg());
+
+        div()
+            .id("gamepad-morph-hero-brand")
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .id("gamepad-morph-brand-icon")
+                    .flex_shrink_0()
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::render_game_icon_with_grayscale(
+                        props.icon_path,
+                        t.scale.icon_lg(),
+                        crate::inner_corner_radius(t.radius.lg, t.scale.border_thin()),
+                        false,
+                        t,
+                    ))
+                    .with_animation(
+                        ("gamepad-morph-brand-icon", props.morph_gen),
+                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                        move |this, delta| {
+                            let p = if is_collapsing { 1.0 - delta } else { delta };
+                            let cur_sz = home_icon_px + (detail_icon_px - home_icon_px) * p;
+                            let cur_r =
+                                home_icon_radius + (detail_icon_radius - home_icon_radius) * p;
+                            this.w(gpui::Pixels::from(cur_sz))
+                                .h(gpui::Pixels::from(cur_sz))
+                                .rounded(gpui::Pixels::from(cur_r))
+                        },
+                    ),
+            )
+            .child(
+                div()
+                    .id("gamepad-morph-brand-title")
+                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_color(t.colors.text_primary)
+                    .truncate()
+                    .child(props.title.to_string())
+                    .with_animation(
+                        ("gamepad-morph-brand-title", props.morph_gen),
+                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                        move |this, delta| {
+                            let p = if is_collapsing { 1.0 - delta } else { delta };
+                            let cur_sz = home_title_px + (detail_title_px - home_title_px) * p;
+                            this.text_size(gpui::Pixels::from(cur_sz))
+                                .line_height(gpui::Pixels::from(cur_sz))
+                        },
+                    ),
+            )
+            .with_animation(
+                ("gamepad-morph-brand-pad", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    let cur_px = home_pad_x + (detail_pad_x - home_pad_x) * p;
+                    let cur_pb = home_pad_b + (detail_pad_b - home_pad_b) * p;
+                    this.px(gpui::Pixels::from(cur_px))
+                        .pb(gpui::Pixels::from(cur_pb))
+                },
+            )
+            .into_any_element()
+    } else {
+        div()
+            .id("gamepad-morph-hero-brand")
+            .relative()
+            .w_full()
+            .px(t.scale.space_xxl())
+            .pb(t.scale.space_lg())
+            .flex()
+            .items_center()
+            .gap(t.scale.space_md())
+            .child(render_game_icon_badge(
+                props.icon_path,
+                t.scale.gamepad_detail_icon(),
+                t.radius.lg,
+                t.scale.icon_lg(),
+                t.colors.bg_surface_elevated,
+                t,
+            ))
+            .child(
+                div()
+                    .text_size(t.scale.gamepad_hero_title())
+                    .line_height(t.scale.gamepad_hero_title())
+                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                    .text_color(t.colors.text_primary)
+                    .truncate()
+                    .child(props.title.to_string()),
+            )
+            .into_any_element()
+    };
 
     // Top Hero Banner inside the SAME morphing card:
     // Height glides smoothly from 100% of card (origin.height) -> 46% of viewport (hero_target_h)
@@ -348,6 +434,9 @@ pub fn render_detail_morph(
                                         })
                                         .bg(cta_bg)
                                         .when(use_glow, |d| d.shadow(cta_glow.clone()))
+                                        .when(primary_focused, |d| {
+                                            d.shadow(crate::gamepad::focus_glow_shadow(t))
+                                        })
                                         .when(!props.cta_presentation.disabled && !is_animating, |d| {
                                             d.cursor_pointer()
                                                 .hover(move |s| s.bg(cta_hover))
@@ -389,6 +478,9 @@ pub fn render_detail_morph(
                                         })
                                         .bg(t.colors.accent_primary)
                                         .shadow(cta_glow)
+                                        .when(primary_focused, |d| {
+                                            d.shadow(crate::gamepad::focus_glow_shadow(t))
+                                        })
                                         .when(!is_animating, |d| {
                                             d.cursor_pointer()
                                                 .hover(|s| s.bg(t.colors.accent_hover))
@@ -428,6 +520,9 @@ pub fn render_detail_morph(
                                                 t.colors.border_focus
                                             } else {
                                                 t.colors.border_subtle
+                                            })
+                                            .when(secondary_focused, |d| {
+                                                d.shadow(crate::gamepad::focus_glow_shadow(t))
                                             })
                                             .when(!is_animating, |d| {
                                                 d.cursor_pointer()
@@ -471,6 +566,9 @@ pub fn render_detail_morph(
                                                 t.colors.border_focus
                                             } else {
                                                 t.colors.border_subtle
+                                            })
+                                            .when(secondary_focused, |d| {
+                                                d.shadow(crate::gamepad::focus_glow_shadow(t))
                                             })
                                             .when(!is_animating, |d| {
                                                 d.cursor_pointer()
@@ -560,6 +658,9 @@ pub fn render_detail_morph(
                                 t.colors.border_strong
                             } else {
                                 t.colors.transparent
+                            })
+                            .when(is_tab_focused, |d| {
+                                d.shadow(crate::gamepad::focus_glow_shadow(t))
                             })
                             .when(!is_animating, |d| {
                                 d.cursor_pointer()
