@@ -252,13 +252,14 @@ impl LinuxBackend {
                 ));
             }
 
-            let (domain_global, prev_prefix_dir, prev_setup_completed) = {
+            let (domain_global, prev_prefix_dir, prev_setup_completed, prev_update_channel) = {
                 let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let prev_prefix_dir = guard.global.default_prefix_dir.clone();
                 let prev_setup_completed = guard.global.setup_completed;
+                let prev_update_channel = guard.global.to_domain().update_channel;
 
                 if let Some(locale) = patch.locale {
                     guard.global.locale = locale;
@@ -298,16 +299,58 @@ impl LinuxBackend {
                 if let Some(startup_video_enabled) = patch.startup_video_enabled {
                     guard.global.startup_video_enabled = startup_video_enabled;
                 }
+                if let Some(update_channel) = patch.update_channel {
+                    guard.global.update_channel = Some(update_channel.into());
+                }
+                if let Some(auto_check_updates) = patch.auto_check_updates {
+                    guard.global.auto_check_updates = auto_check_updates;
+                }
 
                 inner.store.save_atomic(&guard)?;
-                (guard.global.to_domain(), prev_prefix_dir, prev_setup_completed)
+                (
+                    guard.global.to_domain(),
+                    prev_prefix_dir,
+                    prev_setup_completed,
+                    prev_update_channel,
+                )
             };
 
             let prefix_changed = prev_prefix_dir != domain_global.default_prefix_dir;
             let setup_just_completed = !prev_setup_completed && domain_global.setup_completed;
+            let channel_changed = prev_update_channel != domain_global.update_channel;
 
             inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global.clone()));
             inner.emit(BackendEvent::info_toast("Global settings saved"));
+
+            if channel_changed {
+                *inner
+                    .cached_app_manifest
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+
+                let layout = hyperx_self_updater::InstallLayout::resolve_from_env();
+                if let Some(mut meta) = hyperx_self_updater::read_install_meta(&layout.meta_file) {
+                    meta.channel = domain_global.update_channel;
+                    let _ = hyperx_self_updater::write_install_meta(&layout.meta_file, &meta);
+                }
+
+                let mut status = inner
+                    .app_update_status
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                status.channel = domain_global.update_channel;
+                status.update_available = false;
+                status.is_channel_switch = false;
+                status.latest_version = None;
+                status.latest_commit = None;
+                status.release_notes = None;
+                status.published_at = None;
+                if status.operation != hyperx_domain::AppUpdateOperationState::ReadyToRestart {
+                    status.operation = hyperx_domain::AppUpdateOperationState::Idle;
+                }
+                crate::ops::app_update_ops::emit_app_update_status(&inner, status);
+            }
 
             if prefix_changed {
                 let re_probed = hyperx_game_launcher::probe_hyperx_proton_for_settings(
