@@ -1426,3 +1426,306 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
         .detach();
     });
 }
+
+#[test]
+fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
+    use hyperx_ui::gamepad_mode::settings_panel::{SettingsCategory, SettingsFocusZone};
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| {
+                    let mut sess = SessionEntity::default();
+                    sess.global_settings.setup_completed = true;
+                    sess.global_settings.gamepad_mode_ui = true;
+                    sess
+                });
+
+                let nav_w = navigation.clone();
+                let lib_w = library.clone();
+                let queue_w = queue.clone();
+                let sess_w = session.clone();
+                let backend_w = Arc::clone(&backend);
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                backend_w,
+                                nav_w,
+                                lib_w,
+                                queue_w,
+                                sess_w,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |shell, window, cx| {
+                        focus_handle.focus(window, cx);
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("enter detail succeeds");
+
+                (shell_window, gamepad_shell)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("headless window draw succeeds");
+                arena.clear(cx);
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        {
+                            let panel = shell.settings_panel().read(app);
+                            assert_eq!(panel.active_category(), SettingsCategory::General);
+                            assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                        }
+
+                        // Down in Rail -> Downloads, Right -> enter Content
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.settings_panel().read(app).active_category(),
+                            SettingsCategory::Downloads
+                        );
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.settings_panel().read(app).active_zone(),
+                            SettingsFocusZone::Content
+                        );
+
+                        // Back from Content -> returns to Rail without closing SettingsDrawer
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        assert_eq!(
+                            shell.settings_panel().read(app).active_zone(),
+                            SettingsFocusZone::Rail
+                        );
+
+                        // Enter Content again, then Submit closes directly to Detail
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.settings_panel().read(app).active_zone(),
+                            SettingsFocusZone::Content
+                        );
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("two-zone gamepad navigation succeeds");
+
+                // Re-open with Tab -> starts on Rail -> Back closes immediately to Detail
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                })
+                .expect("dispatch tab succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::SettingsDrawer
+                );
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert_eq!(
+                            shell.settings_panel().read(app).active_zone(),
+                            SettingsFocusZone::Rail
+                        );
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("back from rail closes settings drawer");
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks_shortcuts_on_confirm() {
+    use hyperx_domain::PrefixEntryInfo;
+    use hyperx_ui::gamepad_mode::settings_panel::{
+        GamepadSettingsRow, SettingsCategory, SettingsFocusZone,
+    };
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| {
+                    let mut sess = SessionEntity::default();
+                    sess.global_settings.setup_completed = true;
+                    sess.global_settings.gamepad_mode_ui = true;
+                    sess.prefixes = vec![PrefixEntryInfo {
+                        name: "SHARED".to_string(),
+                        path: "/tmp/hyperx-prefixes/SHARED".to_string(),
+                        size_bytes: 1_073_741_824,
+                        is_shared: true,
+                        used_by_install_ids: vec!["genshin".to_string()],
+                    }];
+                    sess
+                });
+
+                let nav_w = navigation.clone();
+                let lib_w = library.clone();
+                let queue_w = queue.clone();
+                let sess_w = session.clone();
+                let backend_w = Arc::clone(&backend);
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                backend_w,
+                                nav_w,
+                                lib_w,
+                                queue_w,
+                                sess_w,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |_, window, cx| {
+                        focus_handle.focus(window, cx);
+                    })
+                    .expect("focus gamepad shell succeeds");
+
+                (shell_window, gamepad_shell)
+            });
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("headless window draw succeeds");
+                arena.clear(cx);
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+
+                        // Navigate Down 4x to SettingsCategory::Prefixes
+                        for _ in 0..4 {
+                            assert!(shell.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                win,
+                                app
+                            ));
+                        }
+                        {
+                            let panel = shell.settings_panel().read(app);
+                            assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                            assert_eq!(
+                                panel.focus_rows(app),
+                                vec![GamepadSettingsRow::DeleteGameInPrefix(
+                                    "SHARED".to_string(),
+                                    "genshin".to_string(),
+                                )]
+                            );
+                        }
+
+                        // Enter Content and trigger inline delete confirmation
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.settings_panel().read(app).active_zone(),
+                            SettingsFocusZone::Content
+                        );
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(shell.settings_panel().read(app).has_inline_confirmation());
+
+                        // Submit must be blocked from closing SettingsDrawer while inline confirmation is active
+                        shell.handle_gamepad_command(GamepadCommand::Submit, win, app);
+                        assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        assert!(shell.settings_panel().read(app).has_inline_confirmation());
+                    })
+                    .expect("open prefixes and trigger inline confirm succeeds");
+
+                // "tab", "d", "n" must all be blocked while inline confirmation is active
+                for key in ["tab", "d", "n"] {
+                    cx.update_window(any_win, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
+                    })
+                    .expect("dispatch keystroke succeeds");
+                    assert_eq!(
+                        gamepad_shell.read(cx).active_surface(),
+                        GamepadSurface::SettingsDrawer,
+                        "key {key} should be blocked during inline confirmation"
+                    );
+                }
+
+                // Back cancels inline confirmation without closing SettingsDrawer
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
+                        assert!(!shell.settings_panel().read(app).has_inline_confirmation());
+                    })
+                    .expect("back cancels inline confirmation");
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
