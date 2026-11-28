@@ -790,7 +790,17 @@ impl Render for RootShell {
             }))
             // Layer 7 Dynamic Island Esc priority (dropdown -> expanded island -> underlying modals)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                let was_nav_visible = crate::gamepad::should_show_focus_ring(cx);
                 if crate::gamepad::set_input_mode(hyperx_gamepad::InputMode::Pointer, None, cx) {
+                    cx.notify();
+                }
+                let key = event.keystroke.key.as_str();
+                let is_arrow = matches!(key, "left" | "right" | "up" | "down");
+                let keep_on_action = was_nav_visible
+                    && matches!(key, "enter" | "space" | "escape" | "backspace");
+                if (is_arrow || keep_on_action)
+                    && crate::gamepad::set_directional_focus_visible(true, cx)
+                {
                     cx.notify();
                 }
                 if event.keystroke.key == "escape" {

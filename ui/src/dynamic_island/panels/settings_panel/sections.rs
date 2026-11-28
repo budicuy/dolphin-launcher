@@ -1,20 +1,29 @@
+use std::rc::Rc;
+
 use gpui::{
-    Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, relative,
+    Bounds, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, point, relative, size,
 };
 use hyperx_app_state::format_bytes_compact;
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
 use hyperx_domain::{ProtonHealth, ProtonOperationState, RunningState};
 use hyperx_launcher_settings::{delete_game_in_prefix_warning_message, delete_prefix_warning_message};
 
+use crate::gamepad::{FocusBoundsMap, record_focus_bounds};
+
 use super::{IslandSettingsPanel, SettingsPanelFocusTarget};
 
 fn focus_ring_wrap(
+    id: impl Into<ElementId>,
+    target: SettingsPanelFocusTarget,
     el: impl IntoElement,
     focused: bool,
+    bounds_map: &FocusBoundsMap<SettingsPanelFocusTarget>,
     t: &DesignTokens,
-) -> gpui::Div {
+) -> gpui::Stateful<gpui::Div> {
+    let map = Rc::clone(bounds_map);
     div()
+        .id(id)
         .rounded(t.radius.sm)
         .border_2()
         .border_color(if focused {
@@ -22,18 +31,24 @@ fn focus_ring_wrap(
         } else {
             t.colors.transparent
         })
+        .on_prepaint(move |info, _, _| {
+            record_focus_bounds(&map, target.clone(), info.bounds);
+        })
         .child(el)
 }
 
 impl Render for IslandSettingsPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
+        self.focus_bounds.borrow_mut().clear();
 
         // 1. Appearance & Lifecycle
         let mut swatches = div().flex().items_center().gap(t.scale.space_sm());
         for (idx, &(_name, accent)) in DesignTokens::PRESET_ACCENTS.iter().enumerate() {
             let is_active = t.colors.accent_primary == accent;
-            let is_focused = self.is_target_focused(&SettingsPanelFocusTarget::AccentSwatch(idx), cx);
+            let target = SettingsPanelFocusTarget::AccentSwatch(idx);
+            let is_focused = self.is_target_focused(&target, cx);
+            let swatch_map = Rc::clone(&self.focus_bounds);
             swatches = swatches.child(
                 div()
                     .id(ElementId::NamedInteger("island_accent_swatch".into(), idx as u64))
@@ -51,6 +66,9 @@ impl Render for IslandSettingsPanel {
                     })
                     .cursor_pointer()
                     .hover(move |s| s.opacity(t.opacity.hover_muted))
+                    .on_prepaint(move |info, _, _| {
+                        record_focus_bounds(&swatch_map, target.clone(), info.bounds);
+                    })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let new_tokens = cx.tokens().with_accent(accent);
                         cx.set_global(new_tokens);
@@ -69,6 +87,8 @@ impl Render for IslandSettingsPanel {
             .items_center()
             .gap(t.scale.space_xxs())
             .child(focus_ring_wrap(
+                "focus_popup_notif_on",
+                SettingsPanelFocusTarget::PopupNotifOn,
                 Button::new("On")
                     .id("settings_popup_notif_on")
                     .tone(if popup_notif_enabled {
@@ -81,9 +101,12 @@ impl Render for IslandSettingsPanel {
                         this.set_popup_notifications_enabled(true, cx);
                     })),
                 self.is_target_focused(&SettingsPanelFocusTarget::PopupNotifOn, cx),
+                &self.focus_bounds,
                 &t,
             ))
             .child(focus_ring_wrap(
+                "focus_popup_notif_off",
+                SettingsPanelFocusTarget::PopupNotifOff,
                 Button::new("Off")
                     .id("settings_popup_notif_off")
                     .tone(if !popup_notif_enabled {
@@ -96,6 +119,7 @@ impl Render for IslandSettingsPanel {
                         this.set_popup_notifications_enabled(false, cx);
                     })),
                 self.is_target_focused(&SettingsPanelFocusTarget::PopupNotifOff, cx),
+                &self.focus_bounds,
                 &t,
             ));
 
@@ -166,6 +190,8 @@ impl Render for IslandSettingsPanel {
                             .child("Downloads"),
                     )
                     .child(focus_ring_wrap(
+                        "focus_save_downloads",
+                        SettingsPanelFocusTarget::SaveDownloads,
                         Button::new("Save")
                             .id("island_settings_save_downloads")
                             .tone(ButtonTone::Primary)
@@ -174,6 +200,7 @@ impl Render for IslandSettingsPanel {
                                 this.save_download_settings(cx);
                             })),
                         self.is_target_focused(&SettingsPanelFocusTarget::SaveDownloads, cx),
+                        &self.focus_bounds,
                         &t,
                     )),
             )
@@ -196,8 +223,11 @@ impl Render for IslandSettingsPanel {
                                     .child("Workers (1-8)"),
                             )
                             .child(focus_ring_wrap(
+                                "focus_workers_text",
+                                SettingsPanelFocusTarget::WorkersText,
                                 self.download_workers_input.clone(),
                                 self.is_target_focused(&SettingsPanelFocusTarget::WorkersText, cx),
+                                &self.focus_bounds,
                                 &t,
                             )),
                     )
@@ -214,11 +244,14 @@ impl Render for IslandSettingsPanel {
                                     .child("Speed Limit (KB/s, 0 = Unlimited)"),
                             )
                             .child(focus_ring_wrap(
+                                "focus_speed_limit_text",
+                                SettingsPanelFocusTarget::SpeedLimitText,
                                 self.speed_limit_input.clone(),
                                 self.is_target_focused(
                                     &SettingsPanelFocusTarget::SpeedLimitText,
                                     cx,
                                 ),
+                                &self.focus_bounds,
                                 &t,
                             )),
                     ),
@@ -252,11 +285,14 @@ impl Render for IslandSettingsPanel {
                             ),
                     )
                     .child(focus_ring_wrap(
+                        "focus_allow_while_playing",
+                        SettingsPanelFocusTarget::AllowWhilePlayingToggle,
                         self.allow_downloads_while_playing_toggle.clone(),
                         self.is_target_focused(
                             &SettingsPanelFocusTarget::AllowWhilePlayingToggle,
                             cx,
                         ),
+                        &self.focus_bounds,
                         &t,
                     )),
             );
@@ -295,6 +331,8 @@ impl Render for IslandSettingsPanel {
                             .child("Paths & Storage"),
                     )
                     .child(focus_ring_wrap(
+                        "focus_save_paths",
+                        SettingsPanelFocusTarget::SavePaths,
                         Button::new("Save Paths")
                             .id("island_settings_save_paths")
                             .tone(ButtonTone::Secondary)
@@ -303,6 +341,7 @@ impl Render for IslandSettingsPanel {
                                 this.save_file_paths(cx);
                             })),
                         self.is_target_focused(&SettingsPanelFocusTarget::SavePaths, cx),
+                        &self.focus_bounds,
                         &t,
                     )),
             )
@@ -317,15 +356,40 @@ impl Render for IslandSettingsPanel {
                             .text_color(t.colors.text_muted)
                             .child("Default Install Directory"),
                     )
-                    .child(focus_ring_wrap(
-                        self.default_install_dir_input.clone(),
-                        self.is_target_focused(&SettingsPanelFocusTarget::InstallDirText, cx)
-                            || self.is_target_focused(
-                                &SettingsPanelFocusTarget::InstallDirBrowse,
-                                cx,
-                            ),
-                        &t,
-                    )),
+                    .child({
+                        let map = Rc::clone(&self.focus_bounds);
+                        let focused = self
+                            .is_target_focused(&SettingsPanelFocusTarget::InstallDirText, cx)
+                            || self
+                                .is_target_focused(&SettingsPanelFocusTarget::InstallDirBrowse, cx);
+                        div()
+                            .id("focus_install_dir_path")
+                            .rounded(t.radius.sm)
+                            .border_2()
+                            .border_color(if focused {
+                                t.colors.border_focus
+                            } else {
+                                t.colors.transparent
+                            })
+                            .on_prepaint(move |info, _, _| {
+                                let b = info.bounds;
+                                let split_w = b.size.width * 0.75;
+                                record_focus_bounds(
+                                    &map,
+                                    SettingsPanelFocusTarget::InstallDirText,
+                                    Bounds::new(b.origin, size(split_w, b.size.height)),
+                                );
+                                record_focus_bounds(
+                                    &map,
+                                    SettingsPanelFocusTarget::InstallDirBrowse,
+                                    Bounds::new(
+                                        point(b.origin.x + split_w, b.origin.y),
+                                        size(b.size.width - split_w, b.size.height),
+                                    ),
+                                );
+                            })
+                            .child(self.default_install_dir_input.clone())
+                    }),
             )
             .child(
                 div()
@@ -338,15 +402,40 @@ impl Render for IslandSettingsPanel {
                             .text_color(t.colors.text_muted)
                             .child("Default Prefix Directory"),
                     )
-                    .child(focus_ring_wrap(
-                        self.default_prefix_dir_input.clone(),
-                        self.is_target_focused(&SettingsPanelFocusTarget::PrefixDirText, cx)
-                            || self.is_target_focused(
-                                &SettingsPanelFocusTarget::PrefixDirBrowse,
-                                cx,
-                            ),
-                        &t,
-                    )),
+                    .child({
+                        let map = Rc::clone(&self.focus_bounds);
+                        let focused = self
+                            .is_target_focused(&SettingsPanelFocusTarget::PrefixDirText, cx)
+                            || self
+                                .is_target_focused(&SettingsPanelFocusTarget::PrefixDirBrowse, cx);
+                        div()
+                            .id("focus_prefix_dir_path")
+                            .rounded(t.radius.sm)
+                            .border_2()
+                            .border_color(if focused {
+                                t.colors.border_focus
+                            } else {
+                                t.colors.transparent
+                            })
+                            .on_prepaint(move |info, _, _| {
+                                let b = info.bounds;
+                                let split_w = b.size.width * 0.75;
+                                record_focus_bounds(
+                                    &map,
+                                    SettingsPanelFocusTarget::PrefixDirText,
+                                    Bounds::new(b.origin, size(split_w, b.size.height)),
+                                );
+                                record_focus_bounds(
+                                    &map,
+                                    SettingsPanelFocusTarget::PrefixDirBrowse,
+                                    Bounds::new(
+                                        point(b.origin.x + split_w, b.origin.y),
+                                        size(b.size.width - split_w, b.size.height),
+                                    ),
+                                );
+                            })
+                            .child(self.default_prefix_dir_input.clone())
+                    }),
             );
 
         // 4. HyperX-Proton Status & Auto-Updater
@@ -634,6 +723,8 @@ impl Render for IslandSettingsPanel {
             .items_center()
             .gap(t.scale.space_xs())
             .child(focus_ring_wrap(
+                "focus_proton_check_update",
+                SettingsPanelFocusTarget::ProtonCheckUpdate,
                 Button::new("Cek Update")
                     .id("island_settings_proton_check_btn")
                     .tone(ButtonTone::Secondary)
@@ -643,9 +734,12 @@ impl Render for IslandSettingsPanel {
                         this.check_proton_update(cx);
                     })),
                 self.is_target_focused(&SettingsPanelFocusTarget::ProtonCheckUpdate, cx),
+                &self.focus_bounds,
                 &t,
             ))
             .child(focus_ring_wrap(
+                "focus_proton_install_update",
+                SettingsPanelFocusTarget::ProtonInstallOrUpdate,
                 Button::new(install_or_update_label)
                     .id("island_settings_proton_update_btn")
                     .tone(if highlight_primary {
@@ -659,11 +753,14 @@ impl Render for IslandSettingsPanel {
                         this.install_or_update_proton(cx);
                     })),
                 self.is_target_focused(&SettingsPanelFocusTarget::ProtonInstallOrUpdate, cx),
+                &self.focus_bounds,
                 &t,
             ));
 
         if show_repair {
             action_row = action_row.child(focus_ring_wrap(
+                "focus_proton_repair",
+                SettingsPanelFocusTarget::ProtonRepair,
                 Button::new("Repair")
                     .id("island_settings_proton_repair_btn")
                     .tone(repair_tone)
@@ -673,6 +770,7 @@ impl Render for IslandSettingsPanel {
                         this.repair_proton(cx);
                     })),
                 self.is_target_focused(&SettingsPanelFocusTarget::ProtonRepair, cx),
+                &self.focus_bounds,
                 &t,
             ));
         }
@@ -757,6 +855,8 @@ impl Render for IslandSettingsPanel {
                                 ),
                         )
                         .child(focus_ring_wrap(
+                            SharedString::from(format!("focus_delete_prefix_{}", pfx.name)),
+                            SettingsPanelFocusTarget::DeletePrefix(pfx.name.clone()),
                             Button::new("Delete")
                                 .id(format!("delete_prefix_{}", pfx.name))
                                 .tone(ButtonTone::Danger)
@@ -769,6 +869,7 @@ impl Render for IslandSettingsPanel {
                                 &SettingsPanelFocusTarget::DeletePrefix(pfx.name.clone()),
                                 cx,
                             ),
+                            &self.focus_bounds,
                             &t,
                         )),
                 );
@@ -809,6 +910,14 @@ impl Render for IslandSettingsPanel {
                                         .child(format!("Game data: {install_id}")),
                                 )
                                 .child(focus_ring_wrap(
+                                    SharedString::from(format!(
+                                        "focus_delete_game_pfx_{}_{}",
+                                        pfx.name, install_id
+                                    )),
+                                    SettingsPanelFocusTarget::DeleteGameInPrefix(
+                                        pfx.name.clone(),
+                                        install_id.clone(),
+                                    ),
                                     Button::new("Delete Data")
                                         .id(format!("delete_game_pfx_{}_{}", pfx.name, install_id))
                                         .tone(ButtonTone::Secondary)
@@ -821,6 +930,7 @@ impl Render for IslandSettingsPanel {
                                             cx.notify();
                                         })),
                                     game_del_focused,
+                                    &self.focus_bounds,
                                     &t,
                                 )),
                         );
@@ -858,6 +968,8 @@ impl Render for IslandSettingsPanel {
                             .justify_end()
                             .gap(t.scale.space_xs())
                             .child(focus_ring_wrap(
+                                "focus_cancel_delete_game_pfx",
+                                SettingsPanelFocusTarget::ConfirmBannerCancel,
                                 Button::new("Cancel")
                                     .id("cancel_delete_game_pfx")
                                     .tone(ButtonTone::Ghost)
@@ -870,9 +982,12 @@ impl Render for IslandSettingsPanel {
                                     &SettingsPanelFocusTarget::ConfirmBannerCancel,
                                     cx,
                                 ),
+                                &self.focus_bounds,
                                 &t,
                             ))
                             .child(focus_ring_wrap(
+                                "focus_confirm_delete_game_pfx",
+                                SettingsPanelFocusTarget::ConfirmBannerConfirm,
                                 Button::new("Yes, Delete Game Data")
                                     .id("confirm_delete_game_pfx_btn")
                                     .tone(ButtonTone::Danger)
@@ -888,6 +1003,7 @@ impl Render for IslandSettingsPanel {
                                     &SettingsPanelFocusTarget::ConfirmBannerConfirm,
                                     cx,
                                 ),
+                                &self.focus_bounds,
                                 &t,
                             )),
                     ),
@@ -921,6 +1037,8 @@ impl Render for IslandSettingsPanel {
                             .justify_end()
                             .gap(t.scale.space_xs())
                             .child(focus_ring_wrap(
+                                "focus_cancel_delete_prefix",
+                                SettingsPanelFocusTarget::ConfirmBannerCancel,
                                 Button::new("Cancel")
                                     .id("cancel_delete_prefix")
                                     .tone(ButtonTone::Ghost)
@@ -933,9 +1051,12 @@ impl Render for IslandSettingsPanel {
                                     &SettingsPanelFocusTarget::ConfirmBannerCancel,
                                     cx,
                                 ),
+                                &self.focus_bounds,
                                 &t,
                             ))
                             .child(focus_ring_wrap(
+                                "focus_confirm_delete_prefix",
+                                SettingsPanelFocusTarget::ConfirmBannerConfirm,
                                 Button::new("Yes, Delete Prefix")
                                     .id("confirm_delete_prefix_btn")
                                     .tone(ButtonTone::Danger)
@@ -947,6 +1068,7 @@ impl Render for IslandSettingsPanel {
                                     &SettingsPanelFocusTarget::ConfirmBannerConfirm,
                                     cx,
                                 ),
+                                &self.focus_bounds,
                                 &t,
                             )),
                     ),
@@ -995,8 +1117,11 @@ impl Render for IslandSettingsPanel {
                             ),
                     )
                     .child(focus_ring_wrap(
+                        "focus_gamepad_mode_ui",
+                        SettingsPanelFocusTarget::GamepadModeUi,
                         self.gamepad_mode_ui_toggle.clone(),
                         self.is_target_focused(&SettingsPanelFocusTarget::GamepadModeUi, cx),
+                        &self.focus_bounds,
                         &t,
                     )),
             )
@@ -1026,8 +1151,11 @@ impl Render for IslandSettingsPanel {
                             ),
                     )
                     .child(focus_ring_wrap(
+                        "focus_ui_sound_effects",
+                        SettingsPanelFocusTarget::UiSoundEffects,
                         self.ui_sound_effects_toggle.clone(),
                         self.is_target_focused(&SettingsPanelFocusTarget::UiSoundEffects, cx),
+                        &self.focus_bounds,
                         &t,
                     )),
             );

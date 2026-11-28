@@ -1,5 +1,5 @@
 use gpui::{
-    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, svg,
 };
 
 use crate::tokens::ThemeExt;
@@ -31,6 +31,20 @@ impl GamepadGlyph {
             Self::Bumpers => "LB/RB",
             Self::View => "View",
             Self::Menu => "Menu",
+        }
+    }
+
+    /// Returns the asset path of the native SVG icon for this glyph, if available.
+    pub const fn icon_path(self) -> Option<&'static str> {
+        match self {
+            Self::ButtonA => Some("icons/input/gp-btn-a.svg"),
+            Self::ButtonB => Some("icons/input/gp-btn-b.svg"),
+            Self::ButtonX => Some("icons/input/gp-btn-x.svg"),
+            Self::ButtonY => Some("icons/input/gp-btn-y.svg"),
+            Self::DPad => Some("icons/input/gp-dpad.svg"),
+            Self::View => Some("icons/input/gp-back.svg"),
+            Self::Menu => Some("icons/input/gp-start.svg"),
+            Self::RightStick | Self::Bumpers => None,
         }
     }
 }
@@ -94,27 +108,37 @@ impl RenderOnce for GamepadHintBar {
                     | GamepadGlyph::Menu => (t.colors.text_primary, t.colors.bg_surface_elevated),
                 };
 
+                let glyph_el = if let Some(path) = hint.glyph.icon_path() {
+                    svg()
+                        .path(path)
+                        .w(t.scale.gamepad_badge_height())
+                        .h(t.scale.gamepad_badge_height())
+                        .text_color(fg)
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(t.scale.gamepad_badge_height())
+                        .min_w(t.scale.gamepad_badge_min_width())
+                        .px(t.scale.space_xs())
+                        .rounded(t.radius.full)
+                        .bg(bg)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .text_color(fg)
+                        .text_size(t.typography.xs())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(hint.glyph.label())
+                        .into_any_element()
+                };
+
                 div()
                     .flex()
                     .items_center()
                     .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .h(t.scale.gamepad_badge_height())
-                            .min_w(t.scale.gamepad_badge_min_width())
-                            .px(t.scale.space_xs())
-                            .rounded(t.radius.full)
-                            .bg(bg)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .text_color(fg)
-                            .text_size(t.typography.xs())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(hint.glyph.label()),
-                    )
+                    .child(glyph_el)
                     .child(
                         div()
                             .text_color(t.colors.text_secondary)
@@ -141,5 +165,39 @@ mod tests {
         assert_eq!(GamepadGlyph::Bumpers.label(), "LB/RB");
         assert_eq!(GamepadGlyph::View.label(), "View");
         assert_eq!(GamepadGlyph::Menu.label(), "Menu");
+    }
+
+    #[test]
+    fn gamepad_glyph_icon_paths_map_expected_svgs() {
+        assert_eq!(
+            GamepadGlyph::ButtonA.icon_path(),
+            Some("icons/input/gp-btn-a.svg")
+        );
+        assert_eq!(
+            GamepadGlyph::ButtonB.icon_path(),
+            Some("icons/input/gp-btn-b.svg")
+        );
+        assert_eq!(
+            GamepadGlyph::ButtonX.icon_path(),
+            Some("icons/input/gp-btn-x.svg")
+        );
+        assert_eq!(
+            GamepadGlyph::ButtonY.icon_path(),
+            Some("icons/input/gp-btn-y.svg")
+        );
+        assert_eq!(
+            GamepadGlyph::DPad.icon_path(),
+            Some("icons/input/gp-dpad.svg")
+        );
+        assert_eq!(
+            GamepadGlyph::View.icon_path(),
+            Some("icons/input/gp-back.svg")
+        );
+        assert_eq!(
+            GamepadGlyph::Menu.icon_path(),
+            Some("icons/input/gp-start.svg")
+        );
+        assert_eq!(GamepadGlyph::RightStick.icon_path(), None);
+        assert_eq!(GamepadGlyph::Bumpers.icon_path(), None);
     }
 }

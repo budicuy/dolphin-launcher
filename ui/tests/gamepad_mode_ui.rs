@@ -7,11 +7,12 @@ use gpui::{AnyWindowHandle, App, AppContext, Focusable, Keystroke, WindowOptions
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::tokens::DesignTokens;
 use hyperx_domain::RunningState;
-use hyperx_gamepad::{GamepadCommand, InputMode};
-use hyperx_gamepad_ui_ctrl::GamepadSurface;
+use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
+use hyperx_gamepad_ui_ctrl::{GamepadDetailTab, GamepadSurface};
 use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+use hyperx_ui::gamepad_mode::detail_morph::DetailFocusZone;
+use hyperx_ui::gamepad_mode::guide_bar::{GuideIcon, GuidePrompt, guide_prompts};
 use hyperx_ui::gamepad_mode::GamepadShell;
-use hyperx_ui::gamepad_mode::guide_bar::guide_prompt_labels;
 use hyperx_ui::root_shell::RootShell;
 use hyperx_ui_sfx::UiSfxEngine;
 
@@ -62,6 +63,15 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                     GamepadSurface::Home
                 );
 
+                (root_window, session)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(20))
+                .await;
+
+            let root_window = cx.update(|cx| {
+                let (root_window, session) = root_window;
                 root_window
                     .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
@@ -96,7 +106,7 @@ fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
                 rw
                     .update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
-                            GamepadCommand::NextTab,
+                            GamepadCommand::Navigate(Direction::Right),
                             window,
                             cx
                         ));
@@ -403,21 +413,43 @@ fn gamepad_shell_submit_opens_settings_drawer_from_home_and_preserves_detail() {
 }
 
 #[test]
-fn pointer_guide_prompt_labels_use_tab_for_settings_and_q_e_for_tabs() {
-    let (left_g, left_lbl, home_right) =
-        guide_prompt_labels(GamepadSurface::Home, InputMode::Pointer, false);
-    assert_eq!(left_g, "[Tab]");
-    assert_eq!(left_lbl, "SETTINGS");
-    assert!(!home_right.iter().any(|(g, _)| *g == "[M]"));
-
-    let (detail_left_g, detail_left_lbl, detail_right) =
-        guide_prompt_labels(GamepadSurface::Detail, InputMode::Pointer, true);
-    assert_eq!(detail_left_g, "[Tab]");
-    assert_eq!(detail_left_lbl, "SETTINGS");
+fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
+    let (left, home_right) = guide_prompts(GamepadSurface::Home, InputMode::Pointer);
+    assert_eq!(left.icon, GuideIcon::KeyTab);
+    assert_eq!(left.label, "SETTINGS");
     assert_eq!(
-        detail_right,
-        vec![("[Q / E]", "TABS"), ("[Enter]", "SELECT"), ("[Esc]", "BACK")]
+        home_right,
+        vec![
+            GuidePrompt {
+                icon: GuideIcon::KeyArrowsLr,
+                label: "BROWSE",
+            },
+            GuidePrompt {
+                icon: GuideIcon::KeyEnter,
+                label: "OPEN GAME",
+            },
+            GuidePrompt {
+                icon: GuideIcon::KeyD,
+                label: "DOWNLOADS",
+            },
+        ]
     );
+
+    let (detail_left, detail_right) = guide_prompts(GamepadSurface::Detail, InputMode::Gamepad);
+    assert_eq!(detail_left.icon, GuideIcon::GpStart);
+    assert_eq!(detail_left.label, "SETTINGS");
+    assert!(detail_right.contains(&GuidePrompt {
+        icon: GuideIcon::GpY,
+        label: "DOWNLOADS",
+    }));
+
+    let (detail_ptr_left, detail_ptr_right) =
+        guide_prompts(GamepadSurface::Detail, InputMode::Pointer);
+    assert_eq!(detail_ptr_left.icon, GuideIcon::KeyTab);
+    assert!(detail_ptr_right.contains(&GuidePrompt {
+        icon: GuideIcon::KeyD,
+        label: "DOWNLOADS",
+    }));
 }
 
 #[test]
@@ -553,6 +585,528 @@ fn gamepad_shell_tab_toggles_settings_drawer_and_ignores_m_and_home_tab_keys() {
                     gamepad_shell.read(cx).active_surface(),
                     GamepadSurface::Detail
                 );
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_shell_ignores_select_and_bumpers_on_home_and_detail() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let shell_window = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(!shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert!(!shell.handle_gamepad_command(GamepadCommand::PrevTab, win, app));
+                        assert!(!shell.handle_gamepad_command(GamepadCommand::NextTab, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
+
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("home checks succeed");
+
+                shell_window
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(!shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert!(!shell.handle_gamepad_command(GamepadCommand::PrevTab, win, app));
+                        assert!(!shell.handle_gamepad_command(GamepadCommand::NextTab, win, app));
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Overview);
+                    })
+                    .expect("detail checks succeed");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_shell_check_update_y_opens_downloads_drawer_from_home_and_detail() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let shell_window = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::CheckUpdate,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::DownloadsDrawer);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::CheckUpdate,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
+
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("home downloads toggle succeeds");
+
+                shell_window
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::CheckUpdate,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::DownloadsDrawer);
+
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("detail downloads toggle succeeds");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_shell_detail_dpad_2d_navigation_and_confirm_safety() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, navigation) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let nav_w = navigation.clone();
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                nav_w,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert_eq!(
+                            shell.detail_focus(),
+                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
+                        );
+                    })
+                    .expect("enter detail succeeds");
+
+                (shell_window, navigation)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        // Confirm on default Tab(Overview) must NOT launch/install
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(
+                            shell.detail_focus(),
+                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
+                        );
+                        assert_eq!(navigation.read(app).popup, hyperx_domain::ActivePopup::None);
+
+                        // Up moves to ActionPrimary
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+
+                        // Down returns to Tab(Overview), Right switches to Launch tab
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.detail_focus(),
+                            DetailFocusZone::Tab(GamepadDetailTab::Overview)
+                        );
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Launch);
+                        assert_eq!(
+                            shell.detail_focus(),
+                            DetailFocusZone::Tab(GamepadDetailTab::Launch)
+                        );
+
+                        // Down enters embedded GameSettingsModal, Up at top row exits back to Tab(Launch)
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::EmbeddedTabContent);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.detail_focus(),
+                            DetailFocusZone::Tab(GamepadDetailTab::Launch)
+                        );
+                    })
+                    .expect("detail 2d nav succeeds");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let shell_window = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("enter detail succeeds");
+
+                shell_window
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        // Move to Shader tab: Overview -> Launch -> Compatibility -> Shader
+                        for _ in 0..3 {
+                            assert!(shell.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Right),
+                                win,
+                                app
+                            ));
+                        }
+                        assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Shader);
+
+                        // Down into ShaderSizeDropdown (first control)
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::EmbeddedTabContent);
+
+                        // Confirm opens dropdown menu
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        let dd = shell.game_settings_modal().read(app).shader_cache_size_dropdown().clone();
+                        assert!(dd.read(app).is_open());
+                        let initial_hl = dd.read(app).highlighted_index;
+
+                        // Navigate Down moves highlight without closing
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            win,
+                            app
+                        ));
+                        assert!(dd.read(app).is_open());
+                        assert_eq!(dd.read(app).highlighted_index, initial_hl + 1);
+
+                        // Confirm selects option and closes menu
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(!dd.read(app).is_open());
+                        assert_eq!(dd.read(app).selected_index, Some(initial_hl + 1));
+
+                        // Re-open, then Back closes dropdown without exiting Detail
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(dd.read(app).is_open());
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert!(!dd.read(app).is_open());
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+
+                        // Embedded Shader tab must NOT have phantom Save target
+                        let rows = shell.game_settings_modal().read(app).focus_rows_for_active_tab(app);
+                        assert!(
+                            !rows.iter().flatten().any(|t| matches!(
+                                t,
+                                hyperx_ui::popups::game_settings::SettingsFocusTarget::Save
+                            )),
+                            "embedded Shader tab must not include phantom Save target"
+                        );
+                    })
+                    .expect("shader dropdown dpad flow succeeds");
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dropdown() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        focus_handle.focus(win, app);
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("enter detail succeeds");
+
+                (shell_window, gamepad_shell)
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                let arena = cx
+                    .update_window(any_win, |_, win, app| {
+                        focus_handle.focus(win, app);
+                        win.draw(app)
+                    })
+                    .expect("headless window draw succeeds");
+                arena.clear(cx);
+
+                // Navigate with keyboard arrows to Shader tab and down into ShaderSizeDropdown
+                for key in ["right", "right", "right", "down"] {
+                    cx.update_window(any_win, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
+                    })
+                    .expect("dispatch arrow key succeeds");
+                }
+                assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
+                assert_eq!(
+                    gamepad_shell.read(cx).active_detail_tab(),
+                    GamepadDetailTab::Shader
+                );
+
+                // Press Enter to open dropdown -> focus ring MUST stay visible!
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("enter").unwrap(), app);
+                })
+                .expect("dispatch enter succeeds");
+                assert!(
+                    gamepad_shell
+                        .read(cx)
+                        .game_settings_modal()
+                        .read(cx)
+                        .shader_cache_size_dropdown()
+                        .read(cx)
+                        .is_open()
+                );
+                assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
+
+                // Pressing 'd' or 'tab' while dropdown is open must NOT open drawers
+                for key in ["d", "tab"] {
+                    cx.update_window(any_win, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse(key).unwrap(), app);
+                    })
+                    .expect("dispatch key over dropdown succeeds");
+                    assert_eq!(
+                        gamepad_shell.read(cx).active_surface(),
+                        GamepadSurface::Detail
+                    );
+                }
+
+                // Press Escape to close dropdown -> focus ring MUST stay visible!
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                })
+                .expect("dispatch escape succeeds");
+                assert!(
+                    !gamepad_shell
+                        .read(cx)
+                        .game_settings_modal()
+                        .read(cx)
+                        .shader_cache_size_dropdown()
+                        .read(cx)
+                        .is_open()
+                );
+                assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
+
                 cx.quit();
             });
         })

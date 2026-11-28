@@ -158,6 +158,7 @@ pub fn render_overview_tab(
     title: &str,
     description: &str,
     vm: &OverviewViewModel,
+    focused_link_idx: Option<usize>,
     t: &DesignTokens,
 ) -> AnyElement {
     let desc_text = if description.trim().is_empty() {
@@ -314,6 +315,7 @@ pub fn render_overview_tab(
                                     OfficialLinkKind::Discord => t.colors.info,
                                     OfficialLinkKind::Instagram => t.colors.accent_primary,
                                 };
+                                let is_focused = focused_link_idx == Some(idx);
                                 div()
                                     .id(("official-link", idx))
                                     .flex_1()
@@ -322,9 +324,17 @@ pub fn render_overview_tab(
                                     .px(t.scale.space_lg())
                                     .py(t.scale.space_md())
                                     .rounded(t.radius.md)
-                                    .bg(t.colors.bg_surface)
-                                    .border_1()
-                                    .border_color(t.colors.border_subtle)
+                                    .bg(if is_focused {
+                                        t.colors.bg_surface_hover
+                                    } else {
+                                        t.colors.bg_surface
+                                    })
+                                    .when(is_focused, |d| {
+                                        d.border_2().border_color(t.colors.border_focus)
+                                    })
+                                    .when(!is_focused, |d| {
+                                        d.border_1().border_color(t.colors.border_subtle)
+                                    })
                                     .hover(|s| {
                                         s.bg(t.colors.bg_surface_hover)
                                             .border_color(t.colors.accent_primary)

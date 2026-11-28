@@ -4,8 +4,9 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, Context, ElementId, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, uniform_list,
+    KeyDownEvent, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, anchored, deferred, div,
+    uniform_list,
 };
 
 use crate::tokens::{DesignTokens, ThemeExt};
@@ -24,6 +25,7 @@ pub struct SelectDropdown<T: Clone + 'static> {
     pub filter_query: String,
     pub placeholder: SharedString,
     pub on_select: Option<DropdownSelectHandler<T>>,
+    scroll_handle: UniformListScrollHandle,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
@@ -47,6 +49,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             filter_query: String::new(),
             placeholder: SharedString::from("Select an option..."),
             on_select: None,
+            scroll_handle: UniformListScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(None)),
             menu_bounds: Rc::new(Cell::new(None)),
         }
@@ -102,6 +105,57 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             self.menu_bounds.set(None);
         }
         cx.notify();
+    }
+
+    /// Opens the dropdown menu, resets any filter query, and highlights the selected item.
+    pub fn open_menu(&mut self, cx: &mut Context<Self>) {
+        self.open = true;
+        self.filter_query.clear();
+        self.highlighted_index = self
+            .selected_index
+            .unwrap_or(0)
+            .min(self.items.len().saturating_sub(1));
+        self.scroll_handle
+            .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    /// Moves the highlight cursor by `delta` within the filtered list, clamping at both ends.
+    ///
+    /// Returns `false` if the menu is closed or empty; returns `true` when open (even at bounds)
+    /// so D-Pad navigation does not leak outside the open menu.
+    pub fn move_highlight(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        if !self.open {
+            return false;
+        }
+        let count = self.filtered_indices().len();
+        if count == 0 {
+            return false;
+        }
+        let next = (self.highlighted_index as isize + delta).clamp(0, (count - 1) as isize) as usize;
+        if next != self.highlighted_index {
+            self.highlighted_index = next;
+            self.scroll_handle
+                .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+            cx.notify();
+        }
+        true
+    }
+
+    /// Confirms the currently highlighted item if the menu is open, returning the selected item.
+    pub fn confirm_highlighted(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<T> {
+        if !self.open {
+            return None;
+        }
+        let indices = self.filtered_indices();
+        if let Some(&original_idx) = indices.get(self.highlighted_index) {
+            let item = self.items[original_idx].clone();
+            self.select_filtered(self.highlighted_index, window, cx);
+            Some(item)
+        } else {
+            self.close(cx);
+            None
+        }
     }
 
     /// Closes dropdown.
@@ -216,11 +270,15 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                     }
                     "up" => {
                         this.highlighted_index = this.highlighted_index.saturating_sub(1);
+                        this.scroll_handle
+                            .scroll_to_item(this.highlighted_index, ScrollStrategy::Nearest);
                         cx.notify();
                     }
                     "down" => {
                         if count > 0 && this.highlighted_index + 1 < count {
                             this.highlighted_index += 1;
+                            this.scroll_handle
+                                .scroll_to_item(this.highlighted_index, ScrollStrategy::Nearest);
                         }
                         cx.notify();
                     }
@@ -299,12 +357,19 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                 let is_highlighted = i == highlighted;
                                 let is_selected = selected == Some(original_idx);
 
-                                let (row_bg, row_color) = if is_selected {
-                                    (t.colors.accent_soft, t.colors.accent_primary)
-                                } else if is_highlighted {
-                                    (t.colors.bg_surface_hover, t.colors.text_primary)
+                                let (row_bg, row_color) = match (is_selected, is_highlighted) {
+                                    (true, _) => (t.colors.accent_soft, t.colors.accent_primary),
+                                    (false, true) => {
+                                        (t.colors.bg_surface_hover, t.colors.text_primary)
+                                    }
+                                    (false, false) => {
+                                        (t.colors.transparent, t.colors.text_secondary)
+                                    }
+                                };
+                                let row_border = if is_highlighted {
+                                    t.colors.border_focus
                                 } else {
-                                    (t.colors.transparent, t.colors.text_secondary)
+                                    t.colors.transparent
                                 };
 
                                 let entity = entity.clone();
@@ -315,6 +380,8 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                     .h(t.scale.control_height_sm())
                                     .px(t.scale.space_md())
                                     .rounded(t.radius.sm)
+                                    .border_1()
+                                    .border_color(row_border)
                                     .bg(row_bg)
                                     .text_color(row_color)
                                     .cursor_pointer()
@@ -332,6 +399,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                             .collect()
                     },
                 )
+                .track_scroll(&self.scroll_handle)
                 .h(t.scale.pixels(list_h))
                 .max_h(t.scale.dropdown_menu_max_height())
                 .into_any_element()
@@ -412,7 +480,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{AppContext, QuitMode};
+    use gpui::{AppContext, QuitMode, WindowOptions};
 
     use super::*;
 
@@ -441,6 +509,94 @@ mod tests {
                         dropdown.update(cx, |d, cx| d.close(cx));
                         assert!(!dropdown.read(cx).is_open());
                         assert_eq!(dropdown.read(cx).menu_bounds(), None);
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    #[test]
+    fn dpad_navigation_open_move_confirm_and_cancel() {
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(|cx| {
+                cx.set_global(DesignTokens::default());
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        let selected_log: Rc<Cell<Option<usize>>> = Rc::new(Cell::new(None));
+                        let selected_log_cb = Rc::clone(&selected_log);
+
+                        let window = cx
+                            .open_window(WindowOptions::default(), move |_window, cx| {
+                                cx.new(|cx| {
+                                    SelectDropdown::new(
+                                        vec![
+                                            "Item 0".to_string(),
+                                            "Item 1".to_string(),
+                                            "Item 2".to_string(),
+                                        ],
+                                        |s| SharedString::from(s.clone()),
+                                        cx,
+                                    )
+                                    .on_select(move |item, _window, _cx| {
+                                        let idx = item
+                                            .strip_prefix("Item ")
+                                            .and_then(|s| s.parse::<usize>().ok());
+                                        selected_log_cb.set(idx);
+                                    })
+                                })
+                            })
+                            .expect("headless dropdown window opens");
+
+                        window
+                            .update(cx, |dropdown, window, cx| {
+                                // Closed menu ignores move_highlight & confirm_highlighted
+                                assert!(!dropdown.move_highlight(1, cx));
+                                assert!(dropdown.confirm_highlighted(window, cx).is_none());
+
+                                // open_menu opens and resets highlight to selected_index (or 0)
+                                dropdown.open_menu(cx);
+                                assert!(dropdown.is_open());
+                                assert_eq!(dropdown.highlighted_index, 0);
+
+                                // Clamp at upper bound (index 0, move -1) -> stays 0, still returns true
+                                assert!(dropdown.move_highlight(-1, cx));
+                                assert_eq!(dropdown.highlighted_index, 0);
+
+                                // Move down twice -> 2
+                                assert!(dropdown.move_highlight(1, cx));
+                                assert_eq!(dropdown.highlighted_index, 1);
+                                assert!(dropdown.move_highlight(1, cx));
+                                assert_eq!(dropdown.highlighted_index, 2);
+
+                                // Clamp at lower bound (index 2, move +1) -> stays 2, still returns true
+                                assert!(dropdown.move_highlight(1, cx));
+                                assert_eq!(dropdown.highlighted_index, 2);
+
+                                // Confirm highlighted selects Item 2, triggers on_select, closes menu
+                                assert_eq!(
+                                    dropdown.confirm_highlighted(window, cx).as_deref(),
+                                    Some("Item 2")
+                                );
+                                assert!(!dropdown.is_open());
+                                assert_eq!(dropdown.selected_index, Some(2));
+                                assert_eq!(selected_log.get(), Some(2));
+
+                                // Reopen -> highlight starts at selected_index (2)
+                                dropdown.open_menu(cx);
+                                assert_eq!(dropdown.highlighted_index, 2);
+
+                                // Move up to 0, then close (cancel) -> selected_index remains 2
+                                assert!(dropdown.move_highlight(-2, cx));
+                                assert_eq!(dropdown.highlighted_index, 0);
+                                dropdown.close(cx);
+                                assert!(!dropdown.is_open());
+                                assert_eq!(dropdown.selected_index, Some(2));
+                                assert_eq!(selected_log.get(), Some(2));
+                            })
+                            .expect("dropdown window update succeeds");
+
                         cx.quit();
                     });
                 })

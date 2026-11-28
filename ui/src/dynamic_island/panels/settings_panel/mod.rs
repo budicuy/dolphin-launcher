@@ -2,17 +2,20 @@
 
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, SharedString, Window};
+use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Window};
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
 use hyperx_domain::{
     AfterLaunchAction, GlobalSettings, NativeProtonStatus, ProtonOperationState, RunningState,
 };
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
+use hyperx_gamepad::GamepadCommand;
 use hyperx_launcher_settings::LauncherSettingsState;
 
 use crate::entities::SessionEntity;
-use crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index};
+use crate::gamepad::{
+    FocusBoundsMap, SpatialNavResult, TwoStageEditState, navigate_spatial_2d,
+    new_focus_bounds_map, scroll_handle_by_gamepad, should_show_focus_ring,
+};
 
 /// Unified After Launch settings state and selector UI.
 pub mod after_launch;
@@ -20,7 +23,7 @@ pub mod after_launch;
 pub mod sections;
 
 /// Focusable control target within [`IslandSettingsPanel`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SettingsPanelFocusTarget {
     GamepadModeUi,
     UiSoundEffects,
@@ -58,7 +61,9 @@ pub struct IslandSettingsPanel {
     pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
     pub(super) gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     pub(super) ui_sound_effects_toggle: Entity<ToggleSwitch>,
-    pub(super) focused_target: Option<usize>,
+    pub(super) focused_target: Option<SettingsPanelFocusTarget>,
+    pub(super) focus_bounds: FocusBoundsMap<SettingsPanelFocusTarget>,
+    pub(super) scroll_handle: ScrollHandle,
     pub(super) text_edit: TwoStageEditState,
 }
 
@@ -144,8 +149,15 @@ impl IslandSettingsPanel {
             gamepad_mode_ui_toggle,
             ui_sound_effects_toggle,
             focused_target: None,
+            focus_bounds: new_focus_bounds_map(),
+            scroll_handle: ScrollHandle::new(),
             text_edit: TwoStageEditState::default(),
         }
+    }
+
+    /// Returns the `ScrollHandle` attached to the settings drawer scroll container.
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll_handle
     }
 
     /// Returns `true` while a settings text input is in two-stage gamepad edit mode.
@@ -206,37 +218,45 @@ impl IslandSettingsPanel {
         self.text_edit.reset();
     }
 
-    /// Returns all interactive focus targets in visual order, trapping focus on the inline
-    /// confirmation banner when a prefix/game deletion confirmation is active.
-    pub fn focus_targets(&self, cx: &App) -> Vec<SettingsPanelFocusTarget> {
+    /// Returns interactive focus targets grouped into 2D visual rows, trapping focus on the
+    /// inline confirmation banner when a prefix/game deletion confirmation is active.
+    pub fn focus_rows(&self, cx: &App) -> Vec<Vec<SettingsPanelFocusTarget>> {
         if self.has_inline_confirmation() {
-            return vec![
+            return vec![vec![
                 SettingsPanelFocusTarget::ConfirmBannerCancel,
                 SettingsPanelFocusTarget::ConfirmBannerConfirm,
-            ];
+            ]];
         }
 
-        let mut targets = vec![
-            SettingsPanelFocusTarget::GamepadModeUi,
-            SettingsPanelFocusTarget::UiSoundEffects,
+        let mut rows = vec![
+            vec![SettingsPanelFocusTarget::GamepadModeUi],
+            vec![SettingsPanelFocusTarget::UiSoundEffects],
+            (0..DesignTokens::PRESET_ACCENTS.len())
+                .map(SettingsPanelFocusTarget::AccentSwatch)
+                .collect(),
+            (0..3)
+                .map(SettingsPanelFocusTarget::AfterLaunchOption)
+                .collect(),
+            vec![
+                SettingsPanelFocusTarget::PopupNotifOn,
+                SettingsPanelFocusTarget::PopupNotifOff,
+            ],
+            vec![SettingsPanelFocusTarget::SaveDownloads],
+            vec![
+                SettingsPanelFocusTarget::WorkersText,
+                SettingsPanelFocusTarget::SpeedLimitText,
+            ],
+            vec![SettingsPanelFocusTarget::AllowWhilePlayingToggle],
+            vec![SettingsPanelFocusTarget::SavePaths],
+            vec![
+                SettingsPanelFocusTarget::InstallDirText,
+                SettingsPanelFocusTarget::InstallDirBrowse,
+            ],
+            vec![
+                SettingsPanelFocusTarget::PrefixDirText,
+                SettingsPanelFocusTarget::PrefixDirBrowse,
+            ],
         ];
-        for idx in 0..DesignTokens::PRESET_ACCENTS.len() {
-            targets.push(SettingsPanelFocusTarget::AccentSwatch(idx));
-        }
-        for idx in 0..3 {
-            targets.push(SettingsPanelFocusTarget::AfterLaunchOption(idx));
-        }
-        targets.push(SettingsPanelFocusTarget::PopupNotifOn);
-        targets.push(SettingsPanelFocusTarget::PopupNotifOff);
-        targets.push(SettingsPanelFocusTarget::WorkersText);
-        targets.push(SettingsPanelFocusTarget::SpeedLimitText);
-        targets.push(SettingsPanelFocusTarget::SaveDownloads);
-        targets.push(SettingsPanelFocusTarget::AllowWhilePlayingToggle);
-        targets.push(SettingsPanelFocusTarget::InstallDirText);
-        targets.push(SettingsPanelFocusTarget::InstallDirBrowse);
-        targets.push(SettingsPanelFocusTarget::PrefixDirText);
-        targets.push(SettingsPanelFocusTarget::PrefixDirBrowse);
-        targets.push(SettingsPanelFocusTarget::SavePaths);
 
         let (proton_disabled, op_active, show_repair) = {
             let sess = self.session.read(cx);
@@ -253,30 +273,73 @@ impl IslandSettingsPanel {
                 || matches!(sess.native_proton.operation, ProtonOperationState::Failed(_));
             (disabled, op_active, repair)
         };
+        let mut proton_row = Vec::new();
         if !op_active {
-            targets.push(SettingsPanelFocusTarget::ProtonCheckUpdate);
+            proton_row.push(SettingsPanelFocusTarget::ProtonCheckUpdate);
         }
         if !proton_disabled {
-            targets.push(SettingsPanelFocusTarget::ProtonInstallOrUpdate);
+            proton_row.push(SettingsPanelFocusTarget::ProtonInstallOrUpdate);
             if show_repair {
-                targets.push(SettingsPanelFocusTarget::ProtonRepair);
+                proton_row.push(SettingsPanelFocusTarget::ProtonRepair);
             }
+        }
+        if !proton_row.is_empty() {
+            rows.push(proton_row);
         }
 
         let prefixes = self.session.read(cx).prefixes.clone();
         for pfx in prefixes {
-            targets.push(SettingsPanelFocusTarget::DeletePrefix(pfx.name.clone()));
+            rows.push(vec![SettingsPanelFocusTarget::DeletePrefix(
+                pfx.name.clone(),
+            )]);
             if pfx.is_shared {
                 for install_id in pfx.used_by_install_ids {
-                    targets.push(SettingsPanelFocusTarget::DeleteGameInPrefix(
+                    rows.push(vec![SettingsPanelFocusTarget::DeleteGameInPrefix(
                         pfx.name.clone(),
                         install_id,
-                    ));
+                    )]);
                 }
             }
         }
 
-        targets
+        rows
+    }
+
+    /// Returns all interactive focus targets in visual order, trapping focus on the inline
+    /// confirmation banner when a prefix/game deletion confirmation is active.
+    pub fn focus_targets(&self, cx: &App) -> Vec<SettingsPanelFocusTarget> {
+        self.focus_rows(cx).into_iter().flatten().collect()
+    }
+
+    fn ensure_focused_visible(&self, target: &SettingsPanelFocusTarget) {
+        let bounds_map = self.focus_bounds.borrow();
+        let Some(rect) = bounds_map.get(target) else {
+            return;
+        };
+        let vp = self.scroll_handle.bounds();
+        let vp_top = f32::from(vp.origin.y);
+        let vp_h = f32::from(vp.size.height);
+        if vp_h <= 0.0 {
+            return;
+        }
+        let vp_bottom = vp_top + vp_h;
+        let max_y = f32::from(self.scroll_handle.max_offset().y);
+        if max_y <= 0.0 {
+            return;
+        }
+        let mut offset = self.scroll_handle.offset();
+        let cur_y = f32::from(offset.y);
+        let next_y = if rect.y < vp_top {
+            (cur_y + (vp_top - rect.y)).clamp(-max_y, 0.0)
+        } else if rect.bottom() > vp_bottom {
+            (cur_y - (rect.bottom() - vp_bottom)).clamp(-max_y, 0.0)
+        } else {
+            cur_y
+        };
+        if (next_y - cur_y).abs() > 0.5 {
+            offset.y = gpui::Pixels::from(next_y);
+            self.scroll_handle.set_offset(offset);
+        }
     }
 
     /// Handles gamepad navigation, confirmation, and back-to-exit-edit for `IslandSettingsPanel`.
@@ -293,26 +356,47 @@ impl IslandSettingsPanel {
             return false;
         }
 
-        let targets = self.focus_targets(cx);
-        if targets.is_empty() {
-            self.focused_target = None;
-            return false;
-        }
-
         match cmd {
-            GamepadCommand::Navigate(dir) => {
-                let delta = match dir {
-                    Direction::Up | Direction::Left => -1,
-                    Direction::Down | Direction::Right => 1,
-                };
-                self.focused_target = cycle_index(self.focused_target, targets.len(), delta);
+            GamepadCommand::ScrollY(delta) => {
+                let step = cx.global::<DesignTokens>().scale.gamepad_scroll_step();
+                scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
                 cx.notify();
                 true
             }
+            GamepadCommand::Navigate(dir) => {
+                let rows = self.focus_rows(cx);
+                if rows.is_empty() {
+                    self.focused_target = None;
+                    return false;
+                }
+                match navigate_spatial_2d(
+                    self.focused_target.as_ref(),
+                    &rows,
+                    &self.focus_bounds.borrow(),
+                    dir,
+                ) {
+                    SpatialNavResult::Moved(next) => {
+                        self.focused_target = Some(next.clone());
+                        self.ensure_focused_visible(&next);
+                        cx.notify();
+                        true
+                    }
+                    SpatialNavResult::Boundary(_) | SpatialNavResult::Stayed => true,
+                }
+            }
             GamepadCommand::Confirm => {
-                let idx = self.focused_target.unwrap_or(0).min(targets.len() - 1);
-                self.focused_target = Some(idx);
-                let target = targets[idx].clone();
+                let targets = self.focus_targets(cx);
+                if targets.is_empty() {
+                    self.focused_target = None;
+                    return false;
+                }
+                let target = self
+                    .focused_target
+                    .as_ref()
+                    .filter(|t| targets.contains(t))
+                    .cloned()
+                    .unwrap_or_else(|| targets[0].clone());
+                self.focused_target = Some(target.clone());
                 self.activate_focus_target(target, window, cx);
                 cx.notify();
                 true
@@ -424,13 +508,13 @@ impl IslandSettingsPanel {
                     .cloned()
                 {
                     self.state.request_delete_prefix(pfx);
-                    self.focused_target = Some(0);
+                    self.focused_target = Some(SettingsPanelFocusTarget::ConfirmBannerCancel);
                 }
             }
             SettingsPanelFocusTarget::DeleteGameInPrefix(prefix_name, install_id) => {
                 self.state
                     .request_delete_game_in_prefix(prefix_name, install_id);
-                self.focused_target = Some(0);
+                self.focused_target = Some(SettingsPanelFocusTarget::ConfirmBannerCancel);
             }
             SettingsPanelFocusTarget::ConfirmBannerCancel => {
                 self.cancel_inline_confirmation(cx);
@@ -449,13 +533,10 @@ impl IslandSettingsPanel {
     }
 
     pub(super) fn is_target_focused(&self, target: &SettingsPanelFocusTarget, cx: &App) -> bool {
-        if current_input_mode(cx) != InputMode::Gamepad {
+        if !should_show_focus_ring(cx) {
             return false;
         }
-        let targets = self.focus_targets(cx);
-        self.focused_target
-            .and_then(|idx| targets.get(idx))
-            .is_some_and(|active| active == target)
+        self.focused_target.as_ref() == Some(target)
     }
 
     fn delete_prefix_confirmed(&mut self, prefix_name: String, cx: &mut Context<Self>) {
@@ -828,6 +909,41 @@ impl IslandSettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gamepad::FocusRect;
+    use hyperx_gamepad::Direction;
+    use std::collections::HashMap;
+
+    fn sample_settings_rows() -> Vec<Vec<SettingsPanelFocusTarget>> {
+        vec![
+            vec![SettingsPanelFocusTarget::GamepadModeUi],
+            vec![SettingsPanelFocusTarget::UiSoundEffects],
+            (0..DesignTokens::PRESET_ACCENTS.len())
+                .map(SettingsPanelFocusTarget::AccentSwatch)
+                .collect(),
+            (0..3)
+                .map(SettingsPanelFocusTarget::AfterLaunchOption)
+                .collect(),
+            vec![
+                SettingsPanelFocusTarget::PopupNotifOn,
+                SettingsPanelFocusTarget::PopupNotifOff,
+            ],
+            vec![SettingsPanelFocusTarget::SaveDownloads],
+            vec![
+                SettingsPanelFocusTarget::WorkersText,
+                SettingsPanelFocusTarget::SpeedLimitText,
+            ],
+            vec![SettingsPanelFocusTarget::AllowWhilePlayingToggle],
+            vec![SettingsPanelFocusTarget::SavePaths],
+            vec![
+                SettingsPanelFocusTarget::InstallDirText,
+                SettingsPanelFocusTarget::InstallDirBrowse,
+            ],
+            vec![
+                SettingsPanelFocusTarget::PrefixDirText,
+                SettingsPanelFocusTarget::PrefixDirBrowse,
+            ],
+        ]
+    }
 
     #[test]
     fn settings_focus_targets_include_gamepad_mode_and_ui_sfx() {
@@ -837,5 +953,88 @@ mod tests {
         ];
         assert!(targets.contains(&SettingsPanelFocusTarget::GamepadModeUi));
         assert!(targets.contains(&SettingsPanelFocusTarget::UiSoundEffects));
+    }
+
+    #[test]
+    fn settings_spatial_2d_navigates_down_from_swatch_to_after_launch_and_across_workers() {
+        let rows = sample_settings_rows();
+        let empty = HashMap::new();
+
+        // From AccentSwatch(2), Down moves vertically to AfterLaunchOption instead of AccentSwatch(3)
+        let res = navigate_spatial_2d(
+            Some(&SettingsPanelFocusTarget::AccentSwatch(2)),
+            &rows,
+            &empty,
+            Direction::Down,
+        );
+        assert!(matches!(
+            res,
+            SpatialNavResult::Moved(SettingsPanelFocusTarget::AfterLaunchOption(_))
+        ));
+
+        // From WorkersText, Right moves to SpeedLimitText
+        let res = navigate_spatial_2d(
+            Some(&SettingsPanelFocusTarget::WorkersText),
+            &rows,
+            &empty,
+            Direction::Right,
+        );
+        assert_eq!(
+            res,
+            SpatialNavResult::Moved(SettingsPanelFocusTarget::SpeedLimitText)
+        );
+
+        // From WorkersText, Down moves to AllowWhilePlayingToggle
+        let res = navigate_spatial_2d(
+            Some(&SettingsPanelFocusTarget::WorkersText),
+            &rows,
+            &empty,
+            Direction::Down,
+        );
+        assert_eq!(
+            res,
+            SpatialNavResult::Moved(SettingsPanelFocusTarget::AllowWhilePlayingToggle)
+        );
+    }
+
+    #[test]
+    fn settings_spatial_2d_distinguishes_path_text_and_browse_split_bounds() {
+        let rows = sample_settings_rows();
+        let mut live = HashMap::new();
+        live.insert(
+            SettingsPanelFocusTarget::InstallDirText,
+            FocusRect { x: 0.0, y: 100.0, w: 300.0, h: 32.0 },
+        );
+        live.insert(
+            SettingsPanelFocusTarget::InstallDirBrowse,
+            FocusRect { x: 300.0, y: 100.0, w: 100.0, h: 32.0 },
+        );
+        live.insert(
+            SettingsPanelFocusTarget::PrefixDirText,
+            FocusRect { x: 0.0, y: 150.0, w: 300.0, h: 32.0 },
+        );
+        live.insert(
+            SettingsPanelFocusTarget::PrefixDirBrowse,
+            FocusRect { x: 300.0, y: 150.0, w: 100.0, h: 32.0 },
+        );
+
+        assert_eq!(
+            navigate_spatial_2d(
+                Some(&SettingsPanelFocusTarget::InstallDirText),
+                &rows,
+                &live,
+                Direction::Right,
+            ),
+            SpatialNavResult::Moved(SettingsPanelFocusTarget::InstallDirBrowse)
+        );
+        assert_eq!(
+            navigate_spatial_2d(
+                Some(&SettingsPanelFocusTarget::InstallDirBrowse),
+                &rows,
+                &live,
+                Direction::Down,
+            ),
+            SpatialNavResult::Moved(SettingsPanelFocusTarget::PrefixDirBrowse)
+        );
     }
 }
