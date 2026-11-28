@@ -6,7 +6,9 @@ use gpui::{
 };
 use hyperx_app_state::format_bytes_compact;
 use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
-use hyperx_domain::{ProtonHealth, ProtonOperationState, RunningState};
+use hyperx_domain::{
+    AppUpdateOperationState, ProtonHealth, ProtonOperationState, RunningState, UpdateChannel,
+};
 use hyperx_launcher_settings::{delete_game_in_prefix_warning_message, delete_prefix_warning_message};
 
 use crate::gamepad::{FocusBoundsMap, record_focus_bounds};
@@ -752,6 +754,377 @@ impl Render for IslandSettingsPanel {
 
         runtime_card = runtime_card.child(action_row);
 
+        // 4b. Launcher Updates
+        let app_update = self.session.read(cx).app_update.clone();
+        let active_channel = self.state.update_channel();
+        let app_op_active = Self::app_update_operation_active(&app_update.operation);
+        let app_install_disabled = Self::app_update_install_disabled(&app_update);
+        let app_action_label = Self::app_update_action_label(&app_update);
+
+        let (app_badge_text, app_badge_color): (String, _) = match &app_update.operation {
+            AppUpdateOperationState::Checking => ("Checking".into(), t.colors.accent_primary),
+            AppUpdateOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                ..
+            } => {
+                let pct = if *total_bytes > 0 {
+                    ((*bytes_downloaded as f64 / *total_bytes as f64) * 100.0).round() as u8
+                } else {
+                    0
+                };
+                (format!("Downloading {pct}%"), t.colors.accent_primary)
+            }
+            AppUpdateOperationState::Verifying => ("Verifying".into(), t.colors.accent_primary),
+            AppUpdateOperationState::Applying => ("Applying".into(), t.colors.accent_primary),
+            AppUpdateOperationState::ReadyToRestart => ("Ready to Restart".into(), t.colors.success),
+            AppUpdateOperationState::Failed(_) => ("Failed".into(), t.colors.danger),
+            AppUpdateOperationState::Idle => {
+                if !app_update.managed_install {
+                    ("Managed Externally".into(), t.colors.warning)
+                } else if app_update.update_available {
+                    ("Update Available".into(), t.colors.accent_primary)
+                } else {
+                    ("Up to Date".into(), t.colors.success)
+                }
+            }
+        };
+
+        let version_display = if app_update.current_version.is_empty() {
+            "v0.0.0".to_string()
+        } else {
+            format!("v{}", app_update.current_version)
+        };
+        let commit_display = if app_update.current_commit.is_empty() {
+            "dev"
+        } else {
+            app_update.current_commit.as_str()
+        };
+
+        let channel_segmented = div()
+            .p(t.scale.space_xxs())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_input)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xxs())
+            .child(focus_ring_wrap(
+                "focus_update_channel_stable",
+                SettingsPanelFocusTarget::UpdateChannelStable,
+                Button::new("Stable")
+                    .id("settings_update_channel_stable")
+                    .tone(if active_channel == UpdateChannel::Stable {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_update_channel(UpdateChannel::Stable, cx);
+                    })),
+                self.is_target_focused(&SettingsPanelFocusTarget::UpdateChannelStable, cx),
+                &self.focus_bounds,
+                &t,
+            ))
+            .child(focus_ring_wrap(
+                "focus_update_channel_rolling",
+                SettingsPanelFocusTarget::UpdateChannelRolling,
+                Button::new("Rolling")
+                    .id("settings_update_channel_rolling")
+                    .tone(if active_channel == UpdateChannel::Rolling {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_update_channel(UpdateChannel::Rolling, cx);
+                    })),
+                self.is_target_focused(&SettingsPanelFocusTarget::UpdateChannelRolling, cx),
+                &self.focus_bounds,
+                &t,
+            ));
+
+        let mut launcher_updates_card = div()
+            .id("island_settings_launcher_updates_card")
+            .p(t.scale.space_sm())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Launcher Updates"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(format!("{version_display} · {commit_display}")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("island_settings_launcher_update_badge")
+                            .px(t.scale.space_xs())
+                            .py(t.scale.space_xxs())
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.bg_surface_elevated)
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(app_badge_color)
+                            .child(app_badge_text),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_secondary)
+                            .child("Update Channel"),
+                    )
+                    .child(channel_segmented),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child("Check on Startup"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child("Automatically check for updates in background"),
+                            ),
+                    )
+                    .child(focus_ring_wrap(
+                        "focus_auto_check_updates",
+                        SettingsPanelFocusTarget::AutoCheckUpdatesToggle,
+                        self.auto_check_updates_toggle.clone(),
+                        self.is_target_focused(&SettingsPanelFocusTarget::AutoCheckUpdatesToggle, cx),
+                        &self.focus_bounds,
+                        &t,
+                    )),
+            );
+
+        if app_update.update_available {
+            let target_ver = app_update
+                .latest_version
+                .as_deref()
+                .filter(|v| !v.is_empty())
+                .unwrap_or("latest");
+            let target_commit = app_update
+                .latest_commit
+                .as_deref()
+                .filter(|c| !c.is_empty())
+                .map(|c| format!(" ({c})"))
+                .unwrap_or_default();
+            launcher_updates_card = launcher_updates_card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child(format!("Available: v{target_ver}{target_commit}")),
+            );
+            if let Some(notes) = app_update.release_notes.as_deref().filter(|n| !n.trim().is_empty()) {
+                let preview = notes
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .take(3)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                launcher_updates_card = launcher_updates_card.child(
+                    div()
+                        .p(t.scale.space_xs())
+                        .rounded(t.radius.sm)
+                        .bg(t.colors.bg_surface_elevated)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child(preview),
+                );
+            }
+        }
+
+        match &app_update.operation {
+            AppUpdateOperationState::Downloading {
+                bytes_downloaded,
+                total_bytes,
+                speed_bps,
+            } => {
+                let ratio = if *total_bytes > 0 {
+                    (*bytes_downloaded as f64 / *total_bytes as f64).clamp(0.0, 1.0) as f32
+                } else {
+                    0.0
+                };
+                let pct = (ratio * 100.0).round() as u8;
+                let mb_done = *bytes_downloaded as f64 / (1024.0 * 1024.0);
+                let mb_total = *total_bytes as f64 / (1024.0 * 1024.0);
+                let mb_speed = *speed_bps as f64 / (1024.0 * 1024.0);
+                let progress_label = if *total_bytes > 0 {
+                    format!("{pct}% · {mb_done:.1} MB / {mb_total:.1} MB · {mb_speed:.1} MB/s")
+                } else {
+                    format!("{mb_done:.1} MB · {mb_speed:.1} MB/s")
+                };
+                launcher_updates_card = launcher_updates_card.child(
+                    div()
+                        .id("island_settings_app_update_progress")
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_secondary)
+                                .child(progress_label),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(t.scale.space_xs())
+                                .rounded(t.radius.full)
+                                .bg(t.colors.bg_input)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(ratio))
+                                        .rounded(t.radius.full)
+                                        .bg(t.colors.accent_primary),
+                                ),
+                        ),
+                );
+            }
+            AppUpdateOperationState::Verifying => {
+                launcher_updates_card = launcher_updates_card.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child("Verifying SHA-256 checksum..."),
+                );
+            }
+            AppUpdateOperationState::Applying => {
+                launcher_updates_card = launcher_updates_card.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child("Applying update atomically..."),
+                );
+            }
+            AppUpdateOperationState::Failed(msg) => {
+                launcher_updates_card = launcher_updates_card.child(
+                    div()
+                        .id("island_settings_app_update_error")
+                        .p(t.scale.space_xs())
+                        .rounded(t.radius.sm)
+                        .bg(t.colors.bg_surface_elevated)
+                        .border_1()
+                        .border_color(t.colors.danger)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.danger)
+                        .child(msg.clone()),
+                );
+            }
+            _ => {}
+        }
+
+        if !app_update.managed_install {
+            let reason = app_update
+                .unmanaged_reason
+                .clone()
+                .unwrap_or_else(|| "Updates are managed externally for this installation.".into());
+            launcher_updates_card = launcher_updates_card.child(
+                div()
+                    .id("island_settings_app_update_unmanaged")
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.warning)
+                    .child(reason),
+            );
+        }
+
+        let app_highlight_primary = app_update.managed_install
+            && (app_update.update_available
+                || matches!(app_update.operation, AppUpdateOperationState::ReadyToRestart));
+        launcher_updates_card = launcher_updates_card.child(
+            div()
+                .w_full()
+                .pt(t.scale.space_xxs())
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(t.scale.space_xs())
+                .child(focus_ring_wrap(
+                    "focus_app_check_update",
+                    SettingsPanelFocusTarget::AppCheckUpdate,
+                    Button::new("Check for Updates")
+                        .id("island_settings_app_check_btn")
+                        .tone(ButtonTone::Secondary)
+                        .size(ButtonSize::Sm)
+                        .disabled(app_op_active)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.check_app_update(cx);
+                        })),
+                    self.is_target_focused(&SettingsPanelFocusTarget::AppCheckUpdate, cx),
+                    &self.focus_bounds,
+                    &t,
+                ))
+                .child(focus_ring_wrap(
+                    "focus_app_install_restart",
+                    SettingsPanelFocusTarget::AppInstallOrRestart,
+                    Button::new(app_action_label)
+                        .id("island_settings_app_install_btn")
+                        .tone(if app_highlight_primary {
+                            ButtonTone::Primary
+                        } else {
+                            ButtonTone::Secondary
+                        })
+                        .size(ButtonSize::Sm)
+                        .disabled(app_install_disabled)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.install_or_restart_app_update(cx);
+                        })),
+                    self.is_target_focused(&SettingsPanelFocusTarget::AppInstallOrRestart, cx),
+                    &self.focus_bounds,
+                    &t,
+                )),
+        );
+
         // 5. Prefix Management
         let prefixes = self.session.read(cx).prefixes.clone();
         let mut prefixes_card = div()
@@ -1171,6 +1544,7 @@ impl Render for IslandSettingsPanel {
             .child(downloads_card)
             .child(folders_card)
             .child(runtime_card)
+            .child(launcher_updates_card)
             .child(prefixes_card)
     }
 }

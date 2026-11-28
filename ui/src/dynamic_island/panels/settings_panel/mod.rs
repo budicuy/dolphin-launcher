@@ -6,7 +6,8 @@ use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandl
 use hyperx_backend_api::LauncherBackend;
 use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
 use hyperx_domain::{
-    AfterLaunchAction, GlobalSettings, NativeProtonStatus, ProtonOperationState, RunningState,
+    AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, GlobalSettings,
+    NativeProtonStatus, ProtonOperationState, RunningState, UpdateChannel,
 };
 use hyperx_gamepad::GamepadCommand;
 use hyperx_launcher_settings::LauncherSettingsState;
@@ -44,6 +45,11 @@ pub enum SettingsPanelFocusTarget {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    UpdateChannelStable,
+    UpdateChannelRolling,
+    AutoCheckUpdatesToggle,
+    AppCheckUpdate,
+    AppInstallOrRestart,
     DeletePrefix(String),
     DeleteGameInPrefix(String, String),
     ConfirmBannerCancel,
@@ -63,6 +69,7 @@ pub struct IslandSettingsPanel {
     pub(super) gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     pub(super) ui_sound_effects_toggle: Entity<ToggleSwitch>,
     pub(super) startup_video_toggle: Entity<ToggleSwitch>,
+    pub(super) auto_check_updates_toggle: Entity<ToggleSwitch>,
     pub(super) focused_target: Option<SettingsPanelFocusTarget>,
     pub(super) focus_bounds: FocusBoundsMap<SettingsPanelFocusTarget>,
     pub(super) scroll_handle: ScrollHandle,
@@ -146,6 +153,8 @@ impl IslandSettingsPanel {
             cx.new(|_| ToggleSwitch::new(initial_settings.ui_sound_effects));
         let startup_video_toggle =
             cx.new(|_| ToggleSwitch::new(initial_settings.startup_video_enabled));
+        let auto_check_updates_toggle =
+            cx.new(|_| ToggleSwitch::new(initial_settings.auto_check_updates));
 
         cx.observe(&allow_downloads_while_playing_toggle, |this, toggle, cx| {
             let checked = toggle.read(cx).checked;
@@ -179,6 +188,14 @@ impl IslandSettingsPanel {
         })
         .detach();
 
+        cx.observe(&auto_check_updates_toggle, |this, toggle, cx| {
+            let checked = toggle.read(cx).checked;
+            if checked != this.state.auto_check_updates() {
+                this.set_auto_check_updates(checked, cx);
+            }
+        })
+        .detach();
+
         cx.observe(&session, |this, sess, cx| {
             let next = sess.read(cx).global_settings.clone();
             this.sync_from_session(&next, cx);
@@ -199,6 +216,7 @@ impl IslandSettingsPanel {
             gamepad_mode_ui_toggle,
             ui_sound_effects_toggle,
             startup_video_toggle,
+            auto_check_updates_toggle,
             focused_target: None,
             focus_bounds,
             scroll_handle: ScrollHandle::new(),
@@ -339,6 +357,29 @@ impl IslandSettingsPanel {
         }
         if !proton_row.is_empty() {
             rows.push(proton_row);
+        }
+
+        rows.push(vec![
+            SettingsPanelFocusTarget::UpdateChannelStable,
+            SettingsPanelFocusTarget::UpdateChannelRolling,
+        ]);
+        rows.push(vec![SettingsPanelFocusTarget::AutoCheckUpdatesToggle]);
+        let (app_op_active, app_install_disabled) = {
+            let sess = self.session.read(cx);
+            (
+                Self::app_update_operation_active(&sess.app_update.operation),
+                Self::app_update_install_disabled(&sess.app_update),
+            )
+        };
+        let mut app_update_row = Vec::new();
+        if !app_op_active {
+            app_update_row.push(SettingsPanelFocusTarget::AppCheckUpdate);
+        }
+        if !app_install_disabled {
+            app_update_row.push(SettingsPanelFocusTarget::AppInstallOrRestart);
+        }
+        if !app_update_row.is_empty() {
+            rows.push(app_update_row);
         }
 
         let prefixes = self.session.read(cx).prefixes.clone();
@@ -551,6 +592,26 @@ impl IslandSettingsPanel {
             SettingsPanelFocusTarget::ProtonRepair => {
                 self.repair_proton(cx);
             }
+            SettingsPanelFocusTarget::UpdateChannelStable => {
+                self.set_update_channel(UpdateChannel::Stable, cx);
+            }
+            SettingsPanelFocusTarget::UpdateChannelRolling => {
+                self.set_update_channel(UpdateChannel::Rolling, cx);
+            }
+            SettingsPanelFocusTarget::AutoCheckUpdatesToggle => {
+                let next = !self.auto_check_updates_toggle.read(cx).checked;
+                self.auto_check_updates_toggle.update(cx, |t, cx| {
+                    t.checked = next;
+                    cx.notify();
+                });
+                self.set_auto_check_updates(next, cx);
+            }
+            SettingsPanelFocusTarget::AppCheckUpdate => {
+                self.check_app_update(cx);
+            }
+            SettingsPanelFocusTarget::AppInstallOrRestart => {
+                self.install_or_restart_app_update(cx);
+            }
             SettingsPanelFocusTarget::DeletePrefix(name) => {
                 if let Some(pfx) = self
                     .session
@@ -673,6 +734,12 @@ impl IslandSettingsPanel {
         if let Some(startup_video) = diff.startup_video_enabled {
             self.startup_video_toggle.update(cx, |t, cx| {
                 t.checked = startup_video;
+                cx.notify();
+            });
+        }
+        if let Some(auto_check) = diff.auto_check_updates {
+            self.auto_check_updates_toggle.update(cx, |t, cx| {
+                t.checked = auto_check;
                 cx.notify();
             });
         }
@@ -834,6 +901,174 @@ impl IslandSettingsPanel {
         let env_managed = proton.externally_managed
             && proton.path.as_deref() != Some("/usr/share/hyperx-proton");
         op_active || game_running || env_managed
+    }
+
+    /// Returns `true` when a launcher self-update operation is currently active.
+    pub fn app_update_operation_active(op: &AppUpdateOperationState) -> bool {
+        matches!(
+            op,
+            AppUpdateOperationState::Checking
+                | AppUpdateOperationState::Downloading { .. }
+                | AppUpdateOperationState::Verifying
+                | AppUpdateOperationState::Applying
+        )
+    }
+
+    /// Returns `true` when the launcher update install/restart button must be disabled.
+    pub fn app_update_install_disabled(status: &AppUpdateStatus) -> bool {
+        !status.managed_install
+            || Self::app_update_operation_active(&status.operation)
+            || (!status.update_available
+                && !matches!(status.operation, AppUpdateOperationState::ReadyToRestart))
+    }
+
+    /// Returns the primary action label for the launcher update install/restart button.
+    pub fn app_update_action_label(status: &AppUpdateStatus) -> &'static str {
+        if matches!(status.operation, AppUpdateOperationState::ReadyToRestart) {
+            return "Restart Now";
+        }
+        if status.is_channel_switch {
+            return match status.channel {
+                UpdateChannel::Stable => "Switch to Stable & Restart",
+                UpdateChannel::Rolling => "Switch to Rolling & Restart",
+            };
+        }
+        "Update & Restart"
+    }
+
+    /// Updates and persists `update_channel` to the backend.
+    pub fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_update_channel(channel) else {
+            return;
+        };
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update launcher release channel",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Updates and persists `auto_check_updates` to the backend.
+    pub fn set_auto_check_updates(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        let Some(patch) = self.state.set_auto_check_updates(enabled) else {
+            return;
+        };
+        self.auto_check_updates_toggle.update(cx, |t, cx| {
+            t.checked = enabled;
+            cx.notify();
+        });
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            if let Err(err) = backend.update_global_settings(patch).await {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to update automatic update check setting",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Triggers a manual check for launcher application updates.
+    pub fn check_app_update(&mut self, cx: &mut Context<Self>) {
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| match backend.check_app_update().await {
+            Ok(status) => {
+                session.update(cx, |sess, cx| {
+                    sess.set_app_update(status);
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        "Failed to check for launcher updates",
+                        true,
+                        Some(err.to_string()),
+                        "ui::settings",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Installs an available launcher update and requests restart, or restarts if already staged.
+    pub fn install_or_restart_app_update(&mut self, cx: &mut Context<Self>) {
+        let is_ready_to_restart = matches!(
+            self.session.read(cx).app_update.operation,
+            AppUpdateOperationState::ReadyToRestart
+        );
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx| {
+            if is_ready_to_restart {
+                if let Err(err) = backend.request_restart_for_update().await {
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(
+                            format!("Update is ready to apply. {err}"),
+                            false,
+                        );
+                        cx.notify();
+                    });
+                }
+                return;
+            }
+
+            match backend.install_app_update().await {
+                Ok(status) => {
+                    let ready = matches!(status.operation, AppUpdateOperationState::ReadyToRestart);
+                    session.update(cx, |sess, cx| {
+                        sess.set_app_update(status);
+                        cx.notify();
+                    });
+                    if ready
+                        && let Err(err) = backend.request_restart_for_update().await
+                    {
+                        session.update(cx, |sess, cx| {
+                            sess.push_toast(
+                                format!("Update downloaded and ready. {err}"),
+                                false,
+                            );
+                            cx.notify();
+                        });
+                    }
+                }
+                Err(err) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            "Failed to install launcher update",
+                            true,
+                            Some(err.to_string()),
+                            "ui::settings",
+                        );
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     /// Enables or disables popup toast notifications in `SessionEntity`.
@@ -1127,12 +1362,18 @@ mod tests {
 
     struct MockIslandSettingsBackend {
         patches: std::sync::Mutex<Vec<hyperx_domain::GlobalSettingsPatch>>,
+        check_app_update_calls: std::sync::atomic::AtomicUsize,
+        install_app_update_calls: std::sync::atomic::AtomicUsize,
+        request_restart_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl MockIslandSettingsBackend {
         fn new() -> Self {
             Self {
                 patches: std::sync::Mutex::new(Vec::new()),
+                check_app_update_calls: std::sync::atomic::AtomicUsize::new(0),
+                install_app_update_calls: std::sync::atomic::AtomicUsize::new(0),
+                request_restart_calls: std::sync::atomic::AtomicUsize::new(0),
             }
         }
 
@@ -1301,6 +1542,35 @@ mod tests {
         > {
             ready(Ok(NativeProtonStatus::default()))
         }
+        fn check_app_update(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::AppUpdateStatus, hyperx_domain::BackendError>,
+        > {
+            self.check_app_update_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ready(Ok(hyperx_domain::AppUpdateStatus::default()))
+        }
+        fn install_app_update(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<
+            Result<hyperx_domain::AppUpdateStatus, hyperx_domain::BackendError>,
+        > {
+            self.install_app_update_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ready(Ok(hyperx_domain::AppUpdateStatus {
+                managed_install: true,
+                operation: hyperx_domain::AppUpdateOperationState::ReadyToRestart,
+                ..Default::default()
+            }))
+        }
+        fn request_restart_for_update(
+            &self,
+        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            self.request_restart_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            ready(Ok(()))
+        }
         fn subscribe_events(&self) -> async_channel::Receiver<hyperx_domain::BackendEvent> {
             async_channel::unbounded().1
         }
@@ -1368,6 +1638,155 @@ mod tests {
                     .expect("panel read succeeds");
                     cx.quit();
                 });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn launcher_update_action_label_and_disable_rules() {
+        use hyperx_domain::{AppUpdateOperationState, AppUpdateStatus, UpdateChannel};
+
+        let regular_update = AppUpdateStatus {
+            managed_install: true,
+            update_available: true,
+            is_channel_switch: false,
+            channel: UpdateChannel::Stable,
+            operation: AppUpdateOperationState::Idle,
+            ..Default::default()
+        };
+        assert_eq!(
+            IslandSettingsPanel::app_update_action_label(&regular_update),
+            "Update & Restart"
+        );
+        assert!(!IslandSettingsPanel::app_update_install_disabled(
+            &regular_update
+        ));
+
+        let switch_rolling = AppUpdateStatus {
+            managed_install: true,
+            update_available: true,
+            is_channel_switch: true,
+            channel: UpdateChannel::Rolling,
+            operation: AppUpdateOperationState::Idle,
+            ..Default::default()
+        };
+        assert_eq!(
+            IslandSettingsPanel::app_update_action_label(&switch_rolling),
+            "Switch to Rolling & Restart"
+        );
+
+        let switch_stable = AppUpdateStatus {
+            managed_install: true,
+            update_available: true,
+            is_channel_switch: true,
+            channel: UpdateChannel::Stable,
+            operation: AppUpdateOperationState::Idle,
+            ..Default::default()
+        };
+        assert_eq!(
+            IslandSettingsPanel::app_update_action_label(&switch_stable),
+            "Switch to Stable & Restart"
+        );
+
+        let ready_restart = AppUpdateStatus {
+            managed_install: true,
+            update_available: false,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..Default::default()
+        };
+        assert_eq!(
+            IslandSettingsPanel::app_update_action_label(&ready_restart),
+            "Restart Now"
+        );
+        assert!(!IslandSettingsPanel::app_update_install_disabled(
+            &ready_restart
+        ));
+
+        let unmanaged = AppUpdateStatus {
+            managed_install: false,
+            update_available: true,
+            operation: AppUpdateOperationState::Idle,
+            ..Default::default()
+        };
+        assert!(IslandSettingsPanel::app_update_install_disabled(&unmanaged));
+
+        let downloading = AppUpdateStatus {
+            managed_install: true,
+            update_available: true,
+            operation: AppUpdateOperationState::Downloading {
+                bytes_downloaded: 50,
+                total_bytes: 100,
+                speed_bps: 10,
+            },
+            ..Default::default()
+        };
+        assert!(IslandSettingsPanel::app_update_install_disabled(
+            &downloading
+        ));
+    }
+
+    #[test]
+    fn launcher_update_channel_and_auto_check_trigger_global_settings_patch() {
+        use hyperx_domain::UpdateChannel;
+
+        let backend = Arc::new(MockIslandSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, _session) = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let session = cx.new(|_| {
+                        SessionEntity(hyperx_app_state::SessionState::default())
+                    });
+                    let sess_c = session.clone();
+                    let win = cx
+                        .open_window(gpui::WindowOptions::default(), move |_window, cx| {
+                            cx.new(|cx| IslandSettingsPanel::new(backend_c, sess_c, cx))
+                        })
+                        .expect("headless IslandSettingsPanel window opens");
+                    (win, session)
+                });
+
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        let rows = panel.focus_rows(cx);
+                        let flattened: Vec<_> = rows.into_iter().flatten().collect();
+                        assert!(flattened.contains(&SettingsPanelFocusTarget::UpdateChannelStable));
+                        assert!(flattened.contains(&SettingsPanelFocusTarget::UpdateChannelRolling));
+                        assert!(flattened.contains(&SettingsPanelFocusTarget::AutoCheckUpdatesToggle));
+                        assert!(flattened.contains(&SettingsPanelFocusTarget::AppCheckUpdate));
+
+                        panel.set_update_channel(UpdateChannel::Rolling, cx);
+                        panel.set_auto_check_updates(false, cx);
+                        assert!(!panel.auto_check_updates_toggle.read(cx).checked);
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.update_channel == Some(UpdateChannel::Rolling)),
+                    "expected update_channel: Some(Rolling) patch, got {patches:?}"
+                );
+                assert!(
+                    patches.iter().any(|p| p.auto_check_updates == Some(false)),
+                    "expected auto_check_updates: Some(false) patch, got {patches:?}"
+                );
+                assert_eq!(
+                    backend
+                        .check_app_update_calls
+                        .load(std::sync::atomic::Ordering::SeqCst),
+                    0
+                );
+
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });
