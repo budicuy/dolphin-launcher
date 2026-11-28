@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 
 use hyperx_domain::{
-    BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
+    AppUpdateStatus, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
     InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
     UninstallOptions, VerifyScope,
@@ -95,6 +95,17 @@ pub trait LauncherBackend: Send + Sync {
     fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
     fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
     fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
+
+    // Launcher Self-Updater
+    fn check_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+        Box::pin(std::future::ready(Ok(AppUpdateStatus::default())))
+    }
+    fn install_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+        Box::pin(std::future::ready(Ok(AppUpdateStatus::default())))
+    }
+    fn request_restart_for_update(&self) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     // Event Stream (Backend -> UI)
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent>;

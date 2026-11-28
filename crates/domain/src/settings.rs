@@ -187,6 +187,76 @@ impl AfterLaunchAction {
     }
 }
 
+/// Release channel for in-app launcher self-updates.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Rolling,
+}
+
+impl UpdateChannel {
+    /// Canonical lowercase identifier used in manifests, `meta.json`, and `config.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stable => "stable",
+            Self::Rolling => "rolling",
+        }
+    }
+
+    /// Human-readable display label for UI controls.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stable => "Stable",
+            Self::Rolling => "Rolling",
+        }
+    }
+
+    /// Parses a channel string case-insensitively with whitespace trimming.
+    pub fn from_str_lossy(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "stable" => Some(Self::Stable),
+            "rolling" => Some(Self::Rolling),
+            _ => None,
+        }
+    }
+}
+
+/// Active background or user-triggered operation on the launcher self-updater.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AppUpdateOperationState {
+    #[default]
+    Idle,
+    Checking,
+    Downloading {
+        bytes_downloaded: u64,
+        total_bytes: u64,
+        speed_bps: u64,
+    },
+    Verifying,
+    Applying,
+    ReadyToRestart,
+    Failed(String),
+}
+
+/// Current status of the launcher self-updater and available release metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppUpdateStatus {
+    pub current_version: String,
+    pub current_commit: String,
+    pub current_channel: String,
+    pub channel: UpdateChannel,
+    pub latest_version: Option<String>,
+    pub latest_commit: Option<String>,
+    pub update_available: bool,
+    pub is_channel_switch: bool,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub managed_install: bool,
+    pub unmanaged_reason: Option<String>,
+    pub operation: AppUpdateOperationState,
+}
+
 /// Application-wide global settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalSettings {
@@ -201,6 +271,8 @@ pub struct GlobalSettings {
     pub gamepad_mode_ui: bool,
     pub ui_sound_effects: bool,
     pub startup_video_enabled: bool,
+    pub update_channel: UpdateChannel,
+    pub auto_check_updates: bool,
 }
 
 impl GlobalSettings {
@@ -224,6 +296,8 @@ impl Default for GlobalSettings {
             gamepad_mode_ui: false,
             ui_sound_effects: true,
             startup_video_enabled: true,
+            update_channel: UpdateChannel::Stable,
+            auto_check_updates: true,
         }
     }
 }
@@ -242,6 +316,8 @@ pub struct GlobalSettingsPatch {
     pub gamepad_mode_ui: Option<bool>,
     pub ui_sound_effects: Option<bool>,
     pub startup_video_enabled: Option<bool>,
+    pub update_channel: Option<UpdateChannel>,
+    pub auto_check_updates: Option<bool>,
 }
 
 /// Health state of the local `HyperX-Proton` installation.
@@ -382,5 +458,24 @@ mod tests {
         assert!(!is_version_synced("Imported"));
         assert!(!is_version_synced("UNKNOWN"));
         assert!(is_version_synced("1.2.3"));
+    }
+
+    #[test]
+    fn update_channel_parsing_and_global_defaults() {
+        assert_eq!(
+            UpdateChannel::from_str_lossy("rolling"),
+            Some(UpdateChannel::Rolling)
+        );
+        assert_eq!(
+            UpdateChannel::from_str_lossy(" STABLE "),
+            Some(UpdateChannel::Stable)
+        );
+        assert_eq!(UpdateChannel::from_str_lossy("nightly"), None);
+        assert_eq!(UpdateChannel::Stable.as_str(), "stable");
+        assert_eq!(UpdateChannel::Rolling.label(), "Rolling");
+
+        let defaults = GlobalSettings::default();
+        assert_eq!(defaults.update_channel, UpdateChannel::Stable);
+        assert!(defaults.auto_check_updates);
     }
 }

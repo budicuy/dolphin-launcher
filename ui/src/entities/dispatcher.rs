@@ -58,6 +58,8 @@ pub fn spawn_event_dispatcher(
                 BackendEvent::SessionChanged { .. }
                 | BackendEvent::Toast { .. }
                 | BackendEvent::NativeProtonUpdated(_)
+                | BackendEvent::AppUpdateUpdated(_)
+                | BackendEvent::RestartForUpdateRequested
                 | BackendEvent::GlobalSettingsUpdated(_)
                 | BackendEvent::PrefixesUpdated(_) => {
                     session.update(cx, |s, cx| {

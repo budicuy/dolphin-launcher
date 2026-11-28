@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use crate::library::{GameEntry, InstallCard, InstallDetails};
 use crate::navigation::InstallId;
 use crate::queue::{JobProgressSample, QueueSnapshot};
-use crate::settings::{GlobalSettings, InstallSettings, NativeProtonStatus};
+use crate::settings::{AppUpdateStatus, GlobalSettings, InstallSettings, NativeProtonStatus};
 
 /// Metadata for a Wine/Proton prefix directory on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +24,7 @@ pub struct BootstrapSnapshot {
     pub active_install_id: Option<InstallId>,
     pub queue: QueueSnapshot,
     pub native_proton: NativeProtonStatus,
+    pub app_update: AppUpdateStatus,
     pub catalog: Vec<GameEntry>,
     pub install_details: HashMap<InstallId, InstallDetails>,
     pub install_settings: HashMap<InstallId, InstallSettings>,
@@ -83,6 +84,8 @@ pub enum BackendEvent {
     LibrarySynced(Vec<InstallCard>),
     CatalogSynced(Vec<GameEntry>),
     NativeProtonUpdated(NativeProtonStatus),
+    AppUpdateUpdated(AppUpdateStatus),
+    RestartForUpdateRequested,
     InstallSelected(InstallDetails),
     InstallDetailsUpdated(InstallDetails),
     InstallSettingsUpdated {
