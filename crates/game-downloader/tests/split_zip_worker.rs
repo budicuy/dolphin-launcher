@@ -334,7 +334,7 @@ async fn test_split_zip_verify_core_only_skips_redownload_on_unmanaged_import() 
     let outcome = run_game_download_job(
         reqwest::Client::new(),
         &state_dir,
-        DownloadPlan::SplitZip(release),
+        DownloadPlan::SplitZip(release.clone()),
         GameDownloadMode::VerifyCoreOnly,
         "inst-import",
         "endfield",
@@ -351,6 +351,29 @@ async fn test_split_zip_verify_core_only_skips_redownload_on_unmanaged_import() 
 
     assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(!install_dir.join(".dolphin-manifest.json").exists());
+
+    let outcome_second = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        DownloadPlan::SplitZip(release),
+        GameDownloadMode::VerifyCoreOnly,
+        "inst-import",
+        "endfield",
+        &[],
+        &install_dir,
+        "job-import-2",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(outcome_second, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(!install_dir.join(".dolphin-manifest.json").exists());
 }
 
 #[tokio::test]

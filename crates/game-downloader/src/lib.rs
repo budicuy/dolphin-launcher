@@ -462,6 +462,7 @@ pub async fn run_game_download_job_with_shared(
     let mut managed_file_sizes: std::collections::HashMap<String, u64> = Default::default();
     let target_version = plan.version().to_string();
 
+    let is_split_zip = matches!(plan, DownloadPlan::SplitZip(_));
     match plan {
         DownloadPlan::Sophon(rel) => {
             let mut handles = Vec::new();
@@ -652,14 +653,21 @@ pub async fn run_game_download_job_with_shared(
         }
     };
 
-    let manifest = DolphinManagedManifest {
-        game_id: game_id.to_string(),
-        version: manifest_version,
-        selected_components: merged_components,
-        managed_files: merged_files,
-        file_sizes: managed_file_sizes,
-    };
-    save_managed_manifest(install_dir, &manifest)?;
+    let skip_empty_unmanaged_manifest = mode == GameDownloadMode::VerifyCoreOnly
+        && is_split_zip
+        && load_managed_manifest(install_dir).is_none()
+        && merged_files.is_empty();
+
+    if !skip_empty_unmanaged_manifest {
+        let manifest = DolphinManagedManifest {
+            game_id: game_id.to_string(),
+            version: manifest_version,
+            selected_components: merged_components,
+            managed_files: merged_files,
+            file_sizes: managed_file_sizes,
+        };
+        save_managed_manifest(install_dir, &manifest)?;
+    }
     let _ = std::fs::remove_file(state_path);
 
     tracker.emit_completed();

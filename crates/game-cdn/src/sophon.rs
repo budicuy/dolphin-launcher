@@ -746,15 +746,18 @@ pub async fn fetch_hoyo_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_image_url.is_some() {
-        return Ok(MediaAssetInfo {
-            image_url: spec.media_image_url.clone(),
-            icon_url: spec.icon_url.clone(),
-        });
-    }
-    let media_base = spec.media_endpoint_url.as_deref().ok_or_else(|| {
-        BackendError::NotFound(format!("No media_endpoint_url for '{}'", spec.game_id))
-    })?;
+    let Some(media_base) = spec.media_endpoint_url.as_deref() else {
+        if spec.media_image_url.is_some() || spec.icon_url.is_some() {
+            return Ok(MediaAssetInfo {
+                image_url: spec.media_image_url.clone(),
+                icon_url: spec.icon_url.clone(),
+            });
+        }
+        return Err(BackendError::NotFound(format!(
+            "No media_endpoint_url for '{}'",
+            spec.game_id
+        )));
+    };
     let launcher_id = spec.launcher_id.as_deref().unwrap_or("VYTpXlbWo8");
     let url = format!(
         "{}?launcher_id={}&language=en-us&game_id={}",
@@ -763,10 +766,24 @@ pub async fn fetch_hoyo_media(
         spec.global_app_id
     );
     let resp: HypBasicInfoResponse =
-        fetch_json_with_retry(http, &url, None, "HYP getAllGameBasicInfo").await?;
+        match fetch_json_with_retry(http, &url, None, "HYP getAllGameBasicInfo").await {
+            Ok(r) => r,
+            Err(err) => {
+                if spec.media_image_url.is_some() || spec.icon_url.is_some() {
+                    return Ok(MediaAssetInfo {
+                        image_url: spec.media_image_url.clone(),
+                        icon_url: spec.icon_url.clone(),
+                    });
+                }
+                return Err(err);
+            }
+        };
 
     if resp.retcode != 0 {
-        return Ok(MediaAssetInfo::default());
+        return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
+            icon_url: spec.icon_url.clone(),
+        });
     }
 
     let backgrounds = resp

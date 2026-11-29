@@ -368,6 +368,11 @@ fn parse_res_element(
     let dest = normalize_and_validate_dest(&filename)?;
     let filesize = parse_u64_attr(e, b"filesize", "Res")?;
     let md5 = require_attr(e, b"md5", "Res")?.to_ascii_lowercase();
+    if md5.is_empty() || !md5.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(BackendError::Validation(format!(
+            "Invalid Res md5 attribute: '{md5}'"
+        )));
+    }
     let prefix = &md5[..1];
     Ok(DirectFileEntry {
         dest,
@@ -389,6 +394,11 @@ fn parse_pak_entry_element(
     let offset = parse_u64_attr(e, b"offset", "Entry")?;
     let size = parse_u64_attr(e, b"size", "Entry")?;
     let md5 = require_attr(e, b"md5", "Entry")?.to_ascii_lowercase();
+    if pak_md5.is_empty() || !pak_md5.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(BackendError::Validation(format!(
+            "Invalid Pak md5 attribute: '{pak_md5}'"
+        )));
+    }
     let prefix = &pak_md5[..1];
     Ok(DirectFileEntry {
         dest,
