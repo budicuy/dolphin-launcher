@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dolphin_cdn_sophon::{
+use dolphin_game_cdn::sophon::{
     fetch_hoyo_media, parse_sophon_manifest_protobuf, read_hoyo_config_ini_version,
     resolve_sophon_pack_only, resolve_sophon_preflight, resolve_sophon_release,
     write_hoyo_config_ini_version,
@@ -589,3 +589,137 @@ async fn fetch_hoyo_media_parses_background_and_theme_fallback() {
     srv.abort();
 }
 
+
+#[tokio::test]
+async fn test_sophon_dedups_overlapping_minimal_components_and_handles_missing_audio() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut manifest_bytes = Vec::new();
+    // Asset 1: shared/core.bin
+    let mut asset1 = Vec::new();
+    asset1.push(0x0a);
+    asset1.push(b"shared/core.bin".len() as u8);
+    asset1.extend_from_slice(b"shared/core.bin");
+    asset1.push(0x18);
+    asset1.push(0x00); // is_dir = false
+    asset1.push(0x20);
+    asset1.push(10); // size = 10
+    manifest_bytes.push(0x0a);
+    manifest_bytes.push(asset1.len() as u8);
+    manifest_bytes.extend_from_slice(&asset1);
+
+    let compressed_manifest = zstd::bulk::compress(&manifest_bytes, 3).unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let base_srv = base.clone();
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let base_inner = base_srv.clone();
+            let comp = compressed_manifest.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+                if path.starts_with("/branches") {
+                    let body = r#"{
+                        "retcode": 0,
+                        "data": {
+                            "game_branches": [{
+                                "game": {"id": "hi3_global"},
+                                "main": {
+                                    "package_id": "pkg1",
+                                    "branch": "main",
+                                    "password": "pwd",
+                                    "tag": "8.0.0",
+                                    "categories": [
+                                        {"category_id": "1", "matching_field": "game"},
+                                        {"category_id": "2", "matching_field": "asb"}
+                                    ]
+                                }
+                            }]
+                        }
+                    }"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if path.starts_with("/build") {
+                    let body = format!(
+                        r#"{{
+                            "retcode": 0,
+                            "data": {{
+                                "build_id": "b1",
+                                "tag": "8.0.0",
+                                "manifests": [
+                                    {{
+                                        "category_id": "1",
+                                        "category_name": "game",
+                                        "matching_field": "game",
+                                        "manifest": {{"id": "m1", "checksum": "c1", "compressed_size": "50", "uncompressed_size": "100"}},
+                                        "manifest_download": {{"url_prefix": "{base_inner}/mf", "compression": 1}},
+                                        "chunk_download": {{"url_prefix": "{base_inner}/ck", "compression": 1}},
+                                        "stats": {{"compressed_size": "50", "uncompressed_size": "100"}}
+                                    }},
+                                    {{
+                                        "category_id": "2",
+                                        "category_name": "asb",
+                                        "matching_field": "asb",
+                                        "manifest": {{"id": "m2", "checksum": "c2", "compressed_size": "50", "uncompressed_size": "100"}},
+                                        "manifest_download": {{"url_prefix": "{base_inner}/mf", "compression": 1}},
+                                        "chunk_download": {{"url_prefix": "{base_inner}/ck", "compression": 1}},
+                                        "stats": {{"compressed_size": "50", "uncompressed_size": "100"}}
+                                    }}
+                                ]
+                            }}
+                        }}"#
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                } else if path.starts_with("/mf/") {
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        comp.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes()).await;
+                    let _ = stream.write_all(&comp).await;
+                } else {
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let http = reqwest::Client::new();
+    let mut spec = dolphin_game_manifest::builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "genshin")
+        .unwrap();
+    spec.game_id = "hi3".to_string();
+    spec.global_app_id = "hi3_global".to_string();
+    spec.endpoint_url = format!("{base}/branches");
+    spec.secondary_endpoint_url = Some(format!("{base}/build"));
+    spec.minimal_components = vec!["game".to_string(), "asb".to_string()];
+
+    let release = resolve_sophon_release(&http, &spec, &[]).await.unwrap();
+    assert_eq!(release.version, "8.0.0");
+    assert_eq!(release.assets.len(), 1);
+    assert_eq!(release.assets[0].relative_path, "shared/core.bin");
+    assert!(release.optional_packages.is_empty());
+
+    srv.abort();
+}

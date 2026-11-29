@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dolphin_cdn_sophon::SophonAssetPlan;
+use dolphin_game_cdn::SophonAssetPlan;
 use dolphin_domain::BackendError;
 use dolphin_queue_engine::JobControl;
 use dolphin_storage::validate_safe_relative_path;

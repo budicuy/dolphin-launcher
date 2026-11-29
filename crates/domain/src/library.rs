@@ -221,6 +221,8 @@ pub fn determine_button_type(input: ButtonDetermineInput<'_>) -> ButtonType {
 pub enum ManifestProviderKind {
     HoyoverseSophon,
     KuroCdn,
+    GryphlineCdn,
+    PerfectWorldCdn,
 }
 
 /// Stable game manifest configuration (built-in or overridden via JSON repo).

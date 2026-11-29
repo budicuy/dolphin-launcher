@@ -11,8 +11,7 @@ path = "src/lib.rs"
 [dependencies]
 dolphin-domain = { workspace = true }
 dolphin-storage = { workspace = true }
-dolphin-cdn-kuro = { workspace = true }
-dolphin-cdn-sophon = { workspace = true }
+dolphin-game-cdn = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 reqwest = { workspace = true }

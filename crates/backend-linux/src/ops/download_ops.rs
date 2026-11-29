@@ -213,44 +213,24 @@ impl LinuxBackend {
                         .cloned()
                         .collect();
 
-                    let (pack_files, protected_files): (Vec<String>, HashSet<String>) =
-                        match spec.provider {
-                            dolphin_domain::ManifestProviderKind::HoyoverseSophon => {
-                                let pack_plan =
-                                    sophon::resolve_sophon_pack_only(&inner.http, &spec, &pkg)
-                                        .await?;
-                                let protected_plan = sophon::resolve_sophon_release(
-                                    &inner.http,
-                                    &spec,
-                                    &remaining,
-                                )
-                                .await?;
-                                let pack_files = pack_plan
-                                    .assets
-                                    .into_iter()
-                                    .map(|a| a.relative_path)
-                                    .collect();
-                                let protected_files = protected_plan
-                                    .assets
-                                    .into_iter()
-                                    .map(|a| a.relative_path)
-                                    .collect();
-                                (pack_files, protected_files)
+                    let release_paths = |rel: crate::game_cdn::UnifiedResolvedRelease| -> Vec<String> {
+                        match rel {
+                            crate::game_cdn::UnifiedResolvedRelease::Sophon(r) => {
+                                r.assets.into_iter().map(|a| a.relative_path).collect()
                             }
-                            dolphin_domain::ManifestProviderKind::KuroCdn => {
-                                let pack_plan =
-                                    kuro_cdn::resolve_kuro_pack_only(&inner.http, &spec, &pkg)
-                                        .await?;
-                                let protected_plan =
-                                    kuro_cdn::resolve_kuro_release(&inner.http, &spec, &remaining)
-                                        .await?;
-                                let pack_files =
-                                    pack_plan.files.into_iter().map(|f| f.dest).collect();
-                                let protected_files =
-                                    protected_plan.files.into_iter().map(|f| f.dest).collect();
-                                (pack_files, protected_files)
+                            crate::game_cdn::UnifiedResolvedRelease::DirectFiles(r) => {
+                                r.files.into_iter().map(|f| f.dest).collect()
                             }
-                        };
+                            crate::game_cdn::UnifiedResolvedRelease::SplitZip(_) => Vec::new(),
+                        }
+                    };
+                    let pack_plan =
+                        crate::game_cdn::resolve_pack_only(&inner.http, &spec, &pkg).await?;
+                    let protected_plan =
+                        crate::game_cdn::resolve_release(&inner.http, &spec, &remaining).await?;
+                    let pack_files = release_paths(pack_plan);
+                    let protected_files: HashSet<String> =
+                        release_paths(protected_plan).into_iter().collect();
 
                     let install_dir = PathBuf::from(&inst.install_path);
                     let mut deleted_paths: HashSet<String> = HashSet::new();
@@ -428,48 +408,24 @@ pub(crate) async fn resolve_preflight_for_spec(
     install_dir: &Path,
 ) -> Result<dolphin_domain::GamePreflightInfo, BackendError> {
     let (available, total) = game_downloader::disk_space_for_path(install_dir).unwrap_or((0, 0));
-    match spec.provider {
-        dolphin_domain::ManifestProviderKind::HoyoverseSophon => {
-            let meta = sophon::resolve_sophon_preflight(http, spec).await?;
-            Ok(dolphin_domain::GamePreflightInfo {
-                game_id: spec.game_id.clone(),
-                latest_version: meta.latest_version,
-                supports_direct_download: true,
-                download_size_bytes: meta.download_size_bytes,
-                required_disk_bytes: meta.required_disk_bytes,
-                available_disk_bytes: available,
-                total_disk_bytes: total,
-                optional_packages: meta.optional_packages,
-            })
-        }
-        dolphin_domain::ManifestProviderKind::KuroCdn => {
-            let meta = kuro_cdn::resolve_kuro_preflight(http, spec).await?;
-            Ok(dolphin_domain::GamePreflightInfo {
-                game_id: spec.game_id.clone(),
-                latest_version: meta.latest_version,
-                supports_direct_download: true,
-                download_size_bytes: meta.total_size_bytes,
-                required_disk_bytes: meta.total_size_bytes,
-                available_disk_bytes: available,
-                total_disk_bytes: total,
-                optional_packages: meta.optional_packages,
-            })
-        }
-    }
+    let meta = crate::game_cdn::resolve_preflight(http, spec).await?;
+    Ok(dolphin_domain::GamePreflightInfo {
+        game_id: spec.game_id.clone(),
+        latest_version: meta.latest_version,
+        supports_direct_download: true,
+        download_size_bytes: meta.download_size_bytes,
+        required_disk_bytes: meta.required_disk_bytes,
+        available_disk_bytes: available,
+        total_disk_bytes: total,
+        optional_packages: meta.optional_packages,
+    })
 }
 
 pub(crate) async fn resolve_latest_version_for_spec(
     http: &reqwest::Client,
     spec: &dolphin_domain::GameManifestSpec,
 ) -> Result<String, BackendError> {
-    match spec.provider {
-        dolphin_domain::ManifestProviderKind::HoyoverseSophon => {
-            Ok(sophon::resolve_sophon_preflight(http, spec).await?.latest_version)
-        }
-        dolphin_domain::ManifestProviderKind::KuroCdn => {
-            kuro_cdn::resolve_kuro_latest_version(http, spec).await
-        }
-    }
+    crate::game_cdn::resolve_latest_version(http, spec).await
 }
 
 pub(crate) fn resume_job_with_preempt(
@@ -588,14 +544,10 @@ pub(crate) fn spawn_media_sync_task(
     });
 
     handle.spawn(async move {
-        let latest_update = match spec.provider {
-            dolphin_domain::ManifestProviderKind::HoyoverseSophon => {
-                sophon::fetch_hoyo_latest_patch_date(&inner.http, &spec).await
-            }
-            dolphin_domain::ManifestProviderKind::KuroCdn => {
-                kuro_cdn::fetch_kuro_latest_patch_date(&inner.http, &spec).await
-            }
-        };
+        let latest_update = crate::game_cdn::fetch_latest_patch_date(&inner.http, &spec)
+            .await
+            .ok()
+            .flatten();
         if let Some(latest_update) = latest_update {
             inner.emit(BackendEvent::GamePatchDateUpdated {
                 game_id: spec.game_id,
@@ -727,49 +679,22 @@ fn spawn_game_download_task_with_control(
                     .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id))
             };
 
-            let plan_res = match (spec.provider, mode) {
-                (
-                    dolphin_domain::ManifestProviderKind::HoyoverseSophon,
-                    game_downloader::GameDownloadMode::PackInstall
-                    | game_downloader::GameDownloadMode::PackRepair,
-                ) => {
+            let plan_res = match mode {
+                game_downloader::GameDownloadMode::PackInstall
+                | game_downloader::GameDownloadMode::PackRepair => {
                     let pkg = selected_components.first().map(String::as_str).unwrap_or("");
-                    sophon::resolve_sophon_pack_only(&inner.http, &spec, pkg)
+                    crate::game_cdn::resolve_pack_only(&inner.http, &spec, pkg)
                         .await
-                        .map(game_downloader::DownloadPlan::Sophon)
+                        .map(game_downloader::DownloadPlan::from_unified)
                 }
-                (
-                    dolphin_domain::ManifestProviderKind::KuroCdn,
-                    game_downloader::GameDownloadMode::PackInstall
-                    | game_downloader::GameDownloadMode::PackRepair,
-                ) => {
-                    let pkg = selected_components.first().map(String::as_str).unwrap_or("");
-                    kuro_cdn::resolve_kuro_pack_only(&inner.http, &spec, pkg)
+                game_downloader::GameDownloadMode::VerifyCoreOnly => {
+                    crate::game_cdn::resolve_release(&inner.http, &spec, &[])
                         .await
-                        .map(game_downloader::DownloadPlan::Kuro)
+                        .map(game_downloader::DownloadPlan::from_unified)
                 }
-                (
-                    dolphin_domain::ManifestProviderKind::HoyoverseSophon,
-                    game_downloader::GameDownloadMode::VerifyCoreOnly,
-                ) => sophon::resolve_sophon_release(&inner.http, &spec, &[])
+                _ => crate::game_cdn::resolve_release(&inner.http, &spec, &selected_components)
                     .await
-                    .map(game_downloader::DownloadPlan::Sophon),
-                (
-                    dolphin_domain::ManifestProviderKind::KuroCdn,
-                    game_downloader::GameDownloadMode::VerifyCoreOnly,
-                ) => kuro_cdn::resolve_kuro_release(&inner.http, &spec, &[])
-                    .await
-                    .map(game_downloader::DownloadPlan::Kuro),
-                (dolphin_domain::ManifestProviderKind::HoyoverseSophon, _) => {
-                    sophon::resolve_sophon_release(&inner.http, &spec, &selected_components)
-                        .await
-                        .map(game_downloader::DownloadPlan::Sophon)
-                }
-                (dolphin_domain::ManifestProviderKind::KuroCdn, _) => {
-                    kuro_cdn::resolve_kuro_release(&inner.http, &spec, &selected_components)
-                        .await
-                        .map(game_downloader::DownloadPlan::Kuro)
-                }
+                    .map(game_downloader::DownloadPlan::from_unified),
             };
 
             let plan = match plan_res {
@@ -814,9 +739,7 @@ fn spawn_game_download_task_with_control(
 
         match outcome {
             Ok(game_downloader::DownloadJobOutcome::Completed { version, .. }) => {
-                if spec.provider == dolphin_domain::ManifestProviderKind::HoyoverseSophon {
-                    let _ = sophon::write_hoyo_config_ini_version(&install_dir, &version);
-                }
+                let _ = crate::game_cdn::write_local_version(&spec, &install_dir, &version);
                 let dir_for_size = install_dir.clone();
                 let size = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&dir_for_size))
                     .await

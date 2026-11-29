@@ -13,8 +13,7 @@ dolphin-domain = { workspace = true }
 dolphin-backend-api = { workspace = true }
 dolphin-storage = { workspace = true }
 dolphin-game-manifest = { workspace = true }
-dolphin-cdn-kuro = { workspace = true }
-dolphin-cdn-sophon = { workspace = true }
+dolphin-game-cdn = { workspace = true }
 dolphin-queue-engine = { workspace = true }
 dolphin-game-downloader = { workspace = true }
 dolphin-game-import = { workspace = true }

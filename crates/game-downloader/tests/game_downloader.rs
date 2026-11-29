@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use dolphin_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
-use dolphin_cdn_sophon::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
+use dolphin_game_cdn::{DirectFileEntry, DirectFileRelease};
+use dolphin_game_cdn::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
 use dolphin_game_downloader::{
     available_disk_bytes, load_incomplete_download_states, run_game_download_job, DownloadPlan,
     DownloadJobOutcome, GameDownloadMode, DolphinManagedManifest,
@@ -160,6 +160,7 @@ async fn test_delta_update_skips_matching_files_and_protects_user_mods() {
         version: "3.7.0".into(),
         selected_components: vec![],
         managed_files: vec!["a.pak".into(), "b.pak".into(), "obsolete.pak".into()],
+        file_sizes: Default::default(),
     };
     std::fs::write(
         install_dir.join(".dolphin-manifest.json"),
@@ -203,24 +204,30 @@ async fn test_delta_update_skips_matching_files_and_protects_user_mods() {
         }
     });
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.7.1".into(),
         cdn_base_urls: vec![base],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: (file_a.len() + file_b_new.len() + file_d_new.len()) as u64,
         files: vec![
-            KuroFilePlan {
-                dest: "a.pak".into(),
+            DirectFileEntry {
+            dest: "a.pak".into(),
+            url_rel_path: format!("res/{}", "a.pak"),
+            source_offset: None,
                 md5: md5_hex(file_a),
                 size: file_a.len() as u64,
             },
-            KuroFilePlan {
-                dest: "b.pak".into(),
+            DirectFileEntry {
+            dest: "b.pak".into(),
+            url_rel_path: format!("res/{}", "b.pak"),
+            source_offset: None,
                 md5: md5_hex(file_b_new),
                 size: file_b_new.len() as u64,
             },
-            KuroFilePlan {
-                dest: "d.pak".into(),
+            DirectFileEntry {
+            dest: "d.pak".into(),
+            url_rel_path: format!("res/{}", "d.pak"),
+            source_offset: None,
                 md5: md5_hex(file_d_new),
                 size: file_d_new.len() as u64,
             },
@@ -317,19 +324,23 @@ async fn test_persistent_pause_and_resume_across_restart() {
         }
     });
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.7.1".into(),
         cdn_base_urls: vec![base],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: (file1.len() + file2.len()) as u64,
         files: vec![
-            KuroFilePlan {
-                dest: "f1.bin".into(),
+            DirectFileEntry {
+            dest: "f1.bin".into(),
+            url_rel_path: format!("res/{}", "f1.bin"),
+            source_offset: None,
                 md5: md5_hex(file1),
                 size: file1.len() as u64,
             },
-            KuroFilePlan {
-                dest: "f2.bin".into(),
+            DirectFileEntry {
+            dest: "f2.bin".into(),
+            url_rel_path: format!("res/{}", "f2.bin"),
+            source_offset: None,
                 md5: md5_hex(file2),
                 size: file2.len() as u64,
             },
@@ -398,13 +409,15 @@ async fn test_cancel_fresh_install_keeps_preexisting_user_files() {
     let ctrl = Arc::new(JobControl::default());
     ctrl.cancel();
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.7.1".into(),
         cdn_base_urls: vec!["http://127.0.0.1:9".into()],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: 10,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "game.exe".into(),
+            url_rel_path: format!("res/{}", "game.exe"),
+            source_offset: None,
             md5: "0000".into(),
             size: 10,
         }],
@@ -487,13 +500,15 @@ async fn test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rej
         }
     });
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![base.clone()],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: payload.len() as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "done.bin".into(),
+            url_rel_path: format!("res/{}", "done.bin"),
+            source_offset: None,
             md5: md5_hex(payload),
             size: payload.len() as u64,
         }],
@@ -521,13 +536,15 @@ async fn test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rej
     assert_eq!(std::fs::read(install_dir.join("done.bin")).unwrap(), payload);
 
     // Also verify empty MD5 is rejected even if file exists on disk with matching size
-    let empty_md5_plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let empty_md5_plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![base],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: payload.len() as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "done.bin".into(),
+            url_rel_path: format!("res/{}", "done.bin"),
+            source_offset: None,
             md5: String::new(),
             size: payload.len() as u64,
         }],
@@ -608,13 +625,15 @@ async fn test_kuro_emits_throttled_midfile_progress_and_excludes_resumed_offset_
         }
     });
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![base],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: total_len as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "big.pak".into(),
+            url_rel_path: format!("res/{}", "big.pak"),
+            source_offset: None,
             md5: md5_hex(&payload),
             size: total_len as u64,
         }],
@@ -704,13 +723,15 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
         }
     });
 
-    let verify_plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let verify_plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![base.clone()],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: valid_payload.len() as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "good.pak".into(),
+            url_rel_path: format!("res/{}", "good.pak"),
+            source_offset: None,
             md5: md5_hex(&valid_payload),
             size: valid_payload.len() as u64,
         }],
@@ -785,13 +806,15 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
         }
     });
 
-    let mismatch_plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let mismatch_plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![m_base],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: valid_payload.len() as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "corrupt.pak".into(),
+            url_rel_path: format!("res/{}", "corrupt.pak"),
+            source_offset: None,
             md5: md5_hex(&valid_payload),
             size: valid_payload.len() as u64,
         }],
@@ -892,13 +915,15 @@ async fn test_kuro_cdn_fallback_prevents_double_count_on_206_and_200_truncate() 
         }
     });
 
-    let plan_a = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan_a = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![u1, u2],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: total_len as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "fallback.pak".into(),
+            url_rel_path: format!("res/{}", "fallback.pak"),
+            source_offset: None,
             md5: md5_hex(&payload),
             size: total_len as u64,
         }],
@@ -977,13 +1002,15 @@ async fn test_kuro_cdn_fallback_prevents_double_count_on_206_and_200_truncate() 
         }
     });
 
-    let plan_b = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan_b = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.8.0".into(),
         cdn_base_urls: vec![ub1, ub2],
-        resources_base_path: "res".into(),
+        headers: Vec::new(),
         total_size_bytes: total_len as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "truncate.pak".into(),
+            url_rel_path: format!("res/{}", "truncate.pak"),
+            source_offset: None,
             md5: md5_hex(&payload),
             size: total_len as u64,
         }],
@@ -1477,16 +1504,19 @@ async fn test_verify_core_only_preserves_installed_pack_files_and_components() {
         version: "3.3.0".into(),
         selected_components: vec!["en-us".into(), "ja-jp".into()],
         managed_files: vec!["core.bin".into(), "pack_jp.pck".into()],
+        file_sizes: Default::default(),
     };
     dolphin_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.3.0".into(),
         cdn_base_urls: vec!["http://127.0.0.1:9".into()],
-        resources_base_path: "".into(),
+        headers: Vec::new(),
         total_size_bytes: core_bytes.len() as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "core.bin".into(),
+            url_rel_path: "core.bin".to_string(),
+            source_offset: None,
             size: core_bytes.len() as u64,
             md5: md5_hex(core_bytes),
         }],
@@ -1536,6 +1566,7 @@ async fn test_pack_install_merges_into_existing_manifest_without_touching_core()
         version: "3.3.0".into(),
         selected_components: vec!["en-us".into()],
         managed_files: vec!["core.bin".into()],
+        file_sizes: Default::default(),
     };
     dolphin_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
 
@@ -1560,13 +1591,15 @@ async fn test_pack_install_merges_into_existing_manifest_without_touching_core()
         }
     });
 
-    let plan = DownloadPlan::Kuro(KuroResolvedRelease {
+    let plan = DownloadPlan::DirectFiles(DirectFileRelease {
         version: "3.3.1".into(),
         cdn_base_urls: vec![base_url],
-        resources_base_path: "".into(),
+        headers: Vec::new(),
         total_size_bytes: pack_bytes.len() as u64,
-        files: vec![KuroFilePlan {
+        files: vec![DirectFileEntry {
             dest: "pack_jp.pck".into(),
+            url_rel_path: "pack_jp.pck".to_string(),
+            source_offset: None,
             size: pack_bytes.len() as u64,
             md5: md5_hex(pack_bytes),
         }],

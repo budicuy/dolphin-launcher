@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dolphin_cdn_kuro::KuroResolvedRelease;
-use dolphin_cdn_sophon::SophonResolvedRelease;
+use dolphin_game_cdn::{
+    DirectFileRelease, SophonResolvedRelease, SplitZipRelease, UnifiedResolvedRelease,
+};
 use dolphin_domain::{BackendError, BackendEvent, JobId, JobProgressSample};
 use dolphin_queue_engine::JobControl;
 use dolphin_storage::validate_safe_relative_path;
@@ -43,21 +44,32 @@ impl GameDownloadMode {
 #[derive(Debug, Clone)]
 pub enum DownloadPlan {
     Sophon(SophonResolvedRelease),
-    Kuro(KuroResolvedRelease),
+    DirectFiles(DirectFileRelease),
+    SplitZip(SplitZipRelease),
 }
 
 impl DownloadPlan {
+    pub fn from_unified(release: UnifiedResolvedRelease) -> Self {
+        match release {
+            UnifiedResolvedRelease::Sophon(r) => Self::Sophon(r),
+            UnifiedResolvedRelease::DirectFiles(r) => Self::DirectFiles(r),
+            UnifiedResolvedRelease::SplitZip(r) => Self::SplitZip(r),
+        }
+    }
+
     pub fn version(&self) -> &str {
         match self {
             Self::Sophon(r) => &r.version,
-            Self::Kuro(r) => &r.version,
+            Self::DirectFiles(r) => &r.version,
+            Self::SplitZip(r) => &r.version,
         }
     }
 
     pub fn total_bytes(&self) -> u64 {
         match self {
             Self::Sophon(r) => r.required_disk_bytes.max(r.download_size_bytes),
-            Self::Kuro(r) => r.total_size_bytes,
+            Self::DirectFiles(r) => r.total_size_bytes,
+            Self::SplitZip(r) => r.required_disk_bytes.max(r.download_size_bytes),
         }
     }
 }
@@ -77,6 +89,8 @@ pub struct PersistedDownloadState {
     pub created_files: Vec<PathBuf>,
     #[serde(default)]
     pub part_files: HashSet<String>,
+    #[serde(default)]
+    pub temp_dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,17 +103,17 @@ pub enum DownloadJobOutcome {
     Cancelled,
 }
 
+pub mod direct_file_worker;
 pub mod disk_and_hash;
-pub mod kuro_worker;
 pub mod pool_and_limiter;
 pub mod sophon_worker;
 
+use direct_file_worker::process_direct_file;
 pub use disk_and_hash::{
     available_disk_bytes, disk_space_for_path, load_incomplete_download_states,
     remove_download_state,
 };
 use disk_and_hash::{save_state, state_file_path};
-use kuro_worker::process_kuro_file;
 pub use pool_and_limiter::{SharedRateLimiter, WorkerPermit, WorkerPool};
 use sophon_worker::process_sophon_asset;
 
@@ -115,6 +129,9 @@ pub(crate) fn cleanup_on_cancel(
         for created in &state.created_files {
             let _ = std::fs::remove_file(install_dir.join(created));
         }
+    }
+    for dir in &state.temp_dirs {
+        let _ = std::fs::remove_dir_all(dir);
     }
     let _ = std::fs::remove_file(state_file_path(state_dir, &state.install_id));
 }
@@ -400,6 +417,7 @@ pub async fn run_game_download_job_with_shared(
             completed_keys: HashSet::new(),
             created_files: Vec::new(),
             part_files: HashSet::new(),
+            temp_dirs: Vec::new(),
         };
         cleanup_on_cancel(state_dir, install_dir, &empty);
         return Ok(DownloadJobOutcome::Cancelled);
@@ -424,6 +442,7 @@ pub async fn run_game_download_job_with_shared(
             completed_keys: HashSet::new(),
             created_files: Vec::new(),
             part_files: HashSet::new(),
+            temp_dirs: Vec::new(),
         });
 
     save_state(state_dir, &initial_state)?;
@@ -482,7 +501,7 @@ pub async fn run_game_download_job_with_shared(
                 }
             }
         }
-        DownloadPlan::Kuro(rel) => {
+        DownloadPlan::DirectFiles(rel) => {
             let rel = Arc::new(rel);
             let mut handles = Vec::new();
             for idx in 0..rel.files.len() {
@@ -500,7 +519,7 @@ pub async fn run_game_download_job_with_shared(
 
                 handles.push(tokio::spawn(async move {
                     let _permit = permit;
-                    let res = process_kuro_file(
+                    let res = process_direct_file(
                         &http_c,
                         &dir_c,
                         &rel_c,
@@ -524,6 +543,11 @@ pub async fn run_game_download_job_with_shared(
                     managed_files.push(rel_path);
                 }
             }
+        }
+        DownloadPlan::SplitZip(_) => {
+            return Err(BackendError::Validation(
+                "SplitZip worker not yet implemented".to_string(),
+            ));
         }
     }
 
@@ -617,6 +641,7 @@ pub async fn run_game_download_job_with_shared(
         version: manifest_version,
         selected_components: merged_components,
         managed_files: merged_files,
+        file_sizes: Default::default(),
     };
     save_managed_manifest(install_dir, &manifest)?;
     let _ = std::fs::remove_file(state_path);
@@ -691,5 +716,38 @@ mod tests {
         assert_eq!(capped_prealloc_capacity(Some(u64::MAX)), MAX_PREALLOC_BYTES);
         assert_eq!(capped_prealloc_capacity(Some(4096)), 4096);
         assert_eq!(capped_prealloc_capacity(None), 0);
+    }
+}
+
+#[cfg(test)]
+mod temp_dir_cleanup_tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_on_cancel_removes_registered_temp_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state_dir = tmp.path().join("state");
+        let install_dir = tmp.path().join("install");
+        let temp_dir = tmp.path().join("split_zip_tmp");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::create_dir_all(&install_dir).unwrap();
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        std::fs::write(temp_dir.join("part.001"), b"data").unwrap();
+
+        let state = PersistedDownloadState {
+            install_id: "ef1".to_string(),
+            game_id: "endfield".to_string(),
+            install_dir: install_dir.clone(),
+            target_version: "1.0.0".to_string(),
+            mode: GameDownloadMode::FreshInstall,
+            selected_components: Vec::new(),
+            completed_keys: HashSet::new(),
+            created_files: Vec::new(),
+            part_files: HashSet::new(),
+            temp_dirs: vec![temp_dir.clone()],
+        };
+
+        cleanup_on_cancel(&state_dir, &install_dir, &state);
+        assert!(!temp_dir.exists());
     }
 }

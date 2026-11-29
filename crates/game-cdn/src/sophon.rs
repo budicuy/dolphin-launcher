@@ -491,6 +491,9 @@ pub async fn resolve_sophon_release(
         all_assets.extend(parsed);
     }
 
+    let mut seen_paths = HashSet::new();
+    all_assets.retain(|a| seen_paths.insert(a.relative_path.clone()));
+
     Ok(SophonResolvedRelease {
         version: data.tag,
         download_size_bytes: total_dl,
@@ -554,6 +557,9 @@ pub async fn resolve_sophon_pack_only(
         }
         all_assets.extend(parsed);
     }
+
+    let mut seen_paths = HashSet::new();
+    all_assets.retain(|a| seen_paths.insert(a.relative_path.clone()));
 
     Ok(SophonResolvedRelease {
         version: data.tag,
