@@ -1,0 +1,28 @@
+{
+  "id": "pgr",
+  "title": "Punishing: Gray Raven",
+  "provider": "kuro",
+  "app_id": "G143",
+  "branch": "50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ",
+  "version": "4.9.0",
+  "executable": "PGR.exe",
+  "preset": "pgr",
+  "endpoint": "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G143/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ/index.json",
+  "media_api": "https://prod-alicdn-gamestarter.kurogame.com/launcher/launcher/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ/G143/index.json",
+  "packs": [],
+  "media": {
+    "image": "https://zspms-alicdn-gamestarter.kurogame.net/launcher/clientUpload/pwzxiysqkrm93ow6h4.webp"
+  },
+  "overview": {
+    "publisher": "Kuro Games",
+    "release_date": "2021-07-16",
+    "latest_update": "2026-10-15",
+    "text_languages": ["English", "Japanese", "Korean", "Chinese (Simplified)", "Chinese (Traditional)"],
+    "audio_languages": ["English", "Japanese", "Chinese"],
+    "links": {
+      "website": "https://pgr.kurogame.net",
+      "youtube": "https://www.youtube.com/@PunishingGrayRaven",
+      "discord": "https://discord.com/invite/pgr"
+    }
+  }
+}

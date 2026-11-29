@@ -15,6 +15,10 @@ pub const PRESET_AVATAR_PATHS: &[&str] = &[
     "game_icons/hsr.png",
     "game_icons/zzz.png",
     "game_icons/wuwa.png",
+    "game_icons/hi3.png",
+    "game_icons/pgr.png",
+    "game_icons/endfield.png",
+    "game_icons/nte.png",
 ];
 
 const PROFILE_CONFIG_FILE: &str = "profile.conf";
@@ -467,7 +471,7 @@ mod tests {
     #[test]
     fn user_profile_initial_char_sanitization_and_constants() {
         assert_eq!(MAX_AVATAR_DIMENSION, 256);
-        assert_eq!(PRESET_AVATAR_PATHS.len(), 4);
+        assert_eq!(PRESET_AVATAR_PATHS.len(), 8);
 
         let default_profile = UserProfile::default();
         assert_eq!(default_profile.display_name, "Player");

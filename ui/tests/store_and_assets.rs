@@ -39,6 +39,10 @@ fn asset_source_lists_and_loads_embedded_assets() {
         "game_icons/hsr.png",
         "game_icons/zzz.png",
         "game_icons/wuwa.png",
+        "game_icons/hi3.png",
+        "game_icons/pgr.png",
+        "game_icons/endfield.png",
+        "game_icons/nte.png",
     ] {
         assert!(
             all_assets.iter().any(|p| p == game_icon),

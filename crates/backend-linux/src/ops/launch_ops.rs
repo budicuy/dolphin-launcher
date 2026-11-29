@@ -322,6 +322,7 @@ impl LinuxBackend {
             let mut args = parse_launch_args(&inst.settings.launch_args)?;
             apply_dynamic_game_launch_args(
                 &inst.game_id,
+                &inst.executable_path,
                 &inst.settings.wuwa_quality,
                 &inst.selected_optional_packages,
                 &mut args,
@@ -475,10 +476,33 @@ impl LinuxBackend {
 
 fn apply_dynamic_game_launch_args(
     game_id: &str,
+    executable_path: &str,
     wuwa_quality: &str,
     selected_optional_packages: &[String],
     args: &mut Vec<String>,
 ) {
+    if game_id.eq_ignore_ascii_case("nte") {
+        let is_htgame = Path::new(executable_path)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("htgame.exe"));
+        if is_htgame {
+            if !args
+                .iter()
+                .any(|arg| arg.to_ascii_lowercase().contains("/game/"))
+            {
+                args.push("/Game/LoginAndCreate/Map/Updater/Updater_P".to_string());
+            }
+            if !args
+                .iter()
+                .any(|arg| arg.to_ascii_lowercase().starts_with("-savewinpos"))
+            {
+                args.push("-SAVEWINPOS=1".to_string());
+            }
+        }
+        return;
+    }
+
     if !game_id.eq_ignore_ascii_case("wuwa") {
         return;
     }
@@ -564,21 +588,21 @@ mod tests {
     #[test]
     fn wuwa_injects_sd() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", "", &["sd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", "", &["sd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=sd"]);
     }
 
     #[test]
     fn wuwa_injects_hd() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", "", &["hd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", "", &["hd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=hd"]);
     }
 
     #[test]
     fn wuwa_injects_uhd() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", "", &["uhd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", "", &["uhd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=uhd"]);
     }
 
@@ -587,6 +611,7 @@ mod tests {
         let mut args = Vec::new();
         apply_dynamic_game_launch_args(
             "wuwa",
+            "",
             "",
             &["sd".to_string(), "uhd".to_string()],
             &mut args,
@@ -599,6 +624,7 @@ mod tests {
         let mut args = Vec::new();
         apply_dynamic_game_launch_args(
             "wuwa",
+            "",
             "hd",
             &["hd".to_string(), "uhd".to_string()],
             &mut args,
@@ -609,21 +635,21 @@ mod tests {
     #[test]
     fn wuwa_falls_back_to_installed_tier_when_active_quality_missing() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", "uhd", &["hd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", "uhd", &["hd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=hd"]);
     }
 
     #[test]
     fn wuwa_empty_packages_injects_nothing() {
         let mut args = Vec::new();
-        apply_dynamic_game_launch_args("wuwa", "", &[], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", "", &[], &mut args);
         assert!(args.is_empty());
     }
 
     #[test]
     fn wuwa_respects_existing_manual_krqlv_override() {
         let mut args = vec!["-krqlv=hd".to_string()];
-        apply_dynamic_game_launch_args("wuwa", "uhd", &["sd".to_string()], &mut args);
+        apply_dynamic_game_launch_args("wuwa", "", "uhd", &["sd".to_string()], &mut args);
         assert_eq!(args, vec!["-krqlv=hd"]);
     }
 
@@ -631,8 +657,57 @@ mod tests {
     fn non_wuwa_games_inject_nothing() {
         for game_id in ["hsr", "zzz", "genshin"] {
             let mut args = Vec::new();
-            apply_dynamic_game_launch_args(game_id, "uhd", &["sd".to_string()], &mut args);
+            apply_dynamic_game_launch_args(game_id, "", "uhd", &["sd".to_string()], &mut args);
             assert!(args.is_empty(), "expected no args for {game_id}");
         }
+    }
+
+    #[test]
+    fn test_nte_launch_args_injected_for_htgame_preserves_custom_flags() {
+        let mut args = vec!["-dx12".to_string()];
+        apply_dynamic_game_launch_args(
+            "nte",
+            "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe",
+            "",
+            &[],
+            &mut args,
+        );
+        assert_eq!(
+            args,
+            vec![
+                "-dx12",
+                "/Game/LoginAndCreate/Map/Updater/Updater_P",
+                "-SAVEWINPOS=1",
+            ]
+        );
+    }
+
+    #[test]
+    fn test_nte_launch_args_skipped_for_nteglobalgame_and_existing_map_override() {
+        let mut non_ht_args = vec!["-dx12".to_string()];
+        apply_dynamic_game_launch_args(
+            "nte",
+            "Client/WindowsNoEditor/NTE/Binaries/Win64/NTEGlobalGame.exe",
+            "",
+            &[],
+            &mut non_ht_args,
+        );
+        assert_eq!(non_ht_args, vec!["-dx12"]);
+
+        let mut override_args = vec![
+            "/Game/Custom/Map".to_string(),
+            "-SAVEWINPOS=0".to_string(),
+        ];
+        apply_dynamic_game_launch_args(
+            "nte",
+            "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe",
+            "",
+            &[],
+            &mut override_args,
+        );
+        assert_eq!(
+            override_args,
+            vec!["/Game/Custom/Map", "-SAVEWINPOS=0"]
+        );
     }
 }

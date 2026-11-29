@@ -1,0 +1,44 @@
+{
+  "id": "nte",
+  "title": "Neverness to Everness",
+  "description": "Supernatural urban open-world RPG set in Hethereau, blending anomaly investigations with fast-paced Esper combat.",
+  "provider": "perfectworld",
+  "app_id": "3000001",
+  "branch": "PC_140",
+  "version": "1.5.5",
+  "executable": "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe",
+  "preset": "nte",
+  "endpoint": "https://ntecdn1.perfectworld.com/clientRes",
+  "fallback_endpoint": "https://ntecdn2.perfectworld.com/clientRes",
+  "overview": {
+    "publisher": "Perfect World Games / Hotta Studio",
+    "release_date": "2026-04-29",
+    "latest_update": "2026-11-20",
+    "text_languages": [
+      "English",
+      "Japanese",
+      "Korean",
+      "Chinese (Simplified)",
+      "Chinese (Traditional)",
+      "Spanish",
+      "French",
+      "German",
+      "Portuguese",
+      "Russian",
+      "Indonesian",
+      "Thai",
+      "Vietnamese"
+    ],
+    "audio_languages": [
+      "English",
+      "Japanese",
+      "Korean",
+      "Chinese"
+    ],
+    "links": {
+      "website": "https://nte.perfectworld.com/",
+      "youtube": "https://www.youtube.com/@NevernesstoEverness",
+      "discord": "https://discord.com/invite/ntegame"
+    }
+  }
+}

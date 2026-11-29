@@ -102,7 +102,7 @@ async fn test_e2e_bootstrap_initial_xdg_and_catalog() {
 
     // 1. Initial 4 catalog games
     let builtin = builtin_catalog_entries();
-    assert_eq!(snapshot.catalog.len(), 4);
+    assert_eq!(snapshot.catalog.len(), 8);
     for (actual, expected) in snapshot.catalog.iter().zip(builtin.iter()) {
         assert_eq!(actual.id, expected.id);
         assert_eq!(actual.title, expected.title);

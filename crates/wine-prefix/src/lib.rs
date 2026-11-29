@@ -297,6 +297,15 @@ pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
             "AppData/LocalLow/Gryphline/Endfield",
             "AppData/Local/Temp/Gryphline/Endfield",
         ],
+        "hi3" => &[
+            "AppData/LocalLow/miHoYo/Honkai Impact 3rd",
+            "AppData/Local/Temp/miHoYo/Honkai Impact 3rd",
+        ],
+        "pgr" => &[
+            "AppData/Local/Kuro Games/PGR",
+            "AppData/LocalLow/Kuro Games/PGR",
+        ],
+        "nte" => &["AppData/Local/HT", "AppData/Local/Temp/HT"],
         _ => &[],
     }
 }
