@@ -2,7 +2,7 @@ use dolphin_domain::ManifestProviderKind;
 use dolphin_game_manifest::{builtin_game_manifests, GameManifestRegistry};
 
 #[test]
-fn test_builtin_manifests_cover_6_global_games() {
+fn test_builtin_manifests_cover_8_global_games() {
     let specs = builtin_game_manifests();
     assert_eq!(specs.len(), 8);
 

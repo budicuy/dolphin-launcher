@@ -125,6 +125,8 @@ fn builtin_catalog_and_new_events_work() {
     assert_eq!(entries[3].id, "wuwa");
     assert_eq!(entries[4].id, "hi3");
     assert_eq!(entries[5].id, "pgr");
+    assert_eq!(entries[6].id, "endfield");
+    assert_eq!(entries[7].id, "nte");
     for entry in &entries {
         assert!(!entry.installed);
     }

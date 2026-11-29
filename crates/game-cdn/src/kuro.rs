@@ -601,8 +601,8 @@ pub async fn resolve_kuro_pack_only(
     pack_id: &str,
 ) -> Result<KuroResolvedRelease, BackendError> {
     if spec.pack_index_urls.is_empty() {
-        return Err(BackendError::NotFound(format!(
-            "Optional pack '{pack_id}' not found for '{}'",
+        return Err(BackendError::Validation(format!(
+            "Optional packs are not supported for single-index Kuro game '{}'",
             spec.game_id
         )));
     }
@@ -730,23 +730,33 @@ pub async fn fetch_kuro_media(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
-    if spec.media_image_url.is_some() {
+    let Some(launcher_idx_url) = spec.media_endpoint_url.as_deref() else {
         return Ok(MediaAssetInfo {
             image_url: spec.media_image_url.clone(),
             icon_url: spec.icon_url.clone(),
         });
-    }
-
-    let Some(launcher_idx_url) = spec.media_endpoint_url.as_deref() else {
-        return Ok(MediaAssetInfo::default());
     };
-    let idx: KuroLauncherIndex = fetch_json_maybe_gzip(http, launcher_idx_url).await?;
+    let idx: KuroLauncherIndex = match fetch_json_maybe_gzip(http, launcher_idx_url).await {
+        Ok(i) => i,
+        Err(err) => {
+            if spec.media_image_url.is_some() || spec.icon_url.is_some() {
+                return Ok(MediaAssetInfo {
+                    image_url: spec.media_image_url.clone(),
+                    icon_url: spec.icon_url.clone(),
+                });
+            }
+            return Err(err);
+        }
+    };
     let Some(bg_hash) = idx
         .function_code
         .and_then(|fc| fc.background)
         .filter(|h| !h.trim().is_empty())
     else {
-        return Ok(MediaAssetInfo::default());
+        return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
+            icon_url: spec.icon_url.clone(),
+        });
     };
 
     let base_prefix = launcher_idx_url

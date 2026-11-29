@@ -264,13 +264,22 @@ async fn test_kuro_media_extracts_first_frame_and_mp4() {
         Some(format!("{base}/bg.webp").as_str())
     );
 
-    // Direct manifest media_image_url takes precedence without hitting network
+    // Dynamic media_endpoint_url takes precedence; static media_image_url is used as fallback
     spec.media_image_url = Some("https://cdn.example.com/override.webp".into());
-    let override_media = fetch_kuro_media(&default_http_client(), &spec)
+    let dynamic_media = fetch_kuro_media(&default_http_client(), &spec)
         .await
         .unwrap();
     assert_eq!(
-        override_media.image_url.as_deref(),
+        dynamic_media.image_url.as_deref(),
+        Some(format!("{base}/bg.webp").as_str())
+    );
+
+    spec.media_endpoint_url = None;
+    let fallback_media = fetch_kuro_media(&default_http_client(), &spec)
+        .await
+        .unwrap();
+    assert_eq!(
+        fallback_media.image_url.as_deref(),
         Some("https://cdn.example.com/override.webp")
     );
 
@@ -642,6 +651,13 @@ async fn test_resolve_kuro_pack_only_returns_only_requested_pack_and_not_found()
         .await
         .unwrap_err();
     assert!(matches!(err, BackendError::NotFound(_)));
+
+    let mut single_index_spec = spec.clone();
+    single_index_spec.pack_index_urls.clear();
+    let err_single = resolve_kuro_pack_only(&http, &single_index_spec, "hd")
+        .await
+        .unwrap_err();
+    assert!(matches!(err_single, BackendError::Validation(_)));
 
     srv.abort();
 }

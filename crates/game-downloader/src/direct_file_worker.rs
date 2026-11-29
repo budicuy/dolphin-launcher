@@ -83,6 +83,27 @@ pub(super) async fn process_direct_file(
         let _ = tokio::fs::remove_file(&part_path).await;
     }
 
+    if file_plan.size == 0 {
+        if !file_plan.md5.is_empty()
+            && !file_plan
+                .md5
+                .eq_ignore_ascii_case("d41d8cd98f00b204e9800998ecf8427e")
+        {
+            return Err(BackendError::Validation(format!(
+                "Zero-byte file {} has non-empty MD5 {}",
+                file_plan.dest, file_plan.md5
+            )));
+        }
+        tokio::fs::write(&target_path, b"")
+            .await
+            .map_err(|e| BackendError::Io(e.to_string()))?;
+        let rel_str = rel.to_string_lossy().into_owned();
+        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        st.completed_keys.insert(file_plan.dest.clone());
+        st.created_files.push(PathBuf::from(&rel_str));
+        return Ok(Some(rel_str));
+    }
+
     for cdn in &release.cdn_base_urls {
         let url = format!(
             "{}/{}",

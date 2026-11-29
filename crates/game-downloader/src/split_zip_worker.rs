@@ -298,8 +298,11 @@ pub(super) async fn run_split_zip_job(
         if let Some((files, sizes)) = manifest_intact(install_dir, &release.version) {
             return Ok(Some((files, sizes)));
         }
-        if load_managed_manifest(install_dir).is_none() && has_non_empty_primary_exe(install_dir, 0)
-        {
+        let is_unmanaged = match load_managed_manifest(install_dir) {
+            None => true,
+            Some(m) => m.managed_files.is_empty(),
+        };
+        if is_unmanaged && has_non_empty_primary_exe(install_dir, 0) {
             return Ok(Some((Vec::new(), HashMap::new())));
         }
     } else if mode == GameDownloadMode::VerifyRepair
