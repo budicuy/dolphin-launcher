@@ -1,7 +1,10 @@
 //! Unified CDN resolver for all supported official game distribution providers.
 
+pub mod gryphline;
 pub mod http;
 pub mod kuro;
+pub mod patcher_xml0;
+pub mod perfectworld;
 pub mod sophon;
 
 use std::path::Path;
@@ -85,10 +88,9 @@ pub async fn resolve_preflight(
                 optional_packages: meta.optional_packages,
             })
         }
-        ManifestProviderKind::GryphlineCdn | ManifestProviderKind::PerfectWorldCdn => {
-            Err(BackendError::Validation(
-                "Provider not yet implemented".to_string(),
-            ))
+        ManifestProviderKind::GryphlineCdn => gryphline::resolve_gryphline_preflight(http, spec).await,
+        ManifestProviderKind::PerfectWorldCdn => {
+            perfectworld::resolve_perfectworld_preflight(http, spec).await
         }
     }
 }
@@ -107,10 +109,13 @@ pub async fn resolve_release(
             let rel = kuro::resolve_kuro_release(http, spec, selected_components).await?;
             Ok(UnifiedResolvedRelease::DirectFiles(rel))
         }
-        ManifestProviderKind::GryphlineCdn | ManifestProviderKind::PerfectWorldCdn => {
-            Err(BackendError::Validation(
-                "Provider not yet implemented".to_string(),
-            ))
+        ManifestProviderKind::GryphlineCdn => {
+            let rel = gryphline::resolve_gryphline_release(http, spec).await?;
+            Ok(UnifiedResolvedRelease::SplitZip(rel))
+        }
+        ManifestProviderKind::PerfectWorldCdn => {
+            let rel = perfectworld::resolve_perfectworld_release(http, spec).await?;
+            Ok(UnifiedResolvedRelease::DirectFiles(rel))
         }
     }
 }
@@ -155,11 +160,12 @@ pub async fn resolve_pack_only(
                 files,
             }))
         }
-        ManifestProviderKind::GryphlineCdn | ManifestProviderKind::PerfectWorldCdn => {
-            Err(BackendError::Validation(
-                "Provider not yet implemented".to_string(),
-            ))
-        }
+        ManifestProviderKind::GryphlineCdn => Err(BackendError::Validation(
+            "GryphlineCdn does not support resolve_pack_only".to_string(),
+        )),
+        ManifestProviderKind::PerfectWorldCdn => Err(BackendError::Validation(
+            "PerfectWorldCdn does not support resolve_pack_only".to_string(),
+        )),
     }
 }
 
@@ -172,10 +178,11 @@ pub async fn resolve_latest_version(
             Ok(sophon::resolve_sophon_preflight(http, spec).await?.latest_version)
         }
         ManifestProviderKind::KuroCdn => kuro::resolve_kuro_latest_version(http, spec).await,
-        ManifestProviderKind::GryphlineCdn | ManifestProviderKind::PerfectWorldCdn => {
-            Err(BackendError::Validation(
-                "Provider not yet implemented".to_string(),
-            ))
+        ManifestProviderKind::GryphlineCdn => {
+            gryphline::resolve_gryphline_latest_version(http, spec).await
+        }
+        ManifestProviderKind::PerfectWorldCdn => {
+            perfectworld::resolve_perfectworld_latest_version(http, spec).await
         }
     }
 }
@@ -200,11 +207,9 @@ pub async fn resolve_media(
     match spec.provider {
         ManifestProviderKind::HoyoverseSophon => sophon::fetch_hoyo_media(http, spec).await,
         ManifestProviderKind::KuroCdn => kuro::fetch_kuro_media(http, spec).await,
-        ManifestProviderKind::GryphlineCdn | ManifestProviderKind::PerfectWorldCdn => {
-            Ok(MediaAssetInfo {
-                image_url: spec.media_image_url.clone(),
-                icon_url: None,
-            })
+        ManifestProviderKind::GryphlineCdn => gryphline::fetch_gryphline_media(http, spec).await,
+        ManifestProviderKind::PerfectWorldCdn => {
+            perfectworld::fetch_perfectworld_media(http, spec).await
         }
     }
 }
@@ -232,11 +237,8 @@ pub fn write_local_version(
         ManifestProviderKind::HoyoverseSophon => {
             sophon::write_hoyo_config_ini_version(install_dir, version)
         }
-        ManifestProviderKind::KuroCdn => Ok(()),
-        ManifestProviderKind::GryphlineCdn | ManifestProviderKind::PerfectWorldCdn => {
-            Err(BackendError::Validation(
-                "Provider not yet implemented".to_string(),
-            ))
-        }
+        ManifestProviderKind::KuroCdn
+        | ManifestProviderKind::GryphlineCdn
+        | ManifestProviderKind::PerfectWorldCdn => Ok(()),
     }
 }
