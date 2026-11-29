@@ -57,7 +57,7 @@ impl SettingsCategory {
             Self::General => "General & UI",
             Self::Downloads => "Downloads",
             Self::Storage => "Paths & Storage",
-            Self::Proton => "HyperX-Proton",
+            Self::Proton => "Dolphin Proton",
             Self::Prefixes => "Prefix Management",
             Self::Updates => "Launcher Updates",
         }
@@ -1092,7 +1092,7 @@ impl GamepadSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Failed to check for HyperX-Proton updates",
+                        "Failed to check for Dolphin Proton updates",
                         true,
                         Some(err.to_string()),
                         "ui::gamepad_settings",
@@ -1117,7 +1117,7 @@ impl GamepadSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Failed to install/update HyperX-Proton",
+                        "Failed to install/update Dolphin Proton",
                         true,
                         Some(err.to_string()),
                         "ui::gamepad_settings",
@@ -1142,7 +1142,7 @@ impl GamepadSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Failed to repair HyperX-Proton",
+                        "Failed to repair Dolphin Proton",
                         true,
                         Some(err.to_string()),
                         "ui::gamepad_settings",
@@ -1177,7 +1177,7 @@ impl GamepadSettingsPanel {
         let op_active = Self::proton_operation_active(proton);
         let game_running = running_state != RunningState::Idle;
         let env_managed = proton.externally_managed
-            && proton.path.as_deref() != Some("/usr/share/hyperx-proton");
+            && proton.path.as_deref() != Some("/usr/share/dolphin-proton");
         op_active || game_running || env_managed
     }
 
@@ -1882,7 +1882,7 @@ impl GamepadSettingsPanel {
         let actions_disabled = Self::proton_actions_disabled(&native_proton, running_state);
         let show_repair = Self::proton_show_repair(&native_proton);
         let is_env_managed = native_proton.externally_managed
-            && native_proton.path.as_deref() != Some("/usr/share/hyperx-proton");
+            && native_proton.path.as_deref() != Some("/usr/share/dolphin-proton");
 
         let (badge_text, badge_color) = match &native_proton.operation {
             ProtonOperationState::Checking => ("Checking", t.colors.accent_primary),
@@ -1974,7 +1974,7 @@ impl GamepadSettingsPanel {
                 div()
                     .text_size(t.typography.xs())
                     .text_color(t.colors.warning)
-                    .child("Manually managed via HYPERX_PROTON_PATH (read-only)."),
+                    .child("Manually managed via DOLPHIN_PROTON_PATH (read-only)."),
             );
         }
 
@@ -2009,7 +2009,7 @@ impl GamepadSettingsPanel {
             }
             ProtonOperationState::Extracting => {
                 status_card = status_card.child(Self::render_progress_block(
-                    "Extracting HyperX-Proton atomically...".to_string(),
+                    "Extracting Dolphin Proton atomically...".to_string(),
                     1.0,
                     t,
                 ));
@@ -2081,9 +2081,9 @@ impl GamepadSettingsPanel {
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.colors.text_primary)
                         .child(if !native_proton.installed {
-                            "Install HyperX-Proton"
+                            "Install Dolphin Proton"
                         } else {
-                            "Update HyperX-Proton"
+                            "Update Dolphin Proton"
                         }),
                 )
                 .child(

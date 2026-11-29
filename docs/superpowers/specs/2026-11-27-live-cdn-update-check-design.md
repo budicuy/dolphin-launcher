@@ -29,7 +29,7 @@ Proyek kecil–menengah lintas 7 crate (`game-manifest`, `storage`, `domain`, `b
      - Perbaiki `GameAction::Update` di `launch_ops.rs` agar jika `.dolphin-manifest.json` belum ada, `selected_components` fallback ke `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` (konsisten dengan `verify_install_impl`).
 - **Non-Tujuan:**
   - Tidak menghapus `<folder-game>/.dolphin-manifest.json` (`DolphinManagedManifest`) karena itu adalah daftar file terkelola `game-downloader` untuk delta update & perlindungan file mod/user, bukan cache versi CDN.
-  - Tidak menghapus cache media video/gambar (`media_cache` + `media_sync_epoch_s`) maupun cache status update HyperX-Proton (`StartupSyncCache` tetap dipakai untuk media & Proton).
+  - Tidak menghapus cache media video/gambar (`media_cache` + `media_sync_epoch_s`) maupun cache status update Dolphin Proton (`StartupSyncCache` tetap dipakai untuk media & Proton).
   - Tidak membuat komponen tooltip baru dari nol karena `TooltipWrapper` sudah tersedia di `components/src/tooltip.rs`.
 - **Anti-Tujuan:**
   - Startup masih menulis folder `~/.local/share/dolphin-launcher/manifests/` atau menembak GitHub / CDN untuk cek versi game.

@@ -60,7 +60,7 @@ async fn profile_baseline_startup_steps() {
     };
 
     let t4 = Instant::now();
-    let _native_proton = dolphin_backend_linux::probe_hyperx_proton(&dirs);
+    let _native_proton = dolphin_backend_linux::probe_dolphin_proton(&dirs);
     let t_rt = t4.elapsed();
 
     let t6 = Instant::now();
@@ -121,7 +121,7 @@ async fn profile_baseline_startup_steps() {
     eprintln!("dirs.ensure_all:           {:.2} ms", t_dirs.as_secs_f64() * 1000.0);
     eprintln!("store.load_or_init:        {:.2} ms ({} installs)", t_store.as_secs_f64() * 1000.0, loaded.schema.installs.len());
     eprintln!("reqwest::Client::build:    {:.2} ms", t_http.as_secs_f64() * 1000.0);
-    eprintln!("probe_hyperx_proton:       {:.2} ms", t_rt.as_secs_f64() * 1000.0);
+    eprintln!("probe_dolphin_proton:      {:.2} ms", t_rt.as_secs_f64() * 1000.0);
     eprintln!("list_prefixes (tmp):       {:.2} ms", t_prefixes.as_secs_f64() * 1000.0);
     if let Some(rp) = t_real_prefixes {
         eprintln!("list_prefixes (REAL dir):  {:.2} ms", rp.as_secs_f64() * 1000.0);

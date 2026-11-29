@@ -77,7 +77,7 @@ dolphin-launcher/
 │   ├── game-launcher/                 # [dolphin-game-launcher] LaunchPlan, SteamRT + Proton spawn, PGID/environ session tracking
 │   ├── wine-prefix/                   # [dolphin-wine-prefix] Shared/isolated prefix paths & appdata cleanup
 │   ├── presets/                       # [dolphin-presets] EnvPreset store, v6 migration, resolve/dropdown/match helpers
-│   ├── proton-manager/                # [hyperx-proton-manager] ProtonCatalogService & RunnerInstallManager
+│   ├── proton-manager/                # [dolphin-proton-manager] ProtonCatalogService & RunnerInstallManager
 │   ├── steam-runtime/                 # [dolphin-steam-runtime] RuntimeManager untuk Valve Steam Linux Runtime
 │   ├── queue-engine/                  # [dolphin-queue-engine] QueueCoordinator, JobControl, pause/resume/preempt
 │   ├── media-cache/                   # [dolphin-media-cache] Staged media sync & background cache lookup

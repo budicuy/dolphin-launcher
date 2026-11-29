@@ -3,14 +3,14 @@
 Tanggal: 2026-11-27
 Repo terdampak:
 - `dolphin-launcher` (`/home/budicuy/Dokumen/PROJEK/dolphin-launcher`)
-- `hyperx-proton` (`/home/budicuy/Dokumen/PROJEK/hyperx-proton`)
+- `dolphin-proton` (`/home/budicuy/Dokumen/PROJEK/dolphin-proton`)
 
 ## 1. Tujuan & Ringkasan
 
 Menambahkan pengaturan **Shader Cache** per-game di `GameSettingsModal` dengan pendekatan lintas vendor GPU (**NVIDIA**, **AMD**, dan **Intel**) yang seragam, terisolasi otomatis berdasarkan nama game, dan tidak memerlukan registrasi manual saat game baru ditambahkan di masa depan.
 
 Perubahan inti:
-1. Menghapus perilaku global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` yang sebelumnya di-hardcode di `hyperx-proton/src/runtime.rs`, dan memindahkan seluruh kontrol ukuran shader cache ke pengaturan per-game di `dolphin-launcher`.
+1. Menghapus perilaku global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` yang sebelumnya di-hardcode di `dolphin-proton/src/runtime.rs`, dan memindahkan seluruh kontrol ukuran shader cache ke pengaturan per-game di `dolphin-launcher`.
 2. Mengisolasi folder shader cache per game secara otomatis ke `<shared_prefix>/shadercache/<game-slug>/` berdasarkan slug nama game (mis. `genshin-impact`, `wuthering-waves`, `honkai-star-rail`, `zenless-zone-zero`, serta game katalog atau kustom baru mana pun tanpa konfigurasi tambahan).
 3. Menyediakan 1 dropdown terpadu **Shader Cache Size Limit** (`1 GB`, `2 GB (Default)`, `4 GB`, `8 GB`, `10 GB`, `100 GB`) bertipe `u8` tanpa toggle *skip cleanup* terpisah — opsi `100 GB` berfungsi sebagai mode kuota besar yang identik di NVIDIA, AMD, dan Intel.
 4. Menambahkan tab baru **`Shader`** di `GameSettingsModal` lengkap dengan kartu **Overview** di bagian atas, ikon tooltip `(i)` di setiap pengaturan/aksi, informasi ukuran shader cache aktual secara dinamis dalam satuan **MB**, tombol **Open Shader Folder**, serta tombol **Clear Shader Cache** dengan dialog konfirmasi wajib yang memperingatkan bahwa game akan mengkompilasi ulang shader dari awal.
@@ -70,7 +70,7 @@ Perubahan inti:
 
 ---
 
-## 3. Isolasi Path, Env Var Lintas GPU & Sinkronisasi `hyperx-proton`
+## 3. Isolasi Path, Env Var Lintas GPU & Sinkronisasi `dolphin-proton`
 
 ### 3.1 Struktur Direktori Shader Cache
 
@@ -102,10 +102,10 @@ Untuk setiap instalasi game, path dasar dihitung di backend dari prefix aktif:
     - `VKD3D_SHADER_CACHE_PATH` = `<shader_dir>/vkd3d`
 - Pada `crates/game-launcher/src/lib.rs`, `STEAM_COMPAT_SHADER_PATH` diset dari `&plan.shader_cache_dir` (fallback ke `compat_data_path.join("shadercache")` jika kosong) **sebelum** loop `plan.env_pairs`, sehingga tidak menimpa override manual user.
 
-### 3.3 Pembaruan `hyperx-proton` (`src/runtime.rs` & `src/main.rs`)
+### 3.3 Pembaruan `dolphin-proton` (`src/runtime.rs` & `src/main.rs`)
 
 - **Hapus** injeksi global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` dari `src/runtime.rs`.
-- Pertahankan `.entry(...).or_insert_with(...)` agar `hyperx-proton` tetap bekerja aman saat dijalankan standalone di luar launcher, dan tetap menghormati seluruh env var dari `dolphin-launcher`:
+- Pertahankan `.entry(...).or_insert_with(...)` agar `dolphin-proton` tetap bekerja aman saat dijalankan standalone di luar launcher, dan tetap menghormati seluruh env var dari `dolphin-launcher`:
   - Tambahkan `DXVK_SHADER_CACHE_PATH` (`<root>/dxvk`) selain `DXVK_STATE_CACHE_PATH`.
   - Tambahkan `MESA_SHADER_CACHE_DISABLE` (`"false"`) selain `MESA_SHADER_CACHE_DIR`.
 - Pada `src/main.rs` (`ensure_prefix_ready`), tambahkan `"DXVK_SHADER_CACHE_PATH"` ke daftar direktori yang otomatis dibuat dengan `create_dir_all`.
@@ -201,10 +201,10 @@ File baru: `ui/src/popups/game_settings/tabs/shader_tab.rs`, ditambah wiring di 
    - `crates/game-settings-ctrl`: 5 tab, format MB dinamis (`0.0 MB`, `1.5 MB`, `387.4 MB`), state generasi async shader info, konfirmasi clear.
    - `crates/backend-linux`: injeksi env var NVIDIA/AMD/Intel/DXVK/VKD3D di `launch_ops`, prioritas override user `env_vars`, `get_shader_cache_info`, `clear_shader_cache` (sukses + ditolak saat game berjalan), pembersihan shader saat uninstall / delete game data (termasuk guard multi-install slug sama).
    - `ui` headless GPUI tests: tab `Shader` aktif, dropdown auto-save, dialog konfirmasi clear + cancel/confirm + refresh ke `0.0 MB`.
-2. **Unit Tests (`hyperx-proton`):**
+2. **Unit Tests (`dolphin-proton`):**
    - Verifikasi `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP` **tidak** di-inject secara global.
    - Verifikasi `DXVK_SHADER_CACHE_PATH` & `MESA_SHADER_CACHE_DISABLE` diset dan menghormati override dari launcher.
 3. **Quality & Audit Gates:**
    - `cargo clippy --workspace --all-targets -- -D warnings` dan `cargo test --workspace` di kedua repo.
    - Audit token design system: nol `hsla(`, `rgb(`, `rgba(`, atau `px(` di luar `components/src/tokens.rs`.
-   - Build release dan instalasi lokal `hyperx-proton` + `dolphin-launcher`.
+   - Build release dan instalasi lokal `dolphin-proton` + `dolphin-launcher`.

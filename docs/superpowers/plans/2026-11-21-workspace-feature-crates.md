@@ -179,7 +179,7 @@ Migrasi `runtime.rs` ke `crates/steam-runtime`, serta `proton_catalog.rs` & `pro
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p dolphin-queue-engine -p dolphin-steam-runtime -p hyperx-proton-manager && cargo clippy -p dolphin-queue-engine -p dolphin-steam-runtime -p hyperx-proton-manager --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-queue-engine -p dolphin-steam-runtime -p dolphin-proton-manager && cargo clippy -p dolphin-queue-engine -p dolphin-steam-runtime -p dolphin-proton-manager --all-targets -- -D warnings`  
 Expected: `3` runtime tests + `6` proton_catalog tests + `14` proton_installer tests + unit tests `proton_installer` & `queue-engine` semuanya lulus, 0 warnings.
 
 - [ ] **Step 4: Commit**

@@ -75,7 +75,7 @@ fn setup_focus_targets() -> Vec<SetupFocusTarget> {
     targets
 }
 
-/// First-run onboarding view configuring user profile, native `HyperX-Proton` status,
+/// First-run onboarding view configuring user profile, native `Dolphin Proton` status,
 /// install/prefix paths, and shared-prefix mode.
 pub struct SetupScreen {
     backend: Arc<dyn LauncherBackend>,
@@ -129,7 +129,7 @@ impl SetupScreen {
             cx,
         );
         let info_proton = make_setup_info_badge(
-            "Native Arch Linux HyperX-Proton runner for running Windows games directly.",
+            "Native Arch Linux Dolphin Proton runner for running Windows games directly.",
             cx,
         );
         let info_install_dir = make_setup_info_badge(
@@ -384,7 +384,7 @@ impl Render for SetupScreen {
             let ver = native_proton.version.as_deref().unwrap_or("Native");
             format!("Installed ({ver})")
         } else {
-            "HyperX-Proton not installed".to_string()
+            "Dolphin Proton not installed".to_string()
         };
         let proton_badge_color = if native_proton.installed {
             t.colors.accent_primary
@@ -605,7 +605,7 @@ impl Render for SetupScreen {
                                                         .text_size(t.typography.sm())
                                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                                         .text_color(t.colors.text_primary)
-                                                        .child("HyperX-Proton (Native)"),
+                                                        .child("Dolphin Proton (Native)"),
                                                 )
                                                 .child(self.info_proton.clone()),
                                         )
@@ -624,7 +624,7 @@ impl Render for SetupScreen {
                                                         .id("setup_native_proton_auto_download_hint")
                                                         .text_size(t.typography.xs())
                                                         .text_color(t.colors.text_muted)
-                                                        .child("HyperX-Proton will be downloaded automatically next to your chosen prefix folder right after setup completes."),
+                                                        .child("Dolphin Proton will be downloaded automatically next to your chosen prefix folder right after setup completes."),
                                                 )
                                             },
                                         ),

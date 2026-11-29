@@ -50,7 +50,7 @@ fn test_ensure_base_directories() {
     assert!(dirs.config_dir.exists());
     assert!(dirs.data_dir.join("games").exists());
     assert!(dirs.data_dir.join("prefixes").exists());
-    assert!(dirs.data_dir.join("runners").join("HyperX-Proton").exists());
+    assert!(dirs.data_dir.join("runners").join("Dolphin-Proton").exists());
     assert!(dirs.cache_dir.join("tmp").exists());
 }
 

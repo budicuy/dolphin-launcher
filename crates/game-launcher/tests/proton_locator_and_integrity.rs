@@ -5,9 +5,9 @@ use tempfile::TempDir;
 
 use dolphin_domain::ProtonHealth;
 use dolphin_game_launcher::{
-    is_portable_exe_dir, is_version_newer, probe_hyperx_proton_for_settings,
-    resolve_hyperx_proton_root_for_settings, resolve_proton_install_base,
-    validate_hyperx_proton_root_deep, REQUIRED_PROTON_RUNTIME_FILES,
+    is_portable_exe_dir, is_version_newer, probe_dolphin_proton_for_settings,
+    resolve_dolphin_proton_root_for_settings, resolve_proton_install_base,
+    validate_dolphin_proton_root_deep, REQUIRED_PROTON_RUNTIME_FILES,
 };
 use dolphin_storage::LinuxDirs;
 
@@ -20,9 +20,9 @@ fn create_full_mock_proton(root: &Path, version: &str) {
     fs::set_permissions(&proton_bin, perms).unwrap();
 
     fs::write(
-        root.join("hyperx-native.json"),
+        root.join("dolphin-native.json"),
         format!(
-            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"Dolphin Proton","version":"{version}","arch":"x86_64"}}"#
         ),
     )
     .unwrap();
@@ -71,9 +71,9 @@ fn portable_exe_dir_rejects_system_and_build_dirs_unless_forced() {
     fs::write(marker_dir.join(".portable"), b"").unwrap();
     assert!(is_portable_exe_dir(&marker_dir, None));
 
-    // With existing HyperX-Proton folder -> portable
+    // With existing Dolphin-Proton folder -> portable
     let existing_dir = tmp.path().join("with-folder");
-    fs::create_dir_all(existing_dir.join("HyperX-Proton")).unwrap();
+    fs::create_dir_all(existing_dir.join("Dolphin-Proton")).unwrap();
     assert!(is_portable_exe_dir(&existing_dir, None));
 
     // With DOLPHIN_PORTABLE=1 -> portable
@@ -89,17 +89,17 @@ fn resolve_proton_install_base_uses_prefix_sibling_or_default_runners_dir() {
         cache_dir: tmp.path().join("cache"),
     };
 
-    // Empty default_prefix_dir -> dirs.runners_dir()/HyperX-Proton
+    // Empty default_prefix_dir -> dirs.runners_dir()/Dolphin-Proton
     let default_base = resolve_proton_install_base(&dirs, "", None);
-    assert_eq!(default_base, dirs.runners_dir().join("HyperX-Proton"));
+    assert_eq!(default_base, dirs.runners_dir().join("Dolphin-Proton"));
 
-    // Custom default_prefix_dir -> <parent>/runners/HyperX-Proton
+    // Custom default_prefix_dir -> <parent>/runners/Dolphin-Proton
     let custom_prefix = tmp.path().join("games/Dolphin/prefixes");
     let custom_base =
         resolve_proton_install_base(&dirs, &custom_prefix.to_string_lossy(), None);
     assert_eq!(
         custom_base,
-        tmp.path().join("games/Dolphin/runners/HyperX-Proton")
+        tmp.path().join("games/Dolphin/runners/Dolphin-Proton")
     );
 
     // Portable exe_dir overrides prefix sibling
@@ -111,22 +111,22 @@ fn resolve_proton_install_base_uses_prefix_sibling_or_default_runners_dir() {
         &custom_prefix.to_string_lossy(),
         Some(&portable_dir),
     );
-    assert_eq!(portable_base, portable_dir.join("HyperX-Proton"));
+    assert_eq!(portable_base, portable_dir.join("Dolphin-Proton"));
 }
 
 #[test]
 fn is_version_newer_prevents_downgrade_and_detects_upgrades() {
     assert!(is_version_newer(
-        "hyperx-proton-11.0-20261125",
-        "hyperx-proton-11.0-20261201"
+        "dolphin-proton-11.0-20261125",
+        "dolphin-proton-11.0-20261201"
     ));
     assert!(!is_version_newer(
-        "hyperx-proton-11.0-20261126",
-        "hyperx-proton-11.0-20261125"
+        "dolphin-proton-11.0-20261126",
+        "dolphin-proton-11.0-20261125"
     ));
     assert!(!is_version_newer(
-        "hyperx-proton-11.0-20261125",
-        "hyperx-proton-11.0-20261125"
+        "dolphin-proton-11.0-20261125",
+        "dolphin-proton-11.0-20261125"
     ));
     assert!(is_version_newer("v11.0-20261125", "v11.1-20261125"));
 }
@@ -140,22 +140,22 @@ fn deep_integrity_check_detects_missing_runtime_files_and_healthy_install() {
         cache_dir: tmp.path().join("cache"),
     };
     let prefix_dir = tmp.path().join("Dolphin/prefixes");
-    let current = tmp.path().join("Dolphin/runners/HyperX-Proton/current");
-    create_full_mock_proton(&current, "hyperx-proton-11.0-20261125");
+    let current = tmp.path().join("Dolphin/runners/Dolphin-Proton/current");
+    create_full_mock_proton(&current, "dolphin-proton-11.0-20261125");
 
     // Healthy
-    let status = probe_hyperx_proton_for_settings(&dirs, &prefix_dir.to_string_lossy(), None);
+    let status = probe_dolphin_proton_for_settings(&dirs, &prefix_dir.to_string_lossy(), None);
     assert!(status.installed);
     assert_eq!(status.health, ProtonHealth::Healthy);
     assert!(!status.externally_managed);
     assert_eq!(
         status.version.as_deref(),
-        Some("hyperx-proton-11.0-20261125")
+        Some("dolphin-proton-11.0-20261125")
     );
 
     // Delete d3d12core.dll -> Corrupted with issue_detail naming d3d12core.dll
     fs::remove_file(current.join("files/lib/vkd3d-proton/x86_64-windows/d3d12core.dll")).unwrap();
-    let corrupted = probe_hyperx_proton_for_settings(&dirs, &prefix_dir.to_string_lossy(), None);
+    let corrupted = probe_dolphin_proton_for_settings(&dirs, &prefix_dir.to_string_lossy(), None);
     assert!(!corrupted.installed);
     assert_eq!(corrupted.health, ProtonHealth::Corrupted);
     let detail = corrupted.issue_detail.as_deref().unwrap_or("");
@@ -164,13 +164,13 @@ fn deep_integrity_check_detects_missing_runtime_files_and_healthy_install() {
         "expected issue_detail to mention d3d12core.dll, got: {detail}"
     );
     assert!(
-        resolve_hyperx_proton_root_for_settings(&dirs, &prefix_dir.to_string_lossy(), None)
+        resolve_dolphin_proton_root_for_settings(&dirs, &prefix_dir.to_string_lossy(), None)
             .is_err()
     );
 
     // Direct deep validation with externally_managed = true
-    create_full_mock_proton(&current, "hyperx-proton-11.0-20261125");
-    let (_, ext_status) = validate_hyperx_proton_root_deep(&current, true).unwrap();
+    create_full_mock_proton(&current, "dolphin-proton-11.0-20261125");
+    let (_, ext_status) = validate_dolphin_proton_root_deep(&current, true).unwrap();
     assert!(ext_status.externally_managed);
     assert_eq!(ext_status.health, ProtonHealth::Healthy);
 }

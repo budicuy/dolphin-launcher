@@ -406,7 +406,7 @@ impl Render for IslandSettingsPanel {
                     }),
             );
 
-        // 4. HyperX-Proton Status & Auto-Updater
+        // 4. Dolphin Proton Status & Auto-Updater
         let (native_proton, running_state) = {
             let sess = self.session.read(cx);
             (sess.native_proton.clone(), sess.running_state)
@@ -420,9 +420,9 @@ impl Render for IslandSettingsPanel {
         );
         let actions_disabled = Self::proton_actions_disabled(&native_proton, running_state);
         let is_env_managed = native_proton.externally_managed
-            && native_proton.path.as_deref() != Some("/usr/share/hyperx-proton");
+            && native_proton.path.as_deref() != Some("/usr/share/dolphin-proton");
         let is_system_managed = native_proton.externally_managed
-            && native_proton.path.as_deref() == Some("/usr/share/hyperx-proton");
+            && native_proton.path.as_deref() == Some("/usr/share/dolphin-proton");
 
         let (proton_badge_text, proton_badge_color) = match &native_proton.operation {
             ProtonOperationState::Checking => ("Checking", t.colors.accent_primary),
@@ -462,7 +462,7 @@ impl Render for IslandSettingsPanel {
                             .text_size(t.typography.xs())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
-                            .child("HyperX-Proton"),
+                            .child("Dolphin Proton"),
                     )
                     .child(
                         div()
@@ -515,7 +515,7 @@ impl Render for IslandSettingsPanel {
                     .id("island_settings_proton_env_note")
                     .text_size(t.typography.xs())
                     .text_color(t.colors.warning)
-                    .child("Manually managed via HYPERX_PROTON_PATH (read-only)."),
+                    .child("Manually managed via DOLPHIN_PROTON_PATH (read-only)."),
             );
         } else if is_system_managed {
             runtime_card = runtime_card.child(
@@ -523,7 +523,7 @@ impl Render for IslandSettingsPanel {
                     .id("island_settings_proton_system_note")
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child("Using system package (/usr/share/hyperx-proton). Click Install/Update for a local version."),
+                    .child("Using system package (/usr/share/dolphin-proton). Click Install/Update for a local version."),
             );
         }
 
@@ -618,7 +618,7 @@ impl Render for IslandSettingsPanel {
                             div()
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_secondary)
-                                .child("Extracting HyperX-Proton atomically..."),
+                                .child("Extracting Dolphin Proton atomically..."),
                         )
                         .child(
                             div()
@@ -646,7 +646,7 @@ impl Render for IslandSettingsPanel {
             _ if native_proton.health == ProtonHealth::Corrupted => native_proton
                 .issue_detail
                 .clone()
-                .or_else(|| Some("HyperX-Proton runtime files are incomplete or corrupted.".to_string())),
+                .or_else(|| Some("Dolphin Proton runtime files are incomplete or corrupted.".to_string())),
             _ => None,
         };
         if let Some(detail) = error_detail {

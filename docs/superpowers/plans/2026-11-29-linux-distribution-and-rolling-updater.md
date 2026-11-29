@@ -4,7 +4,7 @@
 
 **Goal:** Membangun sistem distribusi Linux universal 1 baris (`curl | sh` tanpa `sudo` dengan registrasi XDG `.desktop` + multi-size icon), pipeline rilis GitHub Actions Ubuntu 22.04 (`stable` + `rolling`), serta fitur in-app rolling self-updater pure-Rust lengkap dengan UI Classic & Gamepad dan handoff restart supervisor `system-tray`.
 
-**Architecture:** Paket rilis `.tar.gz` dibangun di Ubuntu 22.04 LTS (`glibc <= 2.35`) bersama manifest `latest.json` (`stable`) dan `rolling.json` (`rolling`). Crate baru `crates/self-updater` menangani metadata build, pengecekan manifest (termasuk perpindahan channel `Rolling ↔ Stable`), streaming download dengan verifikasi `SHA-256`, ekstraksi staging anti-traversal, atomic replace + backup `.prev`, serta CLI `--uninstall`. `backend-linux` mengorkestrasi operasi update & proteksi sesi game/download aktif, `system-tray` menangani `EXIT_RESTART_FOR_UPDATE = 43` via `CommandExt::exec`, dan UI Classic + Gamepad menampilkan status/kontrol update secara konsisten dengan kartu HyperX-Proton.
+**Architecture:** Paket rilis `.tar.gz` dibangun di Ubuntu 22.04 LTS (`glibc <= 2.35`) bersama manifest `latest.json` (`stable`) dan `rolling.json` (`rolling`). Crate baru `crates/self-updater` menangani metadata build, pengecekan manifest (termasuk perpindahan channel `Rolling ↔ Stable`), streaming download dengan verifikasi `SHA-256`, ekstraksi staging anti-traversal, atomic replace + backup `.prev`, serta CLI `--uninstall`. `backend-linux` mengorkestrasi operasi update & proteksi sesi game/download aktif, `system-tray` menangani `EXIT_RESTART_FOR_UPDATE = 43` via `CommandExt::exec`, dan UI Classic + Gamepad menampilkan status/kontrol update secara konsisten dengan kartu Dolphin Proton.
 
 **Tech Stack:** Rust (edition 2024, workspace eksisting: `reqwest` rustls, `tar`, `flate2`, `sha2`, `hex`, `tempfile`, `tokio`, `serde_json`, `gpui-ce 0.3.0`), POSIX `sh`, GitHub Actions (`ubuntu-22.04`, `gh` CLI).
 
@@ -415,7 +415,7 @@ Expected: FAIL karena item/baris fokus Launcher Updates belum ada.
 
 - [ ] **Step 3: Implementasikan grup "Launcher Updates" di `ui/src/gamepad_mode/settings_panel.rs`**
 
-- Tambahkan item/fokus navigasi yang konsisten dengan grup HyperX-Proton & General yang sudah ada di `settings_panel.rs` (mengikuti gaya focus ring, badge status, dan input D-pad/A/B yang sama persis).
+- Tambahkan item/fokus navigasi yang konsisten dengan grup Dolphin Proton & General yang sudah ada di `settings_panel.rs` (mengikuti gaya focus ring, badge status, dan input D-pad/A/B yang sama persis).
 - Hubungkan aksi ke `update_global_settings`, `check_app_update`, `install_app_update`, dan `request_restart_for_update` (dengan pola aman yang sama saat game/download aktif).
 
 - [ ] **Step 4: Jalankan verifikasi penuh workspace**

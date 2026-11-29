@@ -118,7 +118,7 @@ impl LinuxBackend {
                 }
             }
 
-            let native_proton = dolphin_game_launcher::probe_hyperx_proton_for_settings(
+            let native_proton = dolphin_game_launcher::probe_dolphin_proton_for_settings(
                 &inner.config.dirs,
                 &global_settings.default_prefix_dir,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),

@@ -227,14 +227,14 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
 }
 
 #[tokio::test]
-async fn test_e2e_launch_game_with_native_hyperx_proton() {
+async fn test_e2e_launch_game_with_native_dolphin_proton() {
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
 
-    // Pre-create base directories and native HyperX-Proton mock
+    // Pre-create base directories and native Dolphin Proton mock
     config.dirs.ensure_base_directories().expect("ensure base dirs");
-    let proton_dir = config.dirs.runners_dir().join("HyperX-Proton").join("current");
+    let proton_dir = config.dirs.runners_dir().join("Dolphin-Proton").join("current");
     fs::create_dir_all(&proton_dir).unwrap();
     let record_file = tmp.path().join("native_proton_run_record.txt");
     let script = format!(
@@ -246,8 +246,8 @@ async fn test_e2e_launch_game_with_native_hyperx_proton() {
     fs::write(&proton_bin, &script).expect("write fake proton");
     make_executable(&proton_bin);
     fs::write(
-        proton_dir.join("hyperx-native.json"),
-        r#"{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"hyperx-proton-11.0-test","arch":"x86_64"}"#,
+        proton_dir.join("dolphin-native.json"),
+        r#"{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"Dolphin Proton","version":"dolphin-proton-11.0-test","arch":"x86_64"}"#,
     )
     .unwrap();
     for rel in dolphin_game_launcher::REQUIRED_PROTON_RUNTIME_FILES {
@@ -270,7 +270,7 @@ async fn test_e2e_launch_game_with_native_hyperx_proton() {
     assert!(snap.native_proton.installed);
     assert_eq!(
         snap.native_proton.version.as_deref(),
-        Some("hyperx-proton-11.0-test")
+        Some("dolphin-proton-11.0-test")
     );
 
     // Add game
@@ -502,9 +502,9 @@ async fn test_e2e_native_proton_prelaunch_validation_and_delete_prefix() {
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
 
-    // Create an invalid HyperX-Proton/current directory (missing hyperx-native.json)
+    // Create an invalid Dolphin-Proton/current directory (missing dolphin-native.json)
     // so prelaunch validation fails deterministically.
-    let proton_dir = config.dirs.runners_dir().join("HyperX-Proton").join("current");
+    let proton_dir = config.dirs.runners_dir().join("Dolphin-Proton").join("current");
     fs::create_dir_all(&proton_dir).unwrap();
     let proton_bin = proton_dir.join("proton");
     fs::write(&proton_bin, "#!/bin/sh\nexit 0\n").unwrap();
@@ -530,11 +530,11 @@ async fn test_e2e_native_proton_prelaunch_validation_and_delete_prefix() {
         .await
         .expect("import hsr");
 
-    // 1. Pre-launch validation must fail when HyperX-Proton manifest is invalid/missing
+    // 1. Pre-launch validation must fail when Dolphin Proton manifest is invalid/missing
     let err = backend
         .trigger_game_action(&install_id, GameAction::Launch)
         .await
-        .expect_err("launch must fail without valid HyperX-Proton");
+        .expect_err("launch must fail without valid Dolphin Proton");
     assert!(matches!(err, BackendError::NotFound(_) | BackendError::Validation(_)));
 
     // 2. delete_prefix rejects path traversal

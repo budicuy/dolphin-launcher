@@ -9,7 +9,7 @@
 ## 1. Tujuan & Latar Belakang (*Intent & Why*)
 
 Saat ini, Settings Drawer pada **Gamepad Mode** (`render_settings_drawer` selebar `640px`) meminjam langsung `IslandSettingsPanel` yang aslinya dirancang untuk mode desktop Classic Dynamic Island. Akibatnya:
-- Seluruh 6 bagian pengaturan (*Interface & Audio*, *Appearance*, *Downloads*, *Paths & Storage*, *HyperX-Proton*, *Prefix Management*) menumpuk dalam **satu daftar scroll vertikal panjang (~22 kontrol)**, sehingga pengguna controller maupun keyboard harus menekan D-Pad/Arrow belasan kali hanya untuk mencapai *HyperX-Proton* atau *Prefix Management*.
+- Seluruh 6 bagian pengaturan (*Interface & Audio*, *Appearance*, *Downloads*, *Paths & Storage*, *Dolphin Proton*, *Prefix Management*) menumpuk dalam **satu daftar scroll vertikal panjang (~22 kontrol)**, sehingga pengguna controller maupun keyboard harus menekan D-Pad/Arrow belasan kali hanya untuk mencapai *Dolphin Proton* atau *Prefix Management*.
 - Kontrol angka seperti `Workers (1–8)` dan `Speed Limit` masih berupa input ketik manual disertai tombol `Save` / `Save Paths` terpisah, yang menyulitkan pengguna konsol/controller.
 - Pada *Prefix Management*, tombol `Delete` langsung terpasang pada **Shared Prefix**, sehingga berisiko tinggi menghapus seluruh data Wine/AppData semua game sekaligus bila salah tekan di controller.
 
@@ -21,7 +21,7 @@ Rombakan ini membuat UI Settings khusus **Gamepad Mode** yang responsif, ringkas
 
 ### Goals
 1. **Compact Split-Pane Left Sidebar (`760px`):** Tetap berupa sidebar slide-in dari tepi kiri dengan lebar secukupnya (`Rail Kategori 205px` + `Panel Kontrol 555px`) agar sisi kanan artwork Home/Detail Game tetap terlihat dan halaman di belakang tetap terjaga (`return_surface`).
-2. **5 Kategori Jelas di Rail Kiri (Sticky):** *General & UI*, *Downloads*, *Paths & Storage*, *HyperX-Proton*, dan *Prefix Management* — Rail kiri tetap diam saat hanya Panel Kontrol kanan yang di-scroll.
+2. **5 Kategori Jelas di Rail Kiri (Sticky):** *General & UI*, *Downloads*, *Paths & Storage*, *Dolphin Proton*, dan *Prefix Management* — Rail kiri tetap diam saat hanya Panel Kontrol kanan yang di-scroll.
 3. **100% Ikon SVG Vektor Asli:** Tanpa emoji maupun ikon teks (`<`, `>`, `-`, `+`, `✕`). Menggunakan aset SVG stroke di `assets/icons/`.
 4. **Rail Kiri Bersih:** Tanpa tanda chevron `>` di sisi kanan item kategori; status aktif dan fokus cukup ditampilkan melalui latar soft, border aksen, dan `focus_glow_shadow(t)` sesuai Accent Theme.
 5. **Kontrol Konsol-Native + Auto-Save Senyap:**
@@ -72,7 +72,7 @@ Rombakan ini membuat UI Settings khusus **Gamepad Mode** yang responsif, ringkas
     1. *General & UI* → `icons/sliders.svg`
     2. *Downloads* → `icons/download.svg`
     3. *Paths & Storage* → `icons/folder.svg`
-    4. *HyperX-Proton* → `icons/cpu.svg`
+    4. *Dolphin Proton* → `icons/cpu.svg`
     5. *Prefix Management* → `icons/layers.svg`
   - Tombol Aksi: `icons/refresh.svg`, `icons/download.svg`, `icons/sliders.svg`, `icons/folder.svg`, `icons/trash.svg`, `icons/plus.svg`
 - Menambah **3 file SVG vektor murni** (gaya stroke Lucide `viewBox="0 0 24 24"`, `stroke="currentColor"`, ZERO `<text>`/`<tspan>`):
@@ -105,7 +105,7 @@ Entity terpisah khusus Gamepad Mode yang memakai `Arc<dyn LauncherBackend>`, `En
 3. **`Paths & Storage` (`SettingsCategory::Storage`):**
    - `DefaultInstallDir` (Kartu menampilkan path saat ini + tombol `Browse` dengan `icons/folder.svg`; `A`/`Enter`/klik membuka folder picker native GPUI via `cx.prompt_for_paths`, lalu otomatis menyimpan patch ke backend via `build_file_paths_patch` bila user memilih folder)
    - `DefaultPrefixDir` (Sama seperti di atas untuk default prefix directory)
-4. **`HyperX-Proton` (`SettingsCategory::Proton`):**
+4. **`Dolphin Proton` (`SettingsCategory::Proton`):**
    - Kartu status read-only di atas (menampilkan versi terpasang / tersedia, badge status `Active` / `Update Available` / `Not Installed` / `Corrupted` / operasi berjalan + progress bar + lokasi folder).
    - Baris aksi di bawahnya (hanya baris yang aktif/relevan yang dimasukkan ke focus target):
      - `ProtonCheckUpdate` (bila `!op_active`)

@@ -2,17 +2,17 @@
 
 > **For agentic workers:** Mode eksekusi default adalah **Swarm-driven** (`gemini-4-hydrogen-low` untuk setiap implementer per wave + 1 verifier `gemini-4-neon-high` di akhir sesuai *Integrasi Workflow Superpowers + Swarm*).
 
-**Goal:** Membereskan seluruh temuan presisi `u64 as f32`, batas prealokasi `Content-Length`, konversi varint aman, enum bertipe (`WuwaQualityTier`, `RunnerMode`), `PathBuf` untuk path internal, serta penyelarasan integer fixed-width (`u8`/`u16`/`libc::rlim_t`) di `dolphin-launcher` dan `hyperx-proton` tanpa merusak kompatibilitas JSON lama.
+**Goal:** Membereskan seluruh temuan presisi `u64 as f32`, batas prealokasi `Content-Length`, konversi varint aman, enum bertipe (`WuwaQualityTier`, `RunnerMode`), `PathBuf` untuk path internal, serta penyelarasan integer fixed-width (`u8`/`u16`/`libc::rlim_t`) di `dolphin-launcher` dan `dolphin-proton` tanpa merusak kompatibilitas JSON lama.
 
-**Architecture:** Refactor dilakukan berlapis dalam 3 wave tanpa tumpang tindih file: Wave 1 memperbarui `hyperx-proton`, `components`/`cdn-sophon`, dan crate dasar (`domain`, `storage`, `notifications`, `app-state`); Wave 2 memperbarui crate menengah (`game-downloader`, `game-launcher`, `system-tray`, `game-settings-ctrl`, `launcher-settings`, `home-stage`); Wave 3 menyelaraskan `backend-linux` dan `ui`/`app`.
+**Architecture:** Refactor dilakukan berlapis dalam 3 wave tanpa tumpang tindih file: Wave 1 memperbarui `dolphin-proton`, `components`/`cdn-sophon`, dan crate dasar (`domain`, `storage`, `notifications`, `app-state`); Wave 2 memperbarui crate menengah (`game-downloader`, `game-launcher`, `system-tray`, `game-settings-ctrl`, `launcher-settings`, `home-stage`); Wave 3 menyelaraskan `backend-linux` dan `ui`/`app`.
 
-**Tech Stack:** Rust workspace (`dolphin-launcher` GPUI/Tokio/Serde, `hyperx-proton`).
+**Tech Stack:** Rust workspace (`dolphin-launcher` GPUI/Tokio/Serde, `dolphin-proton`).
 
 **Spec:** `docs/superpowers/specs/2026-11-27-data-type-hardening-design.md`
 
 ## Global Constraints
 
-- 100% kompatibilitas mundur terhadap `config.json`, `active-session.json`, `.state` download, dan `hyperx-native.json` di disk.
+- 100% kompatibilitas mundur terhadap `config.json`, `active-session.json`, `.state` download, dan `dolphin-native.json` di disk.
 - Semua pembagian rasio byte `u64 / u64` yang dikonversi ke `f32` wajib dibagi dalam `f64` terlebih dahulu (`(a as f64 / b as f64).clamp(0.0, 1.0) as f32`).
 - Prealokasi buffer `sophon_worker.rs` wajib dibatasi maksimal `MAX_PREALLOC_BYTES = 16 * 1024 * 1024` (16 MiB) dengan `usize::try_from`.
 - Seluruh UI tetap mematuhi DesignTokens (0 literal `hsla`/`rgb`/`rgba`/`px` di luar `components/src/tokens.rs`).
@@ -24,18 +24,18 @@
 - Header `Content-Length: u64::MAX` di `sophon_worker.rs` dan varint korup (`> usize::MAX` atau melebihi panjang buffer) di `cdn-sophon`: wajib tidak pernah panic/OOM (diuji di Task 2 & Task 4).
 - Rasio download > 16.7 MB (mis. 50 GB) dan grafik NVMe > 16.7 MB/s: wajib mempertahankan presisi penuh via `f64` (diuji di Task 2 & Task 4).
 - Persentase `0.996` pada `downloads_panel.rs`: wajib dibulatkan ke `100%` (`pct: u8` + `.round()`), bukan terpotong jadi `99%` (diuji di Task 5 & Task 7).
-- Exit code proses Wine di luar `0..=255` (mis. `258` atau `-1`) di `hyperx-proton/src/main.rs`: wajib menjaga 8-bit bawah `(code & 0xff) as u8` (diuji di Task 1).
+- Exit code proses Wine di luar `0..=255` (mis. `258` atau `-1`) di `dolphin-proton/src/main.rs`: wajib menjaga 8-bit bawah `(code & 0xff) as u8` (diuji di Task 1).
 
 ---
 
-### Task 1: Penguatan Tipe di `hyperx-proton`
+### Task 1: Penguatan Tipe di `dolphin-proton`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/config.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/rules.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/doctor.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/main.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/tests/*.rs` (jika merujuk field yang berubah)
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/config.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/rules.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/doctor.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/main.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/tests/*.rs` (jika merujuk field yang berubah)
 
 **Interfaces:**
 - Produces:
@@ -45,9 +45,9 @@
   - `doctor::{MIN_GLIBC_VERSION: (u16, u16), parse_glibc_version(&str) -> Option<(u16, u16)>, find_host_lib(&str) -> Option<PathBuf>}`
   - `main.rs`: `TARGET_NOFILE_SOFT: libc::rlim_t`, `raise_nofile_limit(libc::rlim_t) -> Option<libc::rlim_t>`, `exit_code_from_i32(code: i32) -> ExitCode` memakai `(code & 0xff) as u8`.
 
-- [ ] **Step 1:** Tulis/perbarui test di `hyperx-proton` untuk `RunnerMode` deserialization, `parse_glibc_version` `(u16, u16)`, dan `exit_code_from_i32(258) == ExitCode::from(2)` / `exit_code_from_i32(-1) == ExitCode::from(255)`.
+- [ ] **Step 1:** Tulis/perbarui test di `dolphin-proton` untuk `RunnerMode` deserialization, `parse_glibc_version` `(u16, u16)`, dan `exit_code_from_i32(258) == ExitCode::from(2)` / `exit_code_from_i32(-1) == ExitCode::from(255)`.
 - [ ] **Step 2:** Implementasikan perubahan di `src/{config,rules,doctor,main}.rs`.
-- [ ] **Step 3:** Verifikasi `cd /home/budicuy/Dokumen/PROJEK/hyperx-proton && cargo clippy --all-targets -- -D warnings && cargo test`.
+- [ ] **Step 3:** Verifikasi `cd /home/budicuy/Dokumen/PROJEK/dolphin-proton && cargo clippy --all-targets -- -D warnings && cargo test`.
 
 ---
 

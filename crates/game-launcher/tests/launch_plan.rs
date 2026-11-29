@@ -7,7 +7,7 @@ use dolphin_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningStat
 use dolphin_game_launcher::{
     collect_descendants, environ_matches_session, find_primary_session_pid,
     is_pid_alive_non_zombie, is_session_alive, parse_env_vars, parse_launch_args,
-    prepare_launch_plan, probe_hyperx_proton, resolve_hyperx_proton_root_with_candidates,
+    prepare_launch_plan, probe_dolphin_proton, resolve_dolphin_proton_root_with_candidates,
     spawn_and_track_game, spawn_and_track_game_to_log, spawn_and_track_game_with_options,
     terminate_session_processes, LaunchPlan, PersistedSessionInfo,
 };
@@ -19,33 +19,33 @@ fn make_executable(path: &std::path::Path) {
     fs::set_permissions(path, perms).expect("set_permissions");
 }
 
-fn create_mock_hyperx_proton(root: &std::path::Path, version: &str, script: &str) {
+fn create_mock_dolphin_proton(root: &std::path::Path, version: &str, script: &str) {
     fs::create_dir_all(root).unwrap();
     let proton_bin = root.join("proton");
     fs::write(&proton_bin, script).unwrap();
     make_executable(&proton_bin);
     fs::write(
-        root.join("hyperx-native.json"),
+        root.join("dolphin-native.json"),
         format!(
-            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"Dolphin Proton","version":"{version}","arch":"x86_64"}}"#
         ),
     )
     .unwrap();
 }
 
 #[test]
-fn resolve_hyperx_proton_root_prefers_env_then_local_current_then_system() {
+fn resolve_dolphin_proton_root_prefers_env_then_local_current_then_system() {
     let tmp = TempDir::new().expect("tempdir");
     let env_root = tmp.path().join("env-proton");
-    let local_current = tmp.path().join("runners/HyperX-Proton/current");
-    let system_root = tmp.path().join("usr-share-hyperx-proton");
+    let local_current = tmp.path().join("runners/Dolphin-Proton/current");
+    let system_root = tmp.path().join("usr-share-dolphin-proton");
 
-    create_mock_hyperx_proton(&env_root, "env-ver", "#!/bin/sh\nexit 0\n");
-    create_mock_hyperx_proton(&local_current, "local-ver", "#!/bin/sh\nexit 0\n");
-    create_mock_hyperx_proton(&system_root, "system-ver", "#!/bin/sh\nexit 0\n");
+    create_mock_dolphin_proton(&env_root, "env-ver", "#!/bin/sh\nexit 0\n");
+    create_mock_dolphin_proton(&local_current, "local-ver", "#!/bin/sh\nexit 0\n");
+    create_mock_dolphin_proton(&system_root, "system-ver", "#!/bin/sh\nexit 0\n");
 
     // 1. Env override wins
-    let (resolved, status) = resolve_hyperx_proton_root_with_candidates(
+    let (resolved, status) = resolve_dolphin_proton_root_with_candidates(
         Some(&env_root),
         &local_current,
         &system_root,
@@ -57,7 +57,7 @@ fn resolve_hyperx_proton_root_prefers_env_then_local_current_then_system() {
 
     // 2. Local current wins over system
     let (resolved, status) =
-        resolve_hyperx_proton_root_with_candidates(None, &local_current, &system_root)
+        resolve_dolphin_proton_root_with_candidates(None, &local_current, &system_root)
             .expect("local current");
     assert_eq!(resolved, local_current);
     assert_eq!(status.version.as_deref(), Some("local-ver"));
@@ -65,7 +65,7 @@ fn resolve_hyperx_proton_root_prefers_env_then_local_current_then_system() {
     // 3. System fallback when local absent
     fs::remove_dir_all(&local_current).unwrap();
     let (resolved, status) =
-        resolve_hyperx_proton_root_with_candidates(None, &local_current, &system_root)
+        resolve_dolphin_proton_root_with_candidates(None, &local_current, &system_root)
             .expect("system fallback");
     assert_eq!(resolved, system_root);
     assert_eq!(status.version.as_deref(), Some("system-ver"));
@@ -76,26 +76,26 @@ fn resolve_hyperx_proton_root_prefers_env_then_local_current_then_system() {
         data_dir: tmp.path().join("empty_data"),
         cache_dir: tmp.path().join("empty_cache"),
     };
-    let _ = probe_hyperx_proton(&empty_dirs);
+    let _ = probe_dolphin_proton(&empty_dirs);
 }
 
 #[test]
-fn resolve_hyperx_proton_root_rejects_missing_or_invalid_manifest() {
+fn resolve_dolphin_proton_root_rejects_missing_or_invalid_manifest() {
     let tmp = TempDir::new().expect("tempdir");
     let missing = tmp.path().join("missing");
-    let err = resolve_hyperx_proton_root_with_candidates(
+    let err = resolve_dolphin_proton_root_with_candidates(
         None,
         &missing,
         &tmp.path().join("also-missing"),
     );
     assert!(matches!(err, Err(BackendError::NotFound(_))));
 
-    // Missing hyperx-native.json
+    // Missing dolphin-native.json
     let no_manifest = tmp.path().join("no-manifest");
     fs::create_dir_all(&no_manifest).unwrap();
     fs::write(no_manifest.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
     make_executable(&no_manifest.join("proton"));
-    let err = resolve_hyperx_proton_root_with_candidates(
+    let err = resolve_dolphin_proton_root_with_candidates(
         Some(&no_manifest),
         &missing,
         &missing,
@@ -108,11 +108,11 @@ fn resolve_hyperx_proton_root_rejects_missing_or_invalid_manifest() {
     fs::write(bad_manifest.join("proton"), "#!/bin/sh\nexit 0\n").unwrap();
     make_executable(&bad_manifest.join("proton"));
     fs::write(
-        bad_manifest.join("hyperx-native.json"),
+        bad_manifest.join("dolphin-native.json"),
         r#"{"schema_version":1,"runner_mode":"container","requires_steamrt":true,"version":"1.0"}"#,
     )
     .unwrap();
-    let err = resolve_hyperx_proton_root_with_candidates(
+    let err = resolve_dolphin_proton_root_with_candidates(
         Some(&bad_manifest),
         &missing,
         &missing,
@@ -121,9 +121,9 @@ fn resolve_hyperx_proton_root_rejects_missing_or_invalid_manifest() {
 
     // Non-executable proton binary
     let non_exec = tmp.path().join("non-exec");
-    create_mock_hyperx_proton(&non_exec, "1.0", "#!/bin/sh\nexit 0\n");
+    create_mock_dolphin_proton(&non_exec, "1.0", "#!/bin/sh\nexit 0\n");
     fs::set_permissions(non_exec.join("proton"), fs::Permissions::from_mode(0o644)).unwrap();
-    let err = resolve_hyperx_proton_root_with_candidates(
+    let err = resolve_dolphin_proton_root_with_candidates(
         Some(&non_exec),
         &missing,
         &missing,
@@ -209,8 +209,8 @@ fn test_prepare_launch_plan_validation_and_prefix_resolution() {
     let pfx_drive_c = prefix_dir.join("pfx").join("drive_c");
     fs::create_dir_all(&pfx_drive_c).unwrap();
 
-    let runner_dir = base.join("runners").join("HyperX-Proton").join("current");
-    create_mock_hyperx_proton(&runner_dir, "hyperx-proton-11.0", "#!/bin/sh\nexit 0\n");
+    let runner_dir = base.join("runners").join("Dolphin-Proton").join("current");
+    create_mock_dolphin_proton(&runner_dir, "dolphin-proton-11.0", "#!/bin/sh\nexit 0\n");
 
     let bad_exe = game_dir.join("missing.exe");
     let err_exe = prepare_launch_plan(
@@ -266,7 +266,7 @@ async fn execute_launch_plan_invokes_proton_directly_without_steamrt() {
     let base = tmp.path();
 
     let out_file = base.join("captured_env.txt");
-    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
     let script = format!(
         r#"#!/bin/sh
 set -e
@@ -288,7 +288,7 @@ exit 0
 "#,
         out = out_file.display()
     );
-    create_mock_hyperx_proton(&proton_path, "hyperx-proton-11.0", &script);
+    create_mock_dolphin_proton(&proton_path, "dolphin-proton-11.0", &script);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -385,7 +385,7 @@ for arg in "$@"; do
 done
 exit 0
 "#;
-    create_mock_hyperx_proton(&proton_path, "1.0", script);
+    create_mock_dolphin_proton(&proton_path, "1.0", script);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -465,7 +465,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
     let base = tmp.path();
 
     let proton_path = base.join("proton_dir");
-    create_mock_hyperx_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 1\nexit 0\n");
+    create_mock_dolphin_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 1\nexit 0\n");
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -530,7 +530,7 @@ async fn test_terminate_running_process_session() {
     let proton = tmp.path().join("proton");
     std::fs::create_dir_all(&prefix).unwrap();
     std::fs::write(&exe, "MZ").unwrap();
-    create_mock_hyperx_proton(&proton, "1.0", "#!/bin/sh\nsleep 30\n");
+    create_mock_dolphin_proton(&proton, "1.0", "#!/bin/sh\nsleep 30\n");
 
     let plan = LaunchPlan {
         executable: exe,
@@ -624,8 +624,8 @@ async fn test_drop_running_session_terminates_process_group() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
-    create_mock_hyperx_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 30 &\nwait\n");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
+    create_mock_dolphin_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 30 &\nwait\n");
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -673,8 +673,8 @@ async fn test_detached_exit_after_launch_survives_terminate_if_attached() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
-    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
-    create_mock_hyperx_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 30 &\nwait\n");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
+    create_mock_dolphin_proton(&proton_path, "1.0", "#!/bin/sh\nsleep 30 &\nwait\n");
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -730,7 +730,7 @@ async fn test_null_stdio_mode_binds_dev_null_and_survives_noisy_output_without_s
     let base = tmp.path();
 
     let marker_file = base.join("stdio_targets.txt");
-    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
     let script = r#"#!/bin/sh
 i=0
 while [ "$i" -lt 200 ]; do
@@ -743,7 +743,7 @@ done
   readlink /proc/$$/fd/2 2>/dev/null || echo unknown
 ) > "$HX_MARKER_FILE"
 "#;
-    create_mock_hyperx_proton(&proton_path, "1.0", script);
+    create_mock_dolphin_proton(&proton_path, "1.0", script);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -889,7 +889,7 @@ async fn test_log_file_stdio_prevents_sigpipe_across_keep_open_and_preserves_err
 
     let log_file = base.join("game-session.log");
     let fd_marker = base.join("log_fd_targets.txt");
-    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
     let script_ok = r#"#!/bin/sh
 (
   readlink /proc/$$/fd/1 2>/dev/null || echo unknown
@@ -898,7 +898,7 @@ async fn test_log_file_stdio_prevents_sigpipe_across_keep_open_and_preserves_err
 echo "stdout diagnostic line"
 echo "stderr diagnostic line" >&2
 "#;
-    create_mock_hyperx_proton(&proton_path, "1.0", script_ok);
+    create_mock_dolphin_proton(&proton_path, "1.0", script_ok);
 
     let game_dir = base.join("game_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -990,13 +990,13 @@ async fn test_spawn_and_track_game_surfaces_recent_driver_error_log_even_on_zero
     let tmp = tempdir().unwrap();
     let base = tmp.path();
     let log_file = base.join("cache").join("game-session.log");
-    let proton_path = base.join("runners").join("HyperX-Proton").join("current");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
     let script_drv = r#"#!/bin/sh
 echo "initDriver Failed: Error [4,643,0]." > ./driverError.log
 echo "wine log line before early exit" >&2
 exit 0
 "#;
-    create_mock_hyperx_proton(&proton_path, "1.0", script_drv);
+    create_mock_dolphin_proton(&proton_path, "1.0", script_drv);
 
     let game_dir = base.join("genshin_root");
     fs::create_dir_all(&game_dir).unwrap();
@@ -1052,7 +1052,7 @@ fn persisted_session_info_json_round_trip_with_string_paths() {
         "session_token": "hx-123",
         "pgid": 4242,
         "wineprefix": "/tmp/pfx/zzz",
-        "proton_path": "/opt/hyperx-proton/proton",
+        "proton_path": "/opt/dolphin-proton/proton",
         "executable": "/games/zzz/ZenlessZoneZero.exe"
     }"#;
 
@@ -1061,7 +1061,7 @@ fn persisted_session_info_json_round_trip_with_string_paths() {
     assert_eq!(parsed.wineprefix, PathBuf::from("/tmp/pfx/zzz"));
     assert_eq!(
         parsed.proton_path,
-        PathBuf::from("/opt/hyperx-proton/proton")
+        PathBuf::from("/opt/dolphin-proton/proton")
     );
     assert_eq!(
         parsed.executable,
@@ -1070,7 +1070,7 @@ fn persisted_session_info_json_round_trip_with_string_paths() {
 
     let reserialized = serde_json::to_value(&parsed).expect("serialize back to json");
     assert_eq!(reserialized["wineprefix"], "/tmp/pfx/zzz");
-    assert_eq!(reserialized["proton_path"], "/opt/hyperx-proton/proton");
+    assert_eq!(reserialized["proton_path"], "/opt/dolphin-proton/proton");
     assert_eq!(
         reserialized["executable"],
         "/games/zzz/ZenlessZoneZero.exe"

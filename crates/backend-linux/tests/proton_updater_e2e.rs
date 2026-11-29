@@ -75,9 +75,9 @@ fn create_local_proton_fixture(root: &Path, version: &str) {
     perms.set_mode(0o755);
     fs::set_permissions(&proton_bin, perms).unwrap();
     fs::write(
-        root.join("hyperx-native.json"),
+        root.join("dolphin-native.json"),
         format!(
-            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"Dolphin Proton","version":"{version}","arch":"x86_64"}}"#
         ),
     )
     .unwrap();
@@ -114,7 +114,7 @@ async fn start_mock_proton_server(
     let manifest_json = serde_json::json!({
         "schema_version": 1,
         "version": version,
-        "tag": format!("v{}", version.strip_prefix("hyperx-proton-").unwrap_or(version)),
+        "tag": format!("v{}", version.strip_prefix("dolphin-proton-").unwrap_or(version)),
         "asset_name": asset_name,
         "download_url": format!("{base_url}/{asset_name}"),
         "sha256": sha,
@@ -212,8 +212,8 @@ async fn start_mock_proton_server(
 #[tokio::test]
 async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
     let _lock = ENV_LOCK.lock().await;
-    let (archive, sha) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261201");
-    let server = start_mock_proton_server("hyperx-proton-11.0-20261201", archive, Some(sha)).await;
+    let (archive, sha) = build_mock_proton_tar_zst("dolphin-proton-11.0-20261201");
+    let server = start_mock_proton_server("dolphin-proton-11.0-20261201", archive, Some(sha)).await;
 
     let tmp = tempdir().unwrap();
     let config = create_test_config(&tmp);
@@ -224,9 +224,9 @@ async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
 
     let manifest_url = format!("{}/latest.json", server.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
         ("DOLPHIN_PORTABLE", None),
     ]);
 
@@ -245,14 +245,14 @@ async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
     assert_eq!(status.health, ProtonHealth::Healthy);
     assert_eq!(
         status.version.as_deref(),
-        Some("hyperx-proton-11.0-20261201")
+        Some("dolphin-proton-11.0-20261201")
     );
     assert!(!status.externally_managed);
     assert_eq!(status.operation, ProtonOperationState::Idle);
 
-    let expected_current = tmp.path().join("GamesRoot/runners/HyperX-Proton/current");
+    let expected_current = tmp.path().join("GamesRoot/runners/Dolphin-Proton/current");
     assert!(expected_current.join("proton").is_file());
-    assert!(expected_current.join("hyperx-native.json").is_file());
+    assert!(expected_current.join("dolphin-native.json").is_file());
     // SHARED/pfx must remain untouched
     assert_eq!(fs::read(shared_pfx.join("save.dat")).unwrap(), b"important-save");
 }
@@ -260,7 +260,7 @@ async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
 #[tokio::test]
 async fn http_range_resume_completes_from_partial_file() {
     let _lock = ENV_LOCK.lock().await;
-    let version = "hyperx-proton-11.0-20261202";
+    let version = "dolphin-proton-11.0-20261202";
     let (archive, sha) = build_mock_proton_tar_zst(version);
     let half = archive.len() / 2;
     let server = start_mock_proton_server(version, archive.clone(), Some(sha)).await;
@@ -273,9 +273,9 @@ async fn http_range_resume_completes_from_partial_file() {
 
     let manifest_url = format!("{}/latest.json", server.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
     ]);
 
     let backend = LinuxBackend::with_config(config).unwrap();
@@ -293,21 +293,21 @@ async fn http_range_resume_completes_from_partial_file() {
 #[tokio::test]
 async fn sha256_mismatch_preserves_existing_healthy_install_and_reports_failure() {
     let _lock = ENV_LOCK.lock().await;
-    let (archive, _) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261203");
+    let (archive, _) = build_mock_proton_tar_zst("dolphin-proton-11.0-20261203");
     let bad_sha = "0".repeat(64);
     let server =
-        start_mock_proton_server("hyperx-proton-11.0-20261203", archive, Some(bad_sha)).await;
+        start_mock_proton_server("dolphin-proton-11.0-20261203", archive, Some(bad_sha)).await;
 
     let tmp = tempdir().unwrap();
     let config = create_test_config(&tmp);
-    let current = config.dirs.runners_dir().join("HyperX-Proton/current");
-    create_local_proton_fixture(&current, "hyperx-proton-11.0-20261125");
+    let current = config.dirs.runners_dir().join("Dolphin-Proton/current");
+    create_local_proton_fixture(&current, "dolphin-proton-11.0-20261125");
 
     let manifest_url = format!("{}/latest.json", server.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
     ]);
 
     let backend = LinuxBackend::with_config(config.clone()).unwrap();
@@ -328,20 +328,20 @@ async fn sha256_mismatch_preserves_existing_healthy_install_and_reports_failure(
     let part = config
         .dirs
         .cache_dir
-        .join("tmp/hyperx-proton-11.0-20261203.tar.zst.part");
+        .join("tmp/dolphin-proton-11.0-20261203.tar.zst.part");
     assert!(!part.exists(), "corrupt .part must be removed");
 }
 
 #[tokio::test]
 async fn repair_clears_part_and_restores_missing_runtime_file_without_touching_prefixes() {
     let _lock = ENV_LOCK.lock().await;
-    let version = "hyperx-proton-11.0-20261204";
+    let version = "dolphin-proton-11.0-20261204";
     let (archive, sha) = build_mock_proton_tar_zst(version);
     let server = start_mock_proton_server(version, archive, Some(sha)).await;
 
     let tmp = tempdir().unwrap();
     let config = create_test_config(&tmp);
-    let current = config.dirs.runners_dir().join("HyperX-Proton/current");
+    let current = config.dirs.runners_dir().join("Dolphin-Proton/current");
     create_local_proton_fixture(&current, version);
     // Corrupt installation by deleting d3d12core.dll
     let dll = current.join("files/lib/vkd3d-proton/x86_64-windows/d3d12core.dll");
@@ -359,9 +359,9 @@ async fn repair_clears_part_and_restores_missing_runtime_file_without_touching_p
 
     let manifest_url = format!("{}/latest.json", server.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
     ]);
 
     let backend = LinuxBackend::with_config(config).unwrap();
@@ -378,23 +378,23 @@ async fn repair_clears_part_and_restores_missing_runtime_file_without_touching_p
 #[tokio::test]
 async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     let _lock = ENV_LOCK.lock().await;
-    let (archive, sha) = build_mock_proton_tar_zst("hyperx-proton-11.0-20261201");
+    let (archive, sha) = build_mock_proton_tar_zst("dolphin-proton-11.0-20261201");
     let server =
-        start_mock_proton_server("hyperx-proton-11.0-20261201", archive, Some(sha)).await;
+        start_mock_proton_server("dolphin-proton-11.0-20261201", archive, Some(sha)).await;
 
     let tmp = tempdir().unwrap();
     let config = create_test_config(&tmp);
-    let current = config.dirs.runners_dir().join("HyperX-Proton/current");
+    let current = config.dirs.runners_dir().join("Dolphin-Proton/current");
 
     let manifest_url = format!("{}/latest.json", server.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", None),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", None),
     ]);
 
     // Case A: Newer local build (20261210 > 20261201) -> update_available = false
-    create_local_proton_fixture(&current, "hyperx-proton-11.0-20261210");
+    create_local_proton_fixture(&current, "dolphin-proton-11.0-20261210");
     let backend_newer = LinuxBackend::with_config(config.clone()).unwrap();
     backend_newer
         .update_global_settings(GlobalSettingsPatch {
@@ -407,7 +407,7 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     assert!(!checked_newer.update_available);
 
     // Case B: Older local build (20261125 < 20261201) -> update_available = true, toast once
-    create_local_proton_fixture(&current, "hyperx-proton-11.0-20261125");
+    create_local_proton_fixture(&current, "dolphin-proton-11.0-20261125");
     // Reset proton sync cache so startup sync runs
     let mut cache = StartupSyncCache::load(&config.dirs.cache_dir);
     cache.mark_proton_synced(0, None, None);
@@ -423,7 +423,7 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     while tokio::time::Instant::now() < deadline {
         if let Ok(ev) = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await {
             if let Ok(BackendEvent::Toast { message, .. }) = ev
-                && message.contains("HyperX-Proton update available")
+                && message.contains("Dolphin Proton update available")
             {
                 saw_update_toast += 1;
             }
@@ -434,13 +434,13 @@ async fn update_detection_prevents_downgrade_and_startup_cache_toasts_once() {
     assert_eq!(saw_update_toast, 0);
 
     let reloaded_cache = StartupSyncCache::load(&config.dirs.cache_dir);
-    assert!(!reloaded_cache.should_notify_proton_update("hyperx-proton-11.0-20261201"));
+    assert!(!reloaded_cache.should_notify_proton_update("dolphin-proton-11.0-20261201"));
 }
 
 #[tokio::test]
 async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() {
     let _lock = ENV_LOCK.lock().await;
-    let version = "hyperx-proton-11.0-20261205";
+    let version = "dolphin-proton-11.0-20261205";
     let (archive, sha) = build_mock_proton_tar_zst(version);
     let server = start_mock_proton_server(version, archive, Some(sha)).await;
 
@@ -458,9 +458,9 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
 
     let manifest_url = format!("{}/latest.json", server.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", None),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", None),
     ]);
 
     let backend = LinuxBackend::with_config(config.clone()).unwrap();
@@ -505,16 +505,16 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
     );
     assert!(tmp
         .path()
-        .join("UserGames/runners/HyperX-Proton/current/proton")
+        .join("UserGames/runners/Dolphin-Proton/current/proton")
         .is_file());
 
-    // HYPERX_PROTON_PATH read-only guard
-    let _env_override = EnvGuard::set(&[("HYPERX_PROTON_PATH", Some("/tmp/manual-proton"))]);
+    // DOLPHIN_PROTON_PATH read-only guard
+    let _env_override = EnvGuard::set(&[("DOLPHIN_PROTON_PATH", Some("/tmp/manual-proton"))]);
     let ro_err = backend
         .install_or_update_proton()
         .await
-        .expect_err("HYPERX_PROTON_PATH must block install/update");
-    assert!(ro_err.to_string().contains("HYPERX_PROTON_PATH"));
+        .expect_err("DOLPHIN_PROTON_PATH must block install/update");
+    assert!(ro_err.to_string().contains("DOLPHIN_PROTON_PATH"));
     drop(_env_override);
 
     // RunningState::Running guard: launch a short mock game and verify repair/update is rejected
@@ -525,7 +525,7 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
     // Replace mock proton script with a 1s sleep so RunningState stays Running during the check
     let current_proton = tmp
         .path()
-        .join("UserGames/runners/HyperX-Proton/current/proton");
+        .join("UserGames/runners/Dolphin-Proton/current/proton");
     fs::write(&current_proton, "#!/bin/sh\nsleep 1\n").unwrap();
     let install_id = backend
         .add_install(dolphin_domain::CreateInstallRequest {
@@ -565,9 +565,9 @@ fn build_mock_proton_tar_zst_with_symlinks(
     fs::set_permissions(&proton_bin, perms).unwrap();
 
     fs::write(
-        root.join("hyperx-native.json"),
+        root.join("dolphin-native.json"),
         format!(
-            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"{version}","arch":"x86_64"}}"#
+            r#"{{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"Dolphin Proton","version":"{version}","arch":"x86_64"}}"#
         ),
     )
     .unwrap();
@@ -623,8 +623,8 @@ fn build_mock_proton_tar_zst_with_symlinks(
 async fn relative_internal_symlinks_succeed_while_escaping_symlinks_are_rejected() {
     let _lock = ENV_LOCK.lock().await;
 
-    // 1. Safe internal WoW64 relative symlinks (matches real HyperX-Proton tarball)
-    let version_ok = "hyperx-proton-11.0-20261206";
+    // 1. Safe internal WoW64 relative symlinks (matches real Dolphin Proton tarball)
+    let version_ok = "dolphin-proton-11.0-20261206";
     let (archive_ok, sha_ok) = build_mock_proton_tar_zst_with_symlinks(
         version_ok,
         &[
@@ -641,9 +641,9 @@ async fn relative_internal_symlinks_succeed_while_escaping_symlinks_are_rejected
     let config = create_test_config(&tmp);
     let manifest_url = format!("{}/latest.json", server_ok.base_url);
     let _env = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
     ]);
 
     let backend = LinuxBackend::with_config(config.clone()).unwrap();
@@ -652,14 +652,14 @@ async fn relative_internal_symlinks_succeed_while_escaping_symlinks_are_rejected
     let wine64_link = config
         .dirs
         .runners_dir()
-        .join("HyperX-Proton/current/files/lib/wine/i386-unix/wine64");
+        .join("Dolphin-Proton/current/files/lib/wine/i386-unix/wine64");
     assert!(
         wine64_link.is_file(),
         "extracted relative symlink must resolve cleanly"
     );
 
     // 2. Malicious symlink escaping archive root must still be rejected!
-    let version_bad = "hyperx-proton-11.0-20261207";
+    let version_bad = "dolphin-proton-11.0-20261207";
     let (archive_bad, sha_bad) = build_mock_proton_tar_zst_with_symlinks(
         version_bad,
         &[("files/evil", "../../../../etc/passwd")],
@@ -667,9 +667,9 @@ async fn relative_internal_symlinks_succeed_while_escaping_symlinks_are_rejected
     let server_bad = start_mock_proton_server(version_bad, archive_bad, Some(sha_bad)).await;
     let bad_url = format!("{}/latest.json", server_bad.base_url);
     let _env_bad = EnvGuard::set(&[
-        ("HYPERX_PROTON_MANIFEST_URL", Some(&bad_url)),
-        ("HYPERX_PROTON_PATH", None),
-        ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&bad_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
     ]);
 
     let err = backend

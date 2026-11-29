@@ -15,7 +15,7 @@
 - Nol file manifest lokal di disk (`~/.local/share/dolphin-launcher/manifests/` tidak lagi dibuat/di-seed/dibaca, `sync_manifests_from_github` dihapus total).
 - Nol cache versi game lokal (`latest_version_sync_epoch_s` di `startup-cache-state.json` dan `latest_versions` di `config.json` dihapus; `config.json` dan `startup-cache-state.json` lama yang masih mengandung field tersebut tetap harus ter-deserialize tanpa error).
 - `<folder-game>/.dolphin-manifest.json` (`DolphinManagedManifest`) **TIDAK** dihapus karena digunakan oleh `game-downloader` untuk delta update & perlindungan file mod/user.
-- `StartupSyncCache` tetap mempertahankan cache media (`media_sync_epoch_s`) dan cache update HyperX-Proton.
+- `StartupSyncCache` tetap mempertahankan cache media (`media_sync_epoch_s`) dan cache update Dolphin Proton.
 - Timeout live CDN version check persis `5` detik (`Duration::from_secs(5)`).
 - Saat klik **Play**: jika CDN melaporkan update (`is_update_available == true`), batalkan launch (`RunningState::Idle`), perbarui `inner.latest_versions` in-memory, emit `LibrarySynced` + `InstallSelected`; jika up-to-date atau timeout/offline (*fail-open*), lanjutkan launch Proton.
 - Tombol ikon `Check Update` wajib memakai `TooltipWrapper` yang sudah ada di `components/src/tooltip.rs` (diperluas dengan `TooltipPlacement::Top`) dengan teks persis `"Check Update"` dan ikon `icons/refresh.svg`, ditempatkan di antara `[Settings Gear]` dan `[Primary Action Button]`.

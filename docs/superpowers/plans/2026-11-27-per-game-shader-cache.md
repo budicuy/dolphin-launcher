@@ -2,11 +2,11 @@
 
 > **For agentic workers:** Mode eksekusi default adalah **Swarm-driven** (`gemini-4-hydrogen-low` untuk setiap worker implementer per wave + 1 verifier `gemini-4-neon-high` di akhir sesuai aturan *Integrasi Workflow Superpowers + Swarm*). Langkah-langkah memakai sintaks checkbox (`- [ ]`) untuk pelacakan.
 
-**Goal:** Menambahkan pengaturan **Shader Cache** per-game (tab `Shader` di `GameSettingsModal`) yang seragam untuk NVIDIA, AMD, dan Intel dengan ukuran terpadu (`1, 2, 4, 8, 10, 100` GB, `u8`, default `2`), isolasi otomatis berbasis slug nama game, tampilan ukuran dinamis dalam MB, *Open Shader Folder*, *Clear Shader Cache* berkonfirmasi, serta menghapus hardcode global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` di `hyperx-proton`.
+**Goal:** Menambahkan pengaturan **Shader Cache** per-game (tab `Shader` di `GameSettingsModal`) yang seragam untuk NVIDIA, AMD, dan Intel dengan ukuran terpadu (`1, 2, 4, 8, 10, 100` GB, `u8`, default `2`), isolasi otomatis berbasis slug nama game, tampilan ukuran dinamis dalam MB, *Open Shader Folder*, *Clear Shader Cache* berkonfirmasi, serta menghapus hardcode global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` di `dolphin-proton`.
 
-**Architecture:** `dolphin-launcher` memegang penuh kebijakan per-game melalui `InstallSettings::shader_cache_size_gb: u8` dan helper murni `shader_cache_slug()` untuk mengisolasi cache ke `<shared_prefix>/shadercache/<slug>/{nvidia,mesa,dxvk,vkd3d}`, lalu menyuntikkan env var lintas vendor sebelum `env_vars` custom user saat launch. `LauncherBackend` menambah 3 operasi tipis (`get_shader_cache_info`, `open_shader_cache_dir`, `clear_shader_cache`), sedangkan `hyperx-proton` menghapus global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, menambah `DXVK_SHADER_CACHE_PATH` (fix DXVK 3.1.1) dan `MESA_SHADER_CACHE_DISABLE=false` sebagai fallback non-overwriting.
+**Architecture:** `dolphin-launcher` memegang penuh kebijakan per-game melalui `InstallSettings::shader_cache_size_gb: u8` dan helper murni `shader_cache_slug()` untuk mengisolasi cache ke `<shared_prefix>/shadercache/<slug>/{nvidia,mesa,dxvk,vkd3d}`, lalu menyuntikkan env var lintas vendor sebelum `env_vars` custom user saat launch. `LauncherBackend` menambah 3 operasi tipis (`get_shader_cache_info`, `open_shader_cache_dir`, `clear_shader_cache`), sedangkan `dolphin-proton` menghapus global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, menambah `DXVK_SHADER_CACHE_PATH` (fix DXVK 3.1.1) dan `MESA_SHADER_CACHE_DISABLE=false` sebagai fallback non-overwriting.
 
-**Tech Stack:** Rust workspace (`dolphin-launcher` dengan GPUI, Tokio, Serde; `hyperx-proton` native runner).
+**Tech Stack:** Rust workspace (`dolphin-launcher` dengan GPUI, Tokio, Serde; `dolphin-proton` native runner).
 
 **Spec:** `docs/superpowers/specs/2026-11-27-per-game-shader-cache-design.md`
 
@@ -16,8 +16,8 @@
 - Konversi GB ke byte untuk `__GL_SHADER_DISK_CACHE_SIZE` wajib memakai `u64::from(gb) * 1_073_741_824` (nol risiko overflow `u8`).
 - `PersistedInstallSettings::shader_cache_size_gb` wajib memakai `#[serde(default = "default_shader_cache_size_gb")]` agar 100% kompatibel mundur dengan `config.json` lama.
 - Isolasi folder shader cache wajib otomatis berdasarkan slug nama game (`[a-z0-9-]`, tanpa daftar game hardcode) di `<shared_prefix>/shadercache/<slug>/` dengan subfolder `nvidia`, `mesa`, `dxvk`, `vkd3d`.
-- Override manual user di `inst.settings.env_vars` wajib selalu memiliki prioritas lebih tinggi daripada env var shader bawaan launcher maupun fallback `hyperx-proton`.
-- Tidak ada toggle *Skip Shader Cache Cleanup* di UI maupun global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` di `hyperx-proton`.
+- Override manual user di `inst.settings.env_vars` wajib selalu memiliki prioritas lebih tinggi daripada env var shader bawaan launcher maupun fallback `dolphin-proton`.
+- Tidak ada toggle *Skip Shader Cache Cleanup* di UI maupun global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` di `dolphin-proton`.
 - Seluruh UI di `components/` dan `ui/` wajib memakai `DesignTokens` (`t.colors.*`, `t.scale.*`, `t.radius.*`, `t.typography.*`) — **nol** literal `hsla(`, `rgb(`, `rgba(`, atau `px(` di luar `components/src/tokens.rs`.
 - Seluruh `Entity<SelectDropdown<u8>>` dan `Entity<TooltipWrapper>` di `GameSettingsModal` wajib dibuat sekali di `new()`, tidak pernah di dalam `render()`.
 - Semua string UI, nama simbol kode, komentar kode, dan pesan commit ditulis dalam Bahasa Inggris yang bersih dan profesional.
@@ -34,23 +34,23 @@
 
 ## Struktur Wave & Kepemilikan File (Non-Overlapping)
 
-- **Wave 1 (Paralel):** Task 1 (`hyperx-proton`), Task 2 (`dolphin-launcher/components`), Task 3 (`crates/domain`, `crates/storage`, `crates/wine-prefix/tests`, `crates/backend-api`).
+- **Wave 1 (Paralel):** Task 1 (`dolphin-proton`), Task 2 (`dolphin-launcher/components`), Task 3 (`crates/domain`, `crates/storage`, `crates/wine-prefix/tests`, `crates/backend-api`).
 - **Wave 2 (Paralel, setelah Wave 1):** Task 4 (`crates/backend-linux`), Task 5 (`crates/game-settings-ctrl`).
 - **Wave 3 (setelah Wave 2):** Task 6 (`ui/` dan `ui/tests/`).
 
 ---
 
-### Task 1: Bersihkan Global Skip-Cleanup & Perbaiki Env DXVK 3.1.1 di `hyperx-proton`
+### Task 1: Bersihkan Global Skip-Cleanup & Perbaiki Env DXVK 3.1.1 di `dolphin-proton`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/runtime.rs:228-268` dan blok `#[cfg(test)]` di file yang sama
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/main.rs:121-131`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/runtime.rs:228-268` dan blok `#[cfg(test)]` di file yang sama
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/main.rs:121-131`
 
 **Interfaces:**
 - Consumes: `STEAM_COMPAT_SHADER_PATH` dan env var shader opsional yang dikirim oleh `dolphin-launcher`
-- Produces: Perilaku `build_runtime_env_with_sync` di `hyperx-proton` tanpa injeksi global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, dengan fallback `DXVK_SHADER_CACHE_PATH`, `DXVK_STATE_CACHE_PATH`, `VKD3D_SHADER_CACHE_PATH`, `__GL_SHADER_DISK_CACHE`, `__GL_SHADER_DISK_CACHE_PATH`, `MESA_SHADER_CACHE_DISABLE=false`, `MESA_SHADER_CACHE_DIR` yang non-overwriting.
+- Produces: Perilaku `build_runtime_env_with_sync` di `dolphin-proton` tanpa injeksi global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, dengan fallback `DXVK_SHADER_CACHE_PATH`, `DXVK_STATE_CACHE_PATH`, `VKD3D_SHADER_CACHE_PATH`, `__GL_SHADER_DISK_CACHE`, `__GL_SHADER_DISK_CACHE_PATH`, `MESA_SHADER_CACHE_DISABLE=false`, `MESA_SHADER_CACHE_DIR` yang non-overwriting.
 
-- [ ] **Step 1: Tulis / perbarui unit test gagal di `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/runtime.rs`**
+- [ ] **Step 1: Tulis / perbarui unit test gagal di `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/runtime.rs`**
 
 Tambahkan atau perbarui test di modul `tests` `src/runtime.rs`:
 ```rust
@@ -80,21 +80,21 @@ Perbarui juga assertion lama di `src/runtime.rs` bila ada test sebelumnya yang m
 
 - [ ] **Step 2: Jalankan test untuk verifikasi merah (FAIL)**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-proton && cargo test shader_cache`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-proton && cargo test shader_cache`
 Expected: FAIL karena `DXVK_SHADER_CACHE_PATH` belum diset dan `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP` masih `"1"`.
 
 - [ ] **Step 3: Implementasikan perubahan di `src/runtime.rs` dan `src/main.rs`**
 
-1. Di `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/runtime.rs` (blok `if let Some(root) = shader_root`):
+1. Di `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/runtime.rs` (blok `if let Some(root) = shader_root`):
    - Hapus `env.entry("__GL_SHADER_DISK_CACHE_SKIP_CLEANUP".to_string()).or_insert_with(|| "1".to_string());`.
    - Tambahkan `env.entry("DXVK_SHADER_CACHE_PATH".to_string()).or_insert_with(|| root.join("dxvk").display().to_string());`.
    - Tambahkan `env.entry("MESA_SHADER_CACHE_DISABLE".to_string()).or_insert_with(|| "false".to_string());`.
-2. Di `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/main.rs` (`ensure_prefix_ready`):
+2. Di `/home/budicuy/Dokumen/PROJEK/dolphin-proton/src/main.rs` (`ensure_prefix_ready`):
    - Tambahkan `"DXVK_SHADER_CACHE_PATH"` pada array key yang dibuat via `std::fs::create_dir_all`.
 
-- [ ] **Step 4: Verifikasi lint & full test `hyperx-proton`**
+- [ ] **Step 4: Verifikasi lint & full test `dolphin-proton`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-proton && cargo clippy --all-targets -- -D warnings && cargo test`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-proton && cargo clippy --all-targets -- -D warnings && cargo test`
 Expected: 0 warning, semua test PASS.
 
 ---
@@ -426,6 +426,6 @@ Expected: 0 clippy warning, seluruh workspace test PASS, dan 0 pelanggaran raw t
 ## Verifikasi Akhir, Build Release, & Instalasi Lokal (Pasca Verifier `gemini-4-neon-high`)
 
 Setelah verifier `gemini-4-neon-high` menyelesaikan audit *spec compliance* + *code quality* (`superpowers:requesting-code-review`) dan verifikasi penuh (`superpowers:verification-before-completion`) tanpa temuan `Critical`/`Important`:
-1. Build release & install `hyperx-proton` ke `/home/budicuy/.local/share/dolphin-launcher/runners/HyperX-Proton/current`, lalu verifikasi `proton doctor` 100% `[OK]`.
+1. Build release & install `dolphin-proton` ke `/home/budicuy/.local/share/dolphin-launcher/runners/Dolphin-Proton/current`, lalu verifikasi `proton doctor` 100% `[OK]`.
 2. Build release `dolphin-launcher` (`cargo build --release`) dan install binary ke `/usr/local/bin/dolphin-launcher`.
 3. Commit lokal di kedua repo (tanpa `git push` kecuali diminta user).
