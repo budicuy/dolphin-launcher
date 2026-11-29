@@ -6,9 +6,9 @@
 
 **Architecture:** Pisahkan UI Settings Gamepad Mode ke modul baru `ui/src/gamepad_mode/settings_panel.rs` yang berbagi state & validasi pure Rust dari `crates/launcher-settings`, sehingga `IslandSettingsPanel` milik Classic Mode tetap utuh tanpa regresi. Layout 2-kolom (`Rail 205px` sticky + `Panel Kontrol 555px` scrollable) dirender langsung di dalam `render_settings_drawer` (`760px`) dengan `FocusBoundsMap`, `focus_glow_shadow`, dan `scroll_rect_into_view`.
 
-**Tech Stack:** Rust 2024, GPUI (`gpui-ce 0.3.0`), `hyperx-launcher-settings`, `hyperx-components` (`DesignTokens`), `hyperx-gamepad-ui-ctrl`, `RustEmbed` SVG assets.
+**Tech Stack:** Rust 2024, GPUI (`gpui-ce 0.3.0`), `dolphin-launcher-settings`, `dolphin-components` (`DesignTokens`), `dolphin-gamepad-ui-ctrl`, `RustEmbed` SVG assets.
 
-**Spec:** [docs/superpowers/specs/2026-11-28-gamepad-settings-redesign-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-28-gamepad-settings-redesign-design.md)
+**Spec:** [docs/superpowers/specs/2026-11-28-gamepad-settings-redesign-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-28-gamepad-settings-redesign-design.md)
 
 ## Global Constraints
 
@@ -42,10 +42,10 @@
 **Interfaces:**
 - Consumes: `ScaleTokens` (`components/src/tokens.rs`)
 - Produces:
-  - `hyperx_launcher_settings::SPEED_LIMIT_PRESETS_KBPS: [u64; 6]` (`[0, 5_120, 10_240, 25_600, 51_200, 102_400]`)
-  - `hyperx_launcher_settings::step_download_workers(current: u8, delta: i8) -> u8`
-  - `hyperx_launcher_settings::step_speed_limit_kbps(current: u64, delta: i8) -> u64`
-  - `hyperx_launcher_settings::format_speed_limit_label(kbps: u64) -> String`
+  - `dolphin_launcher_settings::SPEED_LIMIT_PRESETS_KBPS: [u64; 6]` (`[0, 5_120, 10_240, 25_600, 51_200, 102_400]`)
+  - `dolphin_launcher_settings::step_download_workers(current: u8, delta: i8) -> u8`
+  - `dolphin_launcher_settings::step_speed_limit_kbps(current: u64, delta: i8) -> u64`
+  - `dolphin_launcher_settings::format_speed_limit_label(kbps: u64) -> String`
   - `ScaleTokens::gamepad_settings_drawer_width_px = 760.0`
   - `ScaleTokens::gamepad_settings_rail_width_px = 205.0` & `ScaleTokens::gamepad_settings_rail_width(&self) -> Pixels`
   - Embedded assets: `"icons/minus.svg"`, `"icons/chevron-left.svg"`, `"icons/chevron-right.svg"`
@@ -84,7 +84,7 @@ Di `components/src/tokens.rs`: perbarui assert `gamepad_settings_drawer_width_px
 
 - [ ] **Step 2: Jalankan test untuk memastikan FAIL (TDD red)**
 
-Run: `cargo test -p hyperx-launcher-settings -p hyperx-components`
+Run: `cargo test -p dolphin-launcher-settings -p dolphin-components`
 Expected: FAIL (symbol `step_download_workers`, `step_speed_limit_kbps`, `format_speed_limit_label`, `gamepad_settings_rail_width` belum ada).
 
 - [ ] **Step 3: Implementasikan helpers di `crates/launcher-settings/src/lib.rs`, tokens di `components/src/tokens.rs`, & buat 3 SVG vektor di `assets/icons/`**
@@ -95,7 +95,7 @@ Expected: FAIL (symbol `step_download_workers`, `step_speed_limit_kbps`, `format
 
 - [ ] **Step 4: Verifikasi test & clippy Task 1 PASS**
 
-Run: `cargo test -p hyperx-launcher-settings -p hyperx-components && cargo clippy -p hyperx-launcher-settings -p hyperx-components --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-launcher-settings -p dolphin-components && cargo clippy -p dolphin-launcher-settings -p dolphin-components --all-targets -- -D warnings`
 Expected: PASS (exit 0, 0 warnings).
 
 ---
@@ -108,7 +108,7 @@ Expected: PASS (exit 0, 0 warnings).
 **Interfaces:**
 - Consumes:
   - Task 1: `SPEED_LIMIT_PRESETS_KBPS`, `step_download_workers`, `step_speed_limit_kbps`, `format_speed_limit_label`, `ScaleTokens::gamepad_settings_rail_width()`, `"icons/minus.svg"`, `"icons/chevron-left.svg"`, `"icons/chevron-right.svg"`
-  - Existing: `LauncherSettingsState`, `after_launch_options`, `delete_game_in_prefix_warning_message`, `delete_prefix_warning_message`, `SessionEntity`, `LibraryEntity`, `LauncherBackend`, `crate::gamepad::{FocusBoundsMap, focus_glow_shadow, new_focus_bounds_map, record_focus_bounds, scroll_handle_by_gamepad, scroll_rect_into_view, should_show_focus_ring}`, `hyperx_components::{DesignTokens, ThemeExt, ToggleSwitch}`
+  - Existing: `LauncherSettingsState`, `after_launch_options`, `delete_game_in_prefix_warning_message`, `delete_prefix_warning_message`, `SessionEntity`, `LibraryEntity`, `LauncherBackend`, `crate::gamepad::{FocusBoundsMap, focus_glow_shadow, new_focus_bounds_map, record_focus_bounds, scroll_handle_by_gamepad, scroll_rect_into_view, should_show_focus_ring}`, `dolphin_components::{DesignTokens, ThemeExt, ToggleSwitch}`
 - Produces:
   - `pub enum SettingsCategory { General, Downloads, Storage, Proton, Prefixes }` (`ALL: [Self; 5]`, `label()`, `description()`, `icon_path()`)
   - `pub enum SettingsFocusZone { Rail, Content }`
@@ -150,7 +150,7 @@ Rincian implementasi yang wajib dipenuhi sesuai Spec:
    - `content_back_returns_to_rail_and_inline_confirm_traps_navigation`
    - `shared_prefix_has_no_full_delete_target_only_per_game_delete`
    - `horizontal_controls_step_workers_and_speed_limit_and_persist`
-   - `all_settings_svg_icons_exist_and_have_no_text_tags` (cek 3 ikon baru + semua ikon kategori di `HyperxAssets`!)
+   - `all_settings_svg_icons_exist_and_have_no_text_tags` (cek 3 ikon baru + semua ikon kategori di `DolphinAssets`!)
 
 - [ ] **Step 2: Verifikasi syntax & zero raw tokens di `settings_panel.rs`**
 

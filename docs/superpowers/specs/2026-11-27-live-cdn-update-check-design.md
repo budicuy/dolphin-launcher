@@ -4,7 +4,7 @@
 Proyek kecil–menengah lintas 7 crate (`game-manifest`, `storage`, `domain`, `backend-linux`, `components`, `home-stage`, `ui`): menghapus seluruh mekanisme manifest lokal di disk & cache versi lokal, memindahkan pengecekan versi otomatis ke saat user klik **Play**, dan menambahkan tombol ikon kecil **Check Update** dengan komponen `TooltipWrapper` (`TooltipPlacement::Top`).
 
 ## Maksud & Alasan
-- Mekanisme lama menyimpan file manifest lokal di `~/.local/share/hyperx-launcher/manifests/` (dengan placeholder GitHub `<YOUR_GITHUB_USER>`), menyimpan cache `latest_versions` di `config.json`, dan mengunci pengecekan versi startup dengan TTL 6 jam (`startup-cache-state.json`). Akibatnya, saat game merilis patch baru, launcher bisa tidak menyadarinya hingga 6 jam meski sudah di-restart.
+- Mekanisme lama menyimpan file manifest lokal di `~/.local/share/dolphin-launcher/manifests/` (dengan placeholder GitHub `<YOUR_GITHUB_USER>`), menyimpan cache `latest_versions` di `config.json`, dan mengunci pengecekan versi startup dengan TTL 6 jam (`startup-cache-state.json`). Akibatnya, saat game merilis patch baru, launcher bisa tidak menyadarinya hingga 6 jam meski sudah di-restart.
 - Pengguna menginginkan arsitektur yang **pure live langsung ke CDN resmi** tanpa file manifest lokal maupun cache versi, dengan verifikasi versi cepat terjadi **saat user menekan `Play`**, ditambah satu tombol ikon kecil dengan tooltip `"Check Update"` di sebelah kanan tombol Settings (kiri tombol Play) untuk pengecekan manual kapan saja.
 
 ## Tujuan, Non-Tujuan, & Anti-Tujuan
@@ -25,14 +25,14 @@ Proyek kecil–menengah lintas 7 crate (`game-manifest`, `storage`, `domain`, `b
        - Jika gagal/offline → kirim error toast `"Failed to check for updates: ..."`.
      - Tombol `Check Update` hanya ditampilkan ketika game terpasang memiliki `GameManifestSpec` (atau dinonaktifkan saat sedang download/antre/launching agar tidak terjadi race).
   5. **Satu sumber kebenaran `is_update_available` & perbaikan fallback `Update`:**
-     - Tambahkan helper terpusat `hyperx_domain::is_update_available(installed: &str, latest: &str) -> bool` yang menolak markerless (`""`, `"imported"`, `"unknown"`, `"0.0.0"`), menolak `latest` kosong, dan membandingkan segmen versi numerik (semver/dot-separated, fallback string `!=` hanya bila non-numerik) sehingga `determine_button_type` dan badge `"Update v... ready"` di `home_overlays.rs` 100% sinkron.
-     - Perbaiki `GameAction::Update` di `launch_ops.rs` agar jika `.hyperx-manifest.json` belum ada, `selected_components` fallback ke `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` (konsisten dengan `verify_install_impl`).
+     - Tambahkan helper terpusat `dolphin_domain::is_update_available(installed: &str, latest: &str) -> bool` yang menolak markerless (`""`, `"imported"`, `"unknown"`, `"0.0.0"`), menolak `latest` kosong, dan membandingkan segmen versi numerik (semver/dot-separated, fallback string `!=` hanya bila non-numerik) sehingga `determine_button_type` dan badge `"Update v... ready"` di `home_overlays.rs` 100% sinkron.
+     - Perbaiki `GameAction::Update` di `launch_ops.rs` agar jika `.dolphin-manifest.json` belum ada, `selected_components` fallback ke `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` (konsisten dengan `verify_install_impl`).
 - **Non-Tujuan:**
-  - Tidak menghapus `<folder-game>/.hyperx-manifest.json` (`HyperxManagedManifest`) karena itu adalah daftar file terkelola `game-downloader` untuk delta update & perlindungan file mod/user, bukan cache versi CDN.
+  - Tidak menghapus `<folder-game>/.dolphin-manifest.json` (`DolphinManagedManifest`) karena itu adalah daftar file terkelola `game-downloader` untuk delta update & perlindungan file mod/user, bukan cache versi CDN.
   - Tidak menghapus cache media video/gambar (`media_cache` + `media_sync_epoch_s`) maupun cache status update HyperX-Proton (`StartupSyncCache` tetap dipakai untuk media & Proton).
   - Tidak membuat komponen tooltip baru dari nol karena `TooltipWrapper` sudah tersedia di `components/src/tooltip.rs`.
 - **Anti-Tujuan:**
-  - Startup masih menulis folder `~/.local/share/hyperx-launcher/manifests/` atau menembak GitHub / CDN untuk cek versi game.
+  - Startup masih menulis folder `~/.local/share/dolphin-launcher/manifests/` atau menembak GitHub / CDN untuk cek versi game.
   - Menyisakan *dead code* dari `ensure_local_manifests_seeded`, `sync_manifests_from_github`, `should_sync_latest_version`, atau `schema.latest_versions`.
   - Launch game gagal/terkunci permanen ketika internet sedang mati atau CDN sedang lambat.
 
@@ -64,7 +64,7 @@ Proyek kecil–menengah lintas 7 crate (`game-manifest`, `storage`, `domain`, `b
      - Tambahkan helper `resolve_live_version_with_timeout(&http, spec, Duration::from_secs(5))`.
      - Pada `GameAction::Launch`: jalankan cek live CDN cepat sebelum spawn Proton; jika `is_update_available(&inst.installed_version, &live_ver)` → update `inner.latest_versions` in-memory, emit `LibrarySynced` + `InstallSelected`, kembalikan `RunningState::Idle` & `Ok(())` (tahan launch); jika sama atau timeout/error → lanjut launch (*fail-open*).
      - Pada `GameAction::CheckUpdate`: jalankan cek live CDN cepat untuk `install_id`; jika sukses → update `inner.latest_versions` in-memory, emit `LibrarySynced` + `InstallSelected` (plus info log jika sudah up-to-date); jika error/offline → emit error toast / return `Err`.
-     - Pada `GameAction::Update`: gunakan `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` sebagai fallback saat `.hyperx-manifest.json` belum ada.
+     - Pada `GameAction::Update`: gunakan `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` sebagai fallback saat `.dolphin-manifest.json` belum ada.
    - `tests/linux_backend_e2e.rs` & `tests/startup_profile.rs`: migrasi setup mock manifest dari `manifests_dir` ke `config.manifest_registry_override`, perbarui test yang dulu mengandalkan `schema.latest_versions` / `should_sync_manifests`, dan tambah E2E tests baru untuk:
      - `GameAction::Launch` menahan launch & menaikkan tombol jadi `Update` ketika CDN melaporkan versi baru.
      - `GameAction::Launch` tetap *fail-open* meluncurkan game ketika CDN offline/error.
@@ -72,7 +72,7 @@ Proyek kecil–menengah lintas 7 crate (`game-manifest`, `storage`, `domain`, `b
 5. **`components` & `ui`:**
    - `components/src/tooltip.rs` & `components/tests/interactive_primitives.rs`: tambahkan `TooltipPlacement::Top` (diposisikan di atas `target_bounds.top() - tooltip_offset()` dengan `Anchor::BottomLeft` + `.snap_to_window()`).
    - `ui/src/home_stage/home_overlays.rs`:
-     - Ganti logika `has_update` lokal menjadi `hyperx_domain::is_update_available(&installed_ver, &latest_ver)` agar 100% sinkron dengan tombol `Update`.
+     - Ganti logika `has_update` lokal menjadi `dolphin_domain::is_update_available(&installed_ver, &latest_ver)` agar 100% sinkron dengan tombol `Update`.
      - Simpan `check_update_tooltip: Entity<TooltipWrapper>` (dengan `TooltipPlacement::Top` dan teks `"Check Update"`), merender tombol ikon kecil (`icons/refresh.svg`, ukuran seragam `control_height_lg()`) tepat di antara `[Settings Gear]` dan `[Primary Action Button]` (`[Settings] [Check Update] [Play]`), mengirim `GameAction::CheckUpdate` saat diklik (disabled saat sedang download/launching/checking).
      - Pastikan semua teks UI pure English.
 

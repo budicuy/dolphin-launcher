@@ -6,18 +6,18 @@
 
 **Architecture:** Menambahkan `resolve_sophon_pack_only` dan `resolve_kuro_pack_only` agar operasi satu pack tidak memuat manifest file game inti, menambahkan mode `VerifyCoreOnly` / `PackInstall` / `PackRepair` di `game-downloader` (tanpa pruning file lain & merge manifest), menyatukan aksi per-pack via `LauncherBackend::manage_optional_package(install_id, package_id, OptionalPackAction)`, dan memperluas `LauncherBackend::verify_install(install_id, VerifyScope)`.
 
-**Tech Stack:** Rust workspace (`hyperx-domain`, `hyperx-backend-api`, `hyperx-cdn-sophon`, `hyperx-cdn-kuro`, `hyperx-game-downloader`, `hyperx-game-settings-ctrl`, `hyperx-backend-linux`, `hyperx-ui`), GPUI, Tokio.
+**Tech Stack:** Rust workspace (`dolphin-domain`, `dolphin-backend-api`, `dolphin-cdn-sophon`, `dolphin-cdn-kuro`, `dolphin-game-downloader`, `dolphin-game-settings-ctrl`, `dolphin-backend-linux`, `dolphin-ui`), GPUI, Tokio.
 
-**Spec:** [2026-11-27-per-pack-manage-and-verify-scope-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-27-per-pack-manage-and-verify-scope-design.md)
+**Spec:** [2026-11-27-per-pack-manage-and-verify-scope-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-27-per-pack-manage-and-verify-scope-design.md)
 
 ## Global Constraints
 
 - Hapus tuntas kode warisan `Apply & Sync Packs`, `LauncherBackend::update_optional_packages`, `GameSettingsModal::apply_optional_packages`, `GameSettingsModal::toggle_optional_package`, dan `GameSettingsController::toggle_optional_package` / `selected_optional_packages` (nol *dead code*).
-- `Repair Game Files Only` (`VerifyScope::GameFilesOnly`) **dilarang keras** menghapus file audio/quality packs yang sedang terinstall dan wajib mempertahankan `selected_components` di `.hyperx-manifest.json` & `config.json`.
+- `Repair Game Files Only` (`VerifyScope::GameFilesOnly`) **dilarang keras** menghapus file audio/quality packs yang sedang terinstall dan wajib mempertahankan `selected_components` di `.dolphin-manifest.json` & `config.json`.
 - `Repair Game + Audio/Quality` (`VerifyScope::GameAndOptionalPacks`) **wajib disabled di UI** dan **ditolak dengan `BackendError::Validation` di backend** jika belum ada minimal 1 audio/quality pack terinstall.
-- `OptionalPackAction::Install` dan `OptionalPackAction::Repair` hanya mengunduh/memverifikasi file milik pack tersebut (via `resolve_*_pack_only`), tidak menyentuh 60–100+ GB file game inti, dan me-merge hasil ke `.hyperx-manifest.json`.
+- `OptionalPackAction::Install` dan `OptionalPackAction::Repair` hanya mengunduh/memverifikasi file milik pack tersebut (via `resolve_*_pack_only`), tidak menyentuh 60–100+ GB file game inti, dan me-merge hasil ke `.dolphin-manifest.json`.
 - `OptionalPackAction::Install` hanya menandai `pack_id` sebagai terinstall di `config.json` setelah download benar-benar selesai (`Completed`), sehingga jika dibatalkan (*Cancel*) di tengah jalan, status tetap `Not Installed`.
-- `OptionalPackAction::Remove` menghapus file pack secara instan dari disk dengan *safety guard* (mengecualikan file yang juga terdaftar di core game atau pack lain yang tetap terinstall), membersihkan folder kosong, memperbarui `config.json` & `.hyperx-manifest.json`, dan untuk WuWa otomatis fallback `wuwa_quality` bila tier aktif yang dihapus.
+- `OptionalPackAction::Remove` menghapus file pack secara instan dari disk dengan *safety guard* (mengecualikan file yang juga terdaftar di core game atau pack lain yang tetap terinstall), membersihkan folder kosong, memperbarui `config.json` & `.dolphin-manifest.json`, dan untuk WuWa otomatis fallback `wuwa_quality` bila tier aktif yang dihapus.
 - Di UI tab Manage, setiap baris pack menampilkan badge hijau `Installed` (`t.colors.success`) dengan tombol `[Repair]` + merah `[Remove]`, atau badge merah `Not Installed` (`t.colors.danger`) dengan tombol `[Install]`. Klik `[Remove]` memunculkan dialog konfirmasi (`Cancel` / `Remove`, ditutup `Esc`, `.occlude()`).
 - Kartu `Open Game Installation Directory` dan `Game Prefix Data Location` wajib membungkus kolom teks dengan `.flex_1().min_w_0().overflow_hidden()` + `.truncate()` pada path dan `.flex_shrink_0()` pada tombol `Open Folder` agar tidak pernah meluap keluar kotak.
 - Seluruh UI menggunakan 100% `DesignTokens` (lolos `static_token_audit`) dan pure English.
@@ -43,16 +43,16 @@
 **Interfaces:**
 - Consumes: `BackendError`, `BackendFuture`.
 - Produces:
-  - `pub enum hyperx_domain::VerifyScope { GameFilesOnly, GameAndOptionalPacks }`
-  - `pub enum hyperx_domain::OptionalPackAction { Install, Repair, Remove }`
+  - `pub enum dolphin_domain::VerifyScope { GameFilesOnly, GameAndOptionalPacks }`
+  - `pub enum dolphin_domain::OptionalPackAction { Install, Repair, Remove }`
   - `LauncherBackend::verify_install(&self, install_id: &str, scope: VerifyScope) -> BackendFuture<Result<(), BackendError>>`
   - `LauncherBackend::manage_optional_package(&self, install_id: &str, package_id: &str, action: OptionalPackAction) -> BackendFuture<Result<(), BackendError>>` (menghapus `update_optional_packages`).
 
 - [ ] **Step 1: Add `VerifyScope` & `OptionalPackAction` in `crates/domain/src/library.rs` and re-export in `crates/domain/src/lib.rs`**
 - [ ] **Step 2: Update `LauncherBackend` trait in `crates/backend-api/src/lib.rs`**
-- [ ] **Step 3: Run tests & clippy for `hyperx-domain` and `hyperx-backend-api`**
+- [ ] **Step 3: Run tests & clippy for `dolphin-domain` and `dolphin-backend-api`**
 
-Run: `cargo test -p hyperx-domain -p hyperx-backend-api && cargo clippy -p hyperx-domain -p hyperx-backend-api --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-domain -p dolphin-backend-api && cargo clippy -p dolphin-domain -p dolphin-backend-api --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -68,8 +68,8 @@ Expected: PASS, 0 warnings.
 **Interfaces:**
 - Consumes: `GameManifestSpec`, `SophonResolvedRelease`, `KuroResolvedRelease`.
 - Produces:
-  - `pub async fn hyperx_cdn_sophon::resolve_sophon_pack_only(http: &reqwest::Client, spec: &GameManifestSpec, pack_id: &str) -> Result<SophonResolvedRelease, BackendError>`
-  - `pub async fn hyperx_cdn_kuro::resolve_kuro_pack_only(http: &reqwest::Client, spec: &GameManifestSpec, pack_id: &str) -> Result<KuroResolvedRelease, BackendError>`
+  - `pub async fn dolphin_cdn_sophon::resolve_sophon_pack_only(http: &reqwest::Client, spec: &GameManifestSpec, pack_id: &str) -> Result<SophonResolvedRelease, BackendError>`
+  - `pub async fn dolphin_cdn_kuro::resolve_kuro_pack_only(http: &reqwest::Client, spec: &GameManifestSpec, pack_id: &str) -> Result<KuroResolvedRelease, BackendError>`
 
 - [ ] **Step 1: Write failing tests in `sophon_resolver.rs` and `kuro_resolver.rs`**
 
@@ -82,9 +82,9 @@ Uji:
 - Di `cdn-sophon`: fetch build metadata, pilih HANYA manifest `m` dengan `m.matching_field.eq_ignore_ascii_case(pack_id.trim())`; bila tidak ada, return `BackendError::NotFound(...)`.
 - Di `cdn-kuro`: cari URL matching di `derive_quality_pack_urls(&spec.pack_index_urls)` untuk `id.eq_ignore_ascii_case(pack_id.trim())`; bila tidak ada, return `BackendError::NotFound(...)`; fetch & parse hanya URL tersebut (tanpa `spec.pack_index_urls` core `common`).
 
-- [ ] **Step 3: Run tests & clippy for `hyperx-cdn-sophon` and `hyperx-cdn-kuro`**
+- [ ] **Step 3: Run tests & clippy for `dolphin-cdn-sophon` and `dolphin-cdn-kuro`**
 
-Run: `cargo test -p hyperx-cdn-sophon -p hyperx-cdn-kuro && cargo clippy -p hyperx-cdn-sophon -p hyperx-cdn-kuro --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-cdn-sophon -p dolphin-cdn-kuro && cargo clippy -p dolphin-cdn-sophon -p dolphin-cdn-kuro --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -103,9 +103,9 @@ Expected: PASS, 0 warnings.
   - `pub fn sync_installed_optional_packages(&mut self, installed: impl IntoIterator<Item = String>)` (memperbarui `installed_optional_packages` dari event backend secara reaktif).
 
 - [ ] **Step 1: Update `GameSettingsController` and unit tests in `crates/game-settings-ctrl/src/lib.rs`**
-- [ ] **Step 2: Run tests & clippy for `hyperx-game-settings-ctrl`**
+- [ ] **Step 2: Run tests & clippy for `dolphin-game-settings-ctrl`**
 
-Run: `cargo test -p hyperx-game-settings-ctrl && cargo clippy -p hyperx-game-settings-ctrl --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-game-settings-ctrl && cargo clippy -p dolphin-game-settings-ctrl --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -117,7 +117,7 @@ Expected: PASS, 0 warnings.
 - Modify: `crates/game-downloader/tests/game_downloader.rs`
 
 **Interfaces:**
-- Consumes: `HyperxManagedManifest`, `DownloadPlan`.
+- Consumes: `DolphinManagedManifest`, `DownloadPlan`.
 - Produces:
   - `GameDownloadMode::{VerifyCoreOnly, PackInstall, PackRepair}` dengan label `"Repair Game Files"`, `"Install Pack"`, `"Repair Pack"`.
   - Non-destructive manifest merge pada `VerifyCoreOnly | PackInstall | PackRepair` (nol obsolete pruning!).
@@ -125,13 +125,13 @@ Expected: PASS, 0 warnings.
 - [ ] **Step 1: Write failing tests in `crates/game-downloader/tests/game_downloader.rs`**
 
 Tambahkan test:
-- `test_verify_core_only_preserves_installed_pack_files_and_components`: instalasi punya `.hyperx-manifest.json` dengan `selected_components = ["en-us"]` dan file `Audio/en.pck` di disk; menjalankan `GameDownloadMode::VerifyCoreOnly` (dengan plan hanya core `game.exe`) TIDAK menghapus `Audio/en.pck` dan tetap menjaga `selected_components = ["en-us"]` serta `Audio/en.pck` di `managed_files`.
+- `test_verify_core_only_preserves_installed_pack_files_and_components`: instalasi punya `.dolphin-manifest.json` dengan `selected_components = ["en-us"]` dan file `Audio/en.pck` di disk; menjalankan `GameDownloadMode::VerifyCoreOnly` (dengan plan hanya core `game.exe`) TIDAK menghapus `Audio/en.pck` dan tetap menjaga `selected_components = ["en-us"]` serta `Audio/en.pck` di `managed_files`.
 - `test_pack_install_merges_into_existing_manifest_without_touching_core`: instalasi punya core `game.exe` di manifest; menjalankan `GameDownloadMode::PackInstall` dengan `selected_components = ["hd"]` dan plan hanya `hd.pak` menghasilkan manifest yang berisi keduanya (`game.exe` + `hd.pak`) dan `selected_components` berisi `"hd"` tanpa menghapus `game.exe`.
 
 - [ ] **Step 2: Implement `VerifyCoreOnly`, `PackInstall`, `PackRepair` in `crates/game-downloader/src/lib.rs`**
 
 - `prune_obsolete` tetap HANYA pada `matches!(mode, GameDownloadMode::Update | GameDownloadMode::VerifyRepair)`.
-- Saat menyimpan `.hyperx-manifest.json` di akhir:
+- Saat menyimpan `.dolphin-manifest.json` di akhir:
   - Untuk `VerifyCoreOnly | PackInstall | PackRepair`: baca `prev = load_managed_manifest(install_dir)`:
     - `merged_files`: mulai dari `prev.managed_files` (bila ada), tambahkan semua dari `managed_files` yang belum ada (dedup).
     - `merged_components`:
@@ -139,9 +139,9 @@ Tambahkan test:
       - `PackInstall`: union `prev.selected_components` + `selected_components` (case-insensitive dedup).
     - `manifest_version`: untuk `PackInstall`/`PackRepair`, pertahankan `prev.version` jika non-empty (atau `target_version`).
 
-- [ ] **Step 3: Run tests & clippy for `hyperx-game-downloader`**
+- [ ] **Step 3: Run tests & clippy for `dolphin-game-downloader`**
 
-Run: `cargo test -p hyperx-game-downloader && cargo clippy -p hyperx-game-downloader --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-game-downloader && cargo clippy -p dolphin-game-downloader --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -170,7 +170,7 @@ Ganti `verify_install(&self, install_id: &str, scope: VerifyScope)` dan `manage_
 
 - `verify_install_impl(install_id, scope)`:
   - `VerifyScope::GameFilesOnly`: enqueue `GameDownloadMode::VerifyCoreOnly` dengan `selected_components = Vec::new()`.
-  - `VerifyScope::GameAndOptionalPacks`: ambil `installed = normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` (atau dari `.hyperx-manifest.json` jika non-empty, union/prefer `config.json`). Jika `installed.is_empty()`, kembalikan `Err(BackendError::Validation("Install at least one audio or quality pack before verifying with packs.".into()))`. Jika non-empty, enqueue `GameDownloadMode::VerifyRepair` dengan `installed`.
+  - `VerifyScope::GameAndOptionalPacks`: ambil `installed = normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)` (atau dari `.dolphin-manifest.json` jika non-empty, union/prefer `config.json`). Jika `installed.is_empty()`, kembalikan `Err(BackendError::Validation("Install at least one audio or quality pack before verifying with packs.".into()))`. Jika non-empty, enqueue `GameDownloadMode::VerifyRepair` dengan `installed`.
 - `manage_optional_package_impl(install_id, package_id, action)`:
   - Normalisasi `pkg` (trim, reject empty; untuk `wuwa`, canonicalize `sd`/`hd`/`uhd` lowercase).
   - `OptionalPackAction::Install`:
@@ -185,7 +185,7 @@ Ganti `verify_install(&self, install_id: &str, scope: VerifyScope)` dan `manage_
     - Resolve daftar file milik `pkg` via `resolve_sophon_pack_only` / `resolve_kuro_pack_only` DAN daftar file yang harus dilindungi via `resolve_sophon_release(&http, &spec, &remaining)` / `resolve_kuro_release(&http, &spec, &remaining)` (core + remaining packs).
     - Hapus dari disk setiap file di `pack_files` yang **tidak** ada di `protected_files` (dengan `validate_safe_relative_path`), lalu bersihkan subdirektori parent kosong di dalam `install_dir` (berhenti sebelum `install_dir`).
     - Perbarui `inst.selected_optional_packages = remaining`; untuk `wuwa`, jika `inst.settings.wuwa_quality` tidak lagi ada di `remaining`, fallback ke `highest_wuwa_quality_in(&remaining)`. Simpan `config.json` atomik.
-    - Perbarui `.hyperx-manifest.json` bila ada: hapus `pkg` dari `selected_components` dan hapus file-file yang dihapus dari `managed_files`.
+    - Perbarui `.dolphin-manifest.json` bila ada: hapus `pkg` dari `selected_components` dan hapus file-file yang dihapus dari `managed_files`.
     - Emit `InstallSelected(details)` + `InstallSettingsUpdated(settings)` + info toast `"Removed pack successfully."`.
 - Update `spawn_game_download_task_with_control`:
   - Saat me-resolve `DownloadPlan`:
@@ -206,9 +206,9 @@ Ganti `verify_install(&self, install_id: &str, scope: VerifyScope)` dan `manage_
   - `OptionalPackAction::Repair` memperbaiki file pack yang rusak tanpa menyentuh file core.
   - `OptionalPackAction::Remove` menghapus file pack secara instan, melindungi file core & pack lain, serta melakukan fallback `wuwa_quality`.
 
-- [ ] **Step 4: Run tests & clippy for `hyperx-backend-linux`**
+- [ ] **Step 4: Run tests & clippy for `dolphin-backend-linux`**
 
-Run: `cargo test -p hyperx-backend-linux && cargo clippy -p hyperx-backend-linux --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-backend-linux && cargo clippy -p dolphin-backend-linux --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -267,9 +267,9 @@ Expected: PASS, 0 warnings.
   - Update `confirm_wuwa_quality_download` (tab Launch WuWa) agar memanggil `backend.manage_optional_package(&id, tier, OptionalPackAction::Install)` diikuti `backend.update_install_setting(...)` (tidak lagi memanggil `update_optional_packages`).
 - Di `ui/tests/common/mod.rs`: sesuaikan mock `LauncherBackend` untuk `verify_install(id, scope)` dan `manage_optional_package(id, pkg, action)`.
 
-- [ ] **Step 3: Run tests & clippy for `hyperx-ui`**
+- [ ] **Step 3: Run tests & clippy for `dolphin-ui`**
 
-Run: `cargo test -p hyperx-ui && cargo clippy -p hyperx-ui --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-ui && cargo clippy -p dolphin-ui --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -286,6 +286,6 @@ Expected: PASS, 0 warnings.
   - Run: `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
   - Expected: 0 warnings, 0 failures.
 - [ ] **Step 3: Release Build, Commit, & Install**
-  - Run: `cargo build --release -p hyperx-launcher`
+  - Run: `cargo build --release -p dolphin-launcher`
   - Commit bersih di `main` (termasuk spec & plan, **JANGAN `git push`**).
-  - Install ke `/usr/local/bin/hyperx-launcher` dan verifikasi `sha256sum` identik.
+  - Install ke `/usr/local/bin/dolphin-launcher` dan verifikasi `sha256sum` identik.

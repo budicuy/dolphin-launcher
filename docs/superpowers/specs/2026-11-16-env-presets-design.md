@@ -12,7 +12,7 @@
 ---
 
 ## 2. Penyimpanan `presets.json`
-- **Lokasi:** `$XDG_CONFIG_HOME/hyperx-launcher/presets.json` (di sebelah `config.json`, tanpa mencampur struktur `config.json`).
+- **Lokasi:** `$XDG_CONFIG_HOME/dolphin-launcher/presets.json` (di sebelah `config.json`, tanpa mencampur struktur `config.json`).
 - **Seeding Bawaan:** Jika `presets.json` belum ada saat inisialisasi `LinuxBackend`, file otomatis dibuat dengan preset bawaan terkurasi (tetap bisa diedit/ditambah oleh user):
   - **Universal Default (`universal-default`, `game_id: null`):** Preset universal aman jika deteksi game otomatis tidak cocok (`UMU_RUNTIME_UPDATE=0`, `STORE=none`, `GAMEID=umu-default`).
   - **Wuthering Waves** (`game_id: "wuwa"`): `SteamDeck=1`, `SteamOS=1`, `GAMEID=umu-3513350`, `STORE=none`

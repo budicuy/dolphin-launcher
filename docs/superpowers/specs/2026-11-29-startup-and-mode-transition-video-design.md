@@ -1,14 +1,14 @@
 # Desain: Video Startup & Transisi Mode UI (Pure Rust di GPUI)
 
 **Tanggal:** 2026-11-29  
-**Proyek:** `hyperx-launcher` (Dolpin Launcher)  
+**Proyek:** `dolphin-launcher` (Dolpin Launcher)  
 **Status:** Draft (Menunggu Persetujuan Desain)
 
 ---
 
 ## 1. Tujuan & Alasan (*Intent & Why*)
 
-Menghadirkan pengalaman pembukaan (*boot*) dan perpindahan mode UI (`Classic Mode ↔ Gamepad Mode`) kelas konsol (ala PlayStation 5 / Steam Deck Big Picture) di dalam `hyperx-launcher`, memakai 2 video 1080p 60fps hasil `motlab` yang sudah final:
+Menghadirkan pengalaman pembukaan (*boot*) dan perpindahan mode UI (`Classic Mode ↔ Gamepad Mode`) kelas konsol (ala PlayStation 5 / Steam Deck Big Picture) di dalam `dolphin-launcher`, memakai 2 video 1080p 60fps hasil `motlab` yang sudah final:
 - **Video Startup (`4.50s`, 1080p 60fps):** [dolpin-startup-1080p60.mp4](file:///home/budicuy/Dokumen/PROJEK/dolpin-startup-video/out/dolpin-startup-1080p60.mp4)
 - **Video Transisi Mode UI (`1.65s`, 1080p 60fps, universal dua arah):** [dolpin-transition-1080p60.mp4](file:///home/budicuy/Dokumen/PROJEK/dolpin-transition-enter-gamepad/out/dolpin-transition-1080p60.mp4)
 
@@ -53,22 +53,22 @@ Menghadirkan pengalaman pembukaan (*boot*) dan perpindahan mode UI (`Classic Mod
 3. **Opsi Pure-Rust 1 — `symphonia` + `rusty_h264-decoder` + `yuv`:**
    - *Trade-off:* Pure Rust & langsung baca `.mp4` H.264, tetapi perlu pembuktian performa decode 1080p60 real-time serta kecocokan fitur High Profile. Tidak dipilih.
 4. **Opsi Pure-Rust 2 — `rav1d-safe` (AV1):**
-   - *Trade-off:* Lisensi `AGPL-3.0-only` bentrok dengan lisensi `MIT` workspace `hyperx-launcher`. Ditolak.
-5. **Opsi Pure-Rust 3 (DIPILIH PENGGUNA) — Bundle `.hxvid` (MJPEG `zune-jpeg` SIMD → BGRA8 + Audio PCM terkompresi `zstd` → `rodio`):**
+   - *Trade-off:* Lisensi `AGPL-3.0-only` bentrok dengan lisensi `MIT` workspace `dolphin-launcher`. Ditolak.
+5. **Opsi Pure-Rust 3 (DIPILIH PENGGUNA) — Bundle `.dlvid` (MJPEG `zune-jpeg` SIMD → BGRA8 + Audio PCM terkompresi `zstd` → `rodio`):**
    - **Alasan dipilih:** `zune-jpeg 0.5.15`, `zstd 0.13`, dan `rodio 0.20.1` **sudah ada di `Cargo.lock`/workspace** (hampir nol penambahan waktu compile & 100% lisensi MIT/Apache/BSD). `zune-jpeg` men-decode JPEG 1080p langsung ke `ColorSpace::BGRA` dengan AVX2/SSE SIMD pada kecepatan **200–400+ fps** (anti *frame drop*), format indeks frame memberi *random-access* `O(1)` untuk sinkronisasi jam audio sempurna, dan karena ~80% area video gelap obsidian, ukuran aset tetap sangat wajar (~12–16 MB total di-embed via `rust-embed` dengan latensi start 0 ms).
 
 ---
 
 ## 4. Arsitektur & Detail Desain
 
-### 4.1 Format Aset Pure-Rust `.hxvid` & Skrip Pengemasan
-Dua aset terkompilasi disimpan di `assets/videos/` (otomatis ter-embed lewat `HyperxAssets` / `rust-embed`):
-- `assets/videos/startup.hxvid` (270 frame, 1920×1080, 60fps, 4.50s, 48kHz stereo)
-- `assets/videos/mode_transition.hxvid` (99 frame, 1920×1080, 60fps, 1.65s, 48kHz stereo)
+### 4.1 Format Aset Pure-Rust `.dlvid` & Skrip Pengemasan
+Dua aset terkompilasi disimpan di `assets/videos/` (otomatis ter-embed lewat `DolphinAssets` / `rust-embed`):
+- `assets/videos/startup.dlvid` (270 frame, 1920×1080, 60fps, 4.50s, 48kHz stereo)
+- `assets/videos/mode_transition.dlvid` (99 frame, 1920×1080, 60fps, 1.65s, 48kHz stereo)
 
-**Layout biner `.hxvid` (Little-Endian, versi 1):**
+**Layout biner `.dlvid` (Little-Endian, versi 1):**
 1. Header (36 byte):
-   - `magic: [u8; 8]` = `b"HXVID001"`
+   - `magic: [u8; 8]` = `b"DLVID001"`
    - `width: u32`, `height: u32`
    - `fps_num: u32` (`60`), `fps_den: u32` (`1`)
    - `frame_count: u32`
@@ -77,13 +77,13 @@ Dua aset terkompilasi disimpan di `assets/videos/` (otomatis ter-embed lewat `Hy
    - `audio_zstd_offset: u32`, `audio_zstd_len: u32`
 2. Tabel indeks frame (`frame_count × 8 byte`): array `(offset: u32, len: u32)` absolut dari byte ke-0 file.
 3. Payload audio: `zstd`-compressed `i16` LE interleaved stereo PCM (lossless, ~400 KB untuk startup & ~150 KB untuk transisi, decode < 1 ms).
-4. Payload video: rangkaian frame JPEG baseline 4:2:0/4:4:4 (dikemas satu kali saat *authoring* menggunakan `scripts/pack_hxvid.py` + `ffmpeg -q:v 3`, bukan saat runtime!).
+4. Payload video: rangkaian frame JPEG baseline 4:2:0/4:4:4 (dikemas satu kali saat *authoring* menggunakan `scripts/pack_dlvid.py` + `ffmpeg -q:v 3`, bukan saat runtime!).
 
-*Keputusan builder yang sudah ditentukan:* `scripts/pack_hxvid.py` disertakan di repo agar kalau di masa depan video diganti, pengemasan ulang cukup 1 perintah.
+*Keputusan builder yang sudah ditentukan:* `scripts/pack_dlvid.py` disertakan di repo agar kalau di masa depan video diganti, pengemasan ulang cukup 1 perintah.
 
-### 4.2 Crate Baru: `crates/video-player` (`hyperx-video-player`)
+### 4.2 Crate Baru: `crates/video-player` (`dolphin-video-player`)
 Crate headless murni (tanpa dependency `gpui`) sehingga mudah diuji unit secara penuh dan cepat:
-- **Parser & Validator (`HxvidArchive<'a>`):** zero-copy slice parsing dengan pemeriksaan *bounds* ketat (anti-overflow, anti-OOB, error typed `VideoError`).
+- **Parser & Validator (`DlvidArchive<'a>`):** zero-copy slice parsing dengan pemeriksaan *bounds* ketat (anti-overflow, anti-OOB, error typed `VideoError`).
 - **Frame Decoder (`decode_frame_bgra`):** menggunakan `zune-jpeg` (`DecoderOptions::new_fast().jpeg_set_out_colorspace(ColorSpace::BGRA)`) sehingga output langsung BGRA8 (`width × height × 4` byte) tanpa loop swap R↔B!
 - **Audio Decoder (`decode_audio_f32`):** `zstd::decode_all` → konversi `i16` ke `f32` (`sample / 32768.0`) untuk `rodio::buffer::SamplesBuffer`.
 - **Worker Pre-Fetch Ring Buffer (`VideoDecodeWorker`):**
@@ -129,8 +129,8 @@ Mengikuti rantai standar setting global yang sudah ada:
 6. **Gamepad Settings Panel (`ui/src/gamepad_mode/settings_panel.rs`):** tambah baris toggle **"Startup Video"** pada kategori *Interface & Audio* di samping *"Gamepad Mode UI"* & *"UI Sound Effects"*.
 
 ### 4.5 Deteksi *Cold Launch* vs *System Tray Reopen* (`crates/system-tray`)
-- Tambah `pub const ENV_TRAY_REOPEN: &str = "HYPERX_TRAY_REOPEN"` dan helper `pub fn is_tray_reopen() -> bool` di `crates/system-tray/src/lib.rs`.
-- Di loop supervisor `run_tray_supervisor()`, spawn UI pertama kali tidak menyetel `HYPERX_TRAY_REOPEN`; setiap respawn setelah `EXIT_HIDE_TO_TRAY` menyetel `HYPERX_TRAY_REOPEN=1`.
+- Tambah `pub const ENV_TRAY_REOPEN: &str = "DOLPHIN_TRAY_REOPEN"` dan helper `pub fn is_tray_reopen() -> bool` di `crates/system-tray/src/lib.rs`.
+- Di loop supervisor `run_tray_supervisor()`, spawn UI pertama kali tidak menyetel `DOLPHIN_TRAY_REOPEN`; setiap respawn setelah `EXIT_HIDE_TO_TRAY` menyetel `DOLPHIN_TRAY_REOPEN=1`.
 - `RootShell` hanya memicu video startup jika: `startup_video_enabled == true` AND `setup_completed == true` AND `!is_tray_reopen()` AND `!cfg!(test)`.
 
 ---
@@ -147,5 +147,5 @@ Hal-hal berikut tidak dispesifikasikan eksplisit sehingga diputuskan dengan defa
 
 ## 6. Ruang untuk Builder (*Left to the Builder*)
 - Penamaan detail internal struct/helper di dalam `crates/video-player` dan `ui/src/root_shell/video_overlay.rs`.
-- Penyesuaian `qscale` (`-q:v 3` atau `4`) pada `scripts/pack_hxvid.py` agar ukuran total kedua `.hxvid` optimal di ~10–15 MB tanpa artefak banding pada gradien obsidian.
+- Penyesuaian `qscale` (`-q:v 3` atau `4`) pada `scripts/pack_dlvid.py` agar ukuran total kedua `.dlvid` optimal di ~10–15 MB tanpa artefak banding pada gradien obsidian.
 - Mekanisme timer 60fps di GPUI (`cx.spawn_in(window, ...)` / `window.request_animation_frame()` / `background_executor().timer(16ms)`) untuk memicu repaint mulus selama overlay aktif lalu berhenti total (`0%` CPU) saat `Idle`.

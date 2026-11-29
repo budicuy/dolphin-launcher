@@ -4,11 +4,11 @@
 
 **Goal:** Mengimplementasikan sistem download game langsung (minimal core files, tanpa ekstrak ZIP 2× disk), delta update wajib (`Update` button lock), import fleksibel dengan opsi verifikasi, HTTPS JSON manifest repos, dan cache background gambar + video progresif untuk 4 game Global (`genshin`, `hsr`, `zzz`, `wuwa`).
 
-**Architecture:** Arsitektur Hybrid memisahkan konfigurasi game stabil (`GameManifestSpec` built-in + override HTTPS via menu Repos) dari resolusi versi & daftar file/chunk real-time ke API resmi (`sg-hyp-api` / Sophon Zstd+Protobuf untuk HoYoverse Global; `prod-alicdn-gamestarter.kurogame.com` `G153` untuk Wuthering Waves). Unduhan dijalankan oleh streaming downloader Pure Rust berbasiskan `.hxpart` atomic write, verifikasi MD5, `.hyperx-manifest.json` untuk keamanan file mod, serta cache media `<cache_dir>/media/<game_id>/` dengan 4 tahap loading non-blocking di `BackgroundStage`.
+**Architecture:** Arsitektur Hybrid memisahkan konfigurasi game stabil (`GameManifestSpec` built-in + override HTTPS via menu Repos) dari resolusi versi & daftar file/chunk real-time ke API resmi (`sg-hyp-api` / Sophon Zstd+Protobuf untuk HoYoverse Global; `prod-alicdn-gamestarter.kurogame.com` `G153` untuk Wuthering Waves). Unduhan dijalankan oleh streaming downloader Pure Rust berbasiskan `.hxpart` atomic write, verifikasi MD5, `.dolphin-manifest.json` untuk keamanan file mod, serta cache media `<cache_dir>/media/<game_id>/` dengan 4 tahap loading non-blocking di `BackgroundStage`.
 
 **Tech Stack:** Rust (`tokio`, `reqwest` dengan fitur `gzip` & `stream`, `serde_json`, `zstd`, `md-5`, `hex`, `libc::statvfs`), GPUI (`gpui-ce 0.3.0`), `ffmpeg` pipe streaming untuk playback background video (dengan fallback otomatis ke gambar statis).
 
-**Spec:** [docs/superpowers/specs/2026-11-17-direct-game-download-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-17-direct-game-download-design.md)
+**Spec:** [docs/superpowers/specs/2026-11-17-direct-game-download-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-17-direct-game-download-design.md)
 
 ---
 
@@ -16,7 +16,7 @@
 
 - Eksekusi dilakukan di git worktree terisolasi (`superpowers:using-git-worktrees`) setelah pengguna memberi izin eksekusi.
 - Fokus **server Global** untuk 4 judul: `genshin` (`gopR6Cufr3`), `hsr` (`4ziysqXOQ8`), `zzz` (`U5hbdsT9W7`), dan `wuwa` (`G153`). Judul `endfield` tetap *Import Existing only* pada fase ini.
-- Boundary `hyperx-domain` dan `hyperx-backend-api` tetap bebas dari `tokio` maupun `gpui`.
+- Boundary `dolphin-domain` dan `dolphin-backend-api` tetap bebas dari `tokio` maupun `gpui`.
 - Pure Rust full-manifest chunk & file diffing saja; tidak menggunakan binary patcher `hdiff`/`krdiff` C FFI.
 - Antrean download menjaga kontrak 1 job aktif per waktu (`QueueSnapshot.running: Option<QueueJob>`); `global.max_concurrent_downloads` mengatur paralelisme worker chunk/file dalam 1 job (clamped `1..=8`).
 - `determine_button_type`: instalasi dengan versi tervalidasi tertinggal (`installed_version != latest_version` dan bukan `"Imported"`) **wajib** menghasilkan `ButtonType::Update` termasuk saat `Offline`; instalasi berstatus `"Imported"` tetap menghasilkan `ButtonType::Launch`.
@@ -27,7 +27,7 @@
 ## Review Focus
 
 1. **Path traversal / symlink escape pada `dest` / `asset_name` manifest:** Nama file dari JSON/Protobuf eksternal yang mengandung `..`, leading `/`, backslash Windows `\`, drive prefix, atau melewati symlink keluar dari `install_dir` harus ditolak (`BackendError::Validation`) sebelum menyentuh disk (uji di Task 3, Task 4, dan Task 5).
-2. **Penghapusan file mod/user & folder non-empty saat Update/Cancel:** `Update` hanya boleh menghapus file usang yang tercatat di `.hyperx-manifest.json` sebelumnya (file mod seperti XXMI/ReShade tidak boleh terhapus), dan `FreshInstall` Cancel tidak boleh menghapus isi folder pre-existing user yang non-empty (uji di Task 5).
+2. **Penghapusan file mod/user & folder non-empty saat Update/Cancel:** `Update` hanya boleh menghapus file usang yang tercatat di `.dolphin-manifest.json` sebelumnya (file mod seperti XXMI/ReShade tidak boleh terhapus), dan `FreshInstall` Cancel tidak boleh menghapus isi folder pre-existing user yang non-empty (uji di Task 5).
 3. **Crash / restart recovery saat download berjalan:** Memastikan job yang sebelumnya `running` atau `paused` tersimpan di `<data_dir>/downloads/<install_id>.json` dan saat `bootstrap()` berikutnya otomatis dipulihkan ke `QueueSnapshot.paused_jobs` tanpa auto-download diam-diam (uji di Task 5 dan Task 6).
 4. **Media cache tidak pernah me-request jaringan saat startup/switch & fallback aman saat video corrupt/tanpa `ffmpeg`:** Memastikan `bootstrap()` dan `select_install()` tidak menembak endpoint media ketika cache valid sudah ada, serta `BackgroundStage` tidak pernah menampilkan blank hitam bila video belum selesai diunduh atau gagal didekode (uji di Task 7).
 5. **Respon gzip Kuro CDN & wire-tag Protobuf Sophon default value omitted:** Memastikan parser Kuro menangani payload JSON gzip dari AliCDN maupun plain JSON, dan decoder protobuf Sophon menangani `chunk_on_file_offset` (tag `3`) yang di-omit proto3 saat nilainya `0` serta field `4`/`5`/`7` exact `AssetChunk` (uji di Task 3 dan Task 4).
@@ -52,7 +52,7 @@
   - `ManifestProviderKind { HoyoverseSophon, KuroCdn }`
   - `BackgroundMediaMode { Video, Image }` (default `Video`)
   - `OptionalPackageInfo { id: String, label: String, download_size_bytes: u64, required_disk_bytes: u64 }`
-  - `GameManifestSpec`, `GamePreflightInfo` (termasuk `optional_packages: Vec<OptionalPackageInfo>`), `MediaAssetInfo` di `hyperx_domain`
+  - `GameManifestSpec`, `GamePreflightInfo` (termasuk `optional_packages: Vec<OptionalPackageInfo>`), `MediaAssetInfo` di `dolphin_domain`
   - `CreateInstallRequest::{verify_on_import: bool, selected_optional_packages: Vec<String>}`
   - `InstallDetails::{background_video_path: Option<String>, media_mode: BackgroundMediaMode, version_synced: bool}`
   - `InstallCard.background_video_path: Option<String>`
@@ -69,7 +69,7 @@
   - `background_media_mode_defaults_to_video_and_preflight_constructs`.
 
 - [ ] **Step 2: Run domain tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-domain`
+  Run: `timeout 60s cargo test -p dolphin-domain`
   Expected: FAIL (`imported_unknown_version_allows_launch_even_with_latest` returns `Update` instead of `Launch`, new types missing).
 
 - [ ] **Step 3: Implement domain model additions & update `determine_button_type`**
@@ -81,7 +81,7 @@
   Implementasikan `resolve_game_preflight`, `check_game_updates`, dan `verify_install` di `backend/mock/src/lib.rs`, serta update struct literal di workspace tests bila ada field baru tanpa `..Default::default()`.
 
 - [ ] **Step 5: Run workspace compile + tests for domain & mock**
-  Run: `timeout 120s cargo test -p hyperx-domain -p hyperx-backend-mock`
+  Run: `timeout 120s cargo test -p dolphin-domain -p dolphin-backend-mock`
   Expected: PASS (all tests green).
 
 - [ ] **Step 6: Commit Task 1**
@@ -103,7 +103,7 @@
 - Test: `backend/linux/tests/game_manifest.rs`
 
 **Interfaces:**
-- Consumes: `GameManifestSpec`, `ManifestProviderKind`, `RepoEntry`, `RepoInfo`, `AddRepoRequest` from `hyperx_domain`
+- Consumes: `GameManifestSpec`, `ManifestProviderKind`, `RepoEntry`, `RepoInfo`, `AddRepoRequest` from `dolphin_domain`
 - Produces:
   - `GameManifestRegistry`: `builtin_game_manifests() -> Vec<GameManifestSpec>`, `merge_repositories(&[PersistedRepoSpec]) -> Vec<GameManifestSpec>`, `get(&self, game_id: &str) -> Option<&GameManifestSpec>`
   - `validate_repo_manifest_url(url: &str, branch: Option<&str>) -> Result<ResolvedRepoUrl, BackendError>`
@@ -118,14 +118,14 @@
   - `test_repo_override_precedence_and_toggle`: repo aktif lebih akhir meng-override `endpoint_url`/`executable_rel_path` built-in; ketika repo di-toggle nonaktif, kembali memakai built-in.
 
 - [ ] **Step 3: Run tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test game_manifest`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test game_manifest`
   Expected: FAIL (`game_manifest` module not found).
 
 - [ ] **Step 4: Implement `backend/linux/src/game_manifest.rs` & wire `add_repository` / `toggle_manifest` in `backend/linux/src/lib.rs` and persistence in `store.rs`**
   Implementasikan skema serialisasi JSON built-in + persistensi `repositories` di `store.json` (beserta cache manifest repo lokal agar tetap offline-ready), dan ganti stub `add_repository`/`toggle_manifest` di `lib.rs` agar meng-fetch, memvalidasi, menyimpan, dan memancarkan `RepositoriesSynced` + `CatalogSynced`.
 
 - [ ] **Step 5: Run tests to verify pass**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test game_manifest`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test game_manifest`
   Expected: PASS.
 
 - [ ] **Step 6: Commit Task 2**
@@ -164,14 +164,14 @@
   - `test_config_ini_roundtrip_preserves_other_keys`: membaca & memperbarui `game_version=...` di `[General]` tanpa merusak key lain.
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test sophon_resolver`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test sophon_resolver`
   Expected: FAIL (`sophon` module not found).
 
 - [ ] **Step 3: Implement `backend/linux/src/sophon.rs`**
   Implementasikan decoder wire protobuf Pure Rust (`read_varint`, `skip_unknown_field`), dekompresi `zstd`, query `getGameBranches` → `getBuild` (`plat_app=ddxf6vlr1reo`), query `getAllGameBasicInfo` (ekstrak `backgrounds[0].background.url`, `video.url`, `icon.url`), validasi path relatif ketat, serta parser/writer `config.ini`.
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test sophon_resolver`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test sophon_resolver`
   Expected: PASS.
 
 - [ ] **Step 5: Commit Task 3**
@@ -204,14 +204,14 @@
   - `test_kuro_media_extracts_first_frame_and_mp4`: mock `launcher/index.json` (`functionCode.background`) → `background/<hash>/en.json` → mengekstrak `firstFrameImage` dan `backgroundFile` (saat `backgroundFileType == 2`).
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test kuro_resolver`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test kuro_resolver`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `backend/linux/src/kuro_cdn.rs`**
-  Implementasikan fetch & deteksi gzip JSON (`\x1f\x8b` check + `flate2::read::GzDecoder` bila raw gzip tidak ter-auto-decompress), sort `cdnList` descending by `P`, fallback antar CDN, validasi `dest` aman, fetch `functionCode.background` → `en.json`, serta deteksi versi lokal dari `.hyperx-manifest.json` / `launcherDownloadConfig.json`.
+  Implementasikan fetch & deteksi gzip JSON (`\x1f\x8b` check + `flate2::read::GzDecoder` bila raw gzip tidak ter-auto-decompress), sort `cdnList` descending by `P`, fallback antar CDN, validasi `dest` aman, fetch `functionCode.background` → `en.json`, serta deteksi versi lokal dari `.dolphin-manifest.json` / `launcherDownloadConfig.json`.
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test kuro_resolver`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test kuro_resolver`
   Expected: PASS.
 
 - [ ] **Step 5: Commit Task 4**
@@ -222,7 +222,7 @@
 
 ---
 
-### Task 5: Streaming Game Downloader, `.hxpart` Atomic Write, `.hyperx-manifest.json`, Delta Update, & Persistent Resume
+### Task 5: Streaming Game Downloader, `.hxpart` Atomic Write, `.dolphin-manifest.json`, Delta Update, & Persistent Resume
 
 **Files:**
 - Create: `backend/linux/src/game_downloader.rs`
@@ -235,20 +235,20 @@
   - `GameDownloadMode { FreshInstall, Update, VerifyRepair }`
   - `DownloadPlan { Sophon(SophonResolvedRelease), Kuro(KuroResolvedRelease) }`
   - `PersistedDownloadState { install_id, game_id, install_dir, target_version, mode, selected_components: Vec<String>, completed_keys: HashSet<String>, created_files: Vec<String> }` disimpan di `<data_dir>/downloads/<install_id>.json`
-  - `HyperxManagedManifest { game_id, version, selected_components: Vec<String>, managed_files: Vec<String> }` disimpan di `<install_dir>/.hyperx-manifest.json`
+  - `DolphinManagedManifest { game_id, version, selected_components: Vec<String>, managed_files: Vec<String> }` disimpan di `<install_dir>/.dolphin-manifest.json`
   - `available_disk_bytes(path: &Path) -> Result<u64, BackendError>` (via `libc::statvfs`)
   - `run_game_download_job(http, state_dir, plan, mode, install_id, install_dir, concurrency, speed_limit_kbps, control, on_event) -> Result<DownloadJobOutcome, BackendError>` (`Completed { version, managed_files }` | `Paused` | `Cancelled`)
   - `load_incomplete_download_states(downloads_dir: &Path) -> Vec<PersistedDownloadState>`
 
 - [ ] **Step 1: Write failing tests in `backend/linux/tests/game_downloader.rs`**
-  - `test_sophon_fresh_download_reassembles_chunks_and_verifies_md5`: download 2 file multi-chunk terkompresi Zstd ke `.hxpart`, atomic rename ke file final, dan tulis `.hyperx-manifest.json`.
-  - `test_delta_update_skips_matching_files_and_protects_user_mods`: instalasi punya file A (identik), file B (berubah), file C (usang, tercatat di `.hyperx-manifest.json`), dan `Mods/custom_xxmi.ini` (tidak di manifest). Setelah Update: hanya file B & file D baru yang diunduh dari server (assert HTTP hit count == 2!), file C dihapus, dan `Mods/custom_xxmi.ini` tetap utuh!
+  - `test_sophon_fresh_download_reassembles_chunks_and_verifies_md5`: download 2 file multi-chunk terkompresi Zstd ke `.hxpart`, atomic rename ke file final, dan tulis `.dolphin-manifest.json`.
+  - `test_delta_update_skips_matching_files_and_protects_user_mods`: instalasi punya file A (identik), file B (berubah), file C (usang, tercatat di `.dolphin-manifest.json`), dan `Mods/custom_xxmi.ini` (tidak di manifest). Setelah Update: hanya file B & file D baru yang diunduh dari server (assert HTTP hit count == 2!), file C dihapus, dan `Mods/custom_xxmi.ini` tetap utuh!
   - `test_persistent_pause_and_resume_across_restart`: pause di tengah download → verifikasi `<install_id>.json` ditulis dan `.hxpart` dipertahankan → jalankan job baru untuk Resume → pastikan item yang sudah selesai tidak di-HTTP GET ulang!
   - `test_cancel_fresh_install_keeps_preexisting_user_files`: folder install sudah punya `existing_note.txt`, lalu FreshInstall di-cancel → `.hxpart` & file buatan launcher dihapus, `existing_note.txt` tetap aman.
   - `test_preflight_disk_space_check_returns_real_bytes`: uji `available_disk_bytes` pada `tempdir`.
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test game_downloader`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test game_downloader`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `backend/linux/src/game_downloader.rs`**
@@ -256,10 +256,10 @@
   - Worker pool paralel dengan `tokio::sync::Semaphore` (`concurrency.clamp(1, 8)`), `JobControl` check + `tokio::select!` pada HTTP read, shared speed-limit token bucket lintas worker, dan throttled `JobProgressSample`.
   - Untuk Sophon: alokasi/seek tulis chunk dekompresi `.hxpart`, cek MD5 per chunk & per file utuh; untuk Kuro: stream per file `.hxpart` (dengan dukungan HTTP `Range` resume bila `.hxpart` sudah ada), cek MD5 file.
   - Mode `Update` / `VerifyRepair`: pre-scan file lokal (cek size dahulu + MD5 paralel via `spawn_blocking` / async file read) agar hanya chunk/file yang berbeda/hilang/korup yang masuk daftar unduh!
-  - Kelola `.hyperx-manifest.json` dan `<data_dir>/downloads/<install_id>.json` secara atomic (tulis ke `.tmp` lalu rename).
+  - Kelola `.dolphin-manifest.json` dan `<data_dir>/downloads/<install_id>.json` secara atomic (tulis ke `.tmp` lalu rename).
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test game_downloader`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test game_downloader`
   Expected: PASS.
 
 - [ ] **Step 5: Commit Task 5**
@@ -289,14 +289,14 @@
   - `test_sync_media_falls_back_cleanly_when_video_url_missing_or_404`: video gagal → gambar tetap tersedia valid & video `.hxpart` dibersihkan.
 
 - [ ] **Step 2: Run tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test media_cache`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test media_cache`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `backend/linux/src/media_cache.rs`**
   Implementasikan pembacaan `media.json`, download prioritas gambar dulu lalu video via `.hxpart` + atomic rename, serta penghindaran redownload jika URL match & file valid di disk.
 
 - [ ] **Step 4: Run tests to verify pass**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test media_cache`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test media_cache`
   Expected: PASS.
 
 - [ ] **Step 5: Commit Task 6**
@@ -325,7 +325,7 @@
   - `test_e2e_startup_crash_recovery_restores_paused_download`: letakkan state file `<install_id>.json` + `.hxpart` sebelum init `LinuxBackend` → `bootstrap()` memulihkan job ke `queue.paused_jobs`, tidak langsung mendownload di background.
 
 - [ ] **Step 2: Run E2E tests to verify failure**
-  Run: `timeout 60s cargo test -p hyperx-backend-linux --test linux_backend_e2e`
+  Run: `timeout 60s cargo test -p dolphin-backend-linux --test linux_backend_e2e`
   Expected: FAIL.
 
 - [ ] **Step 3: Wire everything inside `backend/linux/src/lib.rs` & `store.rs`**
@@ -336,8 +336,8 @@
     - Jika `req.existing_install`: deteksi versi lokal (`config.ini` / metadata Kuro); jika `req.verify_on_import`, antrekan job `VerifyRepair`; selalu picu `media_cache.sync_media_staged` secara async untuk mengambil gambar + video terbaru saat import.
   - Di `trigger_game_action`, `queue_command`, `resolve_game_preflight`, `check_game_updates`, dan `verify_install`: sambungkan pause/resume/cancel ke `game_downloader` & `QueueCoordinator`.
 
-- [ ] **Step 4: Run all `hyperx-backend-linux` tests**
-  Run: `timeout 120s cargo test -p hyperx-backend-linux`
+- [ ] **Step 4: Run all `dolphin-backend-linux` tests**
+  Run: `timeout 120s cargo test -p dolphin-backend-linux`
   Expected: PASS.
 
 - [ ] **Step 5: Commit Task 7**
@@ -383,7 +383,7 @@
   - Di `frontend/ui_shell/tests/background_stage.rs` (atau di `reactive_gpui.rs`): uji `resolve_ffmpeg_binary` memprioritaskan binary bundled (`<exe_dir>/ffmpeg` / `<data_dir>/tools/ffmpeg`) di atas sistem `$PATH`, serta `BackgroundStage` memuat file gambar absolut dari disk temp, memicu fallback ke cached image saat video tidak ada/invalid, dan membedakan blur placeholder vs sharp cached image.
 
 - [ ] **Step 2: Run UI tests to verify failure**
-  Run: `timeout 120s cargo test -p hyperx-ui-shell`
+  Run: `timeout 120s cargo test -p dolphin-ui-shell`
   Expected: FAIL.
 
 - [ ] **Step 3: Implement `video_decoder.rs` + `scripts/build_minimal_ffmpeg.sh` + `BackgroundStage` 4-tier media loader (`background_stage.rs`, `root_shell.rs`, `state/`)**

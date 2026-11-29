@@ -15,8 +15,8 @@
 - **Zero new external Cargo dependencies:** Seluruh kode Rust hanya memakai dependency yang sudah ada di root `Cargo.toml` (`reqwest` rustls, `tar`, `flate2`, `sha2`, `hex`, `tempfile`, `tokio`, `serde`, `serde_json`, `libc`).
 - **Archive & POSIX portability:** Paket rilis memakai `.tar.gz` (bukan `.tar.zst`); `scripts/install.sh` wajib murni POSIX `sh` (`#!/usr/bin/env sh`, `set -eu`) tanpa `bash`, `jq`, `python`, `zstd`, atau `sudo`.
 - **glibc floor:** Build rilis di `.github/workflows/release.yml` berjalan di `ubuntu-22.04` dan wajib lolos guard `readelf -V` dengan maksimum simbol `GLIBC <= 2.35`.
-- **Public branding vs preserved data paths:** Menu desktop, CLI, install dir, dan Wayland `app_id` memakai **Dolphin Launcher** / `dolphin-launcher` (`$XDG_DATA_HOME/dolphin-launcher/`, `~/.local/bin/dolphin-launcher`, `dolphin-launcher.desktop` dengan `Exec=` dan `Icon=` absolut), sedangkan seluruh path runtime eksisting (`~/.config/hyperx-launcher`, `~/.local/share/hyperx-launcher`, `~/.cache/hyperx-launcher`, `~/.local/state/hyperx-launcher`) tetap utuh.
-- **Release repo centralization:** Default repo rilis `DEFAULT_RELEASE_REPO = "budicuy/hyperx-launcher"`, dapat di-override lewat `DOLPHIN_UPDATE_REPO` / `DOLPHIN_UPDATE_MANIFEST_URL` (HTTPS wajib kecuali `http://127.0.0.1` / `http://localhost` saat override env aktif).
+- **Public branding vs preserved data paths:** Menu desktop, CLI, install dir, dan Wayland `app_id` memakai **Dolphin Launcher** / `dolphin-launcher` (`$XDG_DATA_HOME/dolphin-launcher/`, `~/.local/bin/dolphin-launcher`, `dolphin-launcher.desktop` dengan `Exec=` dan `Icon=` absolut), sedangkan seluruh path runtime eksisting (`~/.config/dolphin-launcher`, `~/.local/share/dolphin-launcher`, `~/.cache/dolphin-launcher`, `~/.local/state/dolphin-launcher`) tetap utuh.
+- **Release repo centralization:** Default repo rilis `DEFAULT_RELEASE_REPO = "budicuy/dolphin-launcher"`, dapat di-override lewat `DOLPHIN_UPDATE_REPO` / `DOLPHIN_UPDATE_MANIFEST_URL` (HTTPS wajib kecuali `http://127.0.0.1` / `http://localhost` saat override env aktif).
 - **Safety invariants:** Wajib verifikasi `SHA-256` sebelum atomic replace; dilarang restart jika game (`RunningState != Idle`) atau download aktif; `--uninstall --purge-data` dilarang menghapus `games/` dan `prefixes/`.
 - **Quality gate:** `cargo clippy --workspace --all-targets -- -D warnings` (0 warning) dan `cargo test --workspace` (semua lulus).
 
@@ -57,7 +57,7 @@
 **Interfaces:**
 - Consumes: tipe eksisting `GlobalSettings`, `GlobalSettingsPatch`, `BootstrapSnapshot`, `BackendEvent`, `LauncherBackend`, `PersistedGlobalSettings`, `SessionState`.
 - Produces:
-  - `hyperx_domain::{UpdateChannel, AppUpdateOperationState, AppUpdateStatus}`:
+  - `dolphin_domain::{UpdateChannel, AppUpdateOperationState, AppUpdateStatus}`:
     - `UpdateChannel`: `Stable` (default), `Rolling`, dengan `as_str(&self) -> &'static str`, `label(&self) -> &'static str`, `from_str_lossy(&str) -> Option<Self>`.
     - `AppUpdateOperationState`: `Idle` (default), `Checking`, `Downloading { bytes_downloaded: u64, total_bytes: u64, speed_bps: u64 }`, `Verifying`, `Applying`, `ReadyToRestart`, `Failed(String)`.
     - `AppUpdateStatus`: `current_version: String`, `current_commit: String`, `current_channel: String`, `channel: UpdateChannel`, `latest_version: Option<String>`, `latest_commit: Option<String>`, `update_available: bool`, `is_channel_switch: bool`, `release_notes: Option<String>`, `published_at: Option<String>`, `managed_install: bool`, `unmanaged_reason: Option<String>`, `operation: AppUpdateOperationState`.
@@ -82,7 +82,7 @@ Tambahkan test di:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal kompilasi/fail**
 
-Run: `cargo test -p hyperx-domain -p hyperx-storage -p hyperx-app-state -p hyperx-launcher-settings`
+Run: `cargo test -p dolphin-domain -p dolphin-storage -p dolphin-app-state -p dolphin-launcher-settings`
 Expected: FAIL karena `UpdateChannel`, `AppUpdateStatus`, dan method baru belum didefinisikan.
 
 - [ ] **Step 3: Implementasikan kontrak domain, storage, backend-api, app-state, launcher-settings, dan sinkronkan call sites**
@@ -97,7 +97,7 @@ Expected: FAIL karena `UpdateChannel`, `AppUpdateStatus`, dan method baru belum 
 
 - [ ] **Step 4: Jalankan verifikasi test & clippy lintas crate terdampak**
 
-Run: `cargo test -p hyperx-domain -p hyperx-backend-api -p hyperx-storage -p hyperx-app-state -p hyperx-launcher-settings && cargo check --workspace --all-targets`
+Run: `cargo test -p dolphin-domain -p dolphin-backend-api -p dolphin-storage -p dolphin-app-state -p dolphin-launcher-settings && cargo check --workspace --all-targets`
 Expected: Semua test PASS dan `cargo check --workspace --all-targets` exit 0.
 
 - [ ] **Step 5: Commit**
@@ -118,7 +118,7 @@ git commit -m "feat(domain): add app update status, channel settings, and backen
 - Create: `.github/workflows/release.yml`
 
 **Interfaces:**
-- Consumes: `assets/app_icons/{16x16,24x24,32x32,48x48,64x64,128x128,256x256,512x512}.png`, binary `target/release/hyperx-launcher`.
+- Consumes: `assets/app_icons/{16x16,24x24,32x32,48x48,64x64,128x128,256x256,512x512}.png`, binary `target/release/dolphin-launcher`.
 - Produces:
   - `scripts/package-release.sh --binary <path> --channel <stable|rolling> --version <ver> --tag <tag> --commit <sha> --repo <owner/repo> --out-dir <dir> [--notes <text>]` menghasilkan `dolphin-launcher-linux-x86_64.tar.gz`, `SHA256SUMS`, dan `latest.json` (untuk `stable`) / `rolling.json` (untuk `rolling`).
   - `scripts/install.sh` mendukung CLI flags (`--channel`, `--repo`, `--manifest-url`, `--uninstall`, `--purge-data`) dan env vars (`DOLPHIN_CHANNEL`, `DOLPHIN_REPO`, `DOLPHIN_MANIFEST_URL`, `DOLPHIN_BUNDLE_PATH`).
@@ -135,7 +135,7 @@ Buat `scripts/test_install_sandbox.sh` (executable) yang menguji dengan `HOME=<t
    - ke-8 file icon `hicolor/{16..512}/apps/dolphin-launcher.png` ada,
    - `$HOME/.local/share/dolphin-launcher/meta.json` berisi `"channel": "stable"`.
 3. Menguji penolakan `SHA-256` mismatch (manifest dengan hash salah) dan memastikan instalasi eksisting tetap utuh serta tidak ada folder temp tersisa.
-4. Membuat file dummy di `$HOME/.config/hyperx-launcher/config.json`, `$HOME/.local/share/hyperx-launcher/games/test.bin`, dan `$HOME/.local/share/hyperx-launcher/prefixes/P1/save.dat`, menjalankan `scripts/install.sh --uninstall`, dan memverifikasi aplikasi terhapus sementara seluruh data `hyperx-launcher` utuh.
+4. Membuat file dummy di `$HOME/.config/dolphin-launcher/config.json`, `$HOME/.local/share/dolphin-launcher/games/test.bin`, dan `$HOME/.local/share/dolphin-launcher/prefixes/P1/save.dat`, menjalankan `scripts/install.sh --uninstall`, dan memverifikasi aplikasi terhapus sementara seluruh data `dolphin-launcher` utuh.
 5. Menginstall ulang via `DOLPHIN_BUNDLE_PATH=...`, menjalankan `scripts/install.sh --uninstall --purge-data`, dan memverifikasi `config.json` terhapus namun `games/test.bin` dan `prefixes/P1/save.dat` **tetap utuh** serta stdout mencetak lokasi kedua folder tersebut.
 
 - [ ] **Step 2: Jalankan sandbox test untuk memastikan gagal karena script belum dibuat**
@@ -155,7 +155,7 @@ Expected: FAIL karena `scripts/package-release.sh` dan `scripts/install.sh` belu
 
 - Runner `ubuntu-22.04`, `permissions: contents: write`.
 - Triggers: `push.tags: ['v*']`, `push.branches: ['main']` dengan `paths-ignore: ['docs/**', '**.md']`, dan `workflow_dispatch` dengan input `channel` (`rolling`/`stable`), `tag` (string opsional), dan `overwrite_existing` (boolean default `false`).
-- Langkah: install apt deps GPUI (`libfontconfig1-dev`, `libxcb1-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libasound2-dev`, `libudev-dev`, `libvulkan-dev`, `pkg-config`), resolve metadata (`stable`: tag `v*`, `DOLPHIN_BUILD_VERSION=${tag#v}`; `rolling`: `DOLPHIN_BUILD_VERSION=${pkg_ver}-rolling.${short_sha}`, `tag=rolling`), build `cargo build --release --bin hyperx-launcher`, verifikasi `readelf -V` max `GLIBC <= 2.35`, jalankan `scripts/package-release.sh`, lalu publish via `gh release`:
+- Langkah: install apt deps GPUI (`libfontconfig1-dev`, `libxcb1-dev`, `libxkbcommon-dev`, `libxkbcommon-x11-dev`, `libasound2-dev`, `libudev-dev`, `libvulkan-dev`, `pkg-config`), resolve metadata (`stable`: tag `v*`, `DOLPHIN_BUILD_VERSION=${tag#v}`; `rolling`: `DOLPHIN_BUILD_VERSION=${pkg_ver}-rolling.${short_sha}`, `tag=rolling`), build `cargo build --release --bin dolphin-launcher`, verifikasi `readelf -V` max `GLIBC <= 2.35`, jalankan `scripts/package-release.sh`, lalu publish via `gh release`:
   - `stable`: tolak bila release untuk tag tersebut sudah ada dan `overwrite_existing != true`; buat/update release bertag `v*` dengan `--latest`.
   - `rolling`: buat/update prerelease bertag `rolling` dengan `--prerelease --clobber` (tidak merebut *Latest*).
 
@@ -176,7 +176,7 @@ git commit -m "feat(dist): add release packager, POSIX curl installer, and Ubunt
 ### Task 3: Pure-Rust `crates/self-updater` Crate
 
 **Files:**
-- Modify: `Cargo.toml` (tambah `"crates/self-updater"` ke `members` dan `hyperx-self-updater = { path = "crates/self-updater" }` ke `[workspace.dependencies]`)
+- Modify: `Cargo.toml` (tambah `"crates/self-updater"` ke `members` dan `dolphin-self-updater = { path = "crates/self-updater" }` ke `[workspace.dependencies]`)
 - Create: `crates/self-updater/Cargo.toml`
 - Create: `crates/self-updater/build.rs`
 - Create: `crates/self-updater/src/lib.rs`
@@ -187,9 +187,9 @@ git commit -m "feat(dist): add release packager, POSIX curl installer, and Ubunt
 - Test: `crates/self-updater/tests/updater_integration.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_domain::{UpdateChannel, AppUpdateOperationState, AppUpdateStatus, BackendError}`.
-- Produces (`hyperx_self_updater`):
-  - `pub const DEFAULT_RELEASE_REPO: &str = "budicuy/hyperx-launcher";`
+- Consumes: `dolphin_domain::{UpdateChannel, AppUpdateOperationState, AppUpdateStatus, BackendError}`.
+- Produces (`dolphin_self_updater`):
+  - `pub const DEFAULT_RELEASE_REPO: &str = "budicuy/dolphin-launcher";`
   - `pub struct BuildInfo { pub version: &'static str, pub commit: &'static str, pub channel: &'static str, pub built_at: &'static str }` dengan `BuildInfo::current() -> Self` dan `format_cli_version(&self) -> String` (`"Dolphin Launcher <version> (<commit>, channel: <channel>)"`).
   - `pub struct InstallLayout { pub data_home: PathBuf, pub bin_dir: PathBuf, pub install_root: PathBuf, pub active_binary: PathBuf, pub backup_binary: PathBuf, pub meta_file: PathBuf, pub symlink_path: PathBuf, pub desktop_file: PathBuf, pub icons_hicolor_dir: PathBuf }` dengan `InstallLayout::resolve_from_env() -> Self` dan `InstallLayout::from_roots(data_home: PathBuf, bin_dir: PathBuf) -> Self`.
   - `pub struct InstallMeta { pub channel: UpdateChannel, pub version: String, pub commit_sha: String, pub managed_by: String, pub updated_at: String }` dengan `read_install_meta(&Path) -> Option<InstallMeta>` dan `write_install_meta(&Path, &InstallMeta) -> Result<(), BackendError>`.
@@ -202,13 +202,13 @@ git commit -m "feat(dist): add release packager, POSIX curl installer, and Ubunt
 
 - [ ] **Step 1: Scaffold crate `crates/self-updater` dan tulis test gagal (unit + integration)**
 
-Buat `Cargo.toml` crate (hanya memakai workspace deps eksisting: `hyperx-domain`, `reqwest`, `serde`, `serde_json`, `sha2`, `hex`, `tar`, `flate2`, `tempfile`, `tokio`, `chrono`) dan `build.rs` (memancarkan `DOLPHIN_BUILD_VERSION`, `DOLPHIN_BUILD_COMMIT`, `DOLPHIN_BUILD_CHANNEL`, `DOLPHIN_BUILD_TIMESTAMP`).
+Buat `Cargo.toml` crate (hanya memakai workspace deps eksisting: `dolphin-domain`, `reqwest`, `serde`, `serde_json`, `sha2`, `hex`, `tar`, `flate2`, `tempfile`, `tokio`, `chrono`) dan `build.rs` (memancarkan `DOLPHIN_BUILD_VERSION`, `DOLPHIN_BUILD_COMMIT`, `DOLPHIN_BUILD_CHANNEL`, `DOLPHIN_BUILD_TIMESTAMP`).
 
 Tulis test yang mem-pin seluruh perilaku kunci + Review Focus di `crates/self-updater/tests/updater_integration.rs` & unit tests:
 1. `rolling_to_stable_cross_channel_offers_update_even_when_semver_matches`: `BuildInfo { version: "0.1.0-rolling.abc123456789", commit: "abc123456789", channel: "rolling" }` dengan target `UpdateChannel::Stable` dan manifest `version: "0.1.0"` → `update_available == true` dan `is_channel_switch == true`.
 2. `stable_semver_and_rolling_commit_comparisons`: `0.1.0` vs `0.2.0` (`true`), `0.2.0` vs `0.2.0` (`false`), `rolling` commit beda (`true`), commit sama (`false`).
 3. `rejects_non_https_manifest_and_download_urls_unless_localhost_override`: tolak `http://evil.example/latest.json`, izinkan `http://127.0.0.1:...` saat override.
-4. `detect_install_manageability_flags_flatpak_and_system_paths`: cek `FLATPAK_ID` → `Unmanaged`, `/usr/local/bin/hyperx-launcher` → `Unmanaged`, `<layout.active_binary>` → `Managed`.
+4. `detect_install_manageability_flags_flatpak_and_system_paths`: cek `FLATPAK_ID` → `Unmanaged`, `/usr/local/bin/dolphin-launcher` → `Unmanaged`, `<layout.active_binary>` → `Managed`.
 5. `end_to_end_download_verify_and_atomic_apply_with_rollback_backup`: jalankan `tokio::net::TcpListener` lokal di `127.0.0.1`, sajikan `latest.json` + arsip `.tar.gz` valid (binary baru + desktop template + icon `512x512`), jalankan `fetch_manifest` + `download_and_apply_update`, pastikan:
    - binary aktif terganti isi baru dengan mode `0o755`,
    - `dolphin-launcher.prev` menyimpan isi binary lama,
@@ -216,11 +216,11 @@ Tulis test yang mem-pin seluruh perilaku kunci + Review Focus di `crates/self-up
    - `meta.json` ter-update,
    - tidak ada direktori `.staging-*` tersisa.
 6. `sha256_mismatch_and_tar_path_traversal_leave_active_binary_untouched`: uji dua kasus terpisah (SHA-256 salah & arsip `.tar.gz` berisi entri `../../evil` serta symlink escape) → keduanya kembalikan `Err`, binary aktif tidak berubah, tidak ada `.staging-*` tersisa.
-7. `perform_uninstall_and_purge_data_spares_games_and_prefixes`: uji `purge_data = false` (data `hyperx-launcher` utuh) dan `purge_data = true` (`config.json`, `cache`, `state`, `runners/`, `downloads/`, `runtime/` terhapus, sedangkan `games/` dan `prefixes/` tetap utuh dan tercatat di `UninstallReport`).
+7. `perform_uninstall_and_purge_data_spares_games_and_prefixes`: uji `purge_data = false` (data `dolphin-launcher` utuh) dan `purge_data = true` (`config.json`, `cache`, `state`, `runners/`, `downloads/`, `runtime/` terhapus, sedangkan `games/` dan `prefixes/` tetap utuh dan tercatat di `UninstallReport`).
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-self-updater`
+Run: `cargo test -p dolphin-self-updater`
 Expected: FAIL karena fungsi implementasi belum dibuat.
 
 - [ ] **Step 3: Implementasikan `version.rs`, `manifest.rs`, `apply.rs`, `uninstall.rs`, dan `lib.rs`**
@@ -232,7 +232,7 @@ Expected: FAIL karena fungsi implementasi belum dibuat.
 
 - [ ] **Step 4: Jalankan verifikasi test & clippy crate**
 
-Run: `cargo test -p hyperx-self-updater && cargo clippy -p hyperx-self-updater --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-self-updater && cargo clippy -p dolphin-self-updater --all-targets -- -D warnings`
 Expected: Semua unit & integration test PASS, 0 warning.
 
 - [ ] **Step 5: Commit**
@@ -264,7 +264,7 @@ Tambahkan test:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-system-tray`
+Run: `cargo test -p dolphin-system-tray`
 Expected: FAIL karena `EXIT_RESTART_FOR_UPDATE`, `sanitize_executable_path`, dan `build_restart_exec_command` belum ada.
 
 - [ ] **Step 3: Implementasikan `EXIT_RESTART_FOR_UPDATE`, `sanitize_executable_path`, `build_restart_exec_command`, dan cabang `exec()` di `run_tray_supervisor()`**
@@ -274,7 +274,7 @@ Expected: FAIL karena `EXIT_RESTART_FOR_UPDATE`, `sanitize_executable_path`, dan
 
 - [ ] **Step 4: Jalankan test & clippy**
 
-Run: `cargo test -p hyperx-system-tray && cargo clippy -p hyperx-system-tray --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-system-tray && cargo clippy -p dolphin-system-tray --all-targets -- -D warnings`
 Expected: PASS, 0 warning.
 
 - [ ] **Step 5: Commit**
@@ -289,22 +289,22 @@ git commit -m "feat(system-tray): handle EXIT_RESTART_FOR_UPDATE via in-place su
 ### Task 5: `backend-linux` Self-Update Ops, `app` CLI Flags (`--version`, `--uninstall`), Window `app_id`, & Restart Handoff
 
 **Files:**
-- Modify: `crates/backend-linux/Cargo.toml` (tambah `hyperx-self-updater`)
+- Modify: `crates/backend-linux/Cargo.toml` (tambah `dolphin-self-updater`)
 - Modify: `crates/backend-linux/src/state.rs` (tambah `app_update_op_in_progress: AtomicBool`, `app_update_status: Mutex<AppUpdateStatus>`)
 - Modify: `crates/backend-linux/src/ops/mod.rs`
 - Create: `crates/backend-linux/src/ops/app_update_ops.rs`
 - Modify: `crates/backend-linux/src/ops/runner_prefix_ops.rs` (terapkan patch `update_channel` & `auto_check_updates`, sinkron `meta.json` best-effort, reset `update_available` saat channel berubah)
 - Modify: `crates/backend-linux/src/lib.rs` (inisialisasi `app_update_status` + fallback channel awal dari `meta.json`, implementasikan 3 method `LauncherBackend`)
 - Create: `crates/backend-linux/tests/app_updater_e2e.rs`
-- Modify: `app/Cargo.toml` (tambah `hyperx-self-updater`)
+- Modify: `app/Cargo.toml` (tambah `dolphin-self-updater`)
 - Modify: `app/src/main.rs` (tangani `--version`/`-V` dan `--uninstall` `[--purge-data]` sebelum `run_tray_supervisor()`)
 - Modify: `app/src/window_lifecycle.rs` (`app_id: Some("dolphin-launcher".to_string())`, `title: Some("Dolphin Launcher".into())`, observe `restart_for_update_nonce` → flush logger, tutup window, `std::process::exit(EXIT_RESTART_FOR_UPDATE)`)
 
 **Interfaces:**
-- Consumes: `hyperx_self_updater::*` (Task 3), `hyperx_system_tray::EXIT_RESTART_FOR_UPDATE` (Task 4), `hyperx_domain::{AppUpdateStatus, UpdateChannel, BackendEvent}` (Task 1).
+- Consumes: `dolphin_self_updater::*` (Task 3), `dolphin_system_tray::EXIT_RESTART_FOR_UPDATE` (Task 4), `dolphin_domain::{AppUpdateStatus, UpdateChannel, BackendEvent}` (Task 1).
 - Produces:
   - Implementasi penuh `LinuxBackend::{check_app_update, install_app_update, request_restart_for_update}`.
-  - CLI `hyperx-launcher --version` / `-V` dan `hyperx-launcher --uninstall [--purge-data]`.
+  - CLI `dolphin-launcher --version` / `-V` dan `dolphin-launcher --uninstall [--purge-data]`.
   - Window Wayland `app_id = "dolphin-launcher"`, `title = "Dolphin Launcher"`, serta observer restart otomatis di `app/src/window_lifecycle.rs`.
 
 - [ ] **Step 1: Tulis integration test gagal di `crates/backend-linux/tests/app_updater_e2e.rs`**
@@ -318,7 +318,7 @@ Uji skenario berikut memakai `LinuxBackend::with_config(...)` pada `TempDir` + m
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-backend-linux --test app_updater_e2e`
+Run: `cargo test -p dolphin-backend-linux --test app_updater_e2e`
 Expected: FAIL karena `app_update_ops` belum diimplementasikan.
 
 - [ ] **Step 3: Implementasikan `app_update_ops.rs`, wiring `backend-linux`, dan update `app/src/main.rs` + `app/src/window_lifecycle.rs`**
@@ -330,7 +330,7 @@ Expected: FAIL karena `app_update_ops` belum diimplementasikan.
 
 - [ ] **Step 4: Jalankan verifikasi test & clippy**
 
-Run: `cargo test -p hyperx-backend-linux -p hyperx-app && cargo clippy -p hyperx-backend-linux -p hyperx-app --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-backend-linux -p dolphin-app && cargo clippy -p dolphin-backend-linux -p dolphin-app --all-targets -- -D warnings`
 Expected: Semua test PASS, 0 warning.
 
 - [ ] **Step 5: Commit**
@@ -367,7 +367,7 @@ Tambahkan test (memperluas `MockIslandSettingsBackend` untuk mencatat panggilan 
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui --lib dynamic_island::panels::settings_panel`
+Run: `cargo test -p dolphin-ui --lib dynamic_island::panels::settings_panel`
 Expected: FAIL karena helper/target baru belum ada.
 
 - [ ] **Step 3: Implementasikan startup check di `RootShell` & seksi "Launcher Updates" di Classic Settings**
@@ -377,7 +377,7 @@ Expected: FAIL karena helper/target baru belum ada.
 
 - [ ] **Step 4: Jalankan test & clippy**
 
-Run: `cargo test -p hyperx-ui --lib dynamic_island::panels::settings_panel && cargo clippy -p hyperx-ui --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-ui --lib dynamic_island::panels::settings_panel && cargo clippy -p dolphin-ui --all-targets -- -D warnings`
 Expected: PASS, 0 warning.
 
 - [ ] **Step 5: Commit**
@@ -410,7 +410,7 @@ Tambahkan test pada module test eksisting (`MockSettingsBackend`):
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui --lib gamepad_mode::settings_panel`
+Run: `cargo test -p dolphin-ui --lib gamepad_mode::settings_panel`
 Expected: FAIL karena item/baris fokus Launcher Updates belum ada.
 
 - [ ] **Step 3: Implementasikan grup "Launcher Updates" di `ui/src/gamepad_mode/settings_panel.rs`**
@@ -420,7 +420,7 @@ Expected: FAIL karena item/baris fokus Launcher Updates belum ada.
 
 - [ ] **Step 4: Jalankan verifikasi penuh workspace**
 
-Run: `cargo test -p hyperx-ui --lib gamepad_mode::settings_panel && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+Run: `cargo test -p dolphin-ui --lib gamepad_mode::settings_panel && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 Expected: Semua test & clippy PASS (0 warning, 0 failure).
 
 - [ ] **Step 5: Commit**

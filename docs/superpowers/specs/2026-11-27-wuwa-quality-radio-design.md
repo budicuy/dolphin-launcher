@@ -11,7 +11,7 @@ Proyek kecil–menengah lintas 7 crate (`components`, `domain`, `storage`, `cdn-
 ## Tujuan, Non-Tujuan, & Anti-Tujuan
 - **Tujuan:**
   1. **Komponen Radio reusable (`components/src/radio.rs`):**
-     - Karena `components/src/` belum memiliki komponen radio, buat komponen reusable `RadioItem` (di-export dari `hyperx_components`) memakai 100% `DesignTokens` (nol `px(...)` atau warna literal di luar `tokens.rs` agar lulus `static_token_audit`).
+     - Karena `components/src/` belum memiliki komponen radio, buat komponen reusable `RadioItem` (di-export dari `dolphin_components`) memakai 100% `DesignTokens` (nol `px(...)` atau warna literal di luar `tokens.rs` agar lulus `static_token_audit`).
      - Menampilkan indikator lingkaran radio `(•)` / `( )`, label utama, badge status berwarna opsional (`Installed` hijau `t.colors.success` / `Not Installed` merah `t.colors.danger`), teks sekunder kanan opsional (ukuran pack mis. `42.64 GB`), serta `.on_click(...)`.
   2. **Model & Persistensi `wuwa_quality` (`domain`, `storage`, `game-settings-ctrl`):**
      - Tambahkan field `pub wuwa_quality: String` (nilai valid: `""`, `"sd"`, `"hd"`, `"uhd"`) pada `InstallSettings`, `InstallSettingPatch` (`Option<String>`), dan `PersistedInstallSettings` (`#[serde(default)]`, 100% backward-compatible dengan `config.json` lama).

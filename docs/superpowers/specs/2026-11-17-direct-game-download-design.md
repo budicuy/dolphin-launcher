@@ -8,7 +8,7 @@
 
 ## 1. Latar Belakang & Tujuan
 
-Saat ini `hyperx-launcher` baru mendukung impor instalasi game yang sudah ada (`existing_install = true`) dengan versi placeholder `"Imported"`, data katalog & background masih statis (`dev_bg/...`), `add_install` menolak download baru, dan `add_repository`/`toggle_manifest` masih berupa stub.
+Saat ini `dolphin-launcher` baru mendukung impor instalasi game yang sudah ada (`existing_install = true`) dengan versi placeholder `"Imported"`, data katalog & background masih statis (`dev_bg/...`), `add_install` menolak download baru, dan `add_repository`/`toggle_manifest` masih berupa stub.
 
 Tujuan desain ini adalah menghadirkan fitur **Direct Game Download**, **Version-Aware Update**, dan **Cached Dynamic Background Media** yang lebih baik daripada pendekatan TwintailLauncher untuk **4 game utama server Global**:
 1. **Genshin Impact** (`genshin`)
@@ -111,7 +111,7 @@ pub struct GameManifestSpec {
 2. **Background Media (`launcher/index.json` → `background/<hash>/en.json`):**
    - Mengambil `functionCode.background` dari starter `https://prod-alicdn-gamestarter.kurogame.com/launcher/launcher/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/G153/index.json`, lalu memuat `.../launcher/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/G153/background/<hash>/en.json` untuk memperoleh `firstFrameImage` (WebP) dan `backgroundFile` (MP4 saat `backgroundFileType == 2`).
 3. **Versi Lokal WuWa:**
-   - Membaca marker versi lokal di folder game bila tersedia (mis. `launcherDownloadConfig.json` atau `.hyperx-manifest.json`), dan menulis `.hyperx-manifest.json` setelah Download/Update/Verify berhasil.
+   - Membaca marker versi lokal di folder game bila tersedia (mis. `launcherDownloadConfig.json` atau `.dolphin-manifest.json`), dan menulis `.dolphin-manifest.json` setelah Download/Update/Verify berhasil.
 
 ---
 
@@ -123,12 +123,12 @@ Modul `backend/linux/src/game_downloader.rs` mengelola eksekusi unduhan untuk mo
 - **Antrean 1 Job Aktif (`QueueSnapshot.running: Option<QueueJob>`):** Menjaga kontrak domain & UI tetap konsisten (1 game/runner aktif berjalan pada satu waktu, sisanya mengantre di `queued`). Nilai `global.max_concurrent_downloads` digunakan untuk menentukan jumlah worker paralel (chunk/file) dalam satu job (mis. 4–8 koneksi).
 - **Preflight Disk (`statvfs`):** Menghitung kebutuhan ruang aktual dari manifest (`required_bytes`) dan sisa ruang filesystem target `install_dir` sebelum memulai job; menolak bila ruang tidak memadai (kecuali pada `Update`/`Verify` yang hanya butuh ruang delta file berubah + buffer aman).
 
-### 5.2 Streaming Atomic & `.hyperx-manifest.json`
+### 5.2 Streaming Atomic & `.dolphin-manifest.json`
 - Tidak ada download arsip ZIP raksasa yang butuh 2× ruang disk.
 - Setiap chunk (Sophon) atau file (Kuro) diunduh melalui file temporer `<dest>.hxpart` (untuk Kuro juga mendukung HTTP `Range` resume bila didukung CDN), diverifikasi MD5-nya, lalu dilakukan **atomic rename** ke `<dest>`.
 - Mematuhi `global.max_download_speed_kbps` dan memancarkan `JobProgressSample` + `TelemetrySample` ke `QueueCoordinator`.
-- Setiap selesai `FreshInstall` / `Update` / `VerifyRepair`, launcher menulis **`.hyperx-manifest.json`** di `<install_dir>` berisi daftar path relatif file resmi yang dikelola launcher + versi terpasang.
-  - **Saat `Update`:** File usang yang ada di `.hyperx-manifest.json` sebelumnya tetapi tidak ada di manifest baru dapat dihapus dengan aman. File di luar manifest (mis. mod XXMI, shader preset, screenshot user) **tidak pernah disentuh**.
+- Setiap selesai `FreshInstall` / `Update` / `VerifyRepair`, launcher menulis **`.dolphin-manifest.json`** di `<install_dir>` berisi daftar path relatif file resmi yang dikelola launcher + versi terpasang.
+  - **Saat `Update`:** File usang yang ada di `.dolphin-manifest.json` sebelumnya tetapi tidak ada di manifest baru dapat dihapus dengan aman. File di luar manifest (mis. mod XXMI, shader preset, screenshot user) **tidak pernah disentuh**.
   - **Saat `FreshInstall` di-Cancel:** Hanya file `.hxpart`, file yang sudah terbuat dan tercatat di state download launcher, serta folder kosong yang dibuat launcher yang dibersihkan—tanpa menghapus folder existing user yang non-empty.
 
 ### 5.3 Persistent Pause, Resume, & Crash Recovery
@@ -189,7 +189,7 @@ Untuk menjamin latar belakang **tidak pernah blank hitam atau error** meskipun f
 
 2. **Pengaturan Mode Latar & Arsitektur Video Decoder Aman (`BackgroundStage`):**
    - Tambahkan preferensi `BackgroundMediaMode` (`Video` | `Image`) pada konfigurasi (default **Video** ketika user mengimpor atau mendownload game; dapat diubah di Pengaturan UI antara **Video** atau **Image**).
-   - Upgrade `BackgroundStage` ([background_stage.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/background_stage.rs)) agar mendukung pemuatan file gambar dari path disk absolut (`<cache_dir>/media/<game_id>/...`), efek blur lembut untuk placeholder saat media remote sedang diambil, serta abstraksi `VideoFrameSource` untuk memutar loop frame video (`~24–30 fps`, downscaled ke maksimal `1920x1080`) ke `RenderImage` tanpa memblokir UI thread.
+   - Upgrade `BackgroundStage` ([background_stage.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/background_stage.rs)) agar mendukung pemuatan file gambar dari path disk absolut (`<cache_dir>/media/<game_id>/...`), efek blur lembut untuk placeholder saat media remote sedang diambil, serta abstraksi `VideoFrameSource` untuk memutar loop frame video (`~24–30 fps`, downscaled ke maksimal `1920x1080`) ke `RenderImage` tanpa memblokir UI thread.
    - **Isolasi Decoder & Strategi Bundle Minimal FFmpeg:** Video asli ke-4 game menggunakan **VP9 1080p** (HoYoverse `.webm`) dan **H.264 3840×2280** (Wuthering Waves `.mp4`). Agar keamanan memori aplikasi Rust tidak tercemar unsafe C FFI namun tetap kompatibel di seluruh distribusi Linux meski OS user belum memasang FFmpeg:
      - Backend decoder dijalankan di **proses anak terpisah (*sandboxed child sidecar*)** — memori Rust tetap 100% aman dari C memory bugs.
      - Resolver sidecar memprioritaskan binary **FFmpeg minimal ter-bundle** (`<exe_dir>/ffmpeg` → `<exe_dir>/bin/ffmpeg` → `<data_dir>/tools/ffmpeg`) baru fallback ke `ffmpeg` di `$PATH` sistem (bukan sebaliknya: binary bundled yang ringkas diutamakan bila tersedia).
@@ -206,12 +206,12 @@ Untuk menjamin latar belakang **tidak pernah blank hitam atau error** meskipun f
 - **`backend/api` & `backend/mock`:**
   - Tambah method preflight ukuran & sinkronisasi/verifikasi (`resolve_install_plan`, `check_game_updates`, `verify_install`, atau perluasan `GameAction`) serta dukungan media cache path pada `InstallDetails`/`InstallCard`.
 - **`backend/linux`:**
-  - Modul baru: `game_manifest.rs` (built-in + HTTPS JSON repo override), `sophon.rs` (`getGameBranches` + `getBuild` + `getAllGameBasicInfo` + protobuf `.zstd` parser), `kuro_cdn.rs` (`index.json` + `resource.json` + media `en.json`), `media_cache.rs` (fetch & disk cache gambar/video hanya pada 3 momen pemicu), dan `game_downloader.rs` (preflight `statvfs`, pool worker, `.hxpart` atomic write, `.hyperx-manifest.json`, resume persisten, delta diff update & verify).
+  - Modul baru: `game_manifest.rs` (built-in + HTTPS JSON repo override), `sophon.rs` (`getGameBranches` + `getBuild` + `getAllGameBasicInfo` + protobuf `.zstd` parser), `kuro_cdn.rs` (`index.json` + `resource.json` + media `en.json`), `media_cache.rs` (fetch & disk cache gambar/video hanya pada 3 momen pemicu), dan `game_downloader.rs` (preflight `statvfs`, pool worker, `.hxpart` atomic write, `.dolphin-manifest.json`, resume persisten, delta diff update & verify).
 - **`frontend/ui_shell`:**
-  - [download_game.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/popups/download_game.rs): mode `Download New Game` tampilkan ukuran riil dari `resolve_install_plan` & disk tersedia plus daftar centang **Optional Voice-Over Packs** (hanya muncul bila `optional_packages` tidak kosong; memengaruhi estimasi `Required`); mode `Import Existing` tambah toggle opsional **"Verify & Sync Version Now"**.
-  - [game_settings.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/popups/game_settings.rs) & Global Settings: tombol **Check Updates**, **Verify / Repair Files**, serta opsi **Background Mode (`Video` / `Image`)**.
-  - [background_stage.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/background_stage.rs): dukung path cache disk lokal + loop player frame video dengan fallback otomatis ke gambar statis cache.
-  - [repos_panel.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/island_panels/repos_panel.rs) & [mod.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/popups/mod.rs): sesuaikan validasi & alur URL HTTPS manifest JSON.
+  - [download_game.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/popups/download_game.rs): mode `Download New Game` tampilkan ukuran riil dari `resolve_install_plan` & disk tersedia plus daftar centang **Optional Voice-Over Packs** (hanya muncul bila `optional_packages` tidak kosong; memengaruhi estimasi `Required`); mode `Import Existing` tambah toggle opsional **"Verify & Sync Version Now"**.
+  - [game_settings.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/popups/game_settings.rs) & Global Settings: tombol **Check Updates**, **Verify / Repair Files**, serta opsi **Background Mode (`Video` / `Image`)**.
+  - [background_stage.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/background_stage.rs): dukung path cache disk lokal + loop player frame video dengan fallback otomatis ke gambar statis cache.
+  - [repos_panel.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/island_panels/repos_panel.rs) & [mod.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/popups/mod.rs): sesuaikan validasi & alur URL HTTPS manifest JSON.
 
 ---
 

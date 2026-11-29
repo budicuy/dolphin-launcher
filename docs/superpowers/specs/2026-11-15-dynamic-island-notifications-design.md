@@ -31,14 +31,14 @@ Menggantikan pola notifikasi lama dan kontrol artwork multi-gambar di layar utam
 ## 2. Pembersihan Kontrol Artwork Lama & Posisi Global Dynamic Island
 
 ### 2.1 Penghapusan `BackgroundControls`
-- Menghapus file [background_controls.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/background_controls.rs) dan ekspornya di [views/mod.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/mod.rs).
-- Menghapus field `background_controls`, observer `bg_controls_for_lib`, dan rendering `background_controls_anchor` dari [root_shell.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/root_shell.rs).
-- Tetap mempertahankan fungsi [resolve_background_asset_path](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/mod.rs#L128-L143) sebagai pemetaan satu artwork default per game saat `banner_url` kosong.
-- Menghapus pembungkus `div().pt(t.scale.hud_top_clearance())` pada `SessionStatusOverlay` di [home_overlays.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/home_overlays.rs#L1056-L1058) agar baris HUD atas (`LimitedBanner` kiri & `SessionStatusOverlay` kanan) sejajar simetris.
-- Menghapus token mati `hud_top_clearance_px` dan `hud_toast_bottom_offset_px` dari [tokens.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_kit/src/tokens.rs) serta memperbarui unit test terkait.
+- Menghapus file [background_controls.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/background_controls.rs) dan ekspornya di [views/mod.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/mod.rs).
+- Menghapus field `background_controls`, observer `bg_controls_for_lib`, dan rendering `background_controls_anchor` dari [root_shell.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/root_shell.rs).
+- Tetap mempertahankan fungsi [resolve_background_asset_path](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/mod.rs#L128-L143) sebagai pemetaan satu artwork default per game saat `banner_url` kosong.
+- Menghapus pembungkus `div().pt(t.scale.hud_top_clearance())` pada `SessionStatusOverlay` di [home_overlays.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/home_overlays.rs#L1056-L1058) agar baris HUD atas (`LimitedBanner` kiri & `SessionStatusOverlay` kanan) sejajar simetris.
+- Menghapus token mati `hud_top_clearance_px` dan `hud_toast_bottom_offset_px` dari [tokens.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_kit/src/tokens.rs) serta memperbarui unit test terkait.
 
 ### 2.2 Penempatan & Urutan Z-Layer di `RootShell`
-`NotificationIsland` dipasang sebagai **Layer 7 (paling depan)** pada container utama [RootShell](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/root_shell.rs):
+`NotificationIsland` dipasang sebagai **Layer 7 (paling depan)** pada container utama [RootShell](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/root_shell.rs):
 
 ```text
 +-----------------------------------------------------------------------------+
@@ -164,7 +164,7 @@ Otomatis aktif saat `!active_toasts.is_empty()` dan tidak sedang berada di `Hist
 - Mengembang mulus ke lebar `t.scale.island_expanded_width()` (`480.0px`) atau lebar konsisten Island expanded.
 - **Kontrol di Dalam Panel:**
   1. **Preview Avatar Lingkaran Besar:** Ukuran `t.scale.avatar_lg()` (`64.0px`), lingkaran penuh berbingkai border kuat.
-  2. **Input Nama Tampilan Opsional:** Menggunakan komponen `TextInput` dari `hyperx-ui-kit` (default `"Player"`, otomatis disinkronkan/disimpan ketika pengguna mengetik atau selesai edit). Nama ini dipakai untuk inisial monogram default dan tooltip avatar.
+  2. **Input Nama Tampilan Opsional:** Menggunakan komponen `TextInput` dari `dolphin-ui-kit` (default `"Player"`, otomatis disinkronkan/disimpan ketika pengguna mengetik atau selesai edit). Nama ini dipakai untuk inisial monogram default dan tooltip avatar.
   3. **Tombol `"Choose Photo..."`:** Membuka native file picker OS via `cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Select Profile Photo".into()) })`:
      - Memvalidasi file dapat dibaca dan didekode oleh crate `image` (`png`, `jpg`, `jpeg`, `webp`). Jika gagal/bukan gambar valid, menampilkan error notification dengan `detail_log` penyebab kegagalannya.
      - Memperkecil proporsional maksimal `256x256` piksel dan menyimpan salinannya sebagai PNG mandiri di direktori profil lokal (`avatar-<epoch_ms>.png` sambil menghapus `avatar-*.png` lama), sehingga:
@@ -210,16 +210,16 @@ Tambahkan konstruktor pembantu `BackendEvent::info_toast(...)` dan `BackendEvent
 - Fungsi murni `format_copyable_log(toast, log_file)` menghasilkan payload lengkap siap tempel ke GitHub Issue (`[TIMESTAMP] [LEVEL] [source] summary` + `Detail:\n...` + `Log Dir / File`).
 
 ### 4.3 `SessionFileLogger`: Penulisan `.log` Nyata (Opsi 1)
-- **Direktori Log:** `HYPERX_LOG_DIR` -> `$XDG_STATE_HOME/hyperx-launcher/logs` -> `$HOME/.local/state/hyperx-launcher/logs` -> fallback `temp_dir/hyperx-launcher/logs`.
+- **Direktori Log:** `DOLPHIN_LOG_DIR` -> `$XDG_STATE_HOME/dolphin-launcher/logs` -> `$HOME/.local/state/dolphin-launcher/logs` -> fallback `temp_dir/dolphin-launcher/logs`.
 - **Format & Waktu:** Menggunakan crate `chrono` (yang sudah ada di `Cargo.lock` proyek sebagai `0.4.45`) untuk timestamp UTC ISO-8601 (`%Y-%m-%dT%H:%M:%SZ`) pada file `.log` dan `chrono::Local` (`%H:%M`) untuk jam lokal UI Dynamic Island.
-- **File Harian & Retensi:** `hyperx-YYYY-MM-DD.log`, rotasi ukuran pada `5 MiB` ke `.prev.log`, retensi maks `7` file log harian terbaru, penulisan *non-blocking* lewat background worker thread `std::sync::mpsc` dengan `flush()` untuk sinkronisasi test. Kegagalan tulis disk dicatat ke stderr satu kali tanpa memicu loop toast rekursif.
+- **File Harian & Retensi:** `dolphin-YYYY-MM-DD.log`, rotasi ukuran pada `5 MiB` ke `.prev.log`, retensi maks `7` file log harian terbaru, penulisan *non-blocking* lewat background worker thread `std::sync::mpsc` dengan `flush()` untuk sinkronisasi test. Kegagalan tulis disk dicatat ke stderr satu kali tanpa memicu loop toast rekursif.
 
 ### 4.4 `UserProfileStore`: Persistensi Profil Lokal
 - **Direktori Konfigurasi (`resolve_profile_dir`):**
-  1. `HYPERX_PROFILE_DIR` (env override untuk testing/portabel)
-  2. `$XDG_CONFIG_HOME/hyperx-launcher`
-  3. `$HOME/.config/hyperx-launcher`
-  4. Fallback `std::env::temp_dir().join("hyperx-launcher/profile")`
+  1. `DOLPHIN_PROFILE_DIR` (env override untuk testing/portabel)
+  2. `$XDG_CONFIG_HOME/dolphin-launcher`
+  3. `$HOME/.config/dolphin-launcher`
+  4. Fallback `std::env::temp_dir().join("dolphin-launcher/profile")`
 - **File `profile.conf`:** Format key-value UTF-8 sederhana bebas dependensi parser baru (`display_name=...`, `avatar_kind=default|preset|custom`, `avatar_value=...`).
 - **Keamanan & Ketahanan:**
   - Ketika aplikasi startup, `UserProfileStore::load()` membaca `profile.conf`. Jika `avatar_kind=custom` namun file PNG-nya tidak lagi ada di disk atau rusak, otomatis fallback aman ke `ProfileAvatar::DefaultInitial` tanpa crash.
@@ -238,7 +238,7 @@ Tambahkan konstruktor pembantu `BackendEvent::info_toast(...)` dan `BackendEvent
 ## 5. Komponen UI Baru, Animasi, Dependensi, & Token
 
 ### 5.1 `GrabScrollContainer` (`frontend/ui_kit/src/grab_scroll.rs`)
-- Diekspor dari `hyperx-ui-kit` untuk kartu toast panjang (`ActiveToasts`) maupun daftar riwayat (`HistoryExpanded`).
+- Diekspor dari `dolphin-ui-kit` untuk kartu toast panjang (`ActiveToasts`) maupun daftar riwayat (`HistoryExpanded`).
 - Menggunakan `.overflow_y_scroll().track_scroll(scroll_handle)` dari GPUI (wheel/trackpad scroll mulus tanpa *scrollbar*).
 - Mendukung *grab-to-scroll* berbasis `GrabDragState` (`Rc<RefCell<...>>`) lewat `on_mouse_down(MouseButton::Left)`, `on_mouse_move_all` (tetap mulus meski kursor keluar sedikit dari container selama drag), dan `on_mouse_up_all` (reset bersih di mana pun pointer dilepas).
 - Mengaktifkan *dragging* hanya setelah perpindahan vertikal `>= t.scale.toast_drag_threshold_px` (`4.0px`) agar klik tombol di dalamnya (`Copy`, `[X]`) tidak terganggu, ditambah `cx.stop_propagation()` pada tiap tombol aksi.
@@ -274,7 +274,7 @@ Tambahkan konstruktor pembantu `BackendEvent::info_toast(...)` dan `BackendEvent
     - `avatar_sm_px` (`26.0`)
     - `avatar_preset_px` (`36.0`)
     - `avatar_lg_px` (`64.0`)
-  - Tidak ada literal `px(...)` maupun warna `hsla(...)`/`rgb(...)` di luar `tokens.rs`, lolos tes audit statis di [cli_and_startup.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/app/tests/cli_and_startup.rs).
+  - Tidak ada literal `px(...)` maupun warna `hsla(...)`/`rgb(...)` di luar `tokens.rs`, lolos tes audit statis di [cli_and_startup.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/app/tests/cli_and_startup.rs).
 
 ---
 

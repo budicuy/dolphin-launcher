@@ -2,17 +2,17 @@
 
 > **For agentic workers:** Mode eksekusi default sesuai aturan workspace adalah **Swarm-driven (`gemini-4-hydrogen-low` workers per wave + `gemini-4-neon-high` final verifier)** dengan disiplin TDD (`superpowers:test-driven-development`), `superpowers:requesting-code-review`, dan `superpowers:verification-before-completion`. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Membangun crate headless baru `crates/gamepad` (`hyperx-gamepad`) berbasis `gilrs` (ABXY XPad mode untuk Legion Go, ROG Ally, Steam Deck, dan Xbox controller) serta mengintegrasikan navigasi handheld penuh, auto `InputMode` (`Gamepad` ↔ `Pointer`), `GamepadHintBar`, dan dual-layer *Game Focus + Window Focus Gate* ke seluruh permukaan UI `hyperx-launcher`.
+**Goal:** Membangun crate headless baru `crates/gamepad` (`dolphin-gamepad`) berbasis `gilrs` (ABXY XPad mode untuk Legion Go, ROG Ally, Steam Deck, dan Xbox controller) serta mengintegrasikan navigasi handheld penuh, auto `InputMode` (`Gamepad` ↔ `Pointer`), `GamepadHintBar`, dan dual-layer *Game Focus + Window Focus Gate* ke seluruh permukaan UI `dolphin-launcher`.
 
 **Architecture:** `crates/gamepad` menjalankan satu OS thread blocking (`gilrs` tanpa force-feedback) yang mengalirkan event `Copy` melalui `async_channel::bounded(64)` melewati pure-Rust `GamepadStateMachine` (deadzone `0.40`/`0.20`, axial dominance, repeat `400ms`/`120ms`, scroll `60ms`) dan `GamepadFocusGate`. Di lapisan UI, `RootShell` menerima `GamepadServiceEvent`, menjaga global `GamepadInputMode`, merutekan `GamepadCommand` berdasarkan prioritas Z-stack (Setup Screen → Dynamic Island 4 panel → Dialog → Game Settings → Download Wizard → Context Menu → Home Stage/Sidebar), dan merender `GamepadHintBar` berbasis `DesignTokens`.
 
 **Tech Stack:** Rust 2024, `gilrs = "0.11.2"` (`default-features = false`, Linux `evdev` + `libudev 262`), `async-channel 2.5.0`, GPUI (`gpui-ce 0.3.0`).
 
-**Spec:** [docs/superpowers/specs/2026-11-27-gamepad-handheld-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-27-gamepad-handheld-design.md)
+**Spec:** [docs/superpowers/specs/2026-11-27-gamepad-handheld-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-27-gamepad-handheld-design.md)
 
 ## Global Constraints
 
-- `crates/gamepad` wajib memakai `#![forbid(unsafe_code)]` dan 100% headless (nol dependency `gpui`, `hyperx-components`, atau `hyperx-ui`).
+- `crates/gamepad` wajib memakai `#![forbid(unsafe_code)]` dan 100% headless (nol dependency `gpui`, `dolphin-components`, atau `dolphin-ui`).
 - Dependency `gilrs` dideklarasikan di root `Cargo.toml` sebagai `gilrs = { version = "0.11.2", default-features = false }` dan tidak memanggil API force-feedback/rumble.
 - Channel komunikasi worker → UI wajib bounded (`async_channel::bounded(64)`) dengan `try_send`; seluruh tipe event & command (`GamepadButton`, `GamepadAxis`, `Direction`, `GamepadCommand`, `GamepadServiceEvent`, `InputMode`) wajib `Copy` tanpa alokasi heap.
 - `GamepadServiceHandle::Drop` wajib menyetel `stop_flag` dan men-`join()` thread worker secara deterministik; kegagalan `Gilrs::new()` wajib terdegradasi menjadi no-op tanpa panic.
@@ -47,10 +47,10 @@
 
 ---
 
-### Task 1: Headless `crates/gamepad` (`hyperx-gamepad`) — State Machine, Focus Gate & `gilrs` Worker
+### Task 1: Headless `crates/gamepad` (`dolphin-gamepad`) — State Machine, Focus Gate & `gilrs` Worker
 
 **Files:**
-- Modify: `Cargo.toml` (tambahkan `"crates/gamepad"` ke `[workspace.members]`, `hyperx-gamepad = { path = "crates/gamepad" }` dan `gilrs = { version = "0.11.2", default-features = false }` ke `[workspace.dependencies]`)
+- Modify: `Cargo.toml` (tambahkan `"crates/gamepad"` ke `[workspace.members]`, `dolphin-gamepad = { path = "crates/gamepad" }` dan `gilrs = { version = "0.11.2", default-features = false }` ke `[workspace.dependencies]`)
 - Create: `crates/gamepad/Cargo.toml`
 - Create: `crates/gamepad/src/types.rs`
 - Create: `crates/gamepad/src/config.rs`
@@ -74,7 +74,7 @@
   - `pub struct GamepadService;` with `pub fn start(config: GamepadConfig) -> (GamepadServiceHandle, async_channel::Receiver<GamepadServiceEvent>, Arc<GamepadFocusGate>)`
 
 - [ ] **Step 1: Scaffold `crates/gamepad/Cargo.toml` dan daftarkan di root `Cargo.toml`**
-  - Tambahkan `"crates/gamepad"` ke `workspace.members` serta `hyperx-gamepad` dan `gilrs = { version = "0.11.2", default-features = false }` ke `workspace.dependencies`.
+  - Tambahkan `"crates/gamepad"` ke `workspace.members` serta `dolphin-gamepad` dan `gilrs = { version = "0.11.2", default-features = false }` ke `workspace.dependencies`.
   - Di `crates/gamepad/Cargo.toml`, dependensi hanya `async-channel = { workspace = true }` dan `gilrs = { workspace = true }`.
 
 - [ ] **Step 2: Write failing unit tests di `crates/gamepad/src/state_machine.rs` dan `crates/gamepad/src/lib.rs`**
@@ -87,8 +87,8 @@
     - `focus_gate_blocks_when_game_running_or_window_inactive_and_resets_repeats` (verifikasi `GamepadFocusGate` + skenario Review Focus #1: `reset_held_inputs()` menghentikan repeat saat gate tertutup).
     - `service_handle_drops_cleanly_and_channel_is_bounded_64` (start → drop tidak hang; bounded capacity 64 tidak panic saat `try_send` penuh).
 
-- [ ] **Step 3: Run `cargo test -p hyperx-gamepad` untuk memastikan merah (compile fail / test fail)**
-  - Run: `cargo test -p hyperx-gamepad`
+- [ ] **Step 3: Run `cargo test -p dolphin-gamepad` untuk memastikan merah (compile fail / test fail)**
+  - Run: `cargo test -p dolphin-gamepad`
   - Expected: FAIL karena implementasi belum ditulis.
 
 - [ ] **Step 4: Implementasikan `types.rs`, `config.rs`, `state_machine.rs`, `gilrs_worker.rs`, dan `lib.rs`**
@@ -101,7 +101,7 @@
     - Map `gilrs::Button` → `GamepadButton` dan `gilrs::Axis` → `GamepadAxis` (abaikan tombol/axis lain).
 
 - [ ] **Step 5: Verify `crates/gamepad`**
-  - Run: `cargo clippy -p hyperx-gamepad --all-targets -- -D warnings && cargo test -p hyperx-gamepad`
+  - Run: `cargo clippy -p dolphin-gamepad --all-targets -- -D warnings && cargo test -p dolphin-gamepad`
   - Expected: 0 warnings, seluruh unit test PASS.
 
 ---
@@ -128,8 +128,8 @@
   - `gamepad_glyph_labels_match_abxy_xpad_spec` (`ButtonA` → `"A"`, `ButtonB` → `"B"`, `ButtonX` → `"X"`, `ButtonY` → `"Y"`, `DPad` → `"D-Pad"`, `RightStick` → `"R-Stick"`, `Bumpers` → `"LB/RB"`, `View` → `"View"`, `Menu` → `"Menu"`).
   - `gamepad_tokens_define_positive_scales_and_soft_semantic_colors` (memastikan `success_soft`, `info_soft`, `gamepad_badge_height_px > 0.0`, `gamepad_scroll_step_px >= 48.0`, `gamepad_pointer_move_threshold_px == 8.0`).
 
-- [ ] **Step 2: Run `cargo test -p hyperx-components` untuk verifikasi merah**
-  - Run: `cargo test -p hyperx-components`
+- [ ] **Step 2: Run `cargo test -p dolphin-components` untuk verifikasi merah**
+  - Run: `cargo test -p dolphin-components`
   - Expected: FAIL sebelum implementasi.
 
 - [ ] **Step 3: Tambahkan token gamepad di `components/src/tokens.rs`**
@@ -146,7 +146,7 @@
   - Zero literal `px(` atau `hsla(`/`rgb(`/`rgba(`.
 
 - [ ] **Step 6: Verify `components` + static token audit**
-  - Run: `cargo clippy -p hyperx-components --all-targets -- -D warnings && cargo test -p hyperx-components && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
+  - Run: `cargo clippy -p dolphin-components --all-targets -- -D warnings && cargo test -p dolphin-components && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
   - Expected: 0 warnings, seluruh test PASS.
 
 ---
@@ -154,12 +154,12 @@
 ### Task 3: UI Gamepad Primitives (`ui/src/gamepad.rs`)
 
 **Files:**
-- Modify: `ui/Cargo.toml` (tambahkan `hyperx-gamepad = { workspace = true }`)
+- Modify: `ui/Cargo.toml` (tambahkan `dolphin-gamepad = { workspace = true }`)
 - Modify: `ui/src/lib.rs` (ekspor `pub mod gamepad;`)
 - Create: `ui/src/gamepad.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_gamepad::{Direction, GamepadCommand, InputMode}`, `hyperx_components::{GamepadGlyph, GamepadHint, ThemeExt}`
+- Consumes: `dolphin_gamepad::{Direction, GamepadCommand, InputMode}`, `dolphin_components::{GamepadGlyph, GamepadHint, ThemeExt}`
 - Produces:
   - `pub struct GamepadInputMode { pub mode: InputMode, pub last_gamepad_pointer_pos: Option<gpui::Point<gpui::Pixels>> }` implementing `gpui::Global`
   - `pub fn init_gamepad_input_mode(cx: &mut App)`
@@ -178,7 +178,7 @@
   - `cycle_index_wraps_forward_and_backward_and_handles_empty`.
   - `build_gamepad_hints_matches_each_surface_context` (cek HomeStage installed vs catalog, GameSettings normal vs editing vs confirm, DynamicIsland normal vs inline confirm, SetupScreen, DialogOverlay, ContextMenu).
 
-- [ ] **Step 2: Run `cargo test -p hyperx-ui gamepad` untuk verifikasi merah**
+- [ ] **Step 2: Run `cargo test -p dolphin-ui gamepad` untuk verifikasi merah**
   - Expected: FAIL sebelum implementasi.
 
 - [ ] **Step 3: Implementasikan `ui/src/gamepad.rs`, tambahkan dep di `ui/Cargo.toml`, dan ekspor di `ui/src/lib.rs`**
@@ -186,7 +186,7 @@
   - `should_switch_to_pointer`: hitung jarak Euclidean/squared antara `last_pos` dan `next_pos`; kembalikan `true` hanya jika `>= threshold_px` (jika `last_pos` adalah `None`, simpan posisi awal dulu dan kembalikan `false` agar frame pertama mouse move setelah mode gamepad tidak langsung memicu reset!).
 
 - [ ] **Step 4: Verify `ui/src/gamepad.rs`**
-  - Run: `cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo test -p hyperx-ui gamepad`
+  - Run: `cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo test -p dolphin-ui gamepad`
   - Expected: 0 warnings, seluruh test PASS.
 
 ---
@@ -201,7 +201,7 @@
 - Modify: `ui/src/setup_screen/mod.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
+- Consumes: `dolphin_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
 - Produces:
   - `Sidebar::select_adjacent_game(&self, delta: isize, cx: &mut Context<Self>) -> bool` (wrap-around mengikuti urutan visual: semua `installs`, dilanjutkan `catalog` yang belum terinstal)
   - `HomeOverlaysView::trigger_primary_action(&mut self, cx: &mut Context<Self>) -> bool`
@@ -226,7 +226,7 @@
   - `SetupScreen`: bungkus konten card dengan `ScrollHandle` (vertical scroll), kelola `focused_target_idx: Option<usize>` + `edit_state: TwoStageEditState`, tampilkan focus ring `t.colors.border_focus` pada kontrol terfokus saat gamepad aktif, `A` pada `TextInput` masuk edit & fokus handle, `A` pada `Browse` panggil `path_input.update(cx, |p, cx| p.browse(cx))`, `B` keluar edit dulu.
 
 - [ ] **Step 3: Verify Task 4**
-  - Run: `cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo test -p hyperx-ui`
+  - Run: `cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo test -p dolphin-ui`
   - Expected: 0 warnings, seluruh test PASS.
 
 ---
@@ -239,7 +239,7 @@
 - Modify: `ui/src/popups/game_settings/tabs.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
+- Consumes: `dolphin_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
 - Produces:
   - `GameSettingsModal::handle_gamepad_command(&mut self, cmd: GamepadCommand, window: &mut Window, cx: &mut Context<Self>) -> bool`
   - `GameSettingsModal::is_editing_text(&self) -> bool`
@@ -272,7 +272,7 @@
   - Render focus ring `t.colors.border_focus` pada target yang sedang dipilih gamepad (dan tombol Cancel/Confirm pada confirmation overlay).
 
 - [ ] **Step 3: Verify Task 5**
-  - Run: `cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo test -p hyperx-ui game_settings`
+  - Run: `cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo test -p dolphin-ui game_settings`
   - Expected: 0 warnings, seluruh test PASS.
 
 ---
@@ -284,7 +284,7 @@
 - Modify: `ui/src/popups/download_wizard/view.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
+- Consumes: `dolphin_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
 - Produces:
   - `DownloadGameModal::handle_gamepad_command(&mut self, cmd: GamepadCommand, window: &mut Window, cx: &mut Context<Self>) -> bool`
   - `DownloadGameModal::is_editing_text(&self) -> bool`
@@ -305,7 +305,7 @@
   - Di `view.rs`: pasang `track_scroll(&self.body_scroll)` pada container scrollable modal dan render focus ring `t.colors.border_focus` pada elemen terfokus.
 
 - [ ] **Step 3: Verify Task 6**
-  - Run: `cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo test -p hyperx-ui download`
+  - Run: `cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo test -p dolphin-ui download`
   - Expected: 0 warnings, seluruh test PASS.
 
 ---
@@ -321,7 +321,7 @@
 - Modify: `ui/src/notifications/history_panel.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
+- Consumes: `dolphin_gamepad::{Direction, GamepadCommand}`, `crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad}`, `PathInput::browse_focus_handle`
 - Produces:
   - `NotificationIsland::is_expanded(&self) -> bool`
   - `NotificationIsland::is_editing_text(&self, cx: &App) -> bool`
@@ -366,7 +366,7 @@
     - `Navigate` / `Confirm` → delegasikan ke panel aktif (`Downloads`, `Settings`, `History`, `Profile`).
 
 - [ ] **Step 5: Verify Task 7**
-  - Run: `cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo test -p hyperx-ui`
+  - Run: `cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo test -p dolphin-ui`
   - Expected: 0 warnings, seluruh test PASS.
 
 ---
@@ -375,13 +375,13 @@
 
 **Files:**
 - Modify: `ui/src/root_shell/mod.rs`
-- Modify: `app/Cargo.toml` (tambahkan `hyperx-gamepad = { workspace = true }` & `async-channel = { workspace = true }`)
+- Modify: `app/Cargo.toml` (tambahkan `dolphin-gamepad = { workspace = true }` & `async-channel = { workspace = true }`)
 - Modify: `app/src/window_lifecycle.rs`
 - Modify: `app/src/main.rs`
 - Create: `app/tests/gamepad_integration.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_gamepad::{GamepadCommand, GamepadConfig, GamepadFocusGate, GamepadService, GamepadServiceEvent, GamepadServiceHandle, InputMode}`, `hyperx_components::{GamepadHintBar}`, `crate::gamepad::{GamepadHintContext, build_gamepad_hints, current_input_mode, init_gamepad_input_mode, set_input_mode, should_switch_to_pointer}`, seluruh handler gamepad dari Tasks 4–7
+- Consumes: `dolphin_gamepad::{GamepadCommand, GamepadConfig, GamepadFocusGate, GamepadService, GamepadServiceEvent, GamepadServiceHandle, InputMode}`, `dolphin_components::{GamepadHintBar}`, `crate::gamepad::{GamepadHintContext, build_gamepad_hints, current_input_mode, init_gamepad_input_mode, set_input_mode, should_switch_to_pointer}`, seluruh handler gamepad dari Tasks 4–7
 - Produces:
   - `RootShell::attach_gamepad_channel(&mut self, rx: async_channel::Receiver<GamepadServiceEvent>, gate: Arc<GamepadFocusGate>, window: &mut Window, cx: &mut Context<Self>)` (tanpa mengubah signature `RootShell::new(...)` / `RootShell::new_with_profile_store(...)`)
   - `RootShell::dispatch_gamepad_command(&mut self, cmd: GamepadCommand, window: &mut Window, cx: &mut Context<Self>) -> bool` (publik agar bisa diuji langsung secara deterministik di integration test!)

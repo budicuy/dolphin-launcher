@@ -10,7 +10,7 @@ Saat pengguna mengimpor instalasi game eksisting yang memiliki struktur direktor
 
 ### Tujuan Utama
 - Memilih **folder game langsung** saat *Import Existing Installation* tanpa mewajibkan memilih file `.exe` di alur normal.
-- Memisahkan seluruh logika import menjadi modul independen (sejajar dengan pola [game_focus.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/game_focus.rs)) baik di backend ([game_import.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/backend/linux/src/game_import.rs)) maupun aturan modal UI ([import_rules.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/popups/download_game/import_rules.rs)).
+- Memisahkan seluruh logika import menjadi modul independen (sejajar dengan pola [game_focus.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/game_focus.rs)) baik di backend ([game_import.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/backend/linux/src/game_import.rs)) maupun aturan modal UI ([import_rules.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/popups/download_game/import_rules.rs)).
 - Memancarkan progres ter-throttle per-chunk dari dalam worker download dan proses hashing file besar agar UI terus bergerak mulus.
 - Menghitung `Net` (unduhan jaringan), `Disk` (baca-verifikasi + tulis disk), dan `ETA` secara terpisah menggunakan *sliding window* terbaru (~2 detik) dari delta byte aktual.
 
@@ -43,7 +43,7 @@ Mengisolasi seluruh logika *Import Existing* dari `ops/library_ops.rs`:
   - `normalize_game_root(selected_dir: &Path, spec: Option<&GameManifestSpec>) -> PathBuf`
   - Menghasilkan `{ root_dir, executable_path, detected_version }`.
 - **Aturan normalisasi `root_dir`:**
-  1. Jika `selected_dir` sudah mengandung `.hyperx-manifest.json`, penanda versi lokal (`config.ini` / `launcherDownloadConfig.json`), atau `<selected_dir>/<spec.executable_rel_path>` -> gunakan `selected_dir`.
+  1. Jika `selected_dir` sudah mengandung `.dolphin-manifest.json`, penanda versi lokal (`config.ini` / `launcherDownloadConfig.json`), atau `<selected_dir>/<spec.executable_rel_path>` -> gunakan `selected_dir`.
   2. Jika `spec.executable_rel_path` memiliki subdirektori (mis. `Client/Binaries/Win64/Client-Win64-Shipping.exe`), periksa apakah akhiran komponen `selected_dir` cocok dengan prefiks parent relatif tersebut (`Client`, `Client/Binaries`, atau `Client/Binaries/Win64`) dan root di atasnya valid -> otomatis naik ke root sebenarnya.
   3. Untuk `Wuthering Waves`, jika pengguna menunjuk root dan `Wuthering Waves.exe` ada sementara `Client/Binaries/Win64/Client-Win64-Shipping.exe` ada, pilih `Client/Binaries/Win64/Client-Win64-Shipping.exe`. Jika `Client-Win64-Shipping.exe` belum ada namun `Wuthering Waves.exe` ada di root, pakai `Wuthering Waves.exe`.
   4. Untuk non-manifest (tanpa `spec`) saat `explicit_executable` kosong: pindai dangkal (`depth <= 3`) mencari `.exe` kandidat non-helper (mengabaikan `ClearThirdParty.exe`, `CrashSight*`, `KRWebView*`, `ACE-Setup*`, `UnityCrashHandler*`, `vc_redist*`, `unins*`). Jika ditemukan 1 kandidat kuat -> pilih otomatis; jika 0 atau >1 ambigu -> kembalikan `BackendError::Validation` yang jelas meminta pengguna mengisi override `.exe`.
@@ -62,12 +62,12 @@ Sejajar dengan `game_focus.rs`:
     - Hapus perilaku lama `sync_install_dir_from_executable` yang menimpa `install_dir` ke parent langsung `.exe`.
 
 ### C. Streaming Progres Per-Chunk & Sliding-Window `Net` / `Disk` Throughput
-- **Model Domain ([shared/domain/src/queue.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/shared/domain/src/queue.rs)):**
+- **Model Domain ([shared/domain/src/queue.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/shared/domain/src/queue.rs)):**
   - `JobProgressSample` memisahkan ketiga metrik secara eksplisit:
     - `speed_bps: u64` — laju penyelesaian pekerjaan efektif pada *sliding window* terbaru (~2 detik) dari delta `bytes_downloaded` yang benar-benar dikerjakan (`window_done_bytes / window_secs`, **tidak** memasukkan lompatan offset resume `.hxpart` yang dilewati). Nilai ini dipakai untuk baris job, Home HUD pill, dan kalkulasi `ETA`.
     - `net_bps: u64` — laju unduhan jaringan HTTP nyata (hanya byte yang diterima dari HTTP response stream; bernilai `0` selama fase verifikasi file lokal murni).
     - `disk_bps: u64` — laju I/O disk nyata (akumulasi baca MD5 + tulis file `.hxpart` / chunk pada *sliding window* yang sama).
-  - Tambahkan helper konstruktor bila diperlukan untuk emitter selain *game downloader* (`runtime.rs`, `proton_installer.rs`) dan perbarui `QueueState::record_progress` di [queue.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/state/queue.rs) untuk memetakan `TelemetrySample { net_bps: sample.net_bps, disk_bps: sample.disk_bps }` langsung (menghapus `sample.speed_bps / 2`).
+  - Tambahkan helper konstruktor bila diperlukan untuk emitter selain *game downloader* (`runtime.rs`, `proton_installer.rs`) dan perbarui `QueueState::record_progress` di [queue.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/state/queue.rs) untuk memetakan `TelemetrySample { net_bps: sample.net_bps, disk_bps: sample.disk_bps }` langsung (menghapus `sample.speed_bps / 2`).
 - **Pelacakan Progres & Throughput Nyata (`game_downloader`):**
   - Tambahkan coordinator `ProgressTracker` di `game_downloader/mod.rs` dengan empat penghitung:
     1. `total_done` (`bytes_downloaded` & `progress`): total byte pekerjaan terselesaikan sejauh ini (file terverifikasi + offset `.hxpart` yang di-resume + byte unduhan baru).
@@ -79,7 +79,7 @@ Sejajar dengan `game_focus.rs`:
     - Saat memverifikasi file eksisting (`target_path` atau `.hxpart` lengkap hasil resume, mode `report_progress = true`), `compute_file_md5_blocking` melaporkan progres per batch baca (mis. tiap `~1–4 MiB`) ke `total_done`, `window_done_bytes`, dan `disk_bytes` sehingga bar tidak membeku di file 4–7 GB (termasuk pada HDD). Jika terjadi kasus langka file berukuran sama gagal MD5, jumlah byte yang sempat ditambahkan untuk file itu dikurangi kembali (`rollback`) dari `total_done` sebelum mengunduh ulang.
     - Saat verifikasi ulang `.hxpart` tepat setelah unduhan selesai (`report_progress = false`), byte file sudah terhitung saat unduhan sehingga MD5 hanya menambah `disk_bytes` (tidak menghitung ganda `total_done`).
   - **Throttle:** `ProgressTracker::maybe_emit(...)` dipanggil di dalam loop chunk `kuro_worker` (`resp.chunk()`), `sophon_worker` (chunk HTTP + penulisan chunk), serta loop baca MD5 file besar dengan interval throttle `>= 250ms` agar UI bergerak mulus tanpa membanjiri channel GPUI.
-- **Kalkulasi ETA ([downloads_panel.rs](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend/ui_shell/src/views/island_panels/downloads_panel.rs)):**
+- **Kalkulasi ETA ([downloads_panel.rs](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend/ui_shell/src/views/island_panels/downloads_panel.rs)):**
   - `format_eta(remaining, speed)` langsung memakai `sample.speed_bps` (yang sudah mencerminkan laju penyelesaian pekerjaan aktual pada *sliding window* ~2 detik — baik saat fase verifikasi lokal, unduhan Kuro langsung, dekompresi Sophon ke ukuran uncompressed `total_bytes`, maupun worker campuran). `Net` dan `Disk` pada grafik & header menggunakan `TelemetrySample.net_bps` dan `TelemetrySample.disk_bps` masing-masing.
 
 ---

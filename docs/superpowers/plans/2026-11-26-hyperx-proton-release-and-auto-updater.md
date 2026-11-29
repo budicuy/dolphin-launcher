@@ -1,21 +1,21 @@
-# GitHub Actions Release `hyperx-proton` & Auto-Updater di `hyperx-launcher` Implementation Plan
+# GitHub Actions Release `hyperx-proton` & Auto-Updater di `dolphin-launcher` Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Menyediakan pipeline rilis otomatis GitHub Actions di `hyperx-proton` (`latest.json` + `.tar.zst` + `.sha256`) dan integrasi penuh auto-check, auto-download, notifikasi update, serta tombol Update & Repair di `hyperx-launcher` dengan lokasi Proton portable atau di sebelah `default_prefix_dir`.
+**Goal:** Menyediakan pipeline rilis otomatis GitHub Actions di `hyperx-proton` (`latest.json` + `.tar.zst` + `.sha256`) dan integrasi penuh auto-check, auto-download, notifikasi update, serta tombol Update & Repair di `dolphin-launcher` dengan lokasi Proton portable atau di sebelah `default_prefix_dir`.
 
-**Architecture:** Di `hyperx-proton`, menambahkan `scripts/generate-release-manifest.sh` dan `.github/workflows/release.yml` (runner `ubuntu-24.04`, tag tervalidasi terhadap `versions.env`). Di `hyperx-launcher`, memperluas `NativeProtonStatus` (`ProtonHealth`, `ProtonOperationState`, `externally_managed`), `LauncherBackend` (3 method baru), `StartupSyncCache` (TTL 6 jam + anti-spam toast), `hyperx-game-launcher` (resolusi portable aman / sebelah prefix + deep integrity check + ordered version compare), `hyperx-backend-linux` (`proton_ops.rs` dengan HTTP Range resume, SHA256, ekstraksi atomik, dan hook startup/`SetupScreen`), serta kartu manajemen & badge update di `ui/src/dynamic_island/`.
+**Architecture:** Di `hyperx-proton`, menambahkan `scripts/generate-release-manifest.sh` dan `.github/workflows/release.yml` (runner `ubuntu-24.04`, tag tervalidasi terhadap `versions.env`). Di `dolphin-launcher`, memperluas `NativeProtonStatus` (`ProtonHealth`, `ProtonOperationState`, `externally_managed`), `LauncherBackend` (3 method baru), `StartupSyncCache` (TTL 6 jam + anti-spam toast), `dolphin-game-launcher` (resolusi portable aman / sebelah prefix + deep integrity check + ordered version compare), `dolphin-backend-linux` (`proton_ops.rs` dengan HTTP Range resume, SHA256, ekstraksi atomik, dan hook startup/`SetupScreen`), serta kartu manajemen & badge update di `ui/src/dynamic_island/`.
 
 **Tech Stack:** Rust (GPUI, `tokio`, `reqwest`, `zstd`, `tar`, `sha2`, `serde`, `serde_json`), Bash, GitHub Actions (`ubuntu-24.04`).
 
-**Spec:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-26-hyperx-proton-release-and-auto-updater-design.md`
+**Spec:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-26-hyperx-proton-release-and-auto-updater-design.md`
 
 ## Global Constraints
 
-- Nol crate besar baru di `hyperx-launcher/Cargo.toml` (pakai `tokio`, `reqwest`, `zstd`, `tar`, `sha2` yang sudah ada).
+- Nol crate besar baru di `dolphin-launcher/Cargo.toml` (pakai `tokio`, `reqwest`, `zstd`, `tar`, `sha2` yang sudah ada).
 - Tidak pernah merusak atau menyentuh prefix/save game (`prefixes/`, `SHARED/pfx`) saat Install, Update, maupun Repair.
 - Tidak pernah push ke remote git tanpa instruksi pengguna.
-- Mode portable `<exe_dir>/HyperX-Proton` dilarang aktif di `/usr/bin`, `/usr/local/bin`, `/bin`, `/sbin`, `~/.local/bin`, `~/.cargo/bin`, atau `*/target/{debug,release}*` kecuali `HYPERX_PORTABLE=1`; selain mode portable selalu di sebelah `default_prefix_dir`.
+- Mode portable `<exe_dir>/HyperX-Proton` dilarang aktif di `/usr/bin`, `/usr/local/bin`, `/bin`, `/sbin`, `~/.local/bin`, `~/.cargo/bin`, atau `*/target/{debug,release}*` kecuali `DOLPHIN_PORTABLE=1`; selain mode portable selalu di sebelah `default_prefix_dir`.
 - Seluruh operasi download/extract wajib atomik (staging + validasi mendalam sebelum swap symlink `current`) dan dites deterministik dengan mock HTTP server lokal (`tokio::net::TcpListener`).
 - Startup UI tidak boleh terblokir oleh network request.
 
@@ -79,7 +79,7 @@ git commit -m "ci(release): add Ubuntu 24.04 GitHub Actions release workflow and
 
 ### Task 2: Domain Models, Backend API Trait, & `StartupSyncCache` Extension
 
-**Repo:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+**Repo:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 **Files:**
 - Modify: `crates/domain/src/settings.rs`
 - Modify: `crates/domain/src/lib.rs`
@@ -92,7 +92,7 @@ git commit -m "ci(release): add Ubuntu 24.04 GitHub Actions release workflow and
 
 **Interfaces:**
 - Produces:
-  - `hyperx_domain::{ProtonHealth, ProtonOperationState, NativeProtonStatus}` (sesuai Section 4.2 spec, `#[derive(Debug, Clone, PartialEq, Eq, Default)]`).
+  - `dolphin_domain::{ProtonHealth, ProtonOperationState, NativeProtonStatus}` (sesuai Section 4.2 spec, `#[derive(Debug, Clone, PartialEq, Eq, Default)]`).
   - `LauncherBackend::{check_proton_update, install_or_update_proton, repair_proton}`.
   - `StartupSyncCache::{should_sync_proton, mark_proton_synced, cached_proton_latest, should_notify_proton_update, mark_proton_notified}`.
 
@@ -104,13 +104,13 @@ Tambahkan test di `crates/domain/tests/domain_models.rs` dan `crates/storage/src
 
 - [ ] **Step 3: Verifikasi workspace compile & test lulus**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-domain -p hyperx-storage -p hyperx-app-state`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-domain -p dolphin-storage -p dolphin-app-state`
 Expected: PASS.
 
 - [ ] **Step 4: Commit**
 
 ```bash
-cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher
+cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher
 git add crates/domain crates/backend-api crates/storage crates/app-state ui/tests/common/mod.rs crates/backend-linux/src/lib.rs
 git commit -m "feat(domain): extend NativeProtonStatus, backend API, and StartupSyncCache for Proton auto-updater"
 ```
@@ -119,14 +119,14 @@ git commit -m "feat(domain): extend NativeProtonStatus, backend API, and Startup
 
 ### Task 3: Location Resolution, Deep Integrity Check, & Ordered Version Comparison (`crates/game-launcher`)
 
-**Repo:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+**Repo:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 **Files:**
 - Modify: `crates/game-launcher/src/lib.rs`
 - Modify: `crates/backend-linux/tests/linux_backend_e2e.rs` (lengkapi mock runner fixture agar memiliki file runtime wajib)
 - Create: `crates/game-launcher/tests/proton_locator_and_integrity.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_domain::{NativeProtonStatus, ProtonHealth, ProtonOperationState}`, `hyperx_storage::LinuxDirs`.
+- Consumes: `dolphin_domain::{NativeProtonStatus, ProtonHealth, ProtonOperationState}`, `dolphin_storage::LinuxDirs`.
 - Produces:
   - `pub const REQUIRED_PROTON_RUNTIME_FILES: &[&str]` (daftar 7 file kritis Section 4.3)
   - `pub fn is_portable_exe_dir(exe_dir: &Path, portable_env: Option<&str>) -> bool`
@@ -140,27 +140,27 @@ git commit -m "feat(domain): extend NativeProtonStatus, backend API, and Startup
 - [ ] **Step 1: Tulis failing tests di `crates/game-launcher/tests/proton_locator_and_integrity.rs`**
 
 Test:
-1. `is_portable_exe_dir` menolak `/usr/bin`, `/usr/local/bin`, `~/.local/bin`, `.../target/debug`, `.../target/release`, dan menerima direktori writable dengan `.portable` atau folder `HyperX-Proton` existing (atau `HYPERX_PORTABLE=1`).
-2. `resolve_proton_install_base` menempatkan Proton di `<parent_default_prefix_dir>/runners/HyperX-Proton` ketika `default_prefix_dir` custom diset (mis. `/games/HyperX/prefixes` → `/games/HyperX/runners/HyperX-Proton`), dan di `dirs.runners_dir().join("HyperX-Proton")` ketika kosong.
+1. `is_portable_exe_dir` menolak `/usr/bin`, `/usr/local/bin`, `~/.local/bin`, `.../target/debug`, `.../target/release`, dan menerima direktori writable dengan `.portable` atau folder `HyperX-Proton` existing (atau `DOLPHIN_PORTABLE=1`).
+2. `resolve_proton_install_base` menempatkan Proton di `<parent_default_prefix_dir>/runners/HyperX-Proton` ketika `default_prefix_dir` custom diset (mis. `/games/Dolphin/prefixes` → `/games/Dolphin/runners/HyperX-Proton`), dan di `dirs.runners_dir().join("HyperX-Proton")` ketika kosong.
 3. `is_version_newer`: `"hyperx-proton-11.0-20261125"` vs `"hyperx-proton-11.0-20261201"` → `true`; `"hyperx-proton-11.0-20261126"` vs `"hyperx-proton-11.0-20261125"` → `false`; equal → `false`.
 4. `probe_hyperx_proton_for_settings` mengembalikan `ProtonHealth::Corrupted` dengan `issue_detail` menyebut file yang hilang ketika mis. `d3d12core.dll` dihapus, `ProtonHealth::Healthy` ketika semua file lengkap, dan `externally_managed = true` ketika `HYPERX_PROTON_PATH` atau `/usr/share/hyperx-proton` digunakan.
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-game-launcher --test proton_locator_and_integrity`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-game-launcher --test proton_locator_and_integrity`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementasikan fungsi di `crates/game-launcher/src/lib.rs` dan perbarui fixture `linux_backend_e2e.rs`**
 
-- [ ] **Step 4: Jalankan test `hyperx-game-launcher` & `hyperx-backend-linux`**
+- [ ] **Step 4: Jalankan test `dolphin-game-launcher` & `dolphin-backend-linux`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-game-launcher -p hyperx-backend-linux`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-game-launcher -p dolphin-backend-linux`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher
+cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher
 git add crates/game-launcher crates/backend-linux/tests/linux_backend_e2e.rs
 git commit -m "feat(game-launcher): add portable/prefix-sibling Proton locator, deep integrity check, and version comparator"
 ```
@@ -169,7 +169,7 @@ git commit -m "feat(game-launcher): add portable/prefix-sibling Proton locator, 
 
 ### Task 4: Atomic Download, HTTP Range Resume, SHA256, Repair, & Startup/Setup Orchestration (`crates/backend-linux`)
 
-**Repo:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+**Repo:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 **Files:**
 - Create: `crates/backend-linux/src/ops/proton_ops.rs`
 - Modify: `crates/backend-linux/src/ops/mod.rs`
@@ -180,7 +180,7 @@ git commit -m "feat(game-launcher): add portable/prefix-sibling Proton locator, 
 - Create: `crates/backend-linux/tests/proton_updater_e2e.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_game_launcher::{resolve_proton_install_base, probe_hyperx_proton_for_settings, validate_hyperx_proton_root_deep, is_version_newer}`, `hyperx_storage::StartupSyncCache`, `reqwest`, `sha2`, `zstd`, `tar`.
+- Consumes: `dolphin_game_launcher::{resolve_proton_install_base, probe_hyperx_proton_for_settings, validate_hyperx_proton_root_deep, is_version_newer}`, `dolphin_storage::StartupSyncCache`, `reqwest`, `sha2`, `zstd`, `tar`.
 - Produces:
   - Implementasi penuh `check_proton_update`, `install_or_update_proton`, `repair_proton` di `LinuxBackend`.
   - Klasifikasi error ramah pengguna dalam Bahasa Indonesia (`classify_proton_error`).
@@ -198,7 +198,7 @@ Test wajib mencakup:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-backend-linux --test proton_updater_e2e`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-backend-linux --test proton_updater_e2e`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementasikan `proton_ops.rs` dan hubungkan ke `lib.rs`, `library_ops.rs`, `runner_prefix_ops.rs`, `launch_ops.rs`**
@@ -206,15 +206,15 @@ Expected: FAIL.
 - Pastikan setiap error path mereset `proton_op_in_progress` menggunakan RAII guard (`struct AtomicFlagGuard`).
 - Pastikan test `linux_backend_e2e` & `startup_profile` tetap lulus bersih (tidak melakukan network call ke GitHub saat test; atur `HYPERX_PROTON_NO_AUTO_DOWNLOAD=1` di test yang tidak menggunakan mock server jika diperlukan).
 
-- [ ] **Step 4: Jalankan seluruh test `hyperx-backend-linux`**
+- [ ] **Step 4: Jalankan seluruh test `dolphin-backend-linux`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-backend-linux`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-backend-linux`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher
+cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher
 git add crates/backend-linux
 git commit -m "feat(backend-linux): add atomic HyperX-Proton auto-downloader, updater, repair, and startup sync"
 ```
@@ -223,7 +223,7 @@ git commit -m "feat(backend-linux): add atomic HyperX-Proton auto-downloader, up
 
 ### Task 5: Settings UI `HyperX-Proton` Card, Dynamic Island Update Badge, & `SetupScreen` Hint
 
-**Repo:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+**Repo:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 **Files:**
 - Modify: `ui/src/dynamic_island/panels/settings_panel/mod.rs` (handler async `check_proton_update`, `install_or_update_proton`, `repair_proton`)
 - Modify: `ui/src/dynamic_island/panels/settings_panel/sections.rs` (kartu `HyperX-Proton` lengkap dengan status badge, versi, path, progress bar, banner error/corrupted, tombol Cek Update / Install / Update / Repair)
@@ -244,13 +244,13 @@ git commit -m "feat(backend-linux): add atomic HyperX-Proton auto-downloader, up
 
 - [ ] **Step 3: Jalankan test UI & seluruh workspace test**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test --workspace`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test --workspace`
 Expected: PASS, 0 error.
 
 - [ ] **Step 4: Commit**
 
 ```bash
-cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher
+cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher
 git add ui
 git commit -m "feat(ui): add HyperX-Proton status card, Update/Repair controls, and update badge in Settings"
 ```
@@ -259,7 +259,7 @@ git commit -m "feat(ui): add HyperX-Proton status card, Update/Repair controls, 
 
 ### Task 6: Cross-Repo Final Build & Live Verification
 
-**Repos:** `/home/budicuy/Dokumen/PROJEK/hyperx-proton` & `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+**Repos:** `/home/budicuy/Dokumen/PROJEK/hyperx-proton` & `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 
 - [ ] **Step 1: Verifikasi akhir `hyperx-proton`**
 
@@ -272,13 +272,13 @@ git status -sb
 ```
 Expected: 32/32 PASS, `packaging_smoke.sh: ALL CHECKS PASSED` (termasuk verifikasi `latest.json` & `.sha256`), working tree clean.
 
-- [ ] **Step 2: Verifikasi akhir `hyperx-launcher` (`cargo test --workspace` + release build)**
+- [ ] **Step 2: Verifikasi akhir `dolphin-launcher` (`cargo test --workspace` + release build)**
 
 Run:
 ```bash
-cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher
+cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher
 cargo test --workspace
-cargo build --release -p hyperx-launcher
+cargo build --release -p dolphin-launcher
 git status -sb
 ```
-Expected: Seluruh test workspace PASS, binary release `target/release/hyperx-launcher` ter-build bersih, working tree clean (tidak menyentuh `SHARED/pfx` maupun config user).
+Expected: Seluruh test workspace PASS, binary release `target/release/dolphin-launcher` ter-build bersih, working tree clean (tidak menyentuh `SHARED/pfx` maupun config user).

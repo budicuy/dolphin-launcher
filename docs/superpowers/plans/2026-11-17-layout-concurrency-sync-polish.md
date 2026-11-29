@@ -20,7 +20,7 @@
 1. Tambahkan `download_workers: u32` (default `6`, validasi `1..=8`) pada `GlobalSettings`, `GlobalSettingsPatch`, dan `PersistedGlobalSettings`.
 2. Pastikan default `max_concurrent_downloads` adalah `3` di `GlobalSettings` & `PersistedGlobalSettings`.
 3. Hapus seluruh entri dan referensi `endfield` dari katalog (`BUILTIN_GAME_CATALOG`), preset (`endfield`), avatar/profile, dan test.
-4. Verifikasi dengan `cargo test -p hyperx-domain`.
+4. Verifikasi dengan `cargo test -p dolphin-domain`.
 
 ---
 

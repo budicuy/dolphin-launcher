@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Merombak struktur workspace `hyperx-launcher` dari 6 crate monolitik (`shared/domain`, `backend/*`, `frontend/*`) menjadi arsitektur **Feature-MVC** (`28` feature crates di `crates/`, komponen UI reusable di `components/`, view GPUI tipis di `ui/`, dan binary entrypoint di `app/`) lengkap dengan unit test *co-located* di setiap crate dan tanpa regresi perilaku maupun test (`208` test baseline wajib tetap lulus).
+**Goal:** Merombak struktur workspace `dolphin-launcher` dari 6 crate monolitik (`shared/domain`, `backend/*`, `frontend/*`) menjadi arsitektur **Feature-MVC** (`28` feature crates di `crates/`, komponen UI reusable di `components/`, view GPUI tipis di `ui/`, dan binary entrypoint di `app/`) lengkap dengan unit test *co-located* di setiap crate dan tanpa regresi perilaku maupun test (`208` test baseline wajib tetap lulus).
 
 **Architecture:** Seluruh pekerjaan dijalankan secara terisolasi di worktree `.worktrees/workspace-feature-mvc` (branch `feat/workspace-feature-mvc`) agar branch `main` (`2bf38a9`) tetap utuh sebagai referensi. Migrasi dieksekusi bertahap mengikuti DAG dependensi (*Layer 0 → Layer 5*), menjaga `cargo check --workspace` tetap hijau pada setiap commit antara hingga folder legacy `shared/`, `backend/`, dan `frontend/` selesai dihapus bersih.
 
@@ -15,8 +15,8 @@
 - **Strict Acyclic Dependency Graph (DAG):** Tidak boleh ada *circular dependency* antar-crate; arah dependensi mutlak: Layer 0 (`crates/domain`) → Layer 1 (`crates/backend-api`, `crates/storage`) → Layer 2 Feature Crates → Layer 3 (`crates/backend-linux`, `components`) → Layer 4 (`ui`) → Layer 5 (`app`).
 - **Zero GPUI in `crates/*`:** Tidak satu pun crate di bawah `crates/` boleh mengimpor `gpui` atau `gpui_platform` (termasuk di `[dev-dependencies]`).
 - **MVC Separation:** `crates/<fitur>` hanya berisi Model/State, Controller/Service, dan co-located unit tests (`#[cfg(test)] mod tests` / submodule test); `components/` berisi primitives UI reusable GPUI; `ui/` hanya berisi render view GPUI tipis + `entities/` (`gpui::Entity`) + test GPUI/widget.
-- **Zero Regression Contract:** Pertahankan 100% perilaku runtime dan skema JSON disk (`config.json`, `presets.json`, `.hyperx-manifest.json`, `downloads/*.json`, `profile.conf`, `startup-cache-state.json`).
-- **Build Policy:** Jangan me-build rilis atau menginstal biner ke sistem (`~/.local/bin/hyperx-launcher`) tanpa perintah eksplisit pengguna.
+- **Zero Regression Contract:** Pertahankan 100% perilaku runtime dan skema JSON disk (`config.json`, `presets.json`, `.dolphin-manifest.json`, `downloads/*.json`, `profile.conf`, `startup-cache-state.json`).
+- **Build Policy:** Jangan me-build rilis atau menginstal biner ke sistem (`~/.local/bin/dolphin-launcher`) tanpa perintah eksplisit pengguna.
 - **Verification Gate:** Setiap task menguji crate barunya via `cargo test -p <crate>` & `cargo clippy -p <crate> --all-targets -- -D warnings`, dan task akhir memverifikasi `make clippy && make test`.
 
 ## Review Focus
@@ -32,7 +32,7 @@
 ## Peta Struktur File Target & Urutan Task
 
 1. **Task 1 (Layer 0 & 1a):** `crates/domain` (`shared/domain` + `ButtonTone`), `crates/backend-api` (`backend/api`)
-2. **Task 2 (Layer 1b):** `crates/storage` (`paths`, `fs_ops`, `store`, `fast_startup`, `validate_safe_relative_path`, `HyperxManagedManifest`/`load_managed_manifest`, `default_http_client`)
+2. **Task 2 (Layer 1b):** `crates/storage` (`paths`, `fs_ops`, `store`, `fast_startup`, `validate_safe_relative_path`, `DolphinManagedManifest`/`load_managed_manifest`, `default_http_client`)
 3. **Task 3 (Layer 2 Backend — Manifest & CDN):** `crates/game-manifest`, `crates/cdn-kuro`, `crates/cdn-sophon`
 4. **Task 4 (Layer 2 Backend — Queue, Runtime & Proton):** `crates/queue-engine`, `crates/steam-runtime`, `crates/proton-manager`
 5. **Task 5 (Layer 2 Backend — Acquisition & Media):** `crates/game-downloader`, `crates/game-import`, `crates/media-cache`
@@ -54,12 +54,12 @@
 **Files:**
 - Create: `crates/domain/Cargo.toml`, `crates/domain/src/{lib,catalog,events,library,navigation,queue,settings,button}.rs`, `crates/domain/tests/{button_state_machine,domain_models}.rs`
 - Create: `crates/backend-api/Cargo.toml`, `crates/backend-api/src/lib.rs`
-- Modify: `Cargo.toml` (`members`, `[workspace.dependencies]` untuk `hyperx-domain` & `hyperx-backend-api`)
-- Modify: `frontend/ui_kit/src/button.rs` (sementara re-export `ButtonTone` dari `hyperx_domain` sambil menjaga `ButtonSize`, `Button` tetap jalan)
+- Modify: `Cargo.toml` (`members`, `[workspace.dependencies]` untuk `dolphin-domain` & `dolphin-backend-api`)
+- Modify: `frontend/ui_kit/src/button.rs` (sementara re-export `ButtonTone` dari `dolphin_domain` sambil menjaga `ButtonSize`, `Button` tetap jalan)
 - Remove: `shared/domain/`, `backend/api/` (hanya setelah seluruh workspace member memakai path `crates/*`)
 
 **Interfaces:**
-- Produces: `hyperx_domain::{*, ButtonTone}` (nol dependensi workspace/eksternal; feature `test-helpers = []`), `hyperx_backend_api::{LauncherBackend, BackendFuture}`.
+- Produces: `dolphin_domain::{*, ButtonTone}` (nol dependensi workspace/eksternal; feature `test-helpers = []`), `dolphin_backend_api::{LauncherBackend, BackendFuture}`.
 
 - [ ] **Step 1: Salin & siapkan struktur `crates/domain` dengan `ButtonTone` di `src/button.rs`**
 
@@ -67,16 +67,16 @@ Buat `crates/domain/Cargo.toml` (identik fitur `test-helpers = []`), pindahkan `
 
 - [ ] **Step 2: Buat `crates/backend-api` dari `backend/api`**
 
-Buat `crates/backend-api/Cargo.toml` (`hyperx-domain`, `async-channel`) dan salin `backend/api/src/lib.rs` ke `crates/backend-api/src/lib.rs`.
+Buat `crates/backend-api/Cargo.toml` (`dolphin-domain`, `async-channel`) dan salin `backend/api/src/lib.rs` ke `crates/backend-api/src/lib.rs`.
 
 - [ ] **Step 3: Update root `Cargo.toml` dan sementara jaga kompabilitas `frontend/ui_kit`**
 
-Ubah `hyperx-domain` dan `hyperx-backend-api` di `Cargo.toml` `[workspace.dependencies]` agar menunjuk ke `"crates/domain"` dan `"crates/backend-api"`, ganti entri member `"shared/domain"` & `"backend/api"` menjadi `"crates/domain"` & `"crates/backend-api"`, update `frontend/ui_kit/src/button.rs` agar memakai `pub use hyperx_domain::ButtonTone;` (tanpa duplikasi definisi enum), lalu hapus folder `shared/` dan `backend/api/`.
+Ubah `dolphin-domain` dan `dolphin-backend-api` di `Cargo.toml` `[workspace.dependencies]` agar menunjuk ke `"crates/domain"` dan `"crates/backend-api"`, ganti entri member `"shared/domain"` & `"backend/api"` menjadi `"crates/domain"` & `"crates/backend-api"`, update `frontend/ui_kit/src/button.rs` agar memakai `pub use dolphin_domain::ButtonTone;` (tanpa duplikasi definisi enum), lalu hapus folder `shared/` dan `backend/api/`.
 
 - [ ] **Step 4: Verifikasi tes crate & workspace**
 
-Run: `cargo test -p hyperx-domain -p hyperx-backend-api && cargo check --workspace && cargo clippy -p hyperx-domain -p hyperx-backend-api --all-targets -- -D warnings`  
-Expected: `11` tests pass di `hyperx-domain` (`1` inline + `5` + `5`), 0 error/warning di workspace.
+Run: `cargo test -p dolphin-domain -p dolphin-backend-api && cargo check --workspace && cargo clippy -p dolphin-domain -p dolphin-backend-api --all-targets -- -D warnings`  
+Expected: `11` tests pass di `dolphin-domain` (`1` inline + `5` + `5`), 0 error/warning di workspace.
 
 - [ ] **Step 5: Commit**
 
@@ -91,31 +91,31 @@ git commit -m "refactor(workspace): migrate domain (with ButtonTone) and backend
 
 **Files:**
 - Create: `crates/storage/Cargo.toml`, `crates/storage/src/{lib,paths,fs_ops,store,fast_startup,managed_manifest,http_client}.rs`
-- Reference: `backend/linux/src/{paths,fs_ops,store,fast_startup}.rs`, `backend/linux/src/sophon.rs` (`validate_safe_relative_path`), `backend/linux/src/game_downloader/disk_and_hash.rs` (`HyperxManagedManifest`, `load_managed_manifest`), `backend/linux/src/runtime.rs:31-42` (`default_http_client`)
-- Modify: `Cargo.toml` (tambahkan `"crates/storage"` ke `members` dan `hyperx-storage = { path = "crates/storage" }` ke `[workspace.dependencies]`)
+- Reference: `backend/linux/src/{paths,fs_ops,store,fast_startup}.rs`, `backend/linux/src/sophon.rs` (`validate_safe_relative_path`), `backend/linux/src/game_downloader/disk_and_hash.rs` (`DolphinManagedManifest`, `load_managed_manifest`), `backend/linux/src/runtime.rs:31-42` (`default_http_client`)
+- Modify: `Cargo.toml` (tambahkan `"crates/storage"` ke `members` dan `dolphin-storage = { path = "crates/storage" }` ke `[workspace.dependencies]`)
 
 **Interfaces:**
-- Consumes: `hyperx_domain`, `serde`, `serde_json`, `reqwest`, `tempfile`
-- Produces: `hyperx_storage::{LinuxDirs, LinuxBackendConfig, fs_ops::*, ConfigFileSchema, LinuxConfigStore, StartupSyncCache, StartupSyncState, METADATA_SYNC_TTL_SECS, MEDIA_SYNC_TTL_SECS, POST_RENDER_SYNC_DELAY, validate_safe_relative_path, HyperxManagedManifest, load_managed_manifest, save_managed_manifest, default_http_client}`.
+- Consumes: `dolphin_domain`, `serde`, `serde_json`, `reqwest`, `tempfile`
+- Produces: `dolphin_storage::{LinuxDirs, LinuxBackendConfig, fs_ops::*, ConfigFileSchema, LinuxConfigStore, StartupSyncCache, StartupSyncState, METADATA_SYNC_TTL_SECS, MEDIA_SYNC_TTL_SECS, POST_RENDER_SYNC_DELAY, validate_safe_relative_path, DolphinManagedManifest, load_managed_manifest, save_managed_manifest, default_http_client}`.
 
 - [ ] **Step 1: Buat `crates/storage/Cargo.toml` dan pindahkan modul penyimpanan**
 
-Tambahkan dependencies: `hyperx-domain`, `serde`, `serde_json`, `reqwest`, `tempfile`. Salin logika dari `paths.rs`, `fs_ops.rs` (beserta `mod tests`), `store.rs`, dan `fast_startup.rs` (beserta `mod tests`) ke `crates/storage/src/`.
+Tambahkan dependencies: `dolphin-domain`, `serde`, `serde_json`, `reqwest`, `tempfile`. Salin logika dari `paths.rs`, `fs_ops.rs` (beserta `mod tests`), `store.rs`, dan `fast_startup.rs` (beserta `mod tests`) ke `crates/storage/src/`.
 
-- [ ] **Step 2: Ekstrak `validate_safe_relative_path`, `HyperxManagedManifest`/`load_managed_manifest`, dan `default_http_client()` ke `crates/storage`**
+- [ ] **Step 2: Ekstrak `validate_safe_relative_path`, `DolphinManagedManifest`/`load_managed_manifest`, dan `default_http_client()` ke `crates/storage`**
 
-Pindahkan `validate_safe_relative_path` dari `backend/linux/src/sophon.rs` ke `fs_ops.rs` (lengkapi unit test path traversal `../` dan absolute path), pindahkan `HyperxManagedManifest` & `load_managed_manifest` / `save_managed_manifest` dari `game_downloader/disk_and_hash.rs` ke `managed_manifest.rs` (+ unit tests), dan pindahkan `default_http_client()` dari `runtime.rs` ke `http_client.rs`. Expose semuanya via `crates/storage/src/lib.rs`.
+Pindahkan `validate_safe_relative_path` dari `backend/linux/src/sophon.rs` ke `fs_ops.rs` (lengkapi unit test path traversal `../` dan absolute path), pindahkan `DolphinManagedManifest` & `load_managed_manifest` / `save_managed_manifest` dari `game_downloader/disk_and_hash.rs` ke `managed_manifest.rs` (+ unit tests), dan pindahkan `default_http_client()` dari `runtime.rs` ke `http_client.rs`. Expose semuanya via `crates/storage/src/lib.rs`.
 
 - [ ] **Step 3: Daftarkan di root `Cargo.toml` dan jalankan tes `crates/storage`**
 
-Run: `cargo test -p hyperx-storage && cargo clippy -p hyperx-storage --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-storage && cargo clippy -p dolphin-storage --all-targets -- -D warnings`  
 Expected: Seluruh unit test `fs_ops`, `fast_startup`, `managed_manifest`, `validate_safe_relative_path` lulus, 0 warnings.
 
 - [ ] **Step 4: Commit**
 
 ```bash
 git add Cargo.toml crates/storage
-git commit -m "refactor(storage): extract hyperx-storage crate (paths, fs_ops, store, fast_startup, http_client)"
+git commit -m "refactor(storage): extract dolphin-storage crate (paths, fs_ops, store, fast_startup, http_client)"
 ```
 
 ---
@@ -130,20 +130,20 @@ git commit -m "refactor(storage): extract hyperx-storage crate (paths, fs_ops, s
 - Modify: `Cargo.toml` (`members` & `[workspace.dependencies]`)
 
 **Interfaces:**
-- `crates/game-manifest` consumes `hyperx_domain`, `serde`, `serde_json`, `reqwest`, `crates/storage` (`atomic_write_bytes` / dir helpers bila dipakai). Produces `GameManifestRegistry`, `sync_manifests_from_github`, `ManifestIndexFile`. *(Catatan: pastikan `include_str!("../../../manifests/...")` di `src/lib.rs` resolvenya valid dari `crates/game-manifest/src/lib.rs`).*
-- `crates/cdn-kuro` & `crates/cdn-sophon` consume `hyperx_domain`, `hyperx_storage` (`validate_safe_relative_path`, `default_http_client`), `reqwest`, `serde`, `serde_json`, `zstd`, `tokio`.
+- `crates/game-manifest` consumes `dolphin_domain`, `serde`, `serde_json`, `reqwest`, `crates/storage` (`atomic_write_bytes` / dir helpers bila dipakai). Produces `GameManifestRegistry`, `sync_manifests_from_github`, `ManifestIndexFile`. *(Catatan: pastikan `include_str!("../../../manifests/...")` di `src/lib.rs` resolvenya valid dari `crates/game-manifest/src/lib.rs`).*
+- `crates/cdn-kuro` & `crates/cdn-sophon` consume `dolphin_domain`, `dolphin_storage` (`validate_safe_relative_path`, `default_http_client`), `reqwest`, `serde`, `serde_json`, `zstd`, `tokio`.
 
 - [ ] **Step 1: Buat `crates/game-manifest` dan pindahkan `tests/game_manifest.rs`**
 
-Buat `Cargo.toml` + `src/lib.rs` dari `backend/linux/src/game_manifest.rs` + test dari `backend/linux/tests/game_manifest.rs` (sesuaikan path test ke `hyperx_game_manifest` + co-located unit test tambahan jika cocok).
+Buat `Cargo.toml` + `src/lib.rs` dari `backend/linux/src/game_manifest.rs` + test dari `backend/linux/tests/game_manifest.rs` (sesuaikan path test ke `dolphin_game_manifest` + co-located unit test tambahan jika cocok).
 
 - [ ] **Step 2: Buat `crates/cdn-kuro` & `crates/cdn-sophon` dan pindahkan tes resolver-nya**
 
-Migrasi `kuro_cdn.rs` ke `crates/cdn-kuro/src/lib.rs` (+ `tests/kuro_resolver.rs`) dan `sophon.rs` ke `crates/cdn-sophon/src/lib.rs` (mengimpor `validate_safe_relative_path` dari `hyperx_storage` + `tests/sophon_resolver.rs`).
+Migrasi `kuro_cdn.rs` ke `crates/cdn-kuro/src/lib.rs` (+ `tests/kuro_resolver.rs`) dan `sophon.rs` ke `crates/cdn-sophon/src/lib.rs` (mengimpor `validate_safe_relative_path` dari `dolphin_storage` + `tests/sophon_resolver.rs`).
 
 - [ ] **Step 3: Daftarkan ketiga crate di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-game-manifest -p hyperx-cdn-kuro -p hyperx-cdn-sophon && cargo clippy -p hyperx-game-manifest -p hyperx-cdn-kuro -p hyperx-cdn-sophon --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-game-manifest -p dolphin-cdn-kuro -p dolphin-cdn-sophon && cargo clippy -p dolphin-game-manifest -p dolphin-cdn-kuro -p dolphin-cdn-sophon --all-targets -- -D warnings`  
 Expected: `2` + `4` + `4` tests pass, 0 warnings.
 
 - [ ] **Step 4: Commit**
@@ -165,21 +165,21 @@ git commit -m "refactor(backend): extract game-manifest, cdn-kuro, and cdn-sopho
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/queue-engine` (`hyperx_domain`, `tokio`): `QueueCoordinator`, `JobControl`, dsb.
-- `crates/steam-runtime` (`hyperx_domain`, `hyperx_storage`, `hyperx_queue_engine`, `reqwest`, `serde`, `serde_json`, `tar`, `flate2`, `xz2`, `zstd`, `tokio`): `RuntimeManager`, `RuntimeStatus`, dsb. *(pakai `default_http_client()` dari `hyperx_storage`)*.
-- `crates/proton-manager` (`hyperx_domain`, `hyperx_storage`, `hyperx_queue_engine`, `reqwest`, `serde`, `serde_json`, `tar`, `flate2`, `xz2`, `zstd`, `sha2`, `tokio`): `ProtonCatalogService`, `RunnerInstallManager` (+ `mod tests` inline dari `proton_installer.rs` + memakai `hyperx_storage::default_http_client` di `proton_catalog.rs` & test).
+- `crates/queue-engine` (`dolphin_domain`, `tokio`): `QueueCoordinator`, `JobControl`, dsb.
+- `crates/steam-runtime` (`dolphin_domain`, `dolphin_storage`, `dolphin_queue_engine`, `reqwest`, `serde`, `serde_json`, `tar`, `flate2`, `xz2`, `zstd`, `tokio`): `RuntimeManager`, `RuntimeStatus`, dsb. *(pakai `default_http_client()` dari `dolphin_storage`)*.
+- `crates/proton-manager` (`dolphin_domain`, `dolphin_storage`, `dolphin_queue_engine`, `reqwest`, `serde`, `serde_json`, `tar`, `flate2`, `xz2`, `zstd`, `sha2`, `tokio`): `ProtonCatalogService`, `RunnerInstallManager` (+ `mod tests` inline dari `proton_installer.rs` + memakai `dolphin_storage::default_http_client` di `proton_catalog.rs` & test).
 
 - [ ] **Step 1: Buat `crates/queue-engine` + co-located unit tests state pause/resume/preempt**
 
 Salin `backend/linux/src/queue.rs` ke `crates/queue-engine/src/lib.rs` dan tambahkan co-located `#[cfg(test)] mod tests` untuk skenario queue pause/resume/cancel/move.
 
-- [ ] **Step 2: Buat `crates/steam-runtime` dan `crates/proton-manager` (memakai `hyperx_storage::default_http_client`)**
+- [ ] **Step 2: Buat `crates/steam-runtime` dan `crates/proton-manager` (memakai `dolphin_storage::default_http_client`)**
 
-Migrasi `runtime.rs` ke `crates/steam-runtime`, serta `proton_catalog.rs` & `proton_installer.rs` ke `crates/proton-manager/src/{catalog,installer}.rs` (mengganti import `crate::runtime::default_http_client` menjadi `hyperx_storage::default_http_client`). Pindahkan ketiga file test resolver/bootstrap/installer.
+Migrasi `runtime.rs` ke `crates/steam-runtime`, serta `proton_catalog.rs` & `proton_installer.rs` ke `crates/proton-manager/src/{catalog,installer}.rs` (mengganti import `crate::runtime::default_http_client` menjadi `dolphin_storage::default_http_client`). Pindahkan ketiga file test resolver/bootstrap/installer.
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-queue-engine -p hyperx-steam-runtime -p hyperx-proton-manager && cargo clippy -p hyperx-queue-engine -p hyperx-steam-runtime -p hyperx-proton-manager --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-queue-engine -p dolphin-steam-runtime -p hyperx-proton-manager && cargo clippy -p dolphin-queue-engine -p dolphin-steam-runtime -p hyperx-proton-manager --all-targets -- -D warnings`  
 Expected: `3` runtime tests + `6` proton_catalog tests + `14` proton_installer tests + unit tests `proton_installer` & `queue-engine` semuanya lulus, 0 warnings.
 
 - [ ] **Step 4: Commit**
@@ -201,13 +201,13 @@ git commit -m "refactor(backend): extract queue-engine, steam-runtime, and proto
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/game-downloader` consumes `hyperx_domain`, `hyperx_storage` (`HyperxManagedManifest`, `load_managed_manifest`, `atomic_write_bytes`, `fs_ops`, `default_http_client`), `hyperx_queue_engine`, `hyperx_cdn_kuro`, `hyperx_cdn_sophon`, `tokio`, `reqwest`, `md-5`, `hex`, `zstd`.
-- `crates/game-import` consumes `hyperx_domain`, `hyperx_storage` (`HyperxManagedManifest`, `load_managed_manifest`), `hyperx_cdn_kuro`, `hyperx_cdn_sophon`, `walkdir`. Exposes `inspect_existing_game_dir`, `detect_local_game_version`, dsb.
-- `crates/media-cache` consumes `hyperx_domain`, `hyperx_storage`, `hyperx_cdn_kuro`, `hyperx_cdn_sophon`, `reqwest`, `tokio`.
+- `crates/game-downloader` consumes `dolphin_domain`, `dolphin_storage` (`DolphinManagedManifest`, `load_managed_manifest`, `atomic_write_bytes`, `fs_ops`, `default_http_client`), `dolphin_queue_engine`, `dolphin_cdn_kuro`, `dolphin_cdn_sophon`, `tokio`, `reqwest`, `md-5`, `hex`, `zstd`.
+- `crates/game-import` consumes `dolphin_domain`, `dolphin_storage` (`DolphinManagedManifest`, `load_managed_manifest`), `dolphin_cdn_kuro`, `dolphin_cdn_sophon`, `walkdir`. Exposes `inspect_existing_game_dir`, `detect_local_game_version`, dsb.
+- `crates/media-cache` consumes `dolphin_domain`, `dolphin_storage`, `dolphin_cdn_kuro`, `dolphin_cdn_sophon`, `reqwest`, `tokio`.
 
-- [ ] **Step 1: Buat `crates/game-downloader` tanpa menduplikasi `HyperxManagedManifest`**
+- [ ] **Step 1: Buat `crates/game-downloader` tanpa menduplikasi `DolphinManagedManifest`**
 
-Pindahkan `backend/linux/src/game_downloader/*` ke `crates/game-downloader/src/`, ganti definisi lokal `HyperxManagedManifest`/`load_managed_manifest` agar mengimpor & me-re-export dari `hyperx_storage`, lalu pindahkan `tests/game_downloader.rs`.
+Pindahkan `backend/linux/src/game_downloader/*` ke `crates/game-downloader/src/`, ganti definisi lokal `DolphinManagedManifest`/`load_managed_manifest` agar mengimpor & me-re-export dari `dolphin_storage`, lalu pindahkan `tests/game_downloader.rs`.
 
 - [ ] **Step 2: Buat `crates/game-import` (beserta `detect_local_game_version`) dan `crates/media-cache`**
 
@@ -215,7 +215,7 @@ Migrasi `game_import.rs` + `detect_local_game_version` dari `ops/download_ops.rs
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-game-downloader -p hyperx-game-import -p hyperx-media-cache && cargo clippy -p hyperx-game-downloader -p hyperx-game-import -p hyperx-media-cache --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-game-downloader -p dolphin-game-import -p dolphin-media-cache && cargo clippy -p dolphin-game-downloader -p dolphin-game-import -p dolphin-media-cache --all-targets -- -D warnings`  
 Expected: `11` downloader tests + `2` media_cache tests + unit tests `game-import` lulus, 0 warnings.
 
 - [ ] **Step 4: Commit**
@@ -237,9 +237,9 @@ git commit -m "refactor(backend): extract game-downloader, game-import, and medi
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/wine-prefix` (`hyperx_domain`, `hyperx_storage`): `WinePrefixManager`, `list_prefixes_for_schema`, `has_game_appdata_in_prefix`, `game_appdata_subpaths`.
-- `crates/presets` (`hyperx_domain`, `hyperx_storage`, `serde`, `serde_json`): `EnvPresetStore`, `seed_builtin_presets_v6`, plus `EnvPresetOption`, `build_preset_dropdown_options`, `match_preset_id_for_settings`.
-- `crates/game-launcher` (`hyperx_domain`, `hyperx_wine_prefix`, `hyperx_storage`, `libc`, `shell-words`): `LauncherService`, `LaunchPlan`, `PersistedSessionInfo`, `find_primary_session_pid`, `is_pid_alive_non_zombie`, `is_session_alive`, `terminate_session_processes`.
+- `crates/wine-prefix` (`dolphin_domain`, `dolphin_storage`): `WinePrefixManager`, `list_prefixes_for_schema`, `has_game_appdata_in_prefix`, `game_appdata_subpaths`.
+- `crates/presets` (`dolphin_domain`, `dolphin_storage`, `serde`, `serde_json`): `EnvPresetStore`, `seed_builtin_presets_v6`, plus `EnvPresetOption`, `build_preset_dropdown_options`, `match_preset_id_for_settings`.
+- `crates/game-launcher` (`dolphin_domain`, `dolphin_wine_prefix`, `dolphin_storage`, `libc`, `shell-words`): `LauncherService`, `LaunchPlan`, `PersistedSessionInfo`, `find_primary_session_pid`, `is_pid_alive_non_zombie`, `is_session_alive`, `terminate_session_processes`.
 
 - [ ] **Step 1: Buat `crates/wine-prefix` + helper `runner_prefix_ops.rs:723-806` & unit test prefix**
 
@@ -255,7 +255,7 @@ Migrasi `launcher.rs` ke `crates/game-launcher/src/lib.rs`, pindahkan test unit 
 
 - [ ] **Step 4: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-wine-prefix -p hyperx-presets -p hyperx-game-launcher -p hyperx-storage && cargo clippy -p hyperx-wine-prefix -p hyperx-presets -p hyperx-game-launcher --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-wine-prefix -p dolphin-presets -p dolphin-game-launcher -p dolphin-storage && cargo clippy -p dolphin-wine-prefix -p dolphin-presets -p dolphin-game-launcher --all-targets -- -D warnings`  
 Expected: Semua unit test prefix, store, presets v6, & launch plan lulus, 0 warnings.
 
 - [ ] **Step 5: Commit**
@@ -271,24 +271,24 @@ git commit -m "refactor(backend): extract wine-prefix, presets, and game-launche
 
 **Files:**
 - Create: `crates/backend-linux/{Cargo.toml,src/{lib,state,ops/mod,ops/download_ops,ops/launch_ops,ops/library_ops,ops/runner_prefix_ops}.rs,tests/{linux_backend_e2e,launch_engine,startup_profile}.rs}`
-- Modify: `Cargo.toml` (ganti `"backend/linux"` → `"crates/backend-linux"` dan update `[workspace.dependencies]` `hyperx-backend-linux = { path = "crates/backend-linux" }`)
+- Modify: `Cargo.toml` (ganti `"backend/linux"` → `"crates/backend-linux"` dan update `[workspace.dependencies]` `dolphin-backend-linux = { path = "crates/backend-linux" }`)
 - Remove: `backend/`
 
 **Interfaces:**
-- `crates/backend-linux` consumes `hyperx_domain`, `hyperx_backend_api`, `hyperx_storage`, serta seluruh 11 crate fitur backend (`game-manifest`, `cdn-kuro`, `cdn-sophon`, `game-downloader`, `game-import`, `game-launcher`, `wine-prefix`, `presets`, `proton-manager`, `steam-runtime`, `queue-engine`, `media-cache`).
+- `crates/backend-linux` consumes `dolphin_domain`, `dolphin_backend_api`, `dolphin_storage`, serta seluruh 11 crate fitur backend (`game-manifest`, `cdn-kuro`, `cdn-sophon`, `game-downloader`, `game-import`, `game-launcher`, `wine-prefix`, `presets`, `proton-manager`, `steam-runtime`, `queue-engine`, `media-cache`).
 - Produces: `LinuxBackend` (`impl LauncherBackend`) + re-export symbol publik yang dibutuhkan `crates/backend-linux/tests/*` & `app` (`LinuxDirs`, `LinuxBackendConfig`, `default_http_client`, `PersistedSessionInfo`, dll.).
 
 - [ ] **Step 1: Siapkan `crates/backend-linux/Cargo.toml` dan pindahkan `lib.rs`, `state.rs`, `ops/*.rs`**
 
-Ganti referensi internal `crate::<modul>` di `lib.rs`, `state.rs`, dan `ops/{download_ops,launch_ops,library_ops,runner_prefix_ops}.rs` agar memakai `hyperx_<feature>::*` dari crates fitur Layer 1 & 2, serta re-export simbol yang dibutuhkan `tests/` dan `app`. Pindahkan sisa `ops/download_ops` selain `detect_local_game_version` dan `ops/runner_prefix_ops` selain 3 fungsi prefix ke `crates/backend-linux/src/ops/`.
+Ganti referensi internal `crate::<modul>` di `lib.rs`, `state.rs`, dan `ops/{download_ops,launch_ops,library_ops,runner_prefix_ops}.rs` agar memakai `dolphin_<feature>::*` dari crates fitur Layer 1 & 2, serta re-export simbol yang dibutuhkan `tests/` dan `app`. Pindahkan sisa `ops/download_ops` selain `detect_local_game_version` dan `ops/runner_prefix_ops` selain 3 fungsi prefix ke `crates/backend-linux/src/ops/`.
 
 - [ ] **Step 2: Pindahkan `linux_backend_e2e.rs`, integrasi `launch_engine.rs`, dan `startup_profile.rs` ke `crates/backend-linux/tests/`**
 
-Sesuaikan import di test files agar mengacu ke `hyperx_backend_linux` (dan crate fitur terkait bila perlu).
+Sesuaikan import di test files agar mengacu ke `dolphin_backend_linux` (dan crate fitur terkait bila perlu).
 
 - [ ] **Step 3: Switch `Cargo.toml`, hapus folder `backend/`, lalu uji seluruh workspace**
 
-Run: `cargo test -p hyperx-backend-linux && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`  
+Run: `cargo test -p dolphin-backend-linux && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`  
 Expected: `24` E2E tests + startup/launch tests pass, dan seluruh workspace (`frontend/*` masih terhubung ke `crates/backend-linux`) lulus 100%.
 
 - [ ] **Step 4: Commit**
@@ -309,7 +309,7 @@ git commit -m "refactor(backend): convert backend/linux into slim adapter crate 
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/notifications` (`hyperx_domain`, `chrono`, ZERO GPUI): `ToastNotification`, `NotificationState` (`push`, `dismiss`, `clear_active`, `clear_history`, `mark_all_read`, `unread_has_error`, `expire_toasts_older_than`, `active_toasts`, `history`, batas max stack & promosi blur), `SessionFileLogger`, `SessionLogRecord`, `format_utc_iso`, `format_copyable_log`, `resolve_log_dir`, `MAX_LOG_FILE_BYTES`, `MAX_LOG_FILES`.
+- `crates/notifications` (`dolphin_domain`, `chrono`, ZERO GPUI): `ToastNotification`, `NotificationState` (`push`, `dismiss`, `clear_active`, `clear_history`, `mark_all_read`, `unread_has_error`, `expire_toasts_older_than`, `active_toasts`, `history`, batas max stack & promosi blur), `SessionFileLogger`, `SessionLogRecord`, `format_utc_iso`, `format_copyable_log`, `resolve_log_dir`, `MAX_LOG_FILE_BYTES`, `MAX_LOG_FILES`.
 - `crates/user-profile` (`image`, ZERO workspace deps & ZERO GPUI): `UserProfile`, `ProfileAvatar`, `UserProfileStore`, `resolve_profile_dir`, `PRESET_AVATAR_PATHS`, `MAX_AVATAR_DIMENSION`, `import_custom_avatar`, `reset_avatar`.
 
 - [ ] **Step 1: Buat `crates/notifications` + co-located unit tests**
@@ -322,7 +322,7 @@ Salin `frontend/ui_shell/src/state/profile.rs` ke `crates/user-profile/src/lib.r
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi nol `gpui`**
 
-Run: `cargo test -p hyperx-notifications -p hyperx-user-profile && cargo clippy -p hyperx-notifications -p hyperx-user-profile --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-notifications -p dolphin-user-profile && cargo clippy -p dolphin-notifications -p dolphin-user-profile --all-targets -- -D warnings`  
 Expected: Semua unit test notifications, logger, & user-profile lulus, `Cargo.toml` keduanya bebas `gpui`.
 
 - [ ] **Step 4: Commit**
@@ -344,8 +344,8 @@ git commit -m "refactor(frontend-mvc): extract headless notifications and user-p
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/app-state` (`hyperx_domain`, `hyperx_storage`, `hyperx_notifications`, `hyperx_user_profile`, `serde_json` jika perlu, ZERO GPUI): `LibraryState`, `QueueState` (memakai konstanta lokal `pub const PROGRESS_THROTTLE_MS: u64 = 80`), `reorder_queue_jobs`, `move_job_up`, `move_job_down`, `RunnersState`, `runner_filter_matches`, `runners_base_directory`, `resolve_runner_family_directory`, `NavigationState` (`DialogRequest`, `dismiss_top_layer`), `SessionState` (mengomposisi `NotificationState` + `UserProfile` + `SessionFileLogger`), `dispatch_backend_event_sync`, `formatting::*`, `pick_game_icon_path`, `extract_runner_options`, `sync_runner_selection_index`. *(Jangan masukkan `gpui::Entity` wrapper `*UiEntity`/`*Entity` ke sini—wrapper `gpui::Entity` masuk `ui/src/entities/` di Task 14).*
-- `crates/game-focus` (`hyperx_domain`, ZERO GPUI): `GameFocusController`, helper policy jeda video/clock/queue.
+- `crates/app-state` (`dolphin_domain`, `dolphin_storage`, `dolphin_notifications`, `dolphin_user_profile`, `serde_json` jika perlu, ZERO GPUI): `LibraryState`, `QueueState` (memakai konstanta lokal `pub const PROGRESS_THROTTLE_MS: u64 = 80`), `reorder_queue_jobs`, `move_job_up`, `move_job_down`, `RunnersState`, `runner_filter_matches`, `runners_base_directory`, `resolve_runner_family_directory`, `NavigationState` (`DialogRequest`, `dismiss_top_layer`), `SessionState` (mengomposisi `NotificationState` + `UserProfile` + `SessionFileLogger`), `dispatch_backend_event_sync`, `formatting::*`, `pick_game_icon_path`, `extract_runner_options`, `sync_runner_selection_index`. *(Jangan masukkan `gpui::Entity` wrapper `*UiEntity`/`*Entity` ke sini—wrapper `gpui::Entity` masuk `ui/src/entities/` di Task 14).*
+- `crates/game-focus` (`dolphin_domain`, ZERO GPUI): `GameFocusController`, helper policy jeda video/clock/queue.
 - `crates/video-decoder` (`sha2`, `zstd`, ZERO GPUI): `RawBgraFrame { pub width: u32, pub height: u32, pub pixels: Vec<u8> }`, trait `VideoFrameSource`, `FfmpegSidecarDecoder`, `find_ffmpeg_binary` + embedded binary `include_bytes!("../../../assets/bin/ffmpeg-linux-x86_64.zst")`.
 
 - [ ] **Step 1: Buat `crates/app-state` (murni non-GPUI) + co-located unit tests**
@@ -358,7 +358,7 @@ Pindahkan logika murni `game_focus.rs` ke `crates/game-focus/src/lib.rs` (tambah
 
 - [ ] **Step 3: Daftarkan ketiga crate di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-app-state -p hyperx-game-focus -p hyperx-video-decoder && cargo clippy -p hyperx-app-state -p hyperx-game-focus -p hyperx-video-decoder --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-app-state -p dolphin-game-focus -p dolphin-video-decoder && cargo clippy -p dolphin-app-state -p dolphin-game-focus -p dolphin-video-decoder --all-targets -- -D warnings`  
 Expected: Semua unit test di `app-state`, `game-focus`, `video-decoder` lulus tanpa dependensi GPUI.
 
 - [ ] **Step 4: Commit**
@@ -379,8 +379,8 @@ git commit -m "refactor(frontend-mvc): extract headless app-state, game-focus, a
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/setup-wizard` (`hyperx_domain`, `hyperx_user_profile`, ZERO GPUI): `collect_setup_proton_options`, `default_setup_proton_index`, `SetupSubmitInput`, `SetupValidationResult`, `validate_and_build_setup_patch` (validasi display name, cek apakah Proton sudah terpasang vs perlu diunduh, hasilkan `GlobalSettingsPatch`).
-- `crates/launcher-settings` (`hyperx_domain`, `hyperx_app_state`, ZERO GPUI): `SettingsSyncDiff`, `compute_settings_sync_diff`, `validate_concurrent_downloads`, `validate_download_workers`, `validate_speed_limit_kbps`, `settings_runner_options`, `compute_runner_sync`, `RunnerSyncUpdate`, `LauncherSettingsState` (termasuk `AfterLaunchAction` & state konfirmasi hapus prefix/game appdata in prefix).
+- `crates/setup-wizard` (`dolphin_domain`, `dolphin_user_profile`, ZERO GPUI): `collect_setup_proton_options`, `default_setup_proton_index`, `SetupSubmitInput`, `SetupValidationResult`, `validate_and_build_setup_patch` (validasi display name, cek apakah Proton sudah terpasang vs perlu diunduh, hasilkan `GlobalSettingsPatch`).
+- `crates/launcher-settings` (`dolphin_domain`, `dolphin_app_state`, ZERO GPUI): `SettingsSyncDiff`, `compute_settings_sync_diff`, `validate_concurrent_downloads`, `validate_download_workers`, `validate_speed_limit_kbps`, `settings_runner_options`, `compute_runner_sync`, `RunnerSyncUpdate`, `LauncherSettingsState` (termasuk `AfterLaunchAction` & state konfirmasi hapus prefix/game appdata in prefix).
 
 - [ ] **Step 1: Buat `crates/setup-wizard` dan pindahkan `mod tests` `setup_screen.rs`**
 
@@ -392,7 +392,7 @@ Migrasi `settings_helpers.rs` dan pure state/validation controller dari `setting
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-setup-wizard -p hyperx-launcher-settings && cargo clippy -p hyperx-setup-wizard -p hyperx-launcher-settings --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-setup-wizard -p dolphin-launcher-settings && cargo clippy -p dolphin-setup-wizard -p dolphin-launcher-settings --all-targets -- -D warnings`  
 Expected: Semua unit test setup & launcher settings lulus, 0 GPUI dependency.
 
 - [ ] **Step 4: Commit**
@@ -413,8 +413,8 @@ git commit -m "refactor(frontend-mvc): extract headless setup-wizard and launche
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/dynamic-island` (`hyperx_domain`, `hyperx_notifications`, `hyperx_user_profile`, `hyperx_app_state`, `chrono`, ZERO GPUI): `IslandMode`, `IslandMenuTab`, `IslandMorphController`, `format_local_clock_12h`, `format_local_date_short`, helper state morph epoch & active badge computation.
-- `crates/home-stage` (`hyperx_domain`, `hyperx_app_state`, ZERO GPUI): `ActiveActionState`, `PrimaryButtonPresentation`, `ConnectivityBannerInfo`, `primary_button_presentation`, `connectivity_banner_info`, `map_button_tone`, `resolve_active_action_state`, `should_show_hide_to_tray_button`, `format_install_version_badge`, `compute_reordered_ids`, `clamp_context_menu_y`, `MAX_VIDEO_POSTER_CACHE` & state LRU poster non-GPUI.
+- `crates/dynamic-island` (`dolphin_domain`, `dolphin_notifications`, `dolphin_user_profile`, `dolphin_app_state`, `chrono`, ZERO GPUI): `IslandMode`, `IslandMenuTab`, `IslandMorphController`, `format_local_clock_12h`, `format_local_date_short`, helper state morph epoch & active badge computation.
+- `crates/home-stage` (`dolphin_domain`, `dolphin_app_state`, ZERO GPUI): `ActiveActionState`, `PrimaryButtonPresentation`, `ConnectivityBannerInfo`, `primary_button_presentation`, `connectivity_banner_info`, `map_button_tone`, `resolve_active_action_state`, `should_show_hide_to_tray_button`, `format_install_version_badge`, `compute_reordered_ids`, `clamp_context_menu_y`, `MAX_VIDEO_POSTER_CACHE` & state LRU poster non-GPUI.
 
 - [ ] **Step 1: Buat `crates/dynamic-island` + co-located unit tests**
 
@@ -426,7 +426,7 @@ Migrasi `home_overlays/presentation.rs` dan pure logic dari `sidebar.rs` (`compu
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-dynamic-island -p hyperx-home-stage && cargo clippy -p hyperx-dynamic-island -p hyperx-home-stage --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-dynamic-island -p dolphin-home-stage && cargo clippy -p dolphin-dynamic-island -p dolphin-home-stage --all-targets -- -D warnings`  
 Expected: Semua unit test island & home-stage lulus, 0 GPUI dependency.
 
 - [ ] **Step 4: Commit**
@@ -448,9 +448,9 @@ git commit -m "refactor(frontend-mvc): extract headless dynamic-island and home-
 - Modify: `Cargo.toml`
 
 **Interfaces:**
-- `crates/download-wizard` (`hyperx_domain`, `hyperx_presets`, `hyperx_app_state`, ZERO GPUI): `ImportFormState`, `import_rules::*`, `build_download_request`, state preflight & validasi wizard.
-- `crates/game-settings-ctrl` (`hyperx_domain`, `hyperx_presets`, `hyperx_app_state`, ZERO GPUI): `GAME_SETTING_TABS`, `can_confirm_uninstall`, `next_focus_index`, validasi tab/FPS/args/optional packages.
-- `crates/system-tray` (`hyperx_domain`, `hyperx_storage`, `hyperx_game_launcher`, `ksni`, `libc`, ZERO GPUI): `AfterLaunchController`, `AfterLaunchEffect`, `TrayCommand`, `EXIT_HIDE_TO_TRAY`, `ENV_UI_CHILD`, `ENV_SKIP_TRAY_SESSION_TOKEN`, `is_ui_child_process`, `HyperxTray`, `build_tray_icon_pixmap`, `run_tray_supervisor`.
+- `crates/download-wizard` (`dolphin_domain`, `dolphin_presets`, `dolphin_app_state`, ZERO GPUI): `ImportFormState`, `import_rules::*`, `build_download_request`, state preflight & validasi wizard.
+- `crates/game-settings-ctrl` (`dolphin_domain`, `dolphin_presets`, `dolphin_app_state`, ZERO GPUI): `GAME_SETTING_TABS`, `can_confirm_uninstall`, `next_focus_index`, validasi tab/FPS/args/optional packages.
+- `crates/system-tray` (`dolphin_domain`, `dolphin_storage`, `dolphin_game_launcher`, `ksni`, `libc`, ZERO GPUI): `AfterLaunchController`, `AfterLaunchEffect`, `TrayCommand`, `EXIT_HIDE_TO_TRAY`, `ENV_UI_CHILD`, `ENV_SKIP_TRAY_SESSION_TOKEN`, `is_ui_child_process`, `DolphinTray`, `build_tray_icon_pixmap`, `run_tray_supervisor`.
 
 - [ ] **Step 1: Buat `crates/download-wizard` dan `crates/game-settings-ctrl` + co-located unit tests**
 
@@ -462,7 +462,7 @@ Pindahkan `after_launch.rs` baris `1–243` dan `255–539` ke `crates/system-tr
 
 - [ ] **Step 3: Daftarkan di `Cargo.toml` dan verifikasi**
 
-Run: `cargo test -p hyperx-download-wizard -p hyperx-game-settings-ctrl -p hyperx-system-tray && cargo clippy -p hyperx-download-wizard -p hyperx-game-settings-ctrl -p hyperx-system-tray --all-targets -- -D warnings`  
+Run: `cargo test -p dolphin-download-wizard -p dolphin-game-settings-ctrl -p dolphin-system-tray && cargo clippy -p dolphin-download-wizard -p dolphin-game-settings-ctrl -p dolphin-system-tray --all-targets -- -D warnings`  
 Expected: Semua unit test ketiga crate lulus, nol `gpui`/`gpui_platform` di ketiganya.
 
 - [ ] **Step 4: Commit**
@@ -478,23 +478,23 @@ git commit -m "refactor(frontend-mvc): extract download-wizard, game-settings-ct
 
 **Files:**
 - Create: `components/Cargo.toml`, `components/src/{lib,button,card,charts,grab_scroll,modal,select_dropdown,text_buffer,text_input/mod,text_input/number_input,text_input/path_input,toggle_switch,tokens,tooltip}.rs`, `components/tests/{chart_geometry,grab_scroll,interactive_primitives,text_buffer_utf8}.rs`
-- Modify: `Cargo.toml` (ganti `"frontend/ui_kit"` → `"components"`, `[workspace.dependencies]` tambahkan `hyperx-components = { path = "components" }` dan hapus `hyperx-ui-kit` atau update consumer sementara `frontend/ui_shell`/`app` sampai Task 14-15)
+- Modify: `Cargo.toml` (ganti `"frontend/ui_kit"` → `"components"`, `[workspace.dependencies]` tambahkan `dolphin-components = { path = "components" }` dan hapus `dolphin-ui-kit` atau update consumer sementara `frontend/ui_shell`/`app` sampai Task 14-15)
 
 **Interfaces:**
-- `hyperx_components` consumes `hyperx_domain`, `gpui`, (`[dev-dependencies] gpui_platform`).
-- Re-exports `hyperx_domain::ButtonTone` di `components::button` & `components::lib`. Menambah `card.rs` (`SurfaceCard` / container surface reusable yang memfaktorkan gaya border/bg/radius berulang).
+- `dolphin_components` consumes `dolphin_domain`, `gpui`, (`[dev-dependencies] gpui_platform`).
+- Re-exports `dolphin_domain::ButtonTone` di `components::button` & `components::lib`. Menambah `card.rs` (`SurfaceCard` / container surface reusable yang memfaktorkan gaya border/bg/radius berulang).
 
 - [ ] **Step 1: Salin `frontend/ui_kit/src/` dan `tests/` ke `components/` + tambahkan `src/card.rs`**
 
-Buat `components/Cargo.toml` dengan `[package] name = "hyperx-components"` dan `[lib] name = "hyperx_components"`. Salin semua file UI kit (`button.rs` re-export `ButtonTone`), ekstrak pola surface card berulang menjadi `components/src/card.rs` (`pub mod card;`), dan pindahkan seluruh `mod tests` & `tests/*` dari `frontend/ui_kit/`.
+Buat `components/Cargo.toml` dengan `[package] name = "dolphin-components"` dan `[lib] name = "dolphin_components"`. Salin semua file UI kit (`button.rs` re-export `ButtonTone`), ekstrak pola surface card berulang menjadi `components/src/card.rs` (`pub mod card;`), dan pindahkan seluruh `mod tests` & `tests/*` dari `frontend/ui_kit/`.
 
-- [ ] **Step 2: Daftarkan `components` dan update `frontend/ui_shell` + `frontend/app` sementara memakai `hyperx_components`**
+- [ ] **Step 2: Daftarkan `components` dan update `frontend/ui_shell` + `frontend/app` sementara memakai `dolphin_components`**
 
-Update `Cargo.toml` mengganti member `"frontend/ui_kit"` → `"components"` (hapus `frontend/ui_kit/`), arahkan dependency di `frontend/ui_shell` & `frontend/app` ke `hyperx-components` sementara hingga Task 14 & 15.
+Update `Cargo.toml` mengganti member `"frontend/ui_kit"` → `"components"` (hapus `frontend/ui_kit/`), arahkan dependency di `frontend/ui_shell` & `frontend/app` ke `dolphin-components` sementara hingga Task 14 & 15.
 
 - [ ] **Step 3: Verifikasi seluruh test components & workspace**
 
-Run: `cargo test -p hyperx-components && cargo clippy -p hyperx-components --all-targets -- -D warnings && cargo check --workspace`  
+Run: `cargo test -p dolphin-components && cargo clippy -p dolphin-components --all-targets -- -D warnings && cargo check --workspace`  
 Expected: `26` tests (`5` inline + `6` + `3` + `5` + `7`) + test `card` lulus, `cargo check --workspace` bersih.
 
 - [ ] **Step 4: Commit**
@@ -506,33 +506,33 @@ git commit -m "refactor(ui-kit): migrate frontend/ui_kit to components/ with reu
 
 ---
 
-### Task 14: Migrasi Views GPUI Tipis → `ui/` (`hyperx-ui`)
+### Task 14: Migrasi Views GPUI Tipis → `ui/` (`dolphin-ui`)
 
 **Files:**
 - Create: `ui/Cargo.toml`, `ui/src/lib.rs`, `ui/src/assets/mod.rs` (`#[folder = "../assets"]`), `ui/src/entities/{mod,library,queue,runners,session,navigation,dispatcher}.rs`, `ui/src/root_shell/mod.rs`, `ui/src/setup_screen/mod.rs`, `ui/src/notifications/{mod,toast_stack,history_panel}.rs`, `ui/src/dynamic_island/{mod,morph_and_clock,profile_picker,panels/mod,panels/downloads_panel,panels/runners_panel,panels/settings_panel/mod,panels/settings_panel/after_launch,panels/settings_panel/sections}.rs`, `ui/src/home_stage/{mod,background_stage,video_surface,home_overlays,sidebar,install_context_menu}.rs`, `ui/src/popups/{mod,dialog_overlay,download_wizard,game_settings/mod,game_settings/actions,game_settings/tabs/*}.rs`
 - Create: `ui/tests/{common/mod,background_stage,island_panels,notification_island,reactive_gpui,store_and_assets}.rs` (khusus uji GPUI/widget/assets)
-- Modify: `Cargo.toml`, `frontend/app/Cargo.toml` (sementara pakai `hyperx-ui`)
+- Modify: `Cargo.toml`, `frontend/app/Cargo.toml` (sementara pakai `dolphin-ui`)
 
 **Interfaces:**
-- `hyperx_ui` consumes `hyperx_domain`, `hyperx_backend_api`, `hyperx_components`, `gpui`, `async-channel`, `rust-embed`, serta seluruh 11 controller crate frontend + `hyperx_presets`.
-- `ui/src/entities/` memegang wrapper `gpui::Entity` (`LibraryEntity`, `QueueUiEntity`, `RunnersEntity`, `SessionEntity`, `NavigationEntity`) + `spawn_event_dispatcher` yang memakai fungsi murni dari `hyperx_app_state`.
-- `ui/src/home_stage/video_surface.rs` mengonversi `RawBgraFrame` dari `hyperx_video_decoder` menjadi `gpui::RenderImage`.
+- `dolphin_ui` consumes `dolphin_domain`, `dolphin_backend_api`, `dolphin_components`, `gpui`, `async-channel`, `rust-embed`, serta seluruh 11 controller crate frontend + `dolphin_presets`.
+- `ui/src/entities/` memegang wrapper `gpui::Entity` (`LibraryEntity`, `QueueUiEntity`, `RunnersEntity`, `SessionEntity`, `NavigationEntity`) + `spawn_event_dispatcher` yang memakai fungsi murni dari `dolphin_app_state`.
+- `ui/src/home_stage/video_surface.rs` mengonversi `RawBgraFrame` dari `dolphin_video_decoder` menjadi `gpui::RenderImage`.
 
 - [ ] **Step 1: Buat `ui/Cargo.toml` & `ui/src/assets/mod.rs` (fix `#[folder = "../assets"]`)**
 
-Buat crate `hyperx-ui` dan sesuaikan path `#[folder = "../assets"]` pada `HyperxAssetSource`.
+Buat crate `dolphin-ui` dan sesuaikan path `#[folder = "../assets"]` pada `DolphinAssetSource`.
 
 - [ ] **Step 2: Pindahkan wrapper `gpui::Entity` ke `ui/src/entities/` dan rapikan seluruh Views tipis**
 
-Pindahkan view GPUI dari `frontend/ui_shell/src/{views,popups}/` ke struktur target `ui/src/{root_shell,setup_screen,notifications,dynamic_island,home_stage,popups}/` sehingga setiap view memanggil controller di `crates/<fitur>` dan merender primitives `hyperx_components` (gunakan `card` di tempat pola surface card berulang). Pisahkan `history_and_toasts` (`notification_island`) menjadi `ui/src/notifications/`.
+Pindahkan view GPUI dari `frontend/ui_shell/src/{views,popups}/` ke struktur target `ui/src/{root_shell,setup_screen,notifications,dynamic_island,home_stage,popups}/` sehingga setiap view memanggil controller di `crates/<fitur>` dan merender primitives `dolphin_components` (gunakan `card` di tempat pola surface card berulang). Pisahkan `history_and_toasts` (`notification_island`) menjadi `ui/src/notifications/`.
 
 - [ ] **Step 3: Pindahkan test GPUI/widget + `common/mod.rs` ke `ui/tests/` dan switch member `Cargo.toml`**
 
-Ganti `"frontend/ui_shell"` dengan `"ui"` di `Cargo.toml`, arahkan `frontend/app` sementara ke `hyperx-ui`, dan hapus `frontend/ui_shell/`.
+Ganti `"frontend/ui_shell"` dengan `"ui"` di `Cargo.toml`, arahkan `frontend/app` sementara ke `dolphin-ui`, dan hapus `frontend/ui_shell/`.
 
-- [ ] **Step 4: Verifikasi seluruh test `hyperx-ui` & workspace**
+- [ ] **Step 4: Verifikasi seluruh test `dolphin-ui` & workspace**
 
-Run: `cargo test -p hyperx-ui && cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo check --workspace`  
+Run: `cargo test -p dolphin-ui && cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo check --workspace`  
 Expected: Seluruh GPUI reactivity, widget, dan asset embedding tests di `ui/tests/` lulus, 0 warnings.
 
 - [ ] **Step 5: Commit**
@@ -549,16 +549,16 @@ git commit -m "refactor(ui): migrate frontend/ui_shell into thin feature views c
 **Files:**
 - Create: `app/{Cargo.toml,src/{main,lib,window_lifecycle}.rs,tests/{cli_and_startup,startup_profile}.rs}`
 - Reference: `frontend/app/src/{main,lib}.rs`, `frontend/app/src/after_launch.rs:244-253` (`LauncherWindowDeps`) & `541-746` (`init_after_launch_coordinator`, `open_launcher_window`), `frontend/app/tests/{cli_and_startup,startup_profile}.rs`
-- Modify: `Cargo.toml` (hapus `"frontend/app"`, tambah `"app"`, bersihkan `[workspace.dependencies]` dari alias `hyperx-ui-kit` / `hyperx-ui-shell` jika tak lagi dipakai)
+- Modify: `Cargo.toml` (hapus `"frontend/app"`, tambah `"app"`, bersihkan `[workspace.dependencies]` dari alias `dolphin-ui-kit` / `dolphin-ui-shell` jika tak lagi dipakai)
 - Modify: `Makefile` (`WATCH_DIRS := -w crates -w components -w ui -w app -w assets -w Cargo.toml`)
 - Remove: `frontend/`
 
 **Interfaces:**
-- `app` (`[[bin]] name = "hyperx-launcher"`, `[lib] name = "hyperx_app"`) consumes `hyperx_domain`, `hyperx_backend_api`, `hyperx_backend_linux`, `hyperx_system_tray`, `hyperx_notifications`, `hyperx_user_profile`, `hyperx_app_state`, `hyperx_components`, `hyperx_ui`, `gpui`, `gpui_platform`.
+- `app` (`[[bin]] name = "dolphin-launcher"`, `[lib] name = "dolphin_app"`) consumes `dolphin_domain`, `dolphin_backend_api`, `dolphin_backend_linux`, `dolphin_system_tray`, `dolphin_notifications`, `dolphin_user_profile`, `dolphin_app_state`, `dolphin_components`, `dolphin_ui`, `gpui`, `gpui_platform`.
 
 - [ ] **Step 1: Buat `app/` dan pindahkan `main.rs`, `lib.rs`, & `window_lifecycle.rs`**
 
-Salin `frontend/app/src/{main,lib}.rs` ke `app/src/`, pindahkan `LauncherWindowDeps` (`244–253`) + `init_after_launch_coordinator` / `open_launcher_window` (`541–746`) ke `app/src/window_lifecycle.rs` yang mendelegasikan state machine & tray supervisor ke `hyperx_system_tray`. Pindahkan `startup_profile.rs` dan CLI/profile parts dari `cli_and_startup.rs` ke `app/tests/`.
+Salin `frontend/app/src/{main,lib}.rs` ke `app/src/`, pindahkan `LauncherWindowDeps` (`244–253`) + `init_after_launch_coordinator` / `open_launcher_window` (`541–746`) ke `app/src/window_lifecycle.rs` yang mendelegasikan state machine & tray supervisor ke `dolphin_system_tray`. Pindahkan `startup_profile.rs` dan CLI/profile parts dari `cli_and_startup.rs` ke `app/tests/`.
 
 - [ ] **Step 2: Hapus `frontend/` dan perbarui `Cargo.toml` + `Makefile`**
 

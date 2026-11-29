@@ -5,7 +5,7 @@
 **Architecture:**
 - `shared/domain` (`std` only) mendefinisikan `EnvPreset`, `CreateInstallRequest.preset_id`, `BootstrapSnapshot.presets`, dan `BackendEvent::PresetsSynced`.
 - `backend/api` menambahkan `save_env_preset` dan `delete_env_preset` pada trait `LauncherBackend`.
-- `backend/linux` mengelola `$XDG_CONFIG_HOME/hyperx-launcher/presets.json` secara atomik via `LinuxPresetsStore`, melakukan auto-seeding preset bawaan + `universal-default`, serta menerapkan preset (manual atau deteksi `game_id` dengan fallback `universal-default`) saat `add_install`.
+- `backend/linux` mengelola `$XDG_CONFIG_HOME/dolphin-launcher/presets.json` secara atomik via `LinuxPresetsStore`, melakukan auto-seeding preset bawaan + `universal-default`, serta menerapkan preset (manual atau deteksi `game_id` dengan fallback `universal-default`) saat `add_install`.
 - `frontend/ui_shell` menyinkronkan `env_presets` ke `SessionState`, menambahkan pemilih preset manual pada `DownloadGameModal`, dan menambahkan panel kontrol preset pada tab `Launch` di `GameSettingsModal`.
 
 ---

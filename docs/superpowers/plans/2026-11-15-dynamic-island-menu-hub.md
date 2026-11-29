@@ -6,13 +6,13 @@
 
 **Architecture:** Menggunakan pendekatan sub-view modular: `NotificationIsland` mempertahankan satu elemen morphing `#dynamic_island_shell` (`prev_shell_width_px`/`prev_shell_height_px`, animasi 2 tahap 720ms, jam 12h+detik, avatar hero, notifikasi, serta 2 chip `CircularProgressRing` idle di antara `MENU` dan `BELL`), sementara konten menu dipecah menjadi 3 child entity persisten (`IslandDownloadsPanel`, `IslandRunnersPanel`, `IslandSettingsPanel`) di `frontend/ui_shell/src/views/island_panels/` yang disambungkan via builder `IslandHubDeps`. Penghapusan warisan kode (`pages/`, `Route`, dan token yatim) dilakukan pada tahap akhir setelah seluruh fungsionalitas baru terpasang dan diuji agar workspace selalu terkompilasi bersih pada setiap task.
 
-**Tech Stack:** Rust (edition 2024), GPUI (`gpui-ce 0.3.0`), `chrono`, `hyperx-domain`, `hyperx-backend-api`, `hyperx-backend-mock`, `hyperx-ui-kit`, `hyperx-ui-shell`, `hyperx-launcher`.
+**Tech Stack:** Rust (edition 2024), GPUI (`gpui-ce 0.3.0`), `chrono`, `dolphin-domain`, `dolphin-backend-api`, `dolphin-backend-mock`, `dolphin-ui-kit`, `dolphin-ui-shell`, `dolphin-launcher`.
 
-**Spec:** [docs/superpowers/specs/2026-11-15-dynamic-island-menu-hub-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/.worktrees/dynamic-island/docs/superpowers/specs/2026-11-15-dynamic-island-menu-hub-design.md)
+**Spec:** [docs/superpowers/specs/2026-11-15-dynamic-island-menu-hub-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/.worktrees/dynamic-island/docs/superpowers/specs/2026-11-15-dynamic-island-menu-hub-design.md)
 
 ## Global Constraints
 
-- Bekerja strictly di worktree `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/.worktrees/dynamic-island` pada branch `feat/dynamic-island`.
+- Bekerja strictly di worktree `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/.worktrees/dynamic-island` pada branch `feat/dynamic-island`.
 - Zero literal `px(...)`, warna (`hsla`/`rgb`/`rgba`), radius, atau durasi di luar `frontend/ui_kit/src/tokens.rs` (`static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens` wajib tetap hijau).
 - Seluruh animasi Dynamic Island berlangsung pada satu kontainer `#dynamic_island_shell` (`ANIM_ISLAND_MORPH_MS = 720`, horizontal kiri-kanan dulu lalu turun saat membuka).
 - Semua tombol menu idle/expanded `MENU` memakai ikon-saja (`icons/menu.svg`) tanpa label teks agar lebar `316px`/`460px`/`500px` aman dari clipping, dan `BELL` selalu berada paling kanan.
@@ -37,7 +37,7 @@
 - Modify: `frontend/ui_kit/src/select_dropdown.rs:35-120,315-355`
 
 **Interfaces:**
-- Produces (`hyperx-ui-kit`):
+- Produces (`dolphin-ui-kit`):
   - `ScaleTokens` fields & `const fn -> Pixels`:
     - `island_idle_width_px: 316.0` / `island_idle_width(&self) -> Pixels`
     - `island_toast_width_px: 460.0` / `island_toast_width(&self) -> Pixels`
@@ -87,7 +87,7 @@ fn select_dropdown_exposes_open_state_and_menu_bounds_getter() {
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-kit`
+Run: `cargo test -p dolphin-ui-kit`
 Expected: FAIL karena token baru & `is_open`/`menu_bounds` belum ada serta assertion lama masih mengharapkan `260.0`.
 
 - [ ] **Step 3: Implementasi token di `tokens.rs`, `is_open` & `menu_bounds` di `select_dropdown.rs`, dan buat `assets/icons/menu.svg`**
@@ -98,8 +98,8 @@ Expected: FAIL karena token baru & `is_open`/`menu_bounds` belum ada serta asser
 
 - [ ] **Step 4: Verifikasi test & audit token lulus**
 
-Run: `cargo test -p hyperx-ui-kit && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
-Expected: PASS (semua unit test `hyperx-ui-kit` & `static_token_audit` hijau).
+Run: `cargo test -p dolphin-ui-kit && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
+Expected: PASS (semua unit test `dolphin-ui-kit` & `static_token_audit` hijau).
 
 - [ ] **Step 5: Commit**
 
@@ -110,7 +110,7 @@ git commit -m "feat(ui_kit): add Dynamic Island hub tokens, menu icon svg, and d
 
 ---
 
-### Task 2: Relokasi Helper Murni ke `hyperx-ui-shell::state` & Update Test Helper
+### Task 2: Relokasi Helper Murni ke `dolphin-ui-shell::state` & Update Test Helper
 
 **Files:**
 - Create: `frontend/ui_shell/src/state/settings_helpers.rs`
@@ -122,7 +122,7 @@ git commit -m "feat(ui_kit): add Dynamic Island hub tokens, menu icon svg, and d
 - Modify: `frontend/ui_shell/tests/pages_state.rs:1-42,128-146`
 
 **Interfaces:**
-- Produces (`hyperx_ui_shell::state`):
+- Produces (`dolphin_ui_shell::state`):
   - `queue.rs`:
     - `pub fn reorder_queue_jobs(jobs: &[QueueJob], from_index: usize, to_index: usize) -> Vec<JobId>`
     - `pub fn move_job_up(jobs: &[QueueJob], index: usize) -> Vec<JobId>`
@@ -141,12 +141,12 @@ git commit -m "feat(ui_kit): add Dynamic Island hub tokens, menu icon svg, and d
 
 - [ ] **Step 1: Perbarui `frontend/ui_shell/tests/pages_state.rs` agar mengimpor helper dari `formatting` & `state`**
 
-Ubah baris `use` di `frontend/ui_shell/tests/pages_state.rs` agar mengambil `format_bytes, format_eta, format_speed` dari `hyperx_ui_shell::formatting` dan seluruh helper queue, runner directory, runner filter, validasi, serta settings diff/sync dari `hyperx_ui_shell::state` (dan hapus ketergantungan pada `SettingsCategory` yang akan dipensiunkan di Task 6, serta tambahkan cek token `t.scale.island_menu_width_px > 0.0` dan `t.scale.island_chart_height_px > 0.0`).
+Ubah baris `use` di `frontend/ui_shell/tests/pages_state.rs` agar mengambil `format_bytes, format_eta, format_speed` dari `dolphin_ui_shell::formatting` dan seluruh helper queue, runner directory, runner filter, validasi, serta settings diff/sync dari `dolphin_ui_shell::state` (dan hapus ketergantungan pada `SettingsCategory` yang akan dipensiunkan di Task 6, serta tambahkan cek token `t.scale.island_menu_width_px > 0.0` dan `t.scale.island_chart_height_px > 0.0`).
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-shell --test pages_state`
-Expected: FAIL karena symbol helper belum ada di `hyperx_ui_shell::state`.
+Run: `cargo test -p dolphin-ui-shell --test pages_state`
+Expected: FAIL karena symbol helper belum ada di `dolphin_ui_shell::state`.
 
 - [ ] **Step 3: Pindahkan seluruh fungsi murni ke `state/{queue.rs, runners.rs, settings_helpers.rs}` & ekspor di `state/mod.rs`**
 
@@ -158,7 +158,7 @@ Expected: FAIL karena symbol helper belum ada di `hyperx_ui_shell::state`.
 
 - [ ] **Step 4: Jalankan test `pages_state` dan `ui_shell` tests**
 
-Run: `cargo test -p hyperx-ui-shell --test pages_state && cargo test -p hyperx-ui-shell --lib`
+Run: `cargo test -p dolphin-ui-shell --test pages_state && cargo test -p dolphin-ui-shell --lib`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -181,8 +181,8 @@ git commit -m "refactor(ui_shell): relocate pure queue, runner, and settings hel
 - Test Create: `frontend/ui_shell/tests/island_panels.rs`
 
 **Interfaces:**
-- Consumes (`Task 1 & Task 2`): `DesignTokens` (`island_chart_height()`, dll.), `SelectDropdown::{is_open, menu_bounds, close}`, `hyperx_ui_shell::formatting::*`, `hyperx_ui_shell::state::*`.
-- Produces (`hyperx_ui_shell::views::island_panels`):
+- Consumes (`Task 1 & Task 2`): `DesignTokens` (`island_chart_height()`, dll.), `SelectDropdown::{is_open, menu_bounds, close}`, `dolphin_ui_shell::formatting::*`, `dolphin_ui_shell::state::*`.
+- Produces (`dolphin_ui_shell::views::island_panels`):
   - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub enum IslandMenuTab { #[default] Downloads, Runners, Settings }`
   - `IslandDownloadsPanel`:
     - `pub fn new(backend: Arc<dyn LauncherBackend>, queue: Entity<QueueUiEntity>, library: Entity<LibraryEntity>, session: Entity<SessionEntity>, cx: &mut Context<Self>) -> Self`
@@ -229,7 +229,7 @@ Uji ketiga panel dalam headless GPUI window:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-shell --test island_panels`
+Run: `cargo test -p dolphin-ui-shell --test island_panels`
 Expected: FAIL karena modul `island_panels` belum ada.
 
 - [ ] **Step 3: Implementasikan `views/island_panels/{mod.rs, downloads_panel.rs, runners_panel.rs, settings_panel.rs}` & ekspor di `views/mod.rs`**
@@ -240,7 +240,7 @@ Expected: FAIL karena modul `island_panels` belum ada.
 
 - [ ] **Step 4: Jalankan test `island_panels` dan audit token**
 
-Run: `cargo test -p hyperx-ui-shell --test island_panels && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
+Run: `cargo test -p dolphin-ui-shell --test island_panels && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -261,7 +261,7 @@ git commit -m "feat(ui_shell): add modular Dynamic Island Downloads, Runners, an
 
 **Interfaces:**
 - Consumes (`Task 1 & Task 3`): `IslandMenuTab`, `IslandDownloadsPanel`, `IslandRunnersPanel`, `IslandSettingsPanel`, `ScaleTokens::{island_menu_width, island_menu_max_height, island_idle_badge_slot, island_idle_ring_size, island_chart_height}`, `icons/menu.svg`.
-- Produces (`hyperx_ui_shell::views::notification_island`):
+- Produces (`dolphin_ui_shell::views::notification_island`):
   - `pub struct IslandHubDeps { pub backend: Arc<dyn LauncherBackend>, pub library: Entity<LibraryEntity>, pub queue: Entity<QueueUiEntity>, pub runners: Entity<RunnersEntity> }`
   - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum IslandMode { IdlePill, ActiveToasts, HistoryExpanded, ProfileExpanded, MenuExpanded(IslandMenuTab) }`
   - Methods pada `NotificationIsland`:
@@ -289,7 +289,7 @@ git commit -m "feat(ui_shell): add modular Dynamic Island Downloads, Runners, an
 
 - [ ] **Step 2: Jalankan test `notification_island` untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-shell --test notification_island`
+Run: `cargo test -p dolphin-ui-shell --test notification_island`
 Expected: FAIL karena `IslandHubDeps`, `MenuExpanded`, badge bounds, dan method baru belum ada.
 
 - [ ] **Step 3: Implementasikan perubahan pada `frontend/ui_shell/src/views/notification_island.rs` & ekspor di `views/mod.rs`**
@@ -316,7 +316,7 @@ Rincian implementasi kritis yang wajib akurat:
 
 - [ ] **Step 4: Jalankan test `notification_island` dan audit token**
 
-Run: `cargo test -p hyperx-ui-shell --test notification_island && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
+Run: `cargo test -p dolphin-ui-shell --test notification_island && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -347,7 +347,7 @@ git commit -m "feat(ui_shell): unify Dynamic Island bar, progress badges, and Me
 
 - Hapus seluruh observasi & assertion ke `settings_page`, `downloads_page`, `runners_page`, serta navigasi `Route::Downloads`/`Route::Runners`/`Route::Home` (ganti dengan `island.open_menu(Some(IslandMenuTab::Downloads | Runners | Settings), cx)`).
 - Arahkan test observasi `DesignTokens` ke `island`, `downloads_panel`, `runners_panel`, dan `settings_panel` (menggantikan 3 page lama).
-- Arahkan test `Downloads` & `Runners` (rendering job aktif/queued/paused/completed, `SpeedChartCanvas` + `QueueUiEntity`/`LibraryEntity` observation, `runner_family_directory` / `runner_version_directory` dari `hyperx_ui_shell::state`, filter runner + `select_group` + `open_runner_directory`) melalui `island.read(cx).downloads_panel()` & `runners_panel()`.
+- Arahkan test `Downloads` & `Runners` (rendering job aktif/queued/paused/completed, `SpeedChartCanvas` + `QueueUiEntity`/`LibraryEntity` observation, `runner_family_directory` / `runner_version_directory` dari `dolphin_ui_shell::state`, filter runner + `select_group` + `open_runner_directory`) melalui `island.read(cx).downloads_panel()` & `runners_panel()`.
 - Uji `Sidebar` tidak lagi memiliki ketergantungan `QueueUiEntity` & tidak merender `#sidebar_bottom_nav` (klik game card + brand logo tetap bekerja normal).
 - Tambah test `Esc` bertingkat & pemulihan stale focus pada `MenuExpanded(Settings)`: buka `GameSettings` modal, buka `MenuExpanded(Settings)`, buka `default_runner_dropdown` dan fokuskan `concurrent_downloads_input`:
   - `Esc` ke-1 -> menutup dropdown sementara `MenuExpanded` masih terbuka!
@@ -356,7 +356,7 @@ git commit -m "feat(ui_shell): unify Dynamic Island bar, progress badges, and Me
 
 - [ ] **Step 2: Jalankan test `reactive_gpui` untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-shell --test reactive_gpui`
+Run: `cargo test -p dolphin-ui-shell --test reactive_gpui`
 Expected: FAIL karena `RootShell` & `NotificationIsland` akses/sidebar lama masih berbeda.
 
 - [ ] **Step 3: Bersihkan `Sidebar` & sambungkan `RootShell`**
@@ -375,7 +375,7 @@ Expected: FAIL karena `RootShell` & `NotificationIsland` akses/sidebar lama masi
 
 - [ ] **Step 4: Jalankan test `reactive_gpui` & `notification_island` & `island_panels`**
 
-Run: `cargo test -p hyperx-ui-shell --test reactive_gpui --test notification_island --test island_panels`
+Run: `cargo test -p dolphin-ui-shell --test reactive_gpui --test notification_island --test island_panels`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -408,7 +408,7 @@ git commit -m "refactor(ui_shell): wire Menu hub into RootShell and make Sidebar
 
 - [ ] **Step 2: Jalankan test untuk memastikan error bila `NavigationState` masih punya `route`**
 
-Run: `cargo test -p hyperx-ui-shell --test navigation_and_lru`
+Run: `cargo test -p dolphin-ui-shell --test navigation_and_lru`
 Expected: FAIL compile (`NavigationState` struct literal tidak lagi menerima field yang tidak lengkap / masih mewajibkan `route`).
 
 - [ ] **Step 3: Hapus tuntas `pages/`, `Route`, `NavigationState.route`, dan token yatim**

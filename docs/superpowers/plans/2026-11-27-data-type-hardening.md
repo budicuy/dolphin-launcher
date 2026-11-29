@@ -2,11 +2,11 @@
 
 > **For agentic workers:** Mode eksekusi default adalah **Swarm-driven** (`gemini-4-hydrogen-low` untuk setiap implementer per wave + 1 verifier `gemini-4-neon-high` di akhir sesuai *Integrasi Workflow Superpowers + Swarm*).
 
-**Goal:** Membereskan seluruh temuan presisi `u64 as f32`, batas prealokasi `Content-Length`, konversi varint aman, enum bertipe (`WuwaQualityTier`, `RunnerMode`), `PathBuf` untuk path internal, serta penyelarasan integer fixed-width (`u8`/`u16`/`libc::rlim_t`) di `hyperx-launcher` dan `hyperx-proton` tanpa merusak kompatibilitas JSON lama.
+**Goal:** Membereskan seluruh temuan presisi `u64 as f32`, batas prealokasi `Content-Length`, konversi varint aman, enum bertipe (`WuwaQualityTier`, `RunnerMode`), `PathBuf` untuk path internal, serta penyelarasan integer fixed-width (`u8`/`u16`/`libc::rlim_t`) di `dolphin-launcher` dan `hyperx-proton` tanpa merusak kompatibilitas JSON lama.
 
 **Architecture:** Refactor dilakukan berlapis dalam 3 wave tanpa tumpang tindih file: Wave 1 memperbarui `hyperx-proton`, `components`/`cdn-sophon`, dan crate dasar (`domain`, `storage`, `notifications`, `app-state`); Wave 2 memperbarui crate menengah (`game-downloader`, `game-launcher`, `system-tray`, `game-settings-ctrl`, `launcher-settings`, `home-stage`); Wave 3 menyelaraskan `backend-linux` dan `ui`/`app`.
 
-**Tech Stack:** Rust workspace (`hyperx-launcher` GPUI/Tokio/Serde, `hyperx-proton`).
+**Tech Stack:** Rust workspace (`dolphin-launcher` GPUI/Tokio/Serde, `hyperx-proton`).
 
 **Spec:** `docs/superpowers/specs/2026-11-27-data-type-hardening-design.md`
 
@@ -40,7 +40,7 @@
 **Interfaces:**
 - Produces:
   - `RunnerMode` enum (`#[serde(rename_all = "lowercase")] pub enum RunnerMode { Native }`)
-  - `HyperxNativeManifest::{schema_version: u8, runner_mode: RunnerMode}`
+  - `ProtonNativeManifest::{schema_version: u8, runner_mode: RunnerMode}`
   - `EnsureFileRule::{if_exists_rel: PathBuf, create_rel: PathBuf}`
   - `doctor::{MIN_GLIBC_VERSION: (u16, u16), parse_glibc_version(&str) -> Option<(u16, u16)>, find_host_lib(&str) -> Option<PathBuf>}`
   - `main.rs`: `TARGET_NOFILE_SOFT: libc::rlim_t`, `raise_nofile_limit(libc::rlim_t) -> Option<libc::rlim_t>`, `exit_code_from_i32(code: i32) -> ExitCode` memakai `(code & 0xff) as u8`.
@@ -54,28 +54,28 @@
 ### Task 2: Fix Presisi `charts.rs` & Safe Varint di `cdn-sophon`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/components/src/charts.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/cdn-sophon/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/components/src/charts.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/cdn-sophon/src/lib.rs`
 
 **Interfaces:**
 - Produces: Perhitungan `f64` ratio pada `ThroughputChartGeometry::compute` dan `usize::try_from` pada `skip_field` & `read_length_delimited`.
 
 - [ ] **Step 1:** Tulis unit test untuk rasio NVMe > 16.7 MB/s di `components/src/charts.rs` dan test varint length overflow di `crates/cdn-sophon/src/lib.rs`.
 - [ ] **Step 2:** Implementasikan perubahan di kedua file.
-- [ ] **Step 3:** Verifikasi `cargo clippy -p hyperx-components -p hyperx-cdn-sophon --all-targets -- -D warnings && cargo test -p hyperx-components -p hyperx-cdn-sophon`.
+- [ ] **Step 3:** Verifikasi `cargo clippy -p dolphin-components -p dolphin-cdn-sophon --all-targets -- -D warnings && cargo test -p dolphin-components -p dolphin-cdn-sophon`.
 
 ---
 
 ### Task 3: Domain (`WuwaQualityTier`, `u8`/`u16`, `is_version_synced`), Storage, Notifications, & App-State
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/domain/src/settings.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/domain/src/library.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/domain/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/storage/src/store.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/storage/src/fs_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/notifications/src/state.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/app-state/src/session.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/domain/src/settings.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/domain/src/library.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/domain/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/storage/src/store.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/storage/src/fs_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/notifications/src/state.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/app-state/src/session.rs`
 
 **Interfaces:**
 - Produces:
@@ -90,21 +90,21 @@
 
 - [ ] **Step 1:** Tulis unit test untuk `WuwaQualityTier`, backward-compat JSON `config.json` (`wuwa_quality`, `download_workers: u8`, `schema_version: u8`, `sort_order: u16`), `is_version_synced`, dan `unread_count: u16`.
 - [ ] **Step 2:** Implementasikan seluruh perubahan di 4 crate tersebut.
-- [ ] **Step 3:** Verifikasi `cargo clippy -p hyperx-domain -p hyperx-storage -p hyperx-notifications -p hyperx-app-state --all-targets -- -D warnings && cargo test -p hyperx-domain -p hyperx-storage -p hyperx-notifications -p hyperx-app-state`.
+- [ ] **Step 3:** Verifikasi `cargo clippy -p dolphin-domain -p dolphin-storage -p dolphin-notifications -p dolphin-app-state --all-targets -- -D warnings && cargo test -p dolphin-domain -p dolphin-storage -p dolphin-notifications -p dolphin-app-state`.
 
 ---
 
 ### Task 4: Downloader (`f64` ratio, `Content-Length` cap, `u8` workers, `PathBuf`) & Launcher/Tray/Prefix
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-downloader/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-downloader/src/sophon_worker.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-downloader/src/pool_and_limiter.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-downloader/src/disk_and_hash.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-launcher/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-launcher/tests/launch_plan.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/system-tray/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/wine-prefix/tests/prefix_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-downloader/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-downloader/src/sophon_worker.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-downloader/src/pool_and_limiter.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-downloader/src/disk_and_hash.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-launcher/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-launcher/tests/launch_plan.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/system-tray/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/wine-prefix/tests/prefix_ops.rs`
 
 **Interfaces:**
 - Consumes: Task 3 (`sort_order: u16`, `download_workers: u8`).
@@ -114,20 +114,20 @@
   - `SharedWorkerPool::{new(u8), set_total_workers(u8)}`
   - `PersistedDownloadState::{install_dir: PathBuf, created_files: Vec<PathBuf>}`
   - `PersistedSessionInfo::{wineprefix: PathBuf, proton_path: PathBuf, executable: PathBuf}`
-  - `HyperxNativeManifest::schema_version: u8`.
+  - `ProtonNativeManifest::schema_version: u8`.
 
 - [ ] **Step 1:** Tulis unit test untuk `capped_prealloc_capacity(Some(u64::MAX)) == 16 * 1024 * 1024`, presisi progress 50 GB, dan JSON round-trip `PersistedSessionInfo` / `PersistedDownloadState` dengan `PathBuf`.
 - [ ] **Step 2:** Implementasikan seluruh perubahan di crate-crate tersebut.
-- [ ] **Step 3:** Verifikasi `cargo clippy -p hyperx-game-downloader -p hyperx-game-launcher -p hyperx-system-tray -p hyperx-wine-prefix --all-targets -- -D warnings && cargo test -p hyperx-game-downloader -p hyperx-game-launcher -p hyperx-system-tray -p hyperx-wine-prefix`.
+- [ ] **Step 3:** Verifikasi `cargo clippy -p dolphin-game-downloader -p dolphin-game-launcher -p dolphin-system-tray -p dolphin-wine-prefix --all-targets -- -D warnings && cargo test -p dolphin-game-downloader -p dolphin-game-launcher -p dolphin-system-tray -p dolphin-wine-prefix`.
 
 ---
 
 ### Task 5: Headless Controllers (`game-settings-ctrl`, `launcher-settings`, `home-stage`)
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-settings-ctrl/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/launcher-settings/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/home-stage/src/overlays.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-settings-ctrl/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/launcher-settings/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/home-stage/src/overlays.rs`
 
 **Interfaces:**
 - Consumes: Task 3 (`WuwaQualityTier`, `download_workers: u8`, `sort_order: u16`).
@@ -140,42 +140,42 @@
 
 - [ ] **Step 1:** Perbarui/tulis unit test di ketiga crate untuk `Option<WuwaQualityTier>`, `download_workers: u8`, dan `pct: u8`.
 - [ ] **Step 2:** Implementasikan perubahan di ketiga crate.
-- [ ] **Step 3:** Verifikasi `cargo clippy -p hyperx-game-settings-ctrl -p hyperx-launcher-settings -p hyperx-home-stage --all-targets -- -D warnings && cargo test -p hyperx-game-settings-ctrl -p hyperx-launcher-settings -p hyperx-home-stage`.
+- [ ] **Step 3:** Verifikasi `cargo clippy -p dolphin-game-settings-ctrl -p dolphin-launcher-settings -p dolphin-home-stage --all-targets -- -D warnings && cargo test -p dolphin-game-settings-ctrl -p dolphin-launcher-settings -p dolphin-home-stage`.
 
 ---
 
 ### Task 6: Penyelarasan `crates/backend-linux`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/proton_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/download_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/launch_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/library_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/runner_prefix_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/tests/*.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/proton_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/download_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/launch_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/library_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/runner_prefix_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/tests/*.rs`
 
 **Interfaces:**
 - Consumes: Task 3 & Task 4.
 - Produces: `ProtonReleaseManifest::schema_version: u8`, `WuwaQualityTier` pada launch/download/library ops, `download_workers: u8`, `sort_order: u16`, dan `PathBuf` untuk `PersistedDownloadState` / `PersistedSessionInfo`.
 
 - [ ] **Step 1:** Selaraskan seluruh ops dan integration tests di `crates/backend-linux`.
-- [ ] **Step 2:** Verifikasi `cargo clippy -p hyperx-backend-linux --all-targets -- -D warnings && cargo test -p hyperx-backend-linux`.
+- [ ] **Step 2:** Verifikasi `cargo clippy -p dolphin-backend-linux --all-targets -- -D warnings && cargo test -p dolphin-backend-linux`.
 
 ---
 
 ### Task 7: Penyelarasan `ui/` & `app/` (`f64` ratios, `pct: u8`, `unread_count: u16`, `WuwaQualityTier`)
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/dynamic_island/mod.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/dynamic_island/panels/settings_panel/sections.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/dynamic_island/panels/downloads_panel.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/download_wizard/view.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/mod.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/actions.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/tabs/launch_and_tweaks.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/tests/*.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/app/` (jika ada test/caller yang terdampak)
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/dynamic_island/mod.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/dynamic_island/panels/settings_panel/sections.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/dynamic_island/panels/downloads_panel.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/download_wizard/view.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/mod.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/actions.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/tabs/launch_and_tweaks.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/tests/*.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/app/` (jika ada test/caller yang terdampak)
 
 **Interfaces:**
 - Consumes: Task 3 & Task 5.

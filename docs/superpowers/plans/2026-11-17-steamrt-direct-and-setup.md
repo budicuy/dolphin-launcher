@@ -6,14 +6,14 @@
 
 **Architecture:** Domain (`backend/core`) & API (`backend/api`) mendefinisikan `SteamRuntimeId`, `SteamRuntimeInfo`, `PrefixEntryInfo`, dan command manajemen runtime/prefix. Backend Linux (`backend/linux`) mengganti `RuntimeManager` menjadi downloader `steamrt3`/`steamrt4` langsung dari Valve repo dan mengubah `launcher.rs` untuk memanggil `_v2-entry-point --verb=waitforexitandrun -- <proton> waitforexitandrun` dengan validasi ketat pra-launch. Frontend (`frontend/ui_shell`) memperbarui `SettingsPanel` di Dynamic Island serta `SetupScreen`.
 
-**Tech Stack:** Rust, Tokio, `gpui-ce`, `hyperx_domain`, `hyperx_backend_api`, `hyperx_backend_linux`, `hyperx_backend_mock`, `hyperx_ui_kit`, `hyperx_ui_shell`.
+**Tech Stack:** Rust, Tokio, `gpui-ce`, `dolphin_domain`, `dolphin_backend_api`, `dolphin_backend_linux`, `dolphin_backend_mock`, `dolphin_ui_kit`, `dolphin_ui_shell`.
 
-**Spec:** [docs/superpowers/specs/2026-11-17-steamrt-direct-and-setup-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-17-steamrt-direct-and-setup-design.md)
+**Spec:** [docs/superpowers/specs/2026-11-17-steamrt-direct-and-setup-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-17-steamrt-direct-and-setup-design.md)
 
 ## Global Constraints
 - Zero literal colors/radii/fonts outside `DesignTokens` (`cx.tokens()`).
 - Semua perintah `cargo`/`git` dibungkus `timeout <detik>`.
-- Jaga agar seluruh test di `hyperx-domain`, `hyperx-backend-linux`, `hyperx-backend-mock`, `hyperx-ui-kit`, `hyperx-ui-shell`, dan `hyperx-launcher` tetap lulus + `cargo clippy --workspace --all-targets --all-features -- -D warnings` bersih.
+- Jaga agar seluruh test di `dolphin-domain`, `dolphin-backend-linux`, `dolphin-backend-mock`, `dolphin-ui-kit`, `dolphin-ui-shell`, dan `dolphin-launcher` tetap lulus + `cargo clippy --workspace --all-targets --all-features -- -D warnings` bersih.
 
 ## Review Focus
 - Validasi pra-launch ketika `_v2-entry-point` tidak ada atau tidak executable: wajib gagal cepat dengan pesan error yang jelas tanpa memodifikasi prefix atau masuk ke `Running`.
@@ -36,7 +36,7 @@
 - [ ] Tambahkan `steam_runtimes: Vec<SteamRuntimeInfo>` dan `prefixes: Vec<PrefixEntryInfo>` pada `BootstrapSnapshot`, serta `BackendEvent::SteamRuntimesUpdated` dan `BackendEvent::PrefixesUpdated`.
 - [ ] Perbarui `CompleteSetupRequest` agar membawa `default_install_dir: Option<String>`, `default_prefix_dir: Option<String>`, dan `use_shared_prefix: Option<bool>`.
 - [ ] Tambahkan `install_steam_runtime`, `repair_steam_runtime`, `uninstall_steam_runtime`, dan `delete_prefix` ke trait `LauncherBackend` (`backend/api/src/lib.rs`) dan implementasinya di `MockBackend` (`backend/mock/src/lib.rs`).
-- [ ] Verifikasi dengan `timeout 120s cargo test -p hyperx-domain -p hyperx-backend-api -p hyperx-backend-mock`.
+- [ ] Verifikasi dengan `timeout 120s cargo test -p dolphin-domain -p dolphin-backend-api -p dolphin-backend-mock`.
 - [ ] Commit perubahan Task 1.
 
 ---
@@ -54,13 +54,13 @@
 
 - [ ] Tambah `steamrt_dir()` dan `steamrt_variant_dir(id)` di `paths.rs` (dengan deteksi fallback ke `umu_data_dir/{steamrt3,steamrt4}` bila belum ada di `steamrt_dir()`).
 - [ ] Refaktor `runtime.rs`: hapus pengunduhan `umu-run` zipapp & cek `python3`; implementasikan `list_steam_runtimes()`, `install_runtime(id)`, `repair_runtime(id)`, `uninstall_runtime(id)` dengan download tarball `steamrt3` / `steamrt4` + progres `QueueCoordinator`.
-- [ ] Refaktor `LaunchPlan` & `spawn_and_track_game` di `launcher.rs`: jalankan `"<_v2-entry-point>" --verb=waitforexitandrun -- "<proton>" waitforexitandrun "<executable>" <args>` dengan env kompatibilitas Proton lengkap (`WINEPREFIX`, `STEAM_COMPAT_DATA_PATH`, `STEAM_COMPAT_INSTALL_PATH`, `STEAM_COMPAT_TOOL_PATHS`, `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_SHADER_PATH`, `STEAM_COMPAT_MOUNTS`, `WINEARCH=win64`, `HYPERX_SESSION_ID`).
+- [ ] Refaktor `LaunchPlan` & `spawn_and_track_game` di `launcher.rs`: jalankan `"<_v2-entry-point>" --verb=waitforexitandrun -- "<proton>" waitforexitandrun "<executable>" <args>` dengan env kompatibilitas Proton lengkap (`WINEPREFIX`, `STEAM_COMPAT_DATA_PATH`, `STEAM_COMPAT_INSTALL_PATH`, `STEAM_COMPAT_TOOL_PATHS`, `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_SHADER_PATH`, `STEAM_COMPAT_MOUNTS`, `WINEARCH=win64`, `DOLPHIN_SESSION_ID`).
 - [ ] Di `LinuxBackend` (`lib.rs`):
   - Implementasikan `install_steam_runtime`, `repair_steam_runtime`, `uninstall_steam_runtime`, dan `delete_prefix` (termasuk guard `RunningState::Idle` + `is_safe_user_subdir_for_removal`).
   - Terapkan validasi pra-launch di `GameAction::Launch` untuk memastikan `_v2-entry-point` ada dan executable.
   - Terapkan `default_install_dir`, `default_prefix_dir`, dan `use_shared_prefix` di `complete_setup`.
 - [ ] Perbarui dan tambahkan unit/e2e tests di `runtime_bootstrap.rs`, `launch_engine.rs`, dan `linux_backend_e2e.rs`.
-- [ ] Verifikasi dengan `timeout 240s cargo test -p hyperx-backend-linux`.
+- [ ] Verifikasi dengan `timeout 240s cargo test -p dolphin-backend-linux`.
 - [ ] Commit perubahan Task 2.
 
 ---
@@ -79,7 +79,7 @@
 - [ ] Tambahkan command `InstallSteamRuntime`, `RepairSteamRuntime`, `UninstallSteamRuntime`, `DeletePrefix` di `LauncherCommand` & `root_shell.rs`.
 - [ ] Di `settings_panel.rs`, tambahkan seksi **Steam Runtime (`steamrt3` / `steamrt4`)** (status, ukuran, tombol Install/Repair/Uninstall) dan **Manajemen Prefix** (daftar prefix, ukuran, status `Shared` / `In Use` / `Orphaned`, tombol Hapus + dialog konfirmasi untuk `shared` / prefix aktif).
 - [ ] Tambahkan/perbarui test di `frontend/ui_shell/tests/island_panels.rs`.
-- [ ] Verifikasi dengan `timeout 240s cargo test -p hyperx-ui-shell`.
+- [ ] Verifikasi dengan `timeout 240s cargo test -p dolphin-ui-shell`.
 - [ ] Commit perubahan Task 3.
 
 ---

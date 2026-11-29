@@ -6,7 +6,7 @@
 
 **Architecture:** `BackgroundStage` men-decode tepat 1 frame pertama saat `paused == true` jika poster belum ada di memori (sekaligus menjaga transisi order-independent ketika `set_paused(true)` dipanggil segera setelah `set_background_video`). `HomeOverlaysView` menampilkan satu tombol `Hide to Tray` (`Button::secondary`, `ButtonSize::Lg`) di samping `End Session` khusus saat `RunningState::Running` & `AfterLaunchAction::SystemTray`, memicu sinyal `SessionState` menuju `AfterLaunchController::request_manual_hide_to_tray` -> `EXIT_HIDE_TO_TRAY` (`42`), sementara `backend/linux` + supervisor tray memantau satu PID aktif dengan interval `1000ms` tanpa scan `/proc/*/environ` berulang.
 
-**Tech Stack:** Rust, GPUI, `ffmpeg` sidecar (`FfmpegSidecarDecoder`), `ksni`, `hyperx-backend-linux`, `hyperx-ui-shell`, `hyperx-launcher`.
+**Tech Stack:** Rust, GPUI, `ffmpeg` sidecar (`FfmpegSidecarDecoder`), `ksni`, `dolphin-backend-linux`, `dolphin-ui-shell`, `dolphin-launcher`.
 
 **Spec:** `docs/superpowers/specs/2026-11-20-tray-resume-poster-and-zero-cpu-design.md`
 
@@ -21,7 +21,7 @@
 ## Review Focus
 
 - Race condition order-dependency di `RootShell`: jika `LibraryEntity` memanggil `set_background_video` sebelum `SessionEntity` memanggil `set_paused(true)`, generasi yang dinaikkan oleh `set_paused(true)` membatalkan task loop sebelum frame pertama tiba; `set_paused(true)` harus memastikan fetch poster 1-frame dipicu bila `video_frame` masih `None`.
-- Klik `Hide to Tray` berulang pada sesi game yang sama saat `HYPERX_SKIP_TRAY_SESSION_TOKEN` aktif: `request_manual_hide_to_tray` wajib memicu `HideToTray` meski token sesi aktif termasuk daftar skip, sementara transisi normal tetap menghormati skip token.
+- Klik `Hide to Tray` berulang pada sesi game yang sama saat `DOLPHIN_SKIP_TRAY_SESSION_TOKEN` aktif: `request_manual_hide_to_tray` wajib memicu `HideToTray` meski token sesi aktif termasuk daftar skip, sementara transisi normal tetap menghormati skip token.
 - Tombol `Hide to Tray` tidak boleh muncul di `Idle`, `Preparing`, `Launching`, mode `KeepOpen`, atau mode `ExitLauncher`.
 - Proses wrapper game keluar sementara game utama masih hidup (atau sebaliknya): cache PID di supervisor harus rescan lewat `find_primary_session_pid` saat `is_pid_alive_non_zombie` gagal, bukan menganggap sesi selesai sebelum seluruh turunan `pgid`/session benar-benar berakhir.
 - `ffmpeg` sidecar setelah mengambil 1 frame poster wajib langsung berhenti (`Drop` membunuh child) sehingga 0 proses `ffmpeg` tertinggal saat paused.
@@ -36,12 +36,12 @@
 - Modify: `frontend/app/src/after_launch.rs`
 
 **Interfaces:**
-- Produces (di `hyperx_backend_linux` / `backend/linux/src/launcher.rs`):
+- Produces (di `dolphin_backend_linux` / `backend/linux/src/launcher.rs`):
   - `pub fn is_pid_alive_non_zombie(pid: u32) -> bool`
   - `pub fn find_primary_session_pid(info: &PersistedSessionInfo) -> Option<u32>`
   - Dioptimalkan: `pub fn is_session_alive(info: &PersistedSessionInfo) -> bool`
 - Consumes (di `frontend/app/src/after_launch.rs`):
-  - `hyperx_backend_linux::{find_primary_session_pid, is_pid_alive_non_zombie}` di `wait_in_tray_until_restore`.
+  - `dolphin_backend_linux::{find_primary_session_pid, is_pid_alive_non_zombie}` di `wait_in_tray_until_restore`.
 
 - [ ] **Step 1: Tulis unit test untuk `is_pid_alive_non_zombie` dan `find_primary_session_pid` (termasuk pgid hidup tanpa rely pada `/environ`) di `backend/linux/tests/launch_engine.rs`**
 
@@ -49,7 +49,7 @@ Tambahkan test `test_primary_session_pid_and_o1_alive_check` yang mem-spawn pros
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi gagal sebelum implementasi**
 
-Run: `cargo test -p hyperx-backend-linux --test launch_engine test_primary_session_pid_and_o1_alive_check`
+Run: `cargo test -p dolphin-backend-linux --test launch_engine test_primary_session_pid_and_o1_alive_check`
 Expected: FAIL (fungsi `is_pid_alive_non_zombie` / `find_primary_session_pid` belum ada).
 
 - [ ] **Step 3: Implementasikan `is_pid_alive_non_zombie`, `find_primary_session_pid`, dan short-circuit `is_session_alive` di `backend/linux/src/launcher.rs`**
@@ -62,7 +62,7 @@ Ubah `poll_interval` menjadi `Duration::from_millis(1000)`, cache `tracked_pid =
 
 - [ ] **Step 5: Verifikasi test `backend/linux`**
 
-Run: `cargo test -p hyperx-backend-linux --test launch_engine`
+Run: `cargo test -p dolphin-backend-linux --test launch_engine`
 Expected: PASS seluruh test `launch_engine`.
 
 ---
@@ -84,7 +84,7 @@ Gunakan `ensure_embedded_ffmpeg` untuk membuat video `.mp4` mini (`color=c=blue:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal sebelum implementasi**
 
-Run: `cargo test -p hyperx-ui-shell --test background_stage`
+Run: `cargo test -p dolphin-ui-shell --test background_stage`
 Expected: FAIL karena `has_video_frame()` tetap `false` saat `self.paused == true` dan `video_poster_cache` kosong.
 
 - [ ] **Step 3: Implementasikan 1-frame poster decode terpadu di `frontend/ui_shell/src/views/background_stage.rs`**
@@ -96,7 +96,7 @@ Expected: FAIL karena `has_video_frame()` tetap `false` saat `self.paused == tru
 
 - [ ] **Step 4: Jalankan test `background_stage`**
 
-Run: `cargo test -p hyperx-ui-shell --test background_stage`
+Run: `cargo test -p dolphin-ui-shell --test background_stage`
 Expected: PASS semua test `background_stage`.
 
 ---
@@ -113,10 +113,10 @@ Expected: PASS semua test `background_stage`.
 - Modify: `frontend/app/tests/cli_and_startup.rs`
 
 **Interfaces:**
-- Produces (di `hyperx_ui_shell`):
+- Produces (di `dolphin_ui_shell`):
   - `SessionState::manual_tray_hide_nonce: u64` & `pub fn request_hide_to_tray(&mut self)`
   - `pub fn should_show_hide_to_tray_button(button_type: ButtonType, running_state: RunningState, after_launch: AfterLaunchAction) -> bool`
-- Produces (di `hyperx_app::after_launch`):
+- Produces (di `dolphin_app::after_launch`):
   - `AfterLaunchController::request_manual_hide_to_tray(&mut self, running_state: RunningState, action: AfterLaunchAction) -> AfterLaunchEffect`
 - Consumes (`frontend/app/src/after_launch.rs`): `sess.manual_tray_hide_nonce` pada `cx.observe(&deps.session, ...)`.
 
@@ -127,7 +127,7 @@ Expected: PASS semua test `background_stage`.
 
 - [ ] **Step 2: Jalankan kedua test untuk verifikasi gagal sebelum implementasi**
 
-Run: `cargo test -p hyperx-ui-shell --test home_overlays_format && cargo test -p hyperx-launcher --test cli_and_startup`
+Run: `cargo test -p dolphin-ui-shell --test home_overlays_format && cargo test -p dolphin-launcher --test cli_and_startup`
 Expected: FAIL (`should_show_hide_to_tray_button` dan `request_manual_hide_to_tray` belum terdefinisi).
 
 - [ ] **Step 3: Tambahkan ikon `assets/icons/tray.svg` serta field/helper UI di `session.rs`, `home_overlays/presentation.rs`, dan `home_overlays/mod.rs`**
@@ -144,5 +144,5 @@ Expected: FAIL (`should_show_hide_to_tray_button` dan `request_manual_hide_to_tr
 
 - [ ] **Step 5: Verifikasi penuh seluruh workspace (`make clippy && make test && make build`) dan commit di `.worktrees/zero-vram-tray`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher/.worktrees/zero-vram-tray && make clippy && make test && make build`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher/.worktrees/zero-vram-tray && make clippy && make test && make build`
 Expected: exit code `0`, seluruh unit test, token audit test, dan clippy bersih tanpa warning. Lalu commit perubahan ke `feat/zero-vram-tray`.

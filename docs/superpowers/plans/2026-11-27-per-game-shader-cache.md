@@ -4,9 +4,9 @@
 
 **Goal:** Menambahkan pengaturan **Shader Cache** per-game (tab `Shader` di `GameSettingsModal`) yang seragam untuk NVIDIA, AMD, dan Intel dengan ukuran terpadu (`1, 2, 4, 8, 10, 100` GB, `u8`, default `2`), isolasi otomatis berbasis slug nama game, tampilan ukuran dinamis dalam MB, *Open Shader Folder*, *Clear Shader Cache* berkonfirmasi, serta menghapus hardcode global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1` di `hyperx-proton`.
 
-**Architecture:** `hyperx-launcher` memegang penuh kebijakan per-game melalui `InstallSettings::shader_cache_size_gb: u8` dan helper murni `shader_cache_slug()` untuk mengisolasi cache ke `<shared_prefix>/shadercache/<slug>/{nvidia,mesa,dxvk,vkd3d}`, lalu menyuntikkan env var lintas vendor sebelum `env_vars` custom user saat launch. `LauncherBackend` menambah 3 operasi tipis (`get_shader_cache_info`, `open_shader_cache_dir`, `clear_shader_cache`), sedangkan `hyperx-proton` menghapus global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, menambah `DXVK_SHADER_CACHE_PATH` (fix DXVK 3.1.1) dan `MESA_SHADER_CACHE_DISABLE=false` sebagai fallback non-overwriting.
+**Architecture:** `dolphin-launcher` memegang penuh kebijakan per-game melalui `InstallSettings::shader_cache_size_gb: u8` dan helper murni `shader_cache_slug()` untuk mengisolasi cache ke `<shared_prefix>/shadercache/<slug>/{nvidia,mesa,dxvk,vkd3d}`, lalu menyuntikkan env var lintas vendor sebelum `env_vars` custom user saat launch. `LauncherBackend` menambah 3 operasi tipis (`get_shader_cache_info`, `open_shader_cache_dir`, `clear_shader_cache`), sedangkan `hyperx-proton` menghapus global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, menambah `DXVK_SHADER_CACHE_PATH` (fix DXVK 3.1.1) dan `MESA_SHADER_CACHE_DISABLE=false` sebagai fallback non-overwriting.
 
-**Tech Stack:** Rust workspace (`hyperx-launcher` dengan GPUI, Tokio, Serde; `hyperx-proton` native runner).
+**Tech Stack:** Rust workspace (`dolphin-launcher` dengan GPUI, Tokio, Serde; `hyperx-proton` native runner).
 
 **Spec:** `docs/superpowers/specs/2026-11-27-per-game-shader-cache-design.md`
 
@@ -34,7 +34,7 @@
 
 ## Struktur Wave & Kepemilikan File (Non-Overlapping)
 
-- **Wave 1 (Paralel):** Task 1 (`hyperx-proton`), Task 2 (`hyperx-launcher/components`), Task 3 (`crates/domain`, `crates/storage`, `crates/wine-prefix/tests`, `crates/backend-api`).
+- **Wave 1 (Paralel):** Task 1 (`hyperx-proton`), Task 2 (`dolphin-launcher/components`), Task 3 (`crates/domain`, `crates/storage`, `crates/wine-prefix/tests`, `crates/backend-api`).
 - **Wave 2 (Paralel, setelah Wave 1):** Task 4 (`crates/backend-linux`), Task 5 (`crates/game-settings-ctrl`).
 - **Wave 3 (setelah Wave 2):** Task 6 (`ui/` dan `ui/tests/`).
 
@@ -47,7 +47,7 @@
 - Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/main.rs:121-131`
 
 **Interfaces:**
-- Consumes: `STEAM_COMPAT_SHADER_PATH` dan env var shader opsional yang dikirim oleh `hyperx-launcher`
+- Consumes: `STEAM_COMPAT_SHADER_PATH` dan env var shader opsional yang dikirim oleh `dolphin-launcher`
 - Produces: Perilaku `build_runtime_env_with_sync` di `hyperx-proton` tanpa injeksi global `__GL_SHADER_DISK_CACHE_SKIP_CLEANUP=1`, dengan fallback `DXVK_SHADER_CACHE_PATH`, `DXVK_STATE_CACHE_PATH`, `VKD3D_SHADER_CACHE_PATH`, `__GL_SHADER_DISK_CACHE`, `__GL_SHADER_DISK_CACHE_PATH`, `MESA_SHADER_CACHE_DISABLE=false`, `MESA_SHADER_CACHE_DIR` yang non-overwriting.
 
 - [ ] **Step 1: Tulis / perbarui unit test gagal di `/home/budicuy/Dokumen/PROJEK/hyperx-proton/src/runtime.rs`**
@@ -102,11 +102,11 @@ Expected: 0 warning, semua test PASS.
 ### Task 2: Tambah Token `tooltip_max_width` & Wrapping di `components`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/components/src/tokens.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/components/src/tooltip.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/components/src/tokens.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/components/src/tooltip.rs`
 
 **Interfaces:**
-- Consumes: `ScaleTokens` dan `TooltipWrapper` yang sudah ada di crate `hyperx-components`
+- Consumes: `ScaleTokens` dan `TooltipWrapper` yang sudah ada di crate `dolphin-components`
 - Produces:
   - `ScaleTokens::tooltip_max_width_px: f32` (default `280.0`)
   - `ScaleTokens::tooltip_max_width(&self) -> Pixels`
@@ -126,7 +126,7 @@ fn scale_tokens_exposes_tooltip_max_width() {
 
 - [ ] **Step 2: Jalankan test untuk verifikasi merah (FAIL)**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-components scale_tokens_exposes_tooltip_max_width`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-components scale_tokens_exposes_tooltip_max_width`
 Expected: FAIL karena field/method `tooltip_max_width` belum ada.
 
 - [ ] **Step 3: Implementasikan token dan terapkan di `TooltipWrapper`**
@@ -134,9 +134,9 @@ Expected: FAIL karena field/method `tooltip_max_width` belum ada.
 1. Di `components/src/tokens.rs`: tambahkan `pub tooltip_max_width_px: f32` di `ScaleTokens`, inisialisasi `tooltip_max_width_px: 280.0` di `ScaleTokens::default()` (serta cek bila ada scaling density yang mengalikan field `ScaleTokens`), dan tambahkan method `pub fn tooltip_max_width(&self) -> Pixels { px(self.tooltip_max_width_px) }`.
 2. Di `components/src/tooltip.rs` (`Render for TooltipWrapper`, pembuatan `bubble`): tambahkan `.max_w(t.scale.tooltip_max_width())` tanpa menggunakan literal `px(`.
 
-- [ ] **Step 4: Verifikasi lint & test `hyperx-components`**
+- [ ] **Step 4: Verifikasi lint & test `dolphin-components`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo clippy -p hyperx-components --all-targets -- -D warnings && cargo test -p hyperx-components`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo clippy -p dolphin-components --all-targets -- -D warnings && cargo test -p dolphin-components`
 Expected: 0 warning, semua test PASS.
 
 ---
@@ -144,22 +144,22 @@ Expected: 0 warning, semua test PASS.
 ### Task 3: Model Domain, Slug Otomatis, Persistence `u8`, & Kontrak `LauncherBackend`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/domain/src/settings.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/domain/src/navigation.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/domain/src/lib.rs` (pastikan semua tipe/helper baru di-re-export)
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/storage/src/store.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/wine-prefix/tests/prefix_ops.rs:135-185` (sesuaikan konstruktor `PersistedInstallSettings`)
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-api/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/domain/src/settings.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/domain/src/navigation.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/domain/src/lib.rs` (pastikan semua tipe/helper baru di-re-export)
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/storage/src/store.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/wine-prefix/tests/prefix_ops.rs:135-185` (sesuaikan konstruktor `PersistedInstallSettings`)
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-api/src/lib.rs`
 
 **Interfaces:**
 - Consumes: Tipe `InstallSettings`, `InstallSettingPatch`, `GameSettingTab`, `PersistedInstallSettings`, `LauncherBackend` yang sudah ada.
 - Produces:
-  - `hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB: u8 = 2`
-  - `hyperx_domain::SHADER_CACHE_SIZE_OPTIONS_GB: [u8; 6] = [1, 2, 4, 8, 10, 100]`
-  - `hyperx_domain::normalize_shader_cache_size_gb(raw: u8) -> u8`
-  - `hyperx_domain::shader_cache_size_bytes(size_gb: u8) -> u64`
-  - `hyperx_domain::shader_cache_slug(display_name: &str, game_id: &str, install_id: &str) -> String`
-  - `hyperx_domain::ShaderCacheInfo { pub path: String, pub size_bytes: u64, pub exists: bool }`
+  - `dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB: u8 = 2`
+  - `dolphin_domain::SHADER_CACHE_SIZE_OPTIONS_GB: [u8; 6] = [1, 2, 4, 8, 10, 100]`
+  - `dolphin_domain::normalize_shader_cache_size_gb(raw: u8) -> u8`
+  - `dolphin_domain::shader_cache_size_bytes(size_gb: u8) -> u64`
+  - `dolphin_domain::shader_cache_slug(display_name: &str, game_id: &str, install_id: &str) -> String`
+  - `dolphin_domain::ShaderCacheInfo { pub path: String, pub size_bytes: u64, pub exists: bool }`
   - `InstallSettings::shader_cache_size_gb: u8` (dengan `Default::default().shader_cache_size_gb == 2`)
   - `InstallSettingPatch::shader_cache_size_gb: Option<u8>`
   - `GameSettingTab::Shader` (urutan: `Launch`, `Compat`, `Shader`, `Manage`, `Uninstall`)
@@ -187,7 +187,7 @@ Expected: 0 warning, semua test PASS.
 
 - [ ] **Step 2: Jalankan test untuk verifikasi merah (FAIL)**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-domain -p hyperx-storage shader_cache`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-domain -p dolphin-storage shader_cache`
 Expected: FAIL karena simbol dan field baru belum didefinisikan.
 
 - [ ] **Step 3: Implementasikan domain, storage, dan trait `LauncherBackend`**
@@ -201,7 +201,7 @@ Expected: FAIL karena simbol dan field baru belum didefinisikan.
 
 - [ ] **Step 4: Verifikasi lint & test crate terdampak**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo clippy -p hyperx-domain -p hyperx-storage -p hyperx-wine-prefix -p hyperx-backend-api --all-targets -- -D warnings && cargo test -p hyperx-domain -p hyperx-storage -p hyperx-wine-prefix -p hyperx-backend-api`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo clippy -p dolphin-domain -p dolphin-storage -p dolphin-wine-prefix -p dolphin-backend-api --all-targets -- -D warnings && cargo test -p dolphin-domain -p dolphin-storage -p dolphin-wine-prefix -p dolphin-backend-api`
 Expected: 0 warning, semua test PASS.
 
 ---
@@ -209,11 +209,11 @@ Expected: 0 warning, semua test PASS.
 ### Task 4: Backend Linux — Isolasi Env Cross-GPU, Info Ukuran Dinamis, Open/Clear, & Cleanup Uninstall
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/lib.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/launch_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/runner_prefix_ops.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/src/ops/library_ops.rs`
-- Create: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/backend-linux/tests/shader_cache_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/launch_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/runner_prefix_ops.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/src/ops/library_ops.rs`
+- Create: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/backend-linux/tests/shader_cache_ops.rs`
 
 **Interfaces:**
 - Consumes: `DEFAULT_SHADER_CACHE_SIZE_GB`, `normalize_shader_cache_size_gb`, `shader_cache_size_bytes`, `shader_cache_slug`, `ShaderCacheInfo`, dan method `LauncherBackend` dari Task 3.
@@ -246,7 +246,7 @@ Sertakan minimal 5 test yang mengunci spec dan Review Focus:
 
 - [ ] **Step 2: Jalankan test untuk verifikasi merah (FAIL)**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-backend-linux shader_cache`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-backend-linux shader_cache`
 Expected: FAIL (belum terimplementasi).
 
 - [ ] **Step 3: Implementasikan backend ops di `crates/backend-linux`**
@@ -267,9 +267,9 @@ Expected: FAIL (belum terimplementasi).
    - `add_install_impl`: isi `shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB` pada konstruktor `PersistedInstallSettings`.
    - `remove_install_impl`: setelah `guard.installs.remove(pos)`, cek `!guard.installs.iter().any(|other| shader_cache_slug(&other.display_name, &other.game_id, &other.id) == target_slug)`; jika unik, hapus `shared_prefix.join("shadercache").join(&target_slug)` secara aman.
 
-- [ ] **Step 4: Verifikasi lint & test `hyperx-backend-linux`**
+- [ ] **Step 4: Verifikasi lint & test `dolphin-backend-linux`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo clippy -p hyperx-backend-linux --all-targets -- -D warnings && cargo test -p hyperx-backend-linux`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo clippy -p dolphin-backend-linux --all-targets -- -D warnings && cargo test -p dolphin-backend-linux`
 Expected: 0 warning, semua test PASS.
 
 ---
@@ -277,7 +277,7 @@ Expected: 0 warning, semua test PASS.
 ### Task 5: Headless Controller 5 Tab, Format MB Dinamis, & State Shader di `crates/game-settings-ctrl`
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/crates/game-settings-ctrl/src/lib.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/crates/game-settings-ctrl/src/lib.rs`
 
 **Interfaces:**
 - Consumes: `GameSettingTab::Shader`, `ShaderCacheInfo`, `DEFAULT_SHADER_CACHE_SIZE_GB`, `SHADER_CACHE_SIZE_OPTIONS_GB`, `normalize_shader_cache_size_gb`, `InstallSettings::shader_cache_size_gb`, `InstallSettingPatch::shader_cache_size_gb` dari Task 3.
@@ -322,16 +322,16 @@ Tambahkan/perbarui test:
 
 - [ ] **Step 2: Jalankan test untuk verifikasi merah (FAIL)**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-game-settings-ctrl`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-game-settings-ctrl`
 Expected: FAIL (simbol dan varian baru belum diimplementasi).
 
 - [ ] **Step 3: Implementasikan perubahan di `crates/game-settings-ctrl/src/lib.rs`**
 
 Perbarui seluruh konstanta, helper, `default_install_settings`, `build_install_setting_patch`, `apply_install_setting_patch`, dan `GameSettingsController` (termasuk reset state shader saat `begin_sync_for_install`).
 
-- [ ] **Step 4: Verifikasi lint & test `hyperx-game-settings-ctrl`**
+- [ ] **Step 4: Verifikasi lint & test `dolphin-game-settings-ctrl`**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo clippy -p hyperx-game-settings-ctrl --all-targets -- -D warnings && cargo test -p hyperx-game-settings-ctrl`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo clippy -p dolphin-game-settings-ctrl --all-targets -- -D warnings && cargo test -p dolphin-game-settings-ctrl`
 Expected: 0 warning, semua test PASS.
 
 ---
@@ -339,12 +339,12 @@ Expected: 0 warning, semua test PASS.
 ### Task 6: Tab `Shader` di `GameSettingsModal`, Tooltips `(i)`, Dialog Konfirmasi, & Headless GPUI Tests
 
 **Files:**
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/tests/common/mod.rs`
-- Create: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/tabs/shader_tab.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/tabs/mod.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/mod.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/src/popups/game_settings/actions.rs`
-- Modify: `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/ui/tests/reactive_gpui.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/tests/common/mod.rs`
+- Create: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/tabs/shader_tab.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/tabs/mod.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/mod.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/src/popups/game_settings/actions.rs`
+- Modify: `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/ui/tests/reactive_gpui.rs`
 
 **Interfaces:**
 - Consumes:
@@ -374,7 +374,7 @@ Expected: 0 warning, semua test PASS.
 
 - [ ] **Step 2: Jalankan test untuk verifikasi merah (FAIL)**
 
-Run: `cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && cargo test -p hyperx-ui --test reactive_gpui game_settings_shader_tab`
+Run: `cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && cargo test -p dolphin-ui --test reactive_gpui game_settings_shader_tab`
 Expected: FAIL (belum terimplementasi).
 
 - [ ] **Step 3: Implementasikan `shader_tab.rs`, wiring `GameSettingsModal`, actions, dan dialog konfirmasi**
@@ -414,7 +414,7 @@ Expected: FAIL (belum terimplementasi).
 
 Run:
 ```bash
-cd /home/budicuy/Dokumen/PROJEK/hyperx-launcher && \
+cd /home/budicuy/Dokumen/PROJEK/dolphin-launcher && \
   cargo clippy --workspace --all-targets -- -D warnings && \
   cargo test --workspace && \
   ! rg -n '\b(hsla|rgb|rgba|px)\(' components/src/ ui/src/ -g '!components/src/tokens.rs'
@@ -426,6 +426,6 @@ Expected: 0 clippy warning, seluruh workspace test PASS, dan 0 pelanggaran raw t
 ## Verifikasi Akhir, Build Release, & Instalasi Lokal (Pasca Verifier `gemini-4-neon-high`)
 
 Setelah verifier `gemini-4-neon-high` menyelesaikan audit *spec compliance* + *code quality* (`superpowers:requesting-code-review`) dan verifikasi penuh (`superpowers:verification-before-completion`) tanpa temuan `Critical`/`Important`:
-1. Build release & install `hyperx-proton` ke `/home/budicuy/.local/share/hyperx-launcher/runners/HyperX-Proton/current`, lalu verifikasi `proton doctor` 100% `[OK]`.
-2. Build release `hyperx-launcher` (`cargo build --release`) dan install binary ke `/usr/local/bin/hyperx-launcher`.
+1. Build release & install `hyperx-proton` ke `/home/budicuy/.local/share/dolphin-launcher/runners/HyperX-Proton/current`, lalu verifikasi `proton doctor` 100% `[OK]`.
+2. Build release `dolphin-launcher` (`cargo build --release`) dan install binary ke `/usr/local/bin/dolphin-launcher`.
 3. Commit lokal di kedua repo (tanpa `git push` kecuali diminta user).

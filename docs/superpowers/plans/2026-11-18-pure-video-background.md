@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, GPUI (`gpui-ce`), `ffmpeg` sidecar decoder, Tokio, Serde.
 
-**Spec:** [2026-11-18-pure-video-background-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-18-pure-video-background-design.md)
+**Spec:** [2026-11-18-pure-video-background-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-18-pure-video-background-design.md)
 
 ## Global Constraints
 - Tetap gunakan protokol `superpowers` dan jalankan verifikasi `cargo clippy --workspace --all-targets --all-features -- -D warnings` serta `cargo test --workspace` sebelum menyatakan selesai.
@@ -43,7 +43,7 @@
   - `events.rs`: ubah `BackendEvent::GameMediaSynced` agar hanya membawa `install_id`, `game_id`, dan `video_path: Option<String>`.
 
 - [ ] **Step 3: Verifikasi `shared/domain`**
-  Jalankan: `cargo test -p hyperx-domain`
+  Jalankan: `cargo test -p dolphin-domain`
   Expected: PASS.
 
 ---
@@ -72,7 +72,7 @@
   - Perbarui `apply_cached_media_to_card`, `apply_cached_media_to_details`, `build_catalog`, dan event `GameMediaSynced` agar hanya mengirim `video_path`.
 
 - [ ] **Step 3: Perbarui dan jalankan test backend**
-  Jalankan: `cargo clippy -p hyperx-backend-linux -p hyperx-backend-mock --all-targets -- -D warnings && cargo test -p hyperx-backend-linux -p hyperx-backend-mock`
+  Jalankan: `cargo clippy -p dolphin-backend-linux -p dolphin-backend-mock --all-targets -- -D warnings && cargo test -p dolphin-backend-linux -p dolphin-backend-mock`
   Expected: PASS tanpa warning.
 
 ---
@@ -96,7 +96,7 @@
   - Hapus `BackgroundCache` dari `assets/mod.rs` dan `resolve_background_asset_path` dari `views/mod.rs` (pertahankan `decode_and_downscale_image` bila masih digunakan oleh avatar/ikon).
 
 - [ ] **Step 3: Jalankan test `background_stage` dan `navigation_and_lru`**
-  Jalankan: `cargo test -p hyperx-ui-shell --test background_stage --test navigation_and_lru`
+  Jalankan: `cargo test -p dolphin-ui-shell --test background_stage --test navigation_and_lru`
   Expected: PASS.
 
 ---

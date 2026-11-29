@@ -1,7 +1,7 @@
-# Desain Perbaikan Hasil Audit Codebase HyperX Launcher
+# Desain Perbaikan Hasil Audit Codebase Dolphin Launcher
 
 ## 1. Tujuan
-Menyelesaikan temuan audit keamanan memori, potensi bug *concurrency*, *race condition* pada unduhan/antrean/launch, kebocoran *resource* (proses anak, *temp file*, koleksi tak terbatas), pemblokiran I/O pada *async/UI thread*, serta bug interaksi UI dan validasi di seluruh workspace HyperX Launcher.
+Menyelesaikan temuan audit keamanan memori, potensi bug *concurrency*, *race condition* pada unduhan/antrean/launch, kebocoran *resource* (proses anak, *temp file*, koleksi tak terbatas), pemblokiran I/O pada *async/UI thread*, serta bug interaksi UI dan validasi di seluruh workspace Dolphin Launcher.
 
 ## 2. Cakupan Perbaikan
 
