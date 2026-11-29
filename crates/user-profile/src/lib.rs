@@ -22,19 +22,19 @@ const DEFAULT_DISPLAY_NAME: &str = "Player";
 
 /// Resolves the directory where profile preferences and custom avatars live.
 ///
-/// Priority: `$HYPERX_PROFILE_DIR` -> `$XDG_CONFIG_HOME/hyperx-launcher`
-/// -> `$HOME/.config/hyperx-launcher` -> `<temp>/hyperx-launcher/profile`.
+/// Priority: `$DOLPHIN_PROFILE_DIR` -> `$XDG_CONFIG_HOME/dolphin-launcher`
+/// -> `$HOME/.config/dolphin-launcher` -> `<temp>/dolphin-launcher/profile`.
 pub fn resolve_profile_dir() -> PathBuf {
-    if let Some(dir) = non_empty_env_path("HYPERX_PROFILE_DIR") {
+    if let Some(dir) = non_empty_env_path("DOLPHIN_PROFILE_DIR") {
         return dir;
     }
     if let Some(config_home) = non_empty_env_path("XDG_CONFIG_HOME") {
-        return config_home.join("hyperx-launcher");
+        return config_home.join("dolphin-launcher");
     }
     if let Some(home) = non_empty_env_path("HOME") {
-        return home.join(".config").join("hyperx-launcher");
+        return home.join(".config").join("dolphin-launcher");
     }
-    std::env::temp_dir().join("hyperx-launcher").join("profile")
+    std::env::temp_dir().join("dolphin-launcher").join("profile")
 }
 
 fn non_empty_env_path(key: &str) -> Option<PathBuf> {

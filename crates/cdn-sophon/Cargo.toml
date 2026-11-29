@@ -1,16 +1,16 @@
 [package]
-name = "hyperx-cdn-sophon"
+name = "dolphin-cdn-sophon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_cdn_sophon"
+name = "dolphin_cdn_sophon"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-storage = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-storage = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -18,5 +18,5 @@ tokio = { workspace = true }
 zstd = { workspace = true }
 
 [dev-dependencies]
-hyperx-game-manifest = { workspace = true }
+dolphin-game-manifest = { workspace = true }
 tempfile = { workspace = true }

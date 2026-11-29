@@ -1,5 +1,5 @@
-use hyperx_domain::ManifestProviderKind;
-use hyperx_game_manifest::{builtin_game_manifests, GameManifestRegistry};
+use dolphin_domain::ManifestProviderKind;
+use dolphin_game_manifest::{builtin_game_manifests, GameManifestRegistry};
 
 #[test]
 fn test_builtin_manifests_cover_4_global_games() {

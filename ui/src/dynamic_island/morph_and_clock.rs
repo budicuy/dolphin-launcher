@@ -8,11 +8,11 @@ use gpui::{
     IntoElement, ObjectFit, ParentElement, PathPromptOptions, Pixels, Render, SharedString,
     Styled, StyledImage, Task, Window, div, img, svg,
 };
-use hyperx_components::{DesignTokens, TooltipPlacement, TooltipWrapper};
-pub use hyperx_dynamic_island::{
+use dolphin_components::{DesignTokens, TooltipPlacement, TooltipWrapper};
+pub use dolphin_dynamic_island::{
     ClockDisplayState, format_local_clock_12h, format_local_date_short, morph_progress,
 };
-use hyperx_game_focus::should_pause_clock_ticks;
+use dolphin_game_focus::should_pause_clock_ticks;
 
 use crate::entities::{ProfileAvatar, SessionEntity, UserProfile};
 use crate::inner_corner_radius;

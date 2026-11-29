@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use hyperx_domain::{
+use dolphin_domain::{
     BootstrapSnapshot, GameEntry, InstallCard, InstallDetails, InstallId, InstallSettings,
 };
 
@@ -167,7 +167,7 @@ mod tests {
             description: String::new(),
             icon_url: Some("catalog/g1.png".into()),
             background_image_path: None,
-            overview: hyperx_domain::GameOverviewMetadata::default(),
+            overview: dolphin_domain::GameOverviewMetadata::default(),
             latest_version: "1.0.0".into(),
             installed: true,
             download_size_bytes: 0,
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn apply_bootstrap_hydrates_install_details() {
-        use hyperx_domain::{
+        use dolphin_domain::{
             ConnectivityStatus, GlobalSettings, NativeProtonStatus, QueueSnapshot, RunningState,
         };
 
@@ -237,7 +237,7 @@ mod tests {
             active_install_id: Some("i1".into()),
             queue: QueueSnapshot::default(),
             native_proton: NativeProtonStatus::default(),
-            app_update: hyperx_domain::AppUpdateStatus::default(),
+            app_update: dolphin_domain::AppUpdateStatus::default(),
             catalog: Vec::new(),
             install_details: install_details.clone(),
             install_settings: HashMap::new(),

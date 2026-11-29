@@ -3,13 +3,13 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use tempfile::TempDir;
 
-use hyperx_domain::ProtonHealth;
-use hyperx_game_launcher::{
+use dolphin_domain::ProtonHealth;
+use dolphin_game_launcher::{
     is_portable_exe_dir, is_version_newer, probe_hyperx_proton_for_settings,
     resolve_hyperx_proton_root_for_settings, resolve_proton_install_base,
     validate_hyperx_proton_root_deep, REQUIRED_PROTON_RUNTIME_FILES,
 };
-use hyperx_storage::LinuxDirs;
+use dolphin_storage::LinuxDirs;
 
 fn create_full_mock_proton(root: &Path, version: &str) {
     fs::create_dir_all(root).unwrap();
@@ -76,7 +76,7 @@ fn portable_exe_dir_rejects_system_and_build_dirs_unless_forced() {
     fs::create_dir_all(existing_dir.join("HyperX-Proton")).unwrap();
     assert!(is_portable_exe_dir(&existing_dir, None));
 
-    // With HYPERX_PORTABLE=1 -> portable
+    // With DOLPHIN_PORTABLE=1 -> portable
     assert!(is_portable_exe_dir(&plain_dir, Some("1")));
 }
 
@@ -94,12 +94,12 @@ fn resolve_proton_install_base_uses_prefix_sibling_or_default_runners_dir() {
     assert_eq!(default_base, dirs.runners_dir().join("HyperX-Proton"));
 
     // Custom default_prefix_dir -> <parent>/runners/HyperX-Proton
-    let custom_prefix = tmp.path().join("games/HyperX/prefixes");
+    let custom_prefix = tmp.path().join("games/Dolphin/prefixes");
     let custom_base =
         resolve_proton_install_base(&dirs, &custom_prefix.to_string_lossy(), None);
     assert_eq!(
         custom_base,
-        tmp.path().join("games/HyperX/runners/HyperX-Proton")
+        tmp.path().join("games/Dolphin/runners/HyperX-Proton")
     );
 
     // Portable exe_dir overrides prefix sibling
@@ -139,8 +139,8 @@ fn deep_integrity_check_detects_missing_runtime_files_and_healthy_install() {
         data_dir: tmp.path().join("data"),
         cache_dir: tmp.path().join("cache"),
     };
-    let prefix_dir = tmp.path().join("HyperX/prefixes");
-    let current = tmp.path().join("HyperX/runners/HyperX-Proton/current");
+    let prefix_dir = tmp.path().join("Dolphin/prefixes");
+    let current = tmp.path().join("Dolphin/runners/HyperX-Proton/current");
     create_full_mock_proton(&current, "hyperx-proton-11.0-20261125");
 
     // Healthy

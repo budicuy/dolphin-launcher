@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use hyperx_domain::{
+use dolphin_domain::{
     BackendError, GameManifestSpec, GameOfficialLinks, GameOverviewMetadata, ManifestProviderKind,
 };
 use serde::{Deserialize, Serialize};
@@ -244,7 +244,7 @@ mod tests {
         let parsed: LocalManifestFile =
             serde_json::from_str(minimal_json).expect("minimal manifest without overview");
         let spec = GameManifestSpec::try_from(parsed).expect("try_from minimal manifest");
-        assert_eq!(spec.overview, hyperx_domain::GameOverviewMetadata::default());
+        assert_eq!(spec.overview, dolphin_domain::GameOverviewMetadata::default());
 
         // Legacy manifest with extra unknown keys in `media` must still parse cleanly.
         let legacy_media_json = r#"{

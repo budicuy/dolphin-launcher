@@ -37,7 +37,7 @@ assert_contains() {
 }
 
 echo "[1/5] Packaging dummy release bundle..."
-DUMMY_BIN="$WORK_DIR/hyperx-launcher"
+DUMMY_BIN="$WORK_DIR/dolphin-launcher"
 cat >"$DUMMY_BIN" <<'EOF'
 #!/usr/bin/env sh
 echo "Dolphin Launcher 0.2.0 (abcdef123456, channel: stable)"
@@ -53,7 +53,7 @@ sh "$PACKAGE_SCRIPT" \
     --version "0.2.0" \
     --tag "v0.2.0" \
     --commit "abcdef123456" \
-    --repo "budicuy/hyperx-launcher" \
+    --repo "budicuy/dolphin-launcher" \
     --notes 'Test "quoted" release notes' \
     --out-dir "$PKG_DIR"
 
@@ -91,7 +91,7 @@ assert data["version"] == "0.2.0"
 assert data["tag"] == "v0.2.0"
 assert data["commit_sha"] == "abcdef123456"
 assert data["asset_name"] == "dolphin-launcher-linux-x86_64.tar.gz"
-assert data["download_url"].startswith("https://github.com/budicuy/hyperx-launcher/")
+assert data["download_url"].startswith("https://github.com/budicuy/dolphin-launcher/")
 assert re.fullmatch(r"[0-9a-f]{64}", data["sha256"])
 assert isinstance(data["size_bytes"], int) and data["size_bytes"] > 0
 assert data["min_glibc"] == "2.35"
@@ -179,39 +179,40 @@ fi
 [ -x "$INSTALLED_BIN" ] || fail "Existing binary was removed after failed SHA-256 check"
 [ -z "$(ls -A "$SANDBOX_TMP")" ] || fail "Temp dir not cleaned after failed install: $SANDBOX_TMP"
 
-echo "[4/5] Verifying --uninstall preserves hyperx-launcher user data..."
+echo "[4/5] Verifying --uninstall preserves dolphin-launcher user data..."
 mkdir -p \
-    "$XDG_CONFIG_HOME/hyperx-launcher" \
-    "$XDG_CACHE_HOME/hyperx-launcher" \
-    "$XDG_STATE_HOME/hyperx-launcher" \
-    "$XDG_DATA_HOME/hyperx-launcher/runners" \
-    "$XDG_DATA_HOME/hyperx-launcher/runtime" \
-    "$XDG_DATA_HOME/hyperx-launcher/downloads" \
-    "$XDG_DATA_HOME/hyperx-launcher/games" \
-    "$XDG_DATA_HOME/hyperx-launcher/prefixes/P1"
+    "$XDG_CONFIG_HOME/dolphin-launcher" \
+    "$XDG_CACHE_HOME/dolphin-launcher" \
+    "$XDG_STATE_HOME/dolphin-launcher" \
+    "$XDG_DATA_HOME/dolphin-launcher/runners" \
+    "$XDG_DATA_HOME/dolphin-launcher/runtime" \
+    "$XDG_DATA_HOME/dolphin-launcher/downloads" \
+    "$XDG_DATA_HOME/dolphin-launcher/games" \
+    "$XDG_DATA_HOME/dolphin-launcher/prefixes/P1"
 
-printf '{"keep":true}\n' >"$XDG_CONFIG_HOME/hyperx-launcher/config.json"
-printf 'cache\n' >"$XDG_CACHE_HOME/hyperx-launcher/cache.bin"
-printf 'state\n' >"$XDG_STATE_HOME/hyperx-launcher/state.log"
-printf 'runner\n' >"$XDG_DATA_HOME/hyperx-launcher/runners/proton.bin"
-printf 'runtime\n' >"$XDG_DATA_HOME/hyperx-launcher/runtime/rt.bin"
-printf 'dl\n' >"$XDG_DATA_HOME/hyperx-launcher/downloads/dl.part"
-printf '{"active":false}\n' >"$XDG_DATA_HOME/hyperx-launcher/active-session.json"
-printf 'game-data\n' >"$XDG_DATA_HOME/hyperx-launcher/games/test.bin"
-printf 'save-data\n' >"$XDG_DATA_HOME/hyperx-launcher/prefixes/P1/save.dat"
+printf '{"keep":true}\n' >"$XDG_CONFIG_HOME/dolphin-launcher/config.json"
+printf 'cache\n' >"$XDG_CACHE_HOME/dolphin-launcher/cache.bin"
+printf 'state\n' >"$XDG_STATE_HOME/dolphin-launcher/state.log"
+printf 'runner\n' >"$XDG_DATA_HOME/dolphin-launcher/runners/proton.bin"
+printf 'runtime\n' >"$XDG_DATA_HOME/dolphin-launcher/runtime/rt.bin"
+printf 'dl\n' >"$XDG_DATA_HOME/dolphin-launcher/downloads/dl.part"
+printf '{"active":false}\n' >"$XDG_DATA_HOME/dolphin-launcher/active-session.json"
+printf 'game-data\n' >"$XDG_DATA_HOME/dolphin-launcher/games/test.bin"
+printf 'save-data\n' >"$XDG_DATA_HOME/dolphin-launcher/prefixes/P1/save.dat"
 
 sh "$INSTALL_SCRIPT" --uninstall
 
-assert_not_exists "$XDG_DATA_HOME/dolphin-launcher"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/bin"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/meta.json"
 assert_not_exists "$SYMLINK_BIN"
 assert_not_exists "$DESKTOP_FILE"
 for sz in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
     assert_not_exists "$XDG_DATA_HOME/icons/hicolor/$sz/apps/dolphin-launcher.png"
 done
 
-assert_file "$XDG_CONFIG_HOME/hyperx-launcher/config.json"
-assert_file "$XDG_DATA_HOME/hyperx-launcher/games/test.bin"
-assert_file "$XDG_DATA_HOME/hyperx-launcher/prefixes/P1/save.dat"
+assert_file "$XDG_CONFIG_HOME/dolphin-launcher/config.json"
+assert_file "$XDG_DATA_HOME/dolphin-launcher/games/test.bin"
+assert_file "$XDG_DATA_HOME/dolphin-launcher/prefixes/P1/save.dat"
 
 echo "[5/5] Verifying DOLPHIN_BUNDLE_PATH + --uninstall --purge-data spares games/ and prefixes/..."
 DOLPHIN_BUNDLE_PATH="$TARBALL" DOLPHIN_CHANNEL="rolling" sh "$INSTALL_SCRIPT"
@@ -221,18 +222,19 @@ assert_contains "$META_FILE" '"channel": "rolling"'
 PURGE_OUT="$WORK_DIR/purge.out"
 sh "$INSTALL_SCRIPT" --uninstall --purge-data >"$PURGE_OUT"
 
-assert_not_exists "$XDG_DATA_HOME/dolphin-launcher"
-assert_not_exists "$XDG_CONFIG_HOME/hyperx-launcher"
-assert_not_exists "$XDG_CACHE_HOME/hyperx-launcher"
-assert_not_exists "$XDG_STATE_HOME/hyperx-launcher"
-assert_not_exists "$XDG_DATA_HOME/hyperx-launcher/runners"
-assert_not_exists "$XDG_DATA_HOME/hyperx-launcher/runtime"
-assert_not_exists "$XDG_DATA_HOME/hyperx-launcher/downloads"
-assert_not_exists "$XDG_DATA_HOME/hyperx-launcher/active-session.json"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/bin"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/meta.json"
+assert_not_exists "$XDG_CONFIG_HOME/dolphin-launcher"
+assert_not_exists "$XDG_CACHE_HOME/dolphin-launcher"
+assert_not_exists "$XDG_STATE_HOME/dolphin-launcher"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/runners"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/runtime"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/downloads"
+assert_not_exists "$XDG_DATA_HOME/dolphin-launcher/active-session.json"
 
-assert_file "$XDG_DATA_HOME/hyperx-launcher/games/test.bin"
-assert_file "$XDG_DATA_HOME/hyperx-launcher/prefixes/P1/save.dat"
-assert_contains "$PURGE_OUT" "$XDG_DATA_HOME/hyperx-launcher/games"
-assert_contains "$PURGE_OUT" "$XDG_DATA_HOME/hyperx-launcher/prefixes"
+assert_file "$XDG_DATA_HOME/dolphin-launcher/games/test.bin"
+assert_file "$XDG_DATA_HOME/dolphin-launcher/prefixes/P1/save.dat"
+assert_contains "$PURGE_OUT" "$XDG_DATA_HOME/dolphin-launcher/games"
+assert_contains "$PURGE_OUT" "$XDG_DATA_HOME/dolphin-launcher/prefixes"
 
 echo "PASS: All sandbox install/uninstall tests passed."

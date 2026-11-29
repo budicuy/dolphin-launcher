@@ -1,9 +1,9 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, ParentElement, Styled, Window, div};
-use hyperx_app_state::format_bytes;
-use hyperx_components::RadioItem;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_game_settings_ctrl::resolve_active_wuwa_quality;
+use dolphin_app_state::format_bytes;
+use dolphin_components::RadioItem;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_game_settings_ctrl::resolve_active_wuwa_quality;
 
 use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{focusable_toggle, GameSettingsModal};
@@ -107,7 +107,7 @@ impl GameSettingsModal {
                 &self.ctrl.installed_optional_packages,
             );
             let mut radio_list = div().flex().flex_col().gap(t.scale.space_xs());
-            for (idx, tier) in hyperx_domain::WuwaQualityTier::ALL.into_iter().enumerate() {
+            for (idx, tier) in dolphin_domain::WuwaQualityTier::ALL.into_iter().enumerate() {
                 let tier_str = tier.as_str();
                 let is_installed = self
                     .ctrl

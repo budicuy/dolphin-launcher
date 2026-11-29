@@ -4,9 +4,9 @@ use gpui::{
     App, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent,
     MouseButton, ParentElement, Render, Styled, Window, div,
 };
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::tokens::{DesignTokens, ThemeExt};
-use hyperx_gamepad::{Direction, GamepadCommand};
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::tokens::{DesignTokens, ThemeExt};
+use dolphin_gamepad::{Direction, GamepadCommand};
 
 use super::{cycle_modal_focus, focusable_button};
 use crate::entities::NavigationEntity;

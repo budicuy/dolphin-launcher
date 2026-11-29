@@ -5,10 +5,10 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use hyperx_cdn_kuro::detect_kuro_local_version;
-use hyperx_cdn_sophon::read_hoyo_config_ini_version;
-use hyperx_domain::{BackendError, GameManifestSpec, ManifestProviderKind};
-use hyperx_storage::load_managed_manifest;
+use dolphin_cdn_kuro::detect_kuro_local_version;
+use dolphin_cdn_sophon::read_hoyo_config_ini_version;
+use dolphin_domain::{BackendError, GameManifestSpec, ManifestProviderKind};
+use dolphin_storage::load_managed_manifest;
 
 const IGNORED_HELPER_EXACT: &[&str] = &["clearthirdparty.exe"];
 const IGNORED_HELPER_PREFIXES: &[&str] = &[
@@ -31,7 +31,7 @@ pub struct ResolvedImportInstall {
     pub detected_version: Option<String>,
 }
 
-/// Detects the installed local game version from `.hyperx-manifest.json` or provider markers.
+/// Detects the installed local game version from `.dolphin-manifest.json` or provider markers.
 pub fn detect_local_game_version(
     spec: Option<&GameManifestSpec>,
     install_dir: &Path,
@@ -260,7 +260,7 @@ pub fn resolve_existing_install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperx_storage::{HyperxManagedManifest, save_managed_manifest};
+    use dolphin_storage::{DolphinManagedManifest, save_managed_manifest};
     use tempfile::tempdir;
 
     fn sample_spec(
@@ -288,7 +288,7 @@ mod tests {
             latest_version: None,
             pack_index_urls: vec![],
             media_image_url: None,
-            overview: hyperx_domain::GameOverviewMetadata::default(),
+            overview: dolphin_domain::GameOverviewMetadata::default(),
         }
     }
 
@@ -320,7 +320,7 @@ mod tests {
         std::fs::create_dir_all(&nested).unwrap();
         save_managed_manifest(
             &game_root,
-            &HyperxManagedManifest {
+            &DolphinManagedManifest {
                 game_id: "custom".into(),
                 version: "1.2.3".into(),
                 selected_components: vec![],
@@ -427,7 +427,7 @@ mod tests {
 
         save_managed_manifest(
             &hoyo_dir,
-            &HyperxManagedManifest {
+            &DolphinManagedManifest {
                 game_id: "genshin".into(),
                 version: "5.6.0".into(),
                 selected_components: vec![],

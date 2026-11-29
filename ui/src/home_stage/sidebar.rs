@@ -9,14 +9,14 @@ use gpui::{
     MouseDownEvent, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
     Styled, Window, div,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::InstallId;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_components::tooltip::{TooltipPlacement, TooltipWrapper};
-use hyperx_components::ThemeExt;
+use dolphin_backend_api::LauncherBackend;
+use dolphin_domain::InstallId;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
+use dolphin_components::ThemeExt;
 
-use hyperx_app_state::pick_game_icon_path;
-use hyperx_home_stage::compute_reordered_ids;
+use dolphin_app_state::pick_game_icon_path;
+use dolphin_home_stage::compute_reordered_ids;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
 use crate::gamepad::cycle_index;

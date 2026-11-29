@@ -9,21 +9,21 @@ use gpui::{
     Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, div, img,
     relative, svg,
 };
-pub use hyperx_app_state::{
+pub use dolphin_app_state::{
     format_bytes, format_bytes_compact, format_gb, format_speed, format_speed_bps,
     pick_game_icon_path,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::ThemeExt;
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::tokens::DesignTokens;
-use hyperx_components::{TooltipPlacement, TooltipWrapper};
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::ThemeExt;
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{TooltipPlacement, TooltipWrapper};
+use dolphin_domain::{
     ActivePopup, AfterLaunchAction, BackendError, ButtonType, GameAction, GameEntry,
     GameSettingTab, InstallCard, InstallDetails, InstallId, InstallSettings, QueueCommand,
     RunningState,
 };
-pub use hyperx_home_stage::overlays::{
+pub use dolphin_home_stage::overlays::{
     ActiveActionState, ConnectivityBannerInfo, PrimaryActionOverlay, PrimaryButtonPresentation,
     apply_primary_action_overlay, clamped_percent, connectivity_banner_info,
     format_install_version_badge, map_button_tone, primary_button_presentation,
@@ -340,13 +340,13 @@ impl HomeOverlaysView {
         let latest_ver = details
             .and_then(|d| d.latest_version.clone())
             .unwrap_or_else(|| card.latest_version.clone());
-        let has_update = hyperx_domain::is_update_available(&installed_ver, &latest_ver);
+        let has_update = dolphin_domain::is_update_available(&installed_ver, &latest_ver);
 
         let description = catalog_entry
             .map(|g| g.description.clone())
             .filter(|d| !d.trim().is_empty())
             .unwrap_or_else(|| {
-                "Linux compatibility installation managed by HyperX Gaming Launcher.".to_string()
+                "Linux compatibility installation managed by Dolphin Launcher.".to_string()
             });
 
         let icon_path = pick_game_icon_path([
@@ -770,7 +770,7 @@ impl HomeOverlaysView {
                         .iter()
                         .find(|c| c.id == checked_id)
                         .is_some_and(|c| {
-                            hyperx_domain::is_update_available(
+                            dolphin_domain::is_update_available(
                                 &c.installed_version,
                                 &c.latest_version,
                             )

@@ -1,11 +1,11 @@
-//! `hyperx-wine-prefix`: Wine/Proton prefix naming, runtime structure resolution,
+//! `dolphin-wine-prefix`: Wine/Proton prefix naming, runtime structure resolution,
 //! deletion safety guards, and prefix metadata scanning.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hyperx_domain::{BackendError, PrefixEntryInfo};
-use hyperx_storage::{
+use dolphin_domain::{BackendError, PrefixEntryInfo};
+use dolphin_storage::{
     calculate_dir_size_bytes, is_safe_user_subdir_for_removal, normalize_path, ConfigFileSchema,
     LinuxDirs,
 };

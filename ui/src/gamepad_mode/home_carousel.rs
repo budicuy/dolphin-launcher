@@ -4,8 +4,8 @@ use gpui::{
     AnimationExt, AnyElement, BoxShadow, ImageSource, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
-use hyperx_components::tokens::DesignTokens;
-use hyperx_gamepad_ui_ctrl::CardMorphPhase;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_gamepad_ui_ctrl::CardMorphPhase;
 
 use crate::assets::CachedImageHandle;
 use crate::render_game_icon_badge_with_grayscale;
@@ -427,8 +427,8 @@ fn render_hero_caption(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperx_components::tokens::DesignTokens;
-use hyperx_gamepad_ui_ctrl::CardMorphPhase;
+    use dolphin_components::tokens::DesignTokens;
+use dolphin_gamepad_ui_ctrl::CardMorphPhase;
 
     #[test]
     fn carousel_card_rect_computes_deterministic_morph_origin() {

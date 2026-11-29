@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
-use hyperx_domain::{
+use dolphin_domain::{
     AfterLaunchAction, BackendError, GlobalSettings, InstallCard, InstallDetails, InstallSettings,
     UpdateChannel, WuwaQualityTier, is_version_synced,
 };
@@ -200,7 +200,7 @@ impl PersistedGlobalSettings {
 
 /// Per-installation settings configuration stored in `config.json`.
 fn default_shader_cache_size_gb() -> u8 {
-    hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB
+    dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,7 +239,7 @@ impl Default for PersistedInstallSettings {
             resolution: String::new(),
             gamescope_args: String::new(),
             wuwa_quality: String::new(),
-            shader_cache_size_gb: hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
+            shader_cache_size_gb: dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
         }
     }
 }
@@ -257,7 +257,7 @@ impl PersistedInstallSettings {
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
             wuwa_quality: WuwaQualityTier::from_str_lossy(&self.wuwa_quality),
-            shader_cache_size_gb: hyperx_domain::normalize_shader_cache_size_gb(
+            shader_cache_size_gb: dolphin_domain::normalize_shader_cache_size_gb(
                 self.shader_cache_size_gb,
             ),
         }
@@ -277,7 +277,7 @@ impl PersistedInstallSettings {
                 .wuwa_quality
                 .map(|q| q.as_str().to_string())
                 .unwrap_or_default(),
-            shader_cache_size_gb: hyperx_domain::normalize_shader_cache_size_gb(
+            shader_cache_size_gb: dolphin_domain::normalize_shader_cache_size_gb(
                 s.shader_cache_size_gb,
             ),
         }
@@ -339,7 +339,7 @@ impl PersistedInstall {
     }
 }
 
-/// Root persistence schema representing `$XDG_CONFIG_HOME/hyperx-launcher/config.json`.
+/// Root persistence schema representing `$XDG_CONFIG_HOME/dolphin-launcher/config.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigFileSchema {
     #[serde(default = "default_schema_version")]
@@ -674,7 +674,7 @@ mod tests {
         assert!(parsed.global.auto_check_updates);
         assert_eq!(
             parsed.global.to_domain().update_channel,
-            hyperx_domain::UpdateChannel::Stable
+            dolphin_domain::UpdateChannel::Stable
         );
         assert!(parsed.global.to_domain().auto_check_updates);
     }

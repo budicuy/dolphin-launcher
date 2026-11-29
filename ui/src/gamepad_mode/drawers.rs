@@ -2,7 +2,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, ColorExt, Entity, InteractiveElement, IntoElement,
     ParentElement, StatefulInteractiveElement, Styled, div, ease_out_quint, svg,
 };
-use hyperx_components::tokens::DesignTokens;
+use dolphin_components::tokens::DesignTokens;
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
 use crate::gamepad_mode::notifications_panel::GamepadNotificationsPanel;

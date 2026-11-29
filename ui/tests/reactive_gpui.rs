@@ -15,22 +15,22 @@ use gpui::{
     Pixels, PlatformInput, QuitMode, Render, StatefulInteractiveElement, Styled, Window,
     WindowBounds, WindowOptions, bounds, div, point, px, size, uniform_list,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_domain::{
     ActivePopup, BackendEvent, DialogRequest, GameSettingTab, JobProgressSample,
     QueueJob, QueueSnapshot,
 };
-use hyperx_components::modal::{ModalBackdrop, PopupFrame};
-use hyperx_components::select_dropdown::SelectDropdown;
-use hyperx_components::tokens::{DesignTokens, RootPalette, ThemeExt};
-use hyperx_components::tooltip::TooltipWrapper;
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::dynamic_island::IslandMenuTab;
-use hyperx_ui::entities::{
+use dolphin_components::modal::{ModalBackdrop, PopupFrame};
+use dolphin_components::select_dropdown::SelectDropdown;
+use dolphin_components::tokens::{DesignTokens, RootPalette, ThemeExt};
+use dolphin_components::tooltip::TooltipWrapper;
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::dynamic_island::IslandMenuTab;
+use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity,
 };
-use hyperx_ui::root_shell::RootShell;
-use hyperx_ui::{inner_corner_radius, render_game_icon};
+use dolphin_ui::root_shell::RootShell;
+use dolphin_ui::{inner_corner_radius, render_game_icon};
 
 fn draw_window(window: AnyWindowHandle, cx: &mut App) {
     let arena = cx
@@ -162,7 +162,7 @@ impl Render for UniformListRowHarness {
 #[test]
 fn headless_gpui_reactivity_focus_and_theme_suite() {
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(|cx| {
             cx.set_global(DesignTokens::default());
@@ -894,14 +894,14 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::IdlePill
+                        dolphin_ui::dynamic_island::IslandMode::IdlePill
                     );
                 });
 
                 cx.update(|cx| {
                     session.update(cx, |sess, cx| {
                         let (mut lib, mut q) = Default::default();
-                        hyperx_ui::entities::dispatch_backend_event_sync(
+                        dolphin_ui::entities::dispatch_backend_event_sync(
                             BackendEvent::Toast {
                                 message: "Backend launch error".to_string(),
                                 is_error: true,
@@ -916,7 +916,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::ActiveToasts
+                        dolphin_ui::dynamic_island::IslandMode::ActiveToasts
                     );
                     let sess = session.read(cx);
                     assert_eq!(
@@ -938,7 +938,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::HistoryExpanded
+                        dolphin_ui::dynamic_island::IslandMode::HistoryExpanded
                     );
                     assert!(matches!(
                         navigation.read(cx).popup,
@@ -956,7 +956,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_ne!(
                         island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::HistoryExpanded,
+                        dolphin_ui::dynamic_island::IslandMode::HistoryExpanded,
                         "First Esc must collapse expanded Dynamic Island panel"
                     );
                     assert!(
@@ -998,7 +998,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_ne!(
                         island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::ProfileExpanded,
+                        dolphin_ui::dynamic_island::IslandMode::ProfileExpanded,
                         "Esc inside ProfileExpanded input must collapse ProfileExpanded first"
                     );
                     cx.update_window(any_root, |_, win, app| {
@@ -1023,7 +1023,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     draw_window(any_root, cx);
                     assert_eq!(
                         island.read(cx).mode(cx),
-                        hyperx_ui::dynamic_island::IslandMode::IdlePill
+                        dolphin_ui::dynamic_island::IslandMode::IdlePill
                     );
                 });
 
@@ -1094,7 +1094,7 @@ fn root_shell_re_renders_immediately_when_session_completes_setup() {
     let completed_focused_out = Arc::clone(&completed_focused);
 
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -1173,16 +1173,16 @@ fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
                 .expect("stub backend bootstraps cleanly");
             let (library, session, navigation) = cx.update(|cx| {
                 let library = cx.new(|_| {
-                    let mut lib = hyperx_ui::entities::LibraryEntity::default();
+                    let mut lib = dolphin_ui::entities::LibraryEntity::default();
                     lib.apply_bootstrap(&snapshot);
                     lib
                 });
                 let session = cx.new(|_| {
-                    let mut sess = hyperx_ui::entities::SessionEntity::default();
+                    let mut sess = dolphin_ui::entities::SessionEntity::default();
                     sess.apply_bootstrap(&snapshot);
                     sess
                 });
-                let navigation = cx.new(|_| hyperx_ui::entities::NavigationEntity::default());
+                let navigation = cx.new(|_| dolphin_ui::entities::NavigationEntity::default());
                 (library, session, navigation)
             });
 
@@ -1197,7 +1197,7 @@ fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
 
             let gs_modal = cx.update(|cx| {
                 cx.new(|cx| {
-                    hyperx_ui::popups::game_settings::GameSettingsModal::new(
+                    dolphin_ui::popups::game_settings::GameSettingsModal::new(
                         Arc::clone(&backend),
                         navigation.clone(),
                         session.clone(),
@@ -1219,7 +1219,7 @@ fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
             let info = loaded_info.expect("shader_cache_info should be loaded");
             assert_eq!(info.size_bytes, 406_218_342);
             assert_eq!(
-                hyperx_game_settings_ctrl::format_shader_cache_size_mb(info.size_bytes),
+                dolphin_game_settings_ctrl::format_shader_cache_size_mb(info.size_bytes),
                 "387.4 MB"
             );
 
@@ -1280,7 +1280,7 @@ fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
             let after_info = after_clear.expect("shader_cache_info should be refreshed after clear");
             assert_eq!(after_info.size_bytes, 0);
             assert_eq!(
-                hyperx_game_settings_ctrl::format_shader_cache_size_mb(after_info.size_bytes),
+                dolphin_game_settings_ctrl::format_shader_cache_size_mb(after_info.size_bytes),
                 "0.0 MB"
             );
             let _ = stub;

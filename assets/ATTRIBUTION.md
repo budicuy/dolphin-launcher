@@ -1,7 +1,7 @@
 # Asset Attribution & Licenses
 
 ## Icons (`assets/icons/`, `assets/logo/`, & `assets/app_icons/`)
-- **`hyperx-logo.png`** (`512x512`), **`assets/logo/logo-horizontal.png`**, & **`assets/app_icons/{16,24,32,48,64,128,256,512}.png`**: Custom transparent emblems created for HyperX Gaming Launcher.
+- **`dolphin-logo.png`** (`512x512`), **`assets/logo/logo-horizontal.png`**, & **`assets/app_icons/{16,24,32,48,64,128,256,512}.png`**: Custom transparent emblems created for Dolphin Launcher.
 - **`bell.svg`, `check.svg`, `copy.svg`, `cpu.svg`, `download.svg`, `folder.svg`, `menu.svg`, `pause.svg`, `play.svg`, `plus.svg`, `refresh.svg` (`refresh-cw.svg`), `settings.svg`, `trash.svg`, `user.svg`, `x.svg`**:
   - Source: [Lucide Icons](https://github.com/lucide-icons/lucide)
   - License: ISC License

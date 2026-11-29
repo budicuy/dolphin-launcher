@@ -6,13 +6,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig};
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig};
+use dolphin_domain::{
     BackendEvent, GlobalSettingsPatch, ProtonHealth, ProtonOperationState,
 };
-use hyperx_game_launcher::REQUIRED_PROTON_RUNTIME_FILES;
-use hyperx_storage::{LinuxDirs, StartupSyncCache};
+use dolphin_game_launcher::REQUIRED_PROTON_RUNTIME_FILES;
+use dolphin_storage::{LinuxDirs, StartupSyncCache};
 use sha2::{Digest, Sha256};
 use tempfile::{tempdir, TempDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -227,7 +227,7 @@ async fn fresh_install_downloads_verifies_extracts_atomically_next_to_prefix() {
         ("HYPERX_PROTON_MANIFEST_URL", Some(&manifest_url)),
         ("HYPERX_PROTON_PATH", None),
         ("HYPERX_PROTON_NO_AUTO_DOWNLOAD", Some("1")),
-        ("HYPERX_PORTABLE", None),
+        ("DOLPHIN_PORTABLE", None),
     ]);
 
     let backend = LinuxBackend::with_config(config.clone()).unwrap();
@@ -448,11 +448,11 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
     let config = create_test_config(&tmp);
     config.dirs.ensure_base_directories().unwrap();
     // Write config with setup_completed = false
-    let mut schema = hyperx_storage::ConfigFileSchema::default();
+    let mut schema = dolphin_storage::ConfigFileSchema::default();
     schema.global.setup_completed = false;
     schema.global.default_install_dir = config.dirs.games_dir().to_string_lossy().into_owned();
     schema.global.default_prefix_dir = config.dirs.prefixes_dir().to_string_lossy().into_owned();
-    hyperx_storage::LinuxConfigStore::from_dirs(&config.dirs)
+    dolphin_storage::LinuxConfigStore::from_dirs(&config.dirs)
         .save_atomic(&schema)
         .unwrap();
 
@@ -528,7 +528,7 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
         .join("UserGames/runners/HyperX-Proton/current/proton");
     fs::write(&current_proton, "#!/bin/sh\nsleep 1\n").unwrap();
     let install_id = backend
-        .add_install(hyperx_domain::CreateInstallRequest {
+        .add_install(dolphin_domain::CreateInstallRequest {
             game_id: "genshin".into(),
             install_dir: game_dir.to_string_lossy().into_owned(),
             executable_path: "game.exe".into(),
@@ -539,7 +539,7 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
         .await
         .unwrap();
     backend
-        .trigger_game_action(&install_id, hyperx_domain::GameAction::Launch)
+        .trigger_game_action(&install_id, dolphin_domain::GameAction::Launch)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;

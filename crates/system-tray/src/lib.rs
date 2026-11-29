@@ -6,12 +6,12 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use hyperx_domain::{AfterLaunchAction, RunningState};
-use hyperx_game_launcher::{
+use dolphin_domain::{AfterLaunchAction, RunningState};
+use dolphin_game_launcher::{
     find_primary_session_pid, is_pid_alive_non_zombie, is_session_alive,
     terminate_session_processes, PersistedSessionInfo,
 };
-use hyperx_storage::LinuxDirs;
+use dolphin_storage::LinuxDirs;
 use ksni::blocking::TrayMethods;
 
 /// Exit status emitted by the UI child process to hand off an active game session to the
@@ -24,15 +24,15 @@ pub const EXIT_RESTART_FOR_UPDATE: i32 = 43;
 
 /// Environment flag indicating the current process should run the GPUI UI child rather than the
 /// lightweight tray supervisor.
-pub const ENV_UI_CHILD: &str = "HYPERX_UI_CHILD";
+pub const ENV_UI_CHILD: &str = "DOLPHIN_UI_CHILD";
 
 /// Session token passed by the supervisor when reopening the UI via "Show Launcher" mid-game so
 /// the UI child does not immediately hide itself again for that same running game session.
-pub const ENV_SKIP_TRAY_SESSION_TOKEN: &str = "HYPERX_SKIP_TRAY_SESSION_TOKEN";
+pub const ENV_SKIP_TRAY_SESSION_TOKEN: &str = "DOLPHIN_SKIP_TRAY_SESSION_TOKEN";
 
 /// Environment flag set by the tray supervisor when respawning the GPUI UI child after
 /// `EXIT_HIDE_TO_TRAY`, distinguishing tray reopens from the initial cold launch.
-pub const ENV_TRAY_REOPEN: &str = "HYPERX_TRAY_REOPEN";
+pub const ENV_TRAY_REOPEN: &str = "DOLPHIN_TRAY_REOPEN";
 
 fn parse_env_truthy(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| !v.is_empty() && v != "0")
@@ -246,15 +246,15 @@ impl AfterLaunchController {
     }
 }
 
-/// `ksni::Tray` implementation for the HyperX Gaming Launcher tray supervisor.
-pub struct HyperxTray {
+/// `ksni::Tray` implementation for the Dolphin Launcher tray supervisor.
+pub struct DolphinTray {
     tx: Mutex<mpsc::Sender<TrayCommand>>,
     game_running: bool,
     icon: Vec<ksni::Icon>,
 }
 
-impl HyperxTray {
-    /// Creates a new [`HyperxTray`] sending menu commands to `tx`.
+impl DolphinTray {
+    /// Creates a new [`DolphinTray`] sending menu commands to `tx`.
     pub fn new(tx: mpsc::Sender<TrayCommand>, game_running: bool, icon: Vec<ksni::Icon>) -> Self {
         Self {
             tx: Mutex::new(tx),
@@ -270,16 +270,16 @@ impl HyperxTray {
     }
 }
 
-impl ksni::Tray for HyperxTray {
+impl ksni::Tray for DolphinTray {
     fn id(&self) -> String {
-        "hyperx-launcher".to_string()
+        "dolphin-launcher".to_string()
     }
 
     fn title(&self) -> String {
         if self.game_running {
-            "HyperX Gaming Launcher (Game Running)".to_string()
+            "Dolphin Launcher (Game Running)".to_string()
         } else {
-            "HyperX Gaming Launcher".to_string()
+            "Dolphin Launcher".to_string()
         }
     }
 
@@ -326,10 +326,10 @@ impl ksni::Tray for HyperxTray {
     }
 }
 
-/// Embedded 32x32 ARGB32 (network byte order) HyperX Launcher tray icon pixmap.
+/// Embedded 32x32 ARGB32 (network byte order) Dolphin Launcher tray icon pixmap.
 const TRAY_ICON_32_ARGB32: &[u8] = include_bytes!("../assets/tray-icon-32.argb32");
 
-/// Returns the 32x32 ARGB32 HyperX logo icon pixmap for `ksni`.
+/// Returns the 32x32 ARGB32 Dolphin logo icon pixmap for `ksni`.
 pub fn build_tray_icon_pixmap() -> Vec<ksni::Icon> {
     const SIZE: i32 = 32;
     debug_assert_eq!(TRAY_ICON_32_ARGB32.len(), (SIZE * SIZE * 4) as usize);
@@ -390,7 +390,7 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
     }
 
     let (tx, rx) = mpsc::channel::<TrayCommand>();
-    let tray = HyperxTray::new(tx, true, build_tray_icon_pixmap());
+    let tray = DolphinTray::new(tx, true, build_tray_icon_pixmap());
     let tray_handle = match tray.spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
@@ -491,7 +491,7 @@ pub fn build_restart_exec_command(
 
 /// Runs the lightweight parent supervisor process without initializing GPUI or Vulkan/WGPU.
 ///
-/// Spawns the GPUI UI child (`HYPERX_UI_CHILD=1`) and holds only the `ksni` System Tray icon
+/// Spawns the GPUI UI child (`DOLPHIN_UI_CHILD=1`) and holds only the `ksni` System Tray icon
 /// when the UI child exits with `EXIT_HIDE_TO_TRAY` (`42`), releasing GPU memory completely while
 /// a game runs. Returns the process exit code once the user closes or quits the launcher.
 pub fn run_tray_supervisor() -> i32 {
@@ -515,7 +515,7 @@ pub fn run_tray_supervisor() -> i32 {
         ) {
             Ok(child) => child,
             Err(err) => {
-                eprintln!("Failed to spawn HyperX UI child process: {err}");
+                eprintln!("Failed to spawn Dolphin UI child process: {err}");
                 return 1;
             }
         };
@@ -523,7 +523,7 @@ pub fn run_tray_supervisor() -> i32 {
         let status = match child.wait() {
             Ok(status) => status,
             Err(err) => {
-                eprintln!("Failed waiting on HyperX UI child process: {err}");
+                eprintln!("Failed waiting on Dolphin UI child process: {err}");
                 return 1;
             }
         };
@@ -581,15 +581,15 @@ pub fn run_tray_supervisor() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperx_app_state::QueueState;
-    use hyperx_domain::{AfterLaunchAction, QueueJob, RunningState};
+    use dolphin_app_state::QueueState;
+    use dolphin_domain::{AfterLaunchAction, QueueJob, RunningState};
     use ksni::Tray;
 
     #[test]
     fn after_launch_controller_handles_system_tray_restore_and_manual_close() {
         assert_eq!(EXIT_HIDE_TO_TRAY, 42);
-        assert_eq!(ENV_UI_CHILD, "HYPERX_UI_CHILD");
-        assert_eq!(ENV_SKIP_TRAY_SESSION_TOKEN, "HYPERX_SKIP_TRAY_SESSION_TOKEN");
+        assert_eq!(ENV_UI_CHILD, "DOLPHIN_UI_CHILD");
+        assert_eq!(ENV_SKIP_TRAY_SESSION_TOKEN, "DOLPHIN_SKIP_TRAY_SESSION_TOKEN");
 
         let mut ctrl = AfterLaunchController::new(true);
         assert!(ctrl.is_window_open());
@@ -808,9 +808,9 @@ mod tests {
         assert_eq!(icons[0].data.len(), 32 * 32 * 4);
 
         let (tx, rx) = mpsc::channel();
-        let mut tray = HyperxTray::new(tx, true, icons);
-        assert_eq!(tray.id(), "hyperx-launcher");
-        assert_eq!(tray.title(), "HyperX Gaming Launcher (Game Running)");
+        let mut tray = DolphinTray::new(tx, true, icons);
+        assert_eq!(tray.id(), "dolphin-launcher");
+        assert_eq!(tray.title(), "Dolphin Launcher (Game Running)");
         assert_eq!(tray.menu().len(), 4);
 
         tray.activate(0, 0);
@@ -821,7 +821,7 @@ mod tests {
     fn tray_reopen_env_constant_and_parser() {
         use std::ffi::OsStr;
 
-        assert_eq!(ENV_TRAY_REOPEN, "HYPERX_TRAY_REOPEN");
+        assert_eq!(ENV_TRAY_REOPEN, "DOLPHIN_TRAY_REOPEN");
         assert!(!parse_env_truthy(None));
         assert!(!parse_env_truthy(Some(OsStr::new(""))));
         assert!(!parse_env_truthy(Some(OsStr::new("0"))));

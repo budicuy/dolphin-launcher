@@ -1,13 +1,13 @@
 [package]
-name = "hyperx-home-stage"
+name = "dolphin-home-stage"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_home_stage"
+name = "dolphin_home_stage"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-app-state = { workspace = true }
-hyperx-domain = { workspace = true }
+dolphin-app-state = { workspace = true }
+dolphin-domain = { workspace = true }

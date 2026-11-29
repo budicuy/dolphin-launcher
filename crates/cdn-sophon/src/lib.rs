@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use hyperx_domain::{BackendError, GameManifestSpec, MediaAssetInfo, OptionalPackageInfo};
-use hyperx_storage::{atomic_write_bytes, validate_safe_relative_path};
+use dolphin_domain::{BackendError, GameManifestSpec, MediaAssetInfo, OptionalPackageInfo};
+use dolphin_storage::{atomic_write_bytes, validate_safe_relative_path};
 use serde::Deserialize;
 
 const DEFAULT_SOPHON_BUILD_URL: &str =

@@ -1,4 +1,4 @@
-//! `hyperx-ui`: Thin GPUI views, entity wrappers, and embedded asset sourcing.
+//! `dolphin-ui`: Thin GPUI views, entity wrappers, and embedded asset sourcing.
 
 pub mod assets;
 pub mod dynamic_island;
@@ -11,15 +11,15 @@ pub mod popups;
 pub mod root_shell;
 pub mod setup_screen;
 
-pub use hyperx_backend_api as backend;
-pub use hyperx_components as ui_kit;
+pub use dolphin_backend_api as backend;
+pub use dolphin_components as ui_kit;
 
 use gpui::{
     AnyElement, Div, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled, StyledImage, div,
     img, svg,
 };
-use hyperx_app_state::pick_game_icon_path;
-use hyperx_components::tokens::DesignTokens;
+use dolphin_app_state::pick_game_icon_path;
+use dolphin_components::tokens::DesignTokens;
 
 /// Computes the concentric inner corner radius inside a bordered rounded container.
 pub fn inner_corner_radius(outer_radius: Pixels, border_width: Pixels) -> Pixels {
@@ -44,7 +44,7 @@ pub fn render_game_icon_with_grayscale(
     grayscale: bool,
     t: &DesignTokens,
 ) -> AnyElement {
-    let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/hyperx-logo.png");
+    let resolved = pick_game_icon_path([icon_path]).unwrap_or("icons/dolphin-logo.png");
 
     if resolved.ends_with(".svg") {
         svg()

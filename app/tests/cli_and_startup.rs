@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use hyperx_app::hydrate_store_states;
-use hyperx_domain::{
+use dolphin_app::hydrate_store_states;
+use dolphin_domain::{
     BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallCard, InstallDetails,
     JobProgressSample, NativeProtonStatus, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
-use hyperx_ui::entities::{
+use dolphin_ui::entities::{
     LibraryEntity, LibraryState, PRESET_AVATAR_PATHS, ProfileAvatar, QueueState, QueueUiEntity,
     SessionEntity, SessionState, UserProfile, UserProfileStore,
 };
@@ -164,7 +164,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             ..Default::default()
         },
         native_proton: NativeProtonStatus::default(),
-        app_update: hyperx_domain::AppUpdateStatus::default(),
+        app_update: dolphin_domain::AppUpdateStatus::default(),
         catalog: Vec::new(),
         install_details: HashMap::from([(
             "fresh-game".into(),
@@ -237,7 +237,7 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
         .unwrap_or_default()
         .as_nanos();
     let base = std::env::temp_dir().join(format!(
-        "hyperx_startup_test_{}_{}",
+        "dolphin_startup_test_{}_{}",
         std::process::id(),
         nanos
     ));
@@ -252,7 +252,7 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
     };
     store.save(&custom_profile).expect("save custom user profile");
 
-    let mut session = hyperx_app::create_configured_session_state(
+    let mut session = dolphin_app::create_configured_session_state(
         log_dir.clone(),
         profile_dir.clone(),
         "LinuxBackend",
@@ -291,7 +291,7 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
     use std::sync::{Arc, Mutex};
 
     use gpui::{AppContext, QuitMode};
-    use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
+    use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
     use tempfile::TempDir;
 
     let tmp = TempDir::new().expect("create temp dir");
@@ -319,7 +319,7 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
             let queue = cx.new(|_| QueueUiEntity::default());
             let session = cx.new(|_| SessionEntity::default());
 
-            hyperx_app::hydrate_initial_bootstrap_blocking(
+            dolphin_app::hydrate_initial_bootstrap_blocking(
                 &linux, &library, &queue, &session, cx,
             );
 
@@ -360,12 +360,12 @@ fn pre_hydration_populates_stores_and_active_details_before_window_render() {
 
 #[test]
 fn cli_version_prints_dolphin_launcher_version_without_starting_supervisor() {
-    let bin = env!("CARGO_BIN_EXE_hyperx-launcher");
+    let bin = env!("CARGO_BIN_EXE_dolphin-launcher");
     for flag in ["--version", "-V"] {
         let out = std::process::Command::new(bin)
             .arg(flag)
             .output()
-            .expect("run hyperx-launcher --version");
+            .expect("run dolphin-launcher --version");
         assert!(out.status.success(), "{flag} failed: {:?}", out.status);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(
@@ -388,18 +388,18 @@ fn cli_uninstall_purge_data_removes_launcher_and_preserves_games_and_prefixes() 
     std::fs::create_dir_all(dolphin_bin.parent().unwrap()).unwrap();
     std::fs::write(&dolphin_bin, b"binary").unwrap();
 
-    let cfg_dir = config_home.join("hyperx-launcher");
+    let cfg_dir = config_home.join("dolphin-launcher");
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::write(cfg_dir.join("config.json"), b"{}").unwrap();
 
-    let games_dir = data_home.join("hyperx-launcher/games");
-    let prefixes_dir = data_home.join("hyperx-launcher/prefixes");
+    let games_dir = data_home.join("dolphin-launcher/games");
+    let prefixes_dir = data_home.join("dolphin-launcher/prefixes");
     std::fs::create_dir_all(&games_dir).unwrap();
     std::fs::create_dir_all(&prefixes_dir).unwrap();
     std::fs::write(games_dir.join("keep.txt"), b"game").unwrap();
     std::fs::write(prefixes_dir.join("keep.txt"), b"prefix").unwrap();
 
-    let bin = env!("CARGO_BIN_EXE_hyperx-launcher");
+    let bin = env!("CARGO_BIN_EXE_dolphin-launcher");
     let out = std::process::Command::new(bin)
         .args(["--uninstall", "--purge-data"])
         .env("HOME", &home)
@@ -408,7 +408,7 @@ fn cli_uninstall_purge_data_removes_launcher_and_preserves_games_and_prefixes() 
         .env("XDG_CACHE_HOME", &cache_home)
         .env("XDG_STATE_HOME", &state_home)
         .output()
-        .expect("run hyperx-launcher --uninstall --purge-data");
+        .expect("run dolphin-launcher --uninstall --purge-data");
 
     assert!(
         out.status.success(),

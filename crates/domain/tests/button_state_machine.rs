@@ -1,4 +1,4 @@
-use hyperx_domain::{determine_button_type, ButtonDetermineInput, ButtonType};
+use dolphin_domain::{determine_button_type, ButtonDetermineInput, ButtonType};
 
 #[test]
 fn button_priority_respects_pause_queued_update_resume_and_launch() {

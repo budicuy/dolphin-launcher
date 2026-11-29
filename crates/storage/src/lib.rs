@@ -1,5 +1,5 @@
-//! `hyperx-storage`: Filesystem persistence, XDG path resolution, archive safety,
-//! startup sync caching, managed manifests, and shared HTTP client for HyperX Gaming Launcher.
+//! `dolphin-storage`: Filesystem persistence, XDG path resolution, archive safety,
+//! startup sync caching, managed manifests, and shared HTTP client for Dolphin Launcher.
 
 pub mod fast_startup;
 pub mod fs_ops;

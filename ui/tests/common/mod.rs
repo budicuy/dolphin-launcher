@@ -3,8 +3,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_channel::Sender;
-use hyperx_backend_api::{BackendFuture, LauncherBackend};
-use hyperx_domain::{
+use dolphin_backend_api::{BackendFuture, LauncherBackend};
+use dolphin_domain::{
     BackendError, BackendEvent, BootstrapSnapshot, ConnectivityStatus,
     CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo,
     GlobalSettings, GlobalSettingsPatch, InstallCard, InstallDetails, InstallId,
@@ -12,7 +12,7 @@ use hyperx_domain::{
     RunningState, ShaderCacheInfo, UninstallOptions, builtin_catalog_entries,
 };
 
-/// Minimal in-memory `LauncherBackend` stub for `hyperx-ui-shell` integration tests.
+/// Minimal in-memory `LauncherBackend` stub for `dolphin-ui-shell` integration tests.
 pub struct StubBackend {
     subscribers: Mutex<Vec<Sender<BackendEvent>>>,
     install_settings: Mutex<HashMap<InstallId, InstallSettings>>,
@@ -50,7 +50,7 @@ impl StubBackend {
             proton_repairs: AtomicUsize::new(0),
             proton_error: Mutex::new(None),
             shader_cache_info: Mutex::new(ShaderCacheInfo {
-                path: "/tmp/hyperx-shadercache/genshin-impact".to_string(),
+                path: "/tmp/dolphin-shadercache/genshin-impact".to_string(),
                 size_bytes: 406_218_342,
                 exists: true,
             }),
@@ -115,7 +115,7 @@ impl LauncherBackend for StubBackend {
                 path: Some("/usr/share/hyperx-proton".into()),
                 ..Default::default()
             },
-            app_update: hyperx_domain::AppUpdateStatus::default(),
+            app_update: dolphin_domain::AppUpdateStatus::default(),
             catalog: builtin_catalog_entries(),
             install_settings: self
                 .install_settings
@@ -235,7 +235,7 @@ impl LauncherBackend for StubBackend {
     fn verify_install(
         &self,
         _install_id: &str,
-        _scope: hyperx_domain::VerifyScope,
+        _scope: dolphin_domain::VerifyScope,
     ) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }
@@ -244,7 +244,7 @@ impl LauncherBackend for StubBackend {
         &self,
         _install_id: &str,
         _package_id: &str,
-        _action: hyperx_domain::OptionalPackAction,
+        _action: dolphin_domain::OptionalPackAction,
     ) -> BackendFuture<Result<(), BackendError>> {
         ready(Ok(()))
     }
@@ -308,7 +308,7 @@ impl LauncherBackend for StubBackend {
             version: Some("hyperx-proton-11.0-test".into()),
             latest_version: Some("hyperx-proton-11.0-next".into()),
             update_available: true,
-            health: hyperx_domain::ProtonHealth::Healthy,
+            health: dolphin_domain::ProtonHealth::Healthy,
             ..Default::default()
         }))
     }
@@ -328,7 +328,7 @@ impl LauncherBackend for StubBackend {
             version: Some("hyperx-proton-11.0-next".into()),
             latest_version: Some("hyperx-proton-11.0-next".into()),
             update_available: false,
-            health: hyperx_domain::ProtonHealth::Healthy,
+            health: dolphin_domain::ProtonHealth::Healthy,
             ..Default::default()
         }))
     }
@@ -346,7 +346,7 @@ impl LauncherBackend for StubBackend {
         ready(Ok(NativeProtonStatus {
             installed: true,
             version: Some("hyperx-proton-11.0-test".into()),
-            health: hyperx_domain::ProtonHealth::Healthy,
+            health: dolphin_domain::ProtonHealth::Healthy,
             ..Default::default()
         }))
     }

@@ -6,10 +6,10 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use gpui::{AppContext, AssetSource, Entity};
-use hyperx_backend_linux::LinuxBackend;
-use hyperx_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::entities::{
+use dolphin_backend_linux::LinuxBackend;
+use dolphin_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::entities::{
     LibraryEntity, LibraryState, QueueState, QueueUiEntity, SessionEntity, SessionFileLogger,
     SessionState, UserProfileStore,
 };
@@ -29,7 +29,7 @@ pub fn create_configured_session_state(
 
 /// Loads all embedded `.ttf` fonts under `fonts/` for registration in GPUI's text system.
 pub fn collect_embedded_fonts() -> Vec<Cow<'static, [u8]>> {
-    let source = HyperxAssetSource;
+    let source = DolphinAssetSource;
     let Ok(entries) = source.list("fonts") else {
         return Vec::new();
     };

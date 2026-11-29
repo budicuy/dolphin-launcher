@@ -4,12 +4,12 @@ use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
 };
-use hyperx_app_state::format_bytes_compact;
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
-use hyperx_domain::{
+use dolphin_app_state::format_bytes_compact;
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
+use dolphin_domain::{
     AppUpdateOperationState, ProtonHealth, ProtonOperationState, RunningState, UpdateChannel,
 };
-use hyperx_launcher_settings::{delete_game_in_prefix_warning_message, delete_prefix_warning_message};
+use dolphin_launcher_settings::{delete_game_in_prefix_warning_message, delete_prefix_warning_message};
 
 use crate::gamepad::{FocusBoundsMap, record_focus_bounds};
 

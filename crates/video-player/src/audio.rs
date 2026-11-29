@@ -20,7 +20,7 @@ impl VideoAudioPlayer {
 
         let (tx, rx) = mpsc::sync_channel::<AudioCmd>(4);
         let _ = std::thread::Builder::new()
-            .name("hyperx-video-audio".to_string())
+            .name("dolphin-video-audio".to_string())
             .spawn(move || {
                 let Ok((_stream, stream_handle)) = OutputStream::try_default() else {
                     return;

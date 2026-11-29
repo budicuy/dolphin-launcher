@@ -10,17 +10,17 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement, Render,
     Styled, Task, Window, div,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::GamepadHintBar;
-use hyperx_components::tokens::{DesignTokens, ThemeExt};
-use hyperx_domain::{ActivePopup, RunningState};
-use hyperx_game_focus::GameFocusController;
-use hyperx_gamepad::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::GamepadHintBar;
+use dolphin_components::tokens::{DesignTokens, ThemeExt};
+use dolphin_domain::{ActivePopup, RunningState};
+use dolphin_game_focus::GameFocusController;
+use dolphin_gamepad::{
     Direction, GamepadCommand, GamepadFocusGate, GamepadServiceEvent, InputMode,
 };
-use hyperx_gamepad_ui_ctrl::GamepadSurface;
-use hyperx_ui_sfx::UiSfxEngine;
-use hyperx_video_player::VideoOverlayPhase;
+use dolphin_gamepad_ui_ctrl::GamepadSurface;
+use dolphin_ui_sfx::UiSfxEngine;
+use dolphin_video_player::VideoOverlayPhase;
 
 use crate::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
 use crate::entities::{
@@ -44,7 +44,7 @@ enum ActiveOverlay {
     Dialog,
 }
 
-/// Root view assembling Layer 0 through Layer 7 of HyperX Gaming Launcher.
+/// Root view assembling Layer 0 through Layer 7 of Dolphin Launcher.
 pub struct RootShell {
     _backend: Arc<dyn LauncherBackend>,
     navigation: Entity<NavigationEntity>,
@@ -426,7 +426,7 @@ impl RootShell {
         };
         if !startup_update_checked
             && auto_check_updates
-            && connectivity != hyperx_domain::ConnectivityStatus::Offline
+            && connectivity != dolphin_domain::ConnectivityStatus::Offline
         {
             startup_update_checked = true;
             let update_backend = Arc::clone(&backend);
@@ -909,7 +909,7 @@ impl Render for RootShell {
 
         if !self._session.read(cx).global_settings.setup_completed {
             let mut setup_root = div()
-                .id("hyperx_root_shell_setup")
+                .id("dolphin_root_shell_setup")
                 .size_full()
                 .relative()
                 .overflow_hidden()
@@ -980,7 +980,7 @@ impl Render for RootShell {
         }
 
         let mut root = div()
-            .id("hyperx_root_shell")
+            .id("dolphin_root_shell")
             .track_focus(&self.focus_handle)
             .key_context("root_shell")
             .size_full()
@@ -1026,7 +1026,7 @@ impl Render for RootShell {
                     return;
                 }
                 let was_nav_visible = crate::gamepad::should_show_focus_ring(cx);
-                if crate::gamepad::set_input_mode(hyperx_gamepad::InputMode::Pointer, None, cx) {
+                if crate::gamepad::set_input_mode(dolphin_gamepad::InputMode::Pointer, None, cx) {
                     cx.notify();
                 }
                 let key = event.keystroke.key.as_str();

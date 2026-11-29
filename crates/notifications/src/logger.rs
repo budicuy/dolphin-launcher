@@ -22,23 +22,23 @@ pub const MAX_LOG_FILES: usize = 7;
 
 /// Resolves the directory where Launcher session log files are stored.
 ///
-/// Priority: `$HYPERX_LOG_DIR` -> `$XDG_STATE_HOME/hyperx-launcher/logs`
-/// -> `$HOME/.local/state/hyperx-launcher/logs` -> `<temp>/hyperx-launcher/logs`.
+/// Priority: `$DOLPHIN_LOG_DIR` -> `$XDG_STATE_HOME/dolphin-launcher/logs`
+/// -> `$HOME/.local/state/dolphin-launcher/logs` -> `<temp>/dolphin-launcher/logs`.
 pub fn resolve_log_dir() -> PathBuf {
-    if let Some(dir) = non_empty_env_path("HYPERX_LOG_DIR") {
+    if let Some(dir) = non_empty_env_path("DOLPHIN_LOG_DIR") {
         return dir;
     }
     if let Some(state_home) = non_empty_env_path("XDG_STATE_HOME") {
-        return state_home.join("hyperx-launcher").join("logs");
+        return state_home.join("dolphin-launcher").join("logs");
     }
     if let Some(home) = non_empty_env_path("HOME") {
         return home
             .join(".local")
             .join("state")
-            .join("hyperx-launcher")
+            .join("dolphin-launcher")
             .join("logs");
     }
-    std::env::temp_dir().join("hyperx-launcher").join("logs")
+    std::env::temp_dir().join("dolphin-launcher").join("logs")
 }
 
 fn non_empty_env_path(key: &str) -> Option<PathBuf> {
@@ -145,14 +145,14 @@ impl SessionFileLogger {
         max_files: usize,
     ) -> Self {
         let date_str = Utc::now().format("%Y-%m-%d").to_string();
-        let current_file = dir.join(format!("hyperx-{date_str}.log"));
+        let current_file = dir.join(format!("dolphin-{date_str}.log"));
         let (tx, rx) = mpsc::channel();
         let backend_label = backend_label.into();
 
         let dir_w = dir.clone();
         let file_w = current_file.clone();
         let worker = thread::Builder::new()
-            .name("hyperx-session-logger".to_string())
+            .name("dolphin-session-logger".to_string())
             .spawn(move || {
                 run_writer_loop(
                     dir_w,
@@ -180,7 +180,7 @@ impl SessionFileLogger {
         &self.inner.dir
     }
 
-    /// Returns the active daily log file path (`hyperx-YYYY-MM-DD.log`).
+    /// Returns the active daily log file path (`dolphin-YYYY-MM-DD.log`).
     pub fn current_log_file(&self) -> &Path {
         &self.inner.current_file
     }
@@ -225,7 +225,7 @@ impl WriterContext {
         if !self.reported_io_error {
             self.reported_io_error = true;
             eprintln!(
-                "hyperx-notifications session logger {action} at '{}' failed: {err}",
+                "dolphin-notifications session logger {action} at '{}' failed: {err}",
                 self.dir.display()
             );
         }
@@ -273,7 +273,7 @@ impl WriterContext {
                     .unwrap_or_default()
                     .as_secs();
                 let header = format!(
-                    "=== HyperX Launcher Session Log ===\nStarted: {}\nVersion: {}\nOS: {} | Arch: {}\nBackend: {}\n=====================================\n",
+                    "=== Dolphin Launcher Session Log ===\nStarted: {}\nVersion: {}\nOS: {} | Arch: {}\nBackend: {}\n=====================================\n",
                     format_utc_iso(now_secs),
                     env!("CARGO_PKG_VERSION"),
                     std::env::consts::OS,
@@ -330,7 +330,7 @@ fn prune_old_daily_logs(dir: &Path, current_file: &Path, max_files: usize) {
             path.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|name| {
-                    name.starts_with("hyperx-")
+                    name.starts_with("dolphin-")
                         && name.ends_with(".log")
                         && !name.ends_with(".prev.log")
                 })
@@ -427,7 +427,7 @@ mod tests {
             log_file.display()
         );
         let content = fs::read_to_string(&log_file).expect("read log file");
-        assert!(content.contains("HyperX Launcher Session Log"));
+        assert!(content.contains("Dolphin Launcher Session Log"));
         assert!(content.contains("Version:"));
         assert!(content.contains("OS:"));
         assert!(content.contains("Arch:"));
@@ -444,7 +444,7 @@ mod tests {
 
         // Pre-seed 8 stale daily log files so retention pruning must keep <= 7 files.
         for day in 1..=8 {
-            let stale = dir.join(format!("hyperx-2026-01-0{day}.log"));
+            let stale = dir.join(format!("dolphin-2026-01-0{day}.log"));
             fs::write(&stale, "old log entry\n").expect("write stale log");
         }
 
@@ -476,7 +476,7 @@ mod tests {
             .filter_map(|e| e.ok())
             .filter(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
-                name.starts_with("hyperx-") && name.ends_with(".log") && !name.ends_with(".prev.log")
+                name.starts_with("dolphin-") && name.ends_with(".log") && !name.ends_with(".prev.log")
             })
             .collect();
         assert!(
@@ -515,13 +515,13 @@ mod tests {
             created_at: Instant::now(),
             created_at_epoch_secs: 1_763_196_805,
         };
-        let log_path = Path::new("/tmp/hyperx-2026-11-15.log");
+        let log_path = Path::new("/tmp/dolphin-2026-11-15.log");
         let copy_text = format_copyable_log(&toast, Some(log_path));
         assert!(copy_text.contains("[ERROR]"));
         assert!(copy_text.contains("[backend]"));
         assert!(copy_text.contains("Download failed"));
         assert!(copy_text.contains("Detail: code=E_TIMEOUT endpoint=cdn.example"));
-        assert!(copy_text.contains("Log File: /tmp/hyperx-2026-11-15.log"));
+        assert!(copy_text.contains("Log File: /tmp/dolphin-2026-11-15.log"));
         assert!(copy_text.ends_with(".log"));
         assert!(copy_text.starts_with('['));
         assert!(copy_text.contains("Z]"));
@@ -543,6 +543,6 @@ mod tests {
     fn resolve_log_dir_returns_non_empty_logs_path() {
         let dir = resolve_log_dir();
         assert!(!dir.as_os_str().is_empty());
-        assert!(dir.ends_with("logs") || std::env::var_os("HYPERX_LOG_DIR").is_some());
+        assert!(dir.ends_with("logs") || std::env::var_os("DOLPHIN_LOG_DIR").is_some());
     }
 }

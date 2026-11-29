@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use hyperx_backend_api::BackendFuture;
-use hyperx_domain::{
+use dolphin_backend_api::BackendFuture;
+use dolphin_domain::{
     BackendError, BackendEvent, GlobalSettingsPatch, RunningState,
 };
 
@@ -174,10 +174,10 @@ impl LinuxBackend {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let target_slug =
-                    hyperx_domain::shader_cache_slug(&display_name, &game_id, &install_id);
+                    dolphin_domain::shader_cache_slug(&display_name, &game_id, &install_id);
                 let slug_shared = guard.installs.iter().any(|other| {
                     other.id != install_id
-                        && hyperx_domain::shader_cache_slug(
+                        && dolphin_domain::shader_cache_slug(
                             &other.display_name,
                             &other.game_id,
                             &other.id,
@@ -328,10 +328,10 @@ impl LinuxBackend {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
-                let layout = hyperx_self_updater::InstallLayout::resolve_from_env();
-                if let Some(mut meta) = hyperx_self_updater::read_install_meta(&layout.meta_file) {
+                let layout = dolphin_self_updater::InstallLayout::resolve_from_env();
+                if let Some(mut meta) = dolphin_self_updater::read_install_meta(&layout.meta_file) {
                     meta.channel = domain_global.update_channel;
-                    let _ = hyperx_self_updater::write_install_meta(&layout.meta_file, &meta);
+                    let _ = dolphin_self_updater::write_install_meta(&layout.meta_file, &meta);
                 }
 
                 let mut status = inner
@@ -346,14 +346,14 @@ impl LinuxBackend {
                 status.latest_commit = None;
                 status.release_notes = None;
                 status.published_at = None;
-                if status.operation != hyperx_domain::AppUpdateOperationState::ReadyToRestart {
-                    status.operation = hyperx_domain::AppUpdateOperationState::Idle;
+                if status.operation != dolphin_domain::AppUpdateOperationState::ReadyToRestart {
+                    status.operation = dolphin_domain::AppUpdateOperationState::Idle;
                 }
                 crate::ops::app_update_ops::emit_app_update_status(&inner, status);
             }
 
             if prefix_changed {
-                let re_probed = hyperx_game_launcher::probe_hyperx_proton_for_settings(
+                let re_probed = dolphin_game_launcher::probe_hyperx_proton_for_settings(
                     &inner.config.dirs,
                     &domain_global.default_prefix_dir,
                     crate::ops::proton_ops::current_exe_dir().as_deref(),
@@ -379,16 +379,16 @@ pub(crate) fn resolve_shader_cache_root(dirs: &LinuxDirs, default_prefix_dir: &s
     } else {
         PathBuf::from(default_prefix_dir.trim())
     };
-    hyperx_wine_prefix::shared_prefix_path(&base).join("shadercache")
+    dolphin_wine_prefix::shared_prefix_path(&base).join("shadercache")
 }
 
 pub(crate) fn resolve_install_shader_cache_dir(
     dirs: &LinuxDirs,
     default_prefix_dir: &str,
-    inst: &hyperx_storage::PersistedInstall,
+    inst: &dolphin_storage::PersistedInstall,
 ) -> PathBuf {
     let root = resolve_shader_cache_root(dirs, default_prefix_dir);
-    let slug = hyperx_domain::shader_cache_slug(&inst.display_name, &inst.game_id, &inst.id);
+    let slug = dolphin_domain::shader_cache_slug(&inst.display_name, &inst.game_id, &inst.id);
     root.join(slug)
 }
 
@@ -432,14 +432,14 @@ impl LinuxBackend {
     pub(crate) fn get_shader_cache_info_impl(
         &self,
         install_id: &str,
-    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::ShaderCacheInfo, BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
             let (_shader_root, shader_dir, _display_name) =
                 Self::resolve_shader_paths_for_install(&inner, &install_id)?;
             let path_str = shader_dir.display().to_string();
             if !shader_dir.exists() {
-                return Ok(hyperx_domain::ShaderCacheInfo {
+                return Ok(dolphin_domain::ShaderCacheInfo {
                     path: path_str,
                     size_bytes: 0,
                     exists: false,
@@ -449,7 +449,7 @@ impl LinuxBackend {
             let size_bytes = tokio::task::spawn_blocking(move || calculate_dir_size_bytes(&dir_for_size))
                 .await
                 .map_err(|e| BackendError::Io(format!("Failed to measure shader cache: {e}")))?;
-            Ok(hyperx_domain::ShaderCacheInfo {
+            Ok(dolphin_domain::ShaderCacheInfo {
                 path: path_str,
                 size_bytes,
                 exists: true,
@@ -487,7 +487,7 @@ impl LinuxBackend {
     pub(crate) fn clear_shader_cache_impl(
         &self,
         install_id: &str,
-    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::ShaderCacheInfo, BackendError>> {
         let install_id = install_id.to_string();
         self.bridge(move |inner| async move {
             {
@@ -524,7 +524,7 @@ impl LinuxBackend {
                 "Cleared shader cache for {display_name}"
             )));
 
-            Ok(hyperx_domain::ShaderCacheInfo {
+            Ok(dolphin_domain::ShaderCacheInfo {
                 path: path_str,
                 size_bytes: 0,
                 exists: false,
@@ -537,7 +537,7 @@ impl LinuxBackend {
 mod tests {
     use super::*;
     use crate::{LinuxBackend, LinuxBackendConfig};
-    use hyperx_backend_api::LauncherBackend;
+    use dolphin_backend_api::LauncherBackend;
 
     #[test]
     fn update_global_settings_persists_gamepad_mode_ui_and_ui_sound_effects() {
@@ -546,7 +546,7 @@ mod tests {
             .enable_all()
             .build()
             .expect("tokio runtime");
-        let dirs = hyperx_storage::LinuxDirs {
+        let dirs = dolphin_storage::LinuxDirs {
             config_dir: dir.path().join("config"),
             data_dir: dir.path().join("data"),
             cache_dir: dir.path().join("cache"),

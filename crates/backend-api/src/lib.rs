@@ -1,4 +1,4 @@
-//! Runtime-agnostic asynchronous backend trait contract for HyperX Gaming Launcher.
+//! Runtime-agnostic asynchronous backend trait contract for Dolphin Launcher.
 //!
 //! This crate intentionally has zero dependency on `tokio` or `gpui`. Futures are returned as
 //! boxed `Send` trait objects (`BackendFuture<T>`) and reactive events flow through
@@ -7,7 +7,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use hyperx_domain::{
+use dolphin_domain::{
     AppUpdateStatus, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
     InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
@@ -17,7 +17,7 @@ use hyperx_domain::{
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
 pub type BackendFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
-/// Primary asynchronous backend boundary consumed by the HyperX Gaming Launcher UI.
+/// Primary asynchronous backend boundary consumed by the Dolphin Launcher UI.
 pub trait LauncherBackend: Send + Sync {
     /// Loads the initial launcher state snapshot on startup.
     fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>>;

@@ -8,16 +8,16 @@ use gpui::{
     KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement,
     Styled, Window, div,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::modal::{ModalBackdrop, PopupFrame};
-use hyperx_components::select_dropdown::SelectDropdown;
-use hyperx_components::text_input::{PathInput, TextInput};
-use hyperx_components::toggle_switch::ToggleSwitch;
-use hyperx_components::tokens::{DesignTokens, ThemeExt};
-use hyperx_components::tooltip::TooltipWrapper;
-use hyperx_domain::{GameSettingTab, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo};
-use hyperx_game_settings_ctrl::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::modal::{ModalBackdrop, PopupFrame};
+use dolphin_components::select_dropdown::SelectDropdown;
+use dolphin_components::text_input::{PathInput, TextInput};
+use dolphin_components::toggle_switch::ToggleSwitch;
+use dolphin_components::tokens::{DesignTokens, ThemeExt};
+use dolphin_components::tooltip::TooltipWrapper;
+use dolphin_domain::{GameSettingTab, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo};
+use dolphin_game_settings_ctrl::{
     GameSettingsController, default_install_settings, format_shader_cache_size_mb,
     game_setting_tab_label, resolve_active_wuwa_quality, shader_cache_size_index,
     shader_cache_size_option_label,
@@ -272,7 +272,7 @@ impl GameSettingsModal {
             );
             dd.set_selected_index(
                 Some(shader_cache_size_index(
-                    hyperx_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
+                    dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
                 )),
                 cx,
             );
@@ -379,7 +379,7 @@ impl GameSettingsModal {
     /// Returns the delete prefix toggle entity (for reactive testing).
     pub(crate) fn shared_prefix_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
         let base = &self.session.read(cx).global_settings.default_prefix_dir;
-        hyperx_wine_prefix::shared_prefix_path(std::path::Path::new(base))
+        dolphin_wine_prefix::shared_prefix_path(std::path::Path::new(base))
     }
 
     pub(crate) fn game_prefix_data_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
@@ -391,7 +391,7 @@ impl GameSettingsModal {
             .get(&self.ctrl.install_id)
             .map(|d| d.game_id.as_str())
             .unwrap_or(self.ctrl.install_id.as_str());
-        hyperx_wine_prefix::resolve_game_prefix_data_path(&shared, game_id)
+        dolphin_wine_prefix::resolve_game_prefix_data_path(&shared, game_id)
     }
 
     pub fn delete_prefix_toggle(&self) -> &Entity<ToggleSwitch> {
@@ -467,13 +467,13 @@ impl GameSettingsModal {
             .cloned()
             .unwrap_or_else(|| default_install_settings(install_id));
 
-        self.ctrl.active_wuwa_quality = hyperx_game_settings_ctrl::resolve_active_wuwa_quality(
+        self.ctrl.active_wuwa_quality = dolphin_game_settings_ctrl::resolve_active_wuwa_quality(
             current_settings.wuwa_quality,
             &self.ctrl.installed_optional_packages,
         );
         self.ctrl.pending_quality_download = None;
         self.ctrl.active_shader_cache_size_gb =
-            hyperx_domain::normalize_shader_cache_size_gb(current_settings.shader_cache_size_gb);
+            dolphin_domain::normalize_shader_cache_size_gb(current_settings.shader_cache_size_gb);
         let shader_idx = shader_cache_size_index(self.ctrl.active_shader_cache_size_gb);
         self.shader_cache_size_dropdown.update(cx, |dd, cx| {
             dd.set_selected_index(Some(shader_idx), cx);
@@ -1028,7 +1028,7 @@ impl Render for GameSettingsModal {
                 .available_optional_packages
                 .iter()
                 .find(|p| p.id.eq_ignore_ascii_case(pending_tier.as_str()))
-                .map(|p| hyperx_app_state::format_bytes(p.download_size_bytes));
+                .map(|p| dolphin_app_state::format_bytes(p.download_size_bytes));
             let msg = if let Some(sz) = size_str {
                 format!(
                     "{} Quality Pack ({}) is not installed yet. Download it now and set active launch quality to {}?",
@@ -1480,7 +1480,7 @@ impl GameSettingsModal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperx_domain::OptionalPackageInfo;
+    use dolphin_domain::OptionalPackageInfo;
 
     #[test]
     fn gamepad_tab_switching_cycles_all_five_tabs_and_resets_edit_state() {

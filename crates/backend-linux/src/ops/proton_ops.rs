@@ -5,16 +5,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hyperx_backend_api::BackendFuture;
-use hyperx_domain::{
+use dolphin_backend_api::BackendFuture;
+use dolphin_domain::{
     BackendError, BackendEvent, NativeProtonStatus, ProtonHealth, ProtonOperationState,
     RunningState,
 };
-use hyperx_game_launcher::{
+use dolphin_game_launcher::{
     is_version_newer, probe_hyperx_proton_for_settings, resolve_proton_install_base,
     validate_hyperx_proton_root_deep,
 };
-use hyperx_storage::fast_startup::StartupSyncCache;
+use dolphin_storage::fast_startup::StartupSyncCache;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 

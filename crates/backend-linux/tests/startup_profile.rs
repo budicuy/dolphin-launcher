@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::{
     LinuxBackend, LinuxBackendConfig, LinuxConfigStore, LinuxDirs,
 };
 use tempfile::tempdir;
@@ -17,9 +17,9 @@ async fn profile_baseline_startup_steps() {
 
     // Copy real config/cache if present (excluding huge games/runners) to mirror real startup
     let home = std::env::var("HOME").unwrap_or_default();
-    let real_cfg = std::path::PathBuf::from(&home).join(".config/hyperx-launcher");
-    let real_cache = std::path::PathBuf::from(&home).join(".cache/hyperx-launcher");
-    let real_data = std::path::PathBuf::from(&home).join(".local/share/hyperx-launcher");
+    let real_cfg = std::path::PathBuf::from(&home).join(".config/dolphin-launcher");
+    let real_cache = std::path::PathBuf::from(&home).join(".cache/dolphin-launcher");
+    let real_data = std::path::PathBuf::from(&home).join(".local/share/dolphin-launcher");
 
     std::fs::create_dir_all(&dirs.config_dir).unwrap();
     std::fs::create_dir_all(&dirs.cache_dir).unwrap();
@@ -60,11 +60,11 @@ async fn profile_baseline_startup_steps() {
     };
 
     let t4 = Instant::now();
-    let _native_proton = hyperx_backend_linux::probe_hyperx_proton(&dirs);
+    let _native_proton = dolphin_backend_linux::probe_hyperx_proton(&dirs);
     let t_rt = t4.elapsed();
 
     let t6 = Instant::now();
-    let _prefixes = hyperx_backend_linux::list_prefixes_for_schema(&dirs, &loaded.schema);
+    let _prefixes = dolphin_backend_linux::list_prefixes_for_schema(&dirs, &loaded.schema);
     let t_prefixes = t6.elapsed();
 
     let t_backend_start = Instant::now();
@@ -76,16 +76,16 @@ async fn profile_baseline_startup_steps() {
     let t_bootstrap = t_boot_start.elapsed();
 
     // Measure warm subsequent startup with StartupSyncCache populated
-    let mut cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
-    let now_s = hyperx_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
+    let mut cache = dolphin_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
+    let now_s = dolphin_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
     cache.mark_media_synced("wuwa", now_s);
     cache.save().unwrap();
 
     let t_warm_start = Instant::now();
-    let warm_cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
+    let warm_cache = dolphin_backend_linux::fast_startup::StartupSyncCache::load(&dirs.cache_dir);
     let skip_media = !warm_cache.should_sync_media("wuwa", true, now_s + 10);
     let _ = skip_media;
-    let skip_size_walk = !hyperx_backend_linux::fast_startup::should_recalculate_install_size(
+    let skip_size_walk = !dolphin_backend_linux::fast_startup::should_recalculate_install_size(
         snap.installs
             .first()
             .map(|c| c.id.len() as u64 + 100)
@@ -98,7 +98,7 @@ async fn profile_baseline_startup_steps() {
         let mut real_dirs = dirs.clone();
         real_dirs.data_dir = real_data.clone();
         let tp = Instant::now();
-        let _ = hyperx_backend_linux::list_prefixes_for_schema(&real_dirs, &loaded.schema);
+        let _ = dolphin_backend_linux::list_prefixes_for_schema(&real_dirs, &loaded.schema);
         Some(tp.elapsed())
     } else {
         None
@@ -108,7 +108,7 @@ async fn profile_baseline_startup_steps() {
         let p = std::path::PathBuf::from(&first.install_path);
         if p.exists() {
             let ts = Instant::now();
-            let sz = hyperx_backend_linux::calculate_dir_size_bytes(&p);
+            let sz = dolphin_backend_linux::calculate_dir_size_bytes(&p);
             Some((ts.elapsed(), sz))
         } else {
             None

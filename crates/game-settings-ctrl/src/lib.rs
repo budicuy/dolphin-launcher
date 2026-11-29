@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use hyperx_domain::{
+use dolphin_domain::{
     DEFAULT_SHADER_CACHE_SIZE_GB, GameSettingTab, InstallSettingPatch, InstallSettings,
     OptionalPackageInfo, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo, UninstallOptions,
     WuwaQualityTier, normalize_shader_cache_size_gb,
@@ -611,7 +611,7 @@ mod tests {
         let gen2 = ctrl.begin_shader_info_load();
         assert!(ctrl.is_loading_shader_info);
 
-        let info = hyperx_domain::ShaderCacheInfo {
+        let info = dolphin_domain::ShaderCacheInfo {
             path: "/tmp/shadercache/wuwa".into(),
             size_bytes: 406_218_342,
             exists: true,

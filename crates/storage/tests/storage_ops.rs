@@ -4,8 +4,8 @@ use std::os::unix::fs::symlink;
 use std::path::Path;
 use tempfile::tempdir;
 
-use hyperx_domain::AfterLaunchAction;
-use hyperx_storage::{
+use dolphin_domain::AfterLaunchAction;
+use dolphin_storage::{
     calculate_dir_size_bytes, is_safe_user_subdir_for_removal, LinuxConfigStore, LinuxDirs,
     PersistedGlobalSettings,
 };
@@ -67,7 +67,7 @@ fn test_is_safe_user_subdir_for_removal() {
     }
 
     assert!(is_safe_user_subdir_for_removal(Path::new(
-        "/home/user/.local/share/hyperx-launcher/prefixes/HSR123"
+        "/home/user/.local/share/dolphin-launcher/prefixes/HSR123"
     )));
     assert!(is_safe_user_subdir_for_removal(Path::new(
         "/mnt/games/prefixes/HSR123"
@@ -180,7 +180,7 @@ fn test_legacy_persisted_install_settings_ignores_removed_xxmi_and_fps_fields() 
         "target_fps": 120
     }"#;
 
-    let parsed: hyperx_storage::PersistedInstallSettings =
+    let parsed: dolphin_storage::PersistedInstallSettings =
         serde_json::from_str(legacy_json).expect("legacy PersistedInstallSettings must deserialize");
     assert_eq!(parsed.launch_args, "-popupwindow");
     assert_eq!(parsed.env_vars, "FOO=1");
@@ -195,30 +195,30 @@ fn test_wuwa_quality_persisted_legacy_default_and_roundtrip() {
         "launch_args": "-dx11",
         "target_fps": 60
     }"#;
-    let parsed: hyperx_storage::PersistedInstallSettings =
+    let parsed: dolphin_storage::PersistedInstallSettings =
         serde_json::from_str(legacy_json).expect("legacy config without wuwa_quality");
     assert_eq!(parsed.wuwa_quality, "");
     let domain = parsed.to_domain("wuwa-1", "Wuthering Waves.exe");
     assert_eq!(domain.wuwa_quality, None);
 
     let mut updated = domain;
-    updated.wuwa_quality = Some(hyperx_domain::WuwaQualityTier::Hd);
-    let persisted = hyperx_storage::PersistedInstallSettings::from_domain(&updated);
+    updated.wuwa_quality = Some(dolphin_domain::WuwaQualityTier::Hd);
+    let persisted = dolphin_storage::PersistedInstallSettings::from_domain(&updated);
     let serialized = serde_json::to_string(&persisted).expect("serialize");
-    let reloaded: hyperx_storage::PersistedInstallSettings =
+    let reloaded: dolphin_storage::PersistedInstallSettings =
         serde_json::from_str(&serialized).expect("reload");
     assert_eq!(reloaded.wuwa_quality, "hd");
     assert_eq!(
         reloaded
             .to_domain("wuwa-1", "Wuthering Waves.exe")
             .wuwa_quality,
-        Some(hyperx_domain::WuwaQualityTier::Hd)
+        Some(dolphin_domain::WuwaQualityTier::Hd)
     );
 }
 
 #[test]
 fn test_legacy_global_settings_defaults_gamepad_ui_false_and_sfx_true() {
-    let parsed: hyperx_storage::PersistedGlobalSettings =
+    let parsed: dolphin_storage::PersistedGlobalSettings =
         serde_json::from_str("{}").expect("empty legacy PersistedGlobalSettings must deserialize");
     let domain = parsed.to_domain();
     assert!(!domain.gamepad_mode_ui);
@@ -227,9 +227,9 @@ fn test_legacy_global_settings_defaults_gamepad_ui_false_and_sfx_true() {
     let mut updated = domain;
     updated.gamepad_mode_ui = true;
     updated.ui_sound_effects = false;
-    let persisted = hyperx_storage::PersistedGlobalSettings::from(&updated);
+    let persisted = dolphin_storage::PersistedGlobalSettings::from(&updated);
     let serialized = serde_json::to_string(&persisted).expect("serialize");
-    let reloaded: hyperx_storage::PersistedGlobalSettings =
+    let reloaded: dolphin_storage::PersistedGlobalSettings =
         serde_json::from_str(&serialized).expect("reload");
     let reloaded_domain = reloaded.to_domain();
     assert!(reloaded_domain.gamepad_mode_ui);
@@ -238,16 +238,16 @@ fn test_legacy_global_settings_defaults_gamepad_ui_false_and_sfx_true() {
 
 #[test]
 fn legacy_config_without_startup_video_defaults_to_true() {
-    let parsed: hyperx_storage::PersistedGlobalSettings =
+    let parsed: dolphin_storage::PersistedGlobalSettings =
         serde_json::from_str("{}").expect("empty legacy PersistedGlobalSettings must deserialize");
     let domain = parsed.to_domain();
     assert!(domain.startup_video_enabled);
 
     let mut updated = domain;
     updated.startup_video_enabled = false;
-    let persisted = hyperx_storage::PersistedGlobalSettings::from(&updated);
+    let persisted = dolphin_storage::PersistedGlobalSettings::from(&updated);
     let serialized = serde_json::to_string(&persisted).expect("serialize");
-    let reloaded: hyperx_storage::PersistedGlobalSettings =
+    let reloaded: dolphin_storage::PersistedGlobalSettings =
         serde_json::from_str(&serialized).expect("reload");
     assert!(!reloaded.to_domain().startup_video_enabled);
 }

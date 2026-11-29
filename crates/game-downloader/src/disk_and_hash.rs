@@ -4,8 +4,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hyperx_domain::BackendError;
-use hyperx_storage::atomic_write_bytes;
+use dolphin_domain::BackendError;
+use dolphin_storage::atomic_write_bytes;
 use md5::{Digest, Md5};
 
 use super::{PersistedDownloadState, ProgressTracker};

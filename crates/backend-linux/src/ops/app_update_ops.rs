@@ -1,11 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use hyperx_backend_api::BackendFuture;
-use hyperx_domain::{
+use dolphin_backend_api::BackendFuture;
+use dolphin_domain::{
     AppUpdateOperationState, AppUpdateStatus, BackendError, BackendEvent, RunningState,
     UpdateChannel,
 };
-use hyperx_self_updater::{
+use dolphin_self_updater::{
     download_and_apply_update, evaluate_update, fetch_manifest, BuildInfo, InstallLayout,
 };
 

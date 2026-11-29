@@ -30,7 +30,7 @@ impl UiSfxEngine {
 
         let thread_enabled = Arc::clone(&enabled_flag);
         let _ = std::thread::Builder::new()
-            .name("hyperx-ui-sfx".to_string())
+            .name("dolphin-ui-sfx".to_string())
             .spawn(move || {
                 // Pre-render all 6 clips once off the main thread.
                 let move_clips = [

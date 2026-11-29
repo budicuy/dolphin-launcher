@@ -3,8 +3,8 @@ use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, svg,
 };
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::GameOverviewMetadata;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::GameOverviewMetadata;
 
 /// Strictly validates an official external link URL before spawning `xdg-open`.
 /// Only accepts `https://` URLs with non-empty host/path and no whitespace or control characters.

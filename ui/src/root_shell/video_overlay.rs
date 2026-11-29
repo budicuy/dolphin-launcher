@@ -7,18 +7,18 @@ use gpui::{
     AnyElement, ColorExt, Context, ImageSource, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, RenderImage, Styled, StyledImage, Task, Window, div, img,
 };
-use hyperx_components::tokens::DesignTokens;
-use hyperx_video_player::{
+use dolphin_components::tokens::DesignTokens;
+use dolphin_video_player::{
     DecodedBgraFrame, TransitionStepResult, VideoOverlayKind, VideoOverlayPhase,
     VideoPlaybackHandle, VideoTransitionController,
 };
 
-use crate::assets::HyperxAssets;
+use crate::assets::DolphinAssets;
 
 use super::RootShell;
 
-const STARTUP_VIDEO_ASSET: &str = "videos/startup.hxvid";
-const MODE_TRANSITION_VIDEO_ASSET: &str = "videos/mode_transition.hxvid";
+const STARTUP_VIDEO_ASSET: &str = "videos/startup.dlvid";
+const MODE_TRANSITION_VIDEO_ASSET: &str = "videos/mode_transition.dlvid";
 const MAX_BLUR_RADIUS_PX: f32 = 24.0;
 const TICK_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -100,7 +100,7 @@ impl VideoOverlayHost {
         self.retire_active_frame();
         self.pending_startup_media_start = false;
 
-        if let Some(asset) = HyperxAssets::get(STARTUP_VIDEO_ASSET)
+        if let Some(asset) = DolphinAssets::get(STARTUP_VIDEO_ASSET)
             && let Ok(handle) = VideoPlaybackHandle::spawn(asset.data, self.audio_enabled)
         {
             let header = *handle.header();
@@ -137,7 +137,7 @@ impl VideoOverlayHost {
         self.retire_active_frame();
         self.pending_startup_media_start = false;
 
-        if let Some(asset) = HyperxAssets::get(MODE_TRANSITION_VIDEO_ASSET)
+        if let Some(asset) = DolphinAssets::get(MODE_TRANSITION_VIDEO_ASSET)
             && let Ok(handle) = VideoPlaybackHandle::spawn(asset.data, self.audio_enabled)
         {
             let header = *handle.header();

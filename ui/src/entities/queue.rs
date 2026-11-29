@@ -2,10 +2,10 @@
 
 use std::ops::{Deref, DerefMut};
 
-pub use hyperx_app_state::{
+pub use dolphin_app_state::{
     MAX_TELEMETRY_SAMPLES, QueueState, move_job_down, move_job_up, reorder_queue_jobs,
 };
-use hyperx_domain::TelemetrySample;
+use dolphin_domain::TelemetrySample;
 
 /// GPUI entity wrapper for [`QueueState`].
 #[derive(Debug, Default, Clone, PartialEq)]

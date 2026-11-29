@@ -18,22 +18,22 @@ use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
     KeyDownEvent, ParentElement, Render, ScrollHandle, Styled, Task, Window, div,
 };
-use hyperx_app_state::format_bytes;
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::{
+use dolphin_app_state::format_bytes;
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::{
     ButtonType, GameAction, GameId, GameSettingTab, InstallId, QueueCommand, QueueSnapshot,
     RunningState,
 };
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
-use hyperx_gamepad_ui_ctrl::{
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_gamepad_ui_ctrl::{
     CardMorphPhase, GamepadDetailTab, GamepadSurface, GamepadUiController, GamepadUiEffect,
 };
-use hyperx_home_stage::{
+use dolphin_home_stage::{
     ActiveActionState, primary_button_presentation, resolve_active_action_state,
     should_show_hide_to_tray_button,
 };
-use hyperx_ui_sfx::{UiSfxEngine, UiSfxKind};
+use dolphin_ui_sfx::{UiSfxEngine, UiSfxKind};
 
 use crate::dynamic_island::panels::downloads_panel::IslandDownloadsPanel;
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
@@ -889,7 +889,7 @@ impl GamepadShell {
             modal.update(cx, |m, cx| m.set_existing_install_mode(import_mode, cx));
         }
         NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
-            nav.popup = hyperx_domain::ActivePopup::DownloadGame { game_id };
+            nav.popup = dolphin_domain::ActivePopup::DownloadGame { game_id };
         });
     }
 
@@ -1055,7 +1055,7 @@ impl GamepadShell {
 
     fn dispatch_backend_error_toast<T: Send + 'static>(
         &self,
-        fut: hyperx_backend_api::BackendFuture<Result<T, hyperx_domain::events::BackendError>>,
+        fut: dolphin_backend_api::BackendFuture<Result<T, dolphin_domain::events::BackendError>>,
         cx: &mut Context<Self>,
     ) {
         let session = self.session.clone();

@@ -5,7 +5,7 @@ use gpui::{App, Context, Global, Hsla, Pixels, px};
 /// Layer 1: Root CSS-like primitive design variables.
 ///
 /// Every semantic color, border opacity, radius, scale, and animation timing
-/// in HyperX Gaming Launcher derives from constants in `RootPalette`.
+/// in Dolphin Launcher derives from constants in `RootPalette`.
 pub struct RootPalette;
 
 impl RootPalette {
@@ -1116,7 +1116,7 @@ impl Global for DesignTokens {}
 impl DesignTokens {
     /// Curated set of brand and theme preset accents for live previewing.
     pub const PRESET_ACCENTS: &'static [(&'static str, Hsla)] = &[
-        ("HyperX Purple", RootPalette::ACCENT_PRIMARY),
+        ("Dolphin Purple", RootPalette::ACCENT_PRIMARY),
         ("Neon Blue", RootPalette::BLUE_500),
         ("Emerald Green", RootPalette::GREEN_500),
         ("Solar Amber", RootPalette::AMBER_500),

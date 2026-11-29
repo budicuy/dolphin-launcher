@@ -1,12 +1,12 @@
 [package]
-name = "hyperx-game-settings-ctrl"
+name = "dolphin-game-settings-ctrl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_game_settings_ctrl"
+name = "dolphin_game_settings_ctrl"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
+dolphin-domain = { workspace = true }

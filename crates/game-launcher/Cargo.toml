@@ -1,17 +1,17 @@
 [package]
-name = "hyperx-game-launcher"
+name = "dolphin-game-launcher"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_game_launcher"
+name = "dolphin_game_launcher"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-wine-prefix = { workspace = true }
-hyperx-storage = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-wine-prefix = { workspace = true }
+dolphin-storage = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

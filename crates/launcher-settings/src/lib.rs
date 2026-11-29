@@ -1,7 +1,7 @@
 //! Pure validation, reactive diff helpers, and headless controller state
 //! for global launcher settings.
 
-use hyperx_domain::{
+use dolphin_domain::{
     AfterLaunchAction, GlobalSettings, GlobalSettingsPatch, PrefixEntryInfo, UpdateChannel,
 };
 
@@ -457,8 +457,8 @@ mod tests {
             locale: "en_US".into(),
             after_launch: AfterLaunchAction::ExitLauncher,
             max_download_speed_kbps: 25_000,
-            default_install_dir: "/games/hyperx".into(),
-            default_prefix_dir: "/prefixes/hyperx".into(),
+            default_install_dir: "/games/dolphin".into(),
+            default_prefix_dir: "/prefixes/dolphin".into(),
             ..GlobalSettings::default()
         };
 
@@ -469,8 +469,8 @@ mod tests {
                 after_launch: Some(AfterLaunchAction::ExitLauncher),
                 download_workers: None,
                 max_download_speed_kbps: Some(25_000),
-                default_install_dir: Some("/games/hyperx".into()),
-                default_prefix_dir: Some("/prefixes/hyperx".into()),
+                default_install_dir: Some("/games/dolphin".into()),
+                default_prefix_dir: Some("/prefixes/dolphin".into()),
                 allow_downloads_while_playing: None,
                 gamepad_mode_ui: None,
                 ui_sound_effects: None,
@@ -686,21 +686,21 @@ mod tests {
     #[test]
     fn test_launcher_settings_update_channel_and_auto_check_patches() {
         let mut state = LauncherSettingsState::default();
-        assert_eq!(state.update_channel(), hyperx_domain::UpdateChannel::Stable);
+        assert_eq!(state.update_channel(), dolphin_domain::UpdateChannel::Stable);
         assert!(state.auto_check_updates());
 
         assert_eq!(
-            state.set_update_channel(hyperx_domain::UpdateChannel::Stable),
+            state.set_update_channel(dolphin_domain::UpdateChannel::Stable),
             None
         );
         assert_eq!(
-            state.set_update_channel(hyperx_domain::UpdateChannel::Rolling),
+            state.set_update_channel(dolphin_domain::UpdateChannel::Rolling),
             Some(GlobalSettingsPatch {
-                update_channel: Some(hyperx_domain::UpdateChannel::Rolling),
+                update_channel: Some(dolphin_domain::UpdateChannel::Rolling),
                 ..Default::default()
             })
         );
-        assert_eq!(state.update_channel(), hyperx_domain::UpdateChannel::Rolling);
+        assert_eq!(state.update_channel(), dolphin_domain::UpdateChannel::Rolling);
 
         assert_eq!(state.set_auto_check_updates(true), None);
         assert_eq!(
@@ -714,14 +714,14 @@ mod tests {
 
         let old = GlobalSettings::default();
         let new = GlobalSettings {
-            update_channel: hyperx_domain::UpdateChannel::Rolling,
+            update_channel: dolphin_domain::UpdateChannel::Rolling,
             auto_check_updates: false,
             ..GlobalSettings::default()
         };
         let diff = compute_settings_sync_diff(&old, &new);
         assert_eq!(
             diff.update_channel,
-            Some(hyperx_domain::UpdateChannel::Rolling)
+            Some(dolphin_domain::UpdateChannel::Rolling)
         );
         assert_eq!(diff.auto_check_updates, Some(false));
     }

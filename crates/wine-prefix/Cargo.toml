@@ -1,16 +1,16 @@
 [package]
-name = "hyperx-wine-prefix"
+name = "dolphin-wine-prefix"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_wine_prefix"
+name = "dolphin_wine_prefix"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-storage = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-storage = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

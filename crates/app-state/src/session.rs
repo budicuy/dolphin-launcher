@@ -3,15 +3,15 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use hyperx_domain::{
+use dolphin_domain::{
     AppUpdateStatus, BootstrapSnapshot, ConnectivityStatus, GlobalSettings, NativeProtonStatus,
     PrefixEntryInfo, RunningState,
 };
-pub use hyperx_notifications::{
+pub use dolphin_notifications::{
     MAX_ACTIVE_TOASTS, MAX_NOTIFICATION_HISTORY, MAX_SHARP_TOASTS, NotificationState,
     SessionFileLogger, ToastNotification,
 };
-pub use hyperx_user_profile::UserProfile;
+pub use dolphin_user_profile::UserProfile;
 
 /// Session-wide operational status, notifications, audit log wiring, and user profile.
 #[derive(Debug, Clone, Default)]
@@ -49,7 +49,7 @@ impl SessionState {
         self.notifications.file_logger()
     }
 
-    /// Returns the path of the active daily log file (`hyperx-YYYY-MM-DD.log`), if initialized.
+    /// Returns the path of the active daily log file (`dolphin-YYYY-MM-DD.log`), if initialized.
     pub fn current_log_file(&self) -> Option<PathBuf> {
         self.notifications.current_log_file()
     }

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use hyperx_domain::BackendEvent;
+use dolphin_domain::BackendEvent;
 
 use crate::logger::{SessionFileLogger, SessionLogRecord, resolve_log_dir};
 
@@ -77,7 +77,7 @@ impl NotificationState {
         self.file_logger.as_ref()
     }
 
-    /// Returns the path of the active daily log file (`hyperx-YYYY-MM-DD.log`), if initialized.
+    /// Returns the path of the active daily log file (`dolphin-YYYY-MM-DD.log`), if initialized.
     pub fn current_log_file(&self) -> Option<PathBuf> {
         self.file_logger
             .as_ref()

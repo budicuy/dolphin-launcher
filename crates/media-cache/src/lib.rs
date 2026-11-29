@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use hyperx_cdn_kuro::fetch_kuro_media;
-use hyperx_cdn_sophon::fetch_hoyo_media;
-use hyperx_domain::{BackendError, GameManifestSpec, ManifestProviderKind, MediaAssetInfo};
-use hyperx_storage::atomic_write_bytes;
+use dolphin_cdn_kuro::fetch_kuro_media;
+use dolphin_cdn_sophon::fetch_hoyo_media;
+use dolphin_domain::{BackendError, GameManifestSpec, ManifestProviderKind, MediaAssetInfo};
+use dolphin_storage::atomic_write_bytes;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
 

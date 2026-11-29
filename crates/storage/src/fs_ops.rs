@@ -4,7 +4,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
-use hyperx_domain::BackendError;
+use dolphin_domain::BackendError;
 use walkdir::WalkDir;
 
 /// Atomically writes content to a file using the pattern:

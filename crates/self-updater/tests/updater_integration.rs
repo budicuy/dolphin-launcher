@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use hyperx_domain::{AppUpdateOperationState, UpdateChannel};
-use hyperx_self_updater::{
+use dolphin_domain::{AppUpdateOperationState, UpdateChannel};
+use dolphin_self_updater::{
     BuildInfo, InstallLayout, InstallManageability, ReleaseManifest, UpdateEvaluation,
     detect_install_manageability, download_and_apply_update, evaluate_update, fetch_manifest,
     perform_uninstall, read_install_meta, resolve_manifest_url,
@@ -66,7 +66,7 @@ fn dummy_manifest(channel: &str, version: &str, commit_sha: &str) -> ReleaseMani
         },
         commit_sha: commit_sha.to_string(),
         asset_name: "dolphin-launcher-linux-x86_64.tar.gz".to_string(),
-        download_url: "https://github.com/budicuy/hyperx-launcher/releases/download/v0.2.0/dolphin-launcher-linux-x86_64.tar.gz".to_string(),
+        download_url: "https://github.com/budicuy/dolphin-launcher/releases/download/v0.2.0/dolphin-launcher-linux-x86_64.tar.gz".to_string(),
         sha256: "a".repeat(64),
         size_bytes: 1234,
         min_glibc: "2.35".to_string(),
@@ -332,7 +332,7 @@ fn detect_install_manageability_flags_flatpak_and_system_paths() {
             ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", None),
         ]);
         assert!(matches!(
-            detect_install_manageability(Path::new("/usr/local/bin/hyperx-launcher"), &layout),
+            detect_install_manageability(Path::new("/usr/local/bin/dolphin-launcher"), &layout),
             InstallManageability::Unmanaged(_)
         ));
         assert_eq!(
@@ -561,17 +561,21 @@ fn perform_uninstall_and_purge_data_spares_games_and_prefixes() {
     let layout = InstallLayout::from_roots(data_home.clone(), bin_dir.clone());
     fs::create_dir_all(layout.active_binary.parent().unwrap()).unwrap();
     fs::write(&layout.active_binary, b"bin").unwrap();
+    fs::write(&layout.meta_file, b"{}").unwrap();
+    let staging_dir = layout.install_root.join(".staging-test");
+    fs::create_dir_all(&staging_dir).unwrap();
+    fs::write(staging_dir.join("tmp.bin"), b"staging").unwrap();
     fs::create_dir_all(&bin_dir).unwrap();
     std::os::unix::fs::symlink(&layout.active_binary, &layout.symlink_path).unwrap();
     fs::create_dir_all(layout.desktop_file.parent().unwrap()).unwrap();
     fs::write(&layout.desktop_file, b"[Desktop Entry]").unwrap();
 
-    let hyperx_data = data_home.join("hyperx-launcher");
-    let games_dir = hyperx_data.join("games");
-    let prefixes_dir = hyperx_data.join("prefixes");
-    let runners_dir = hyperx_data.join("runners");
-    let downloads_dir = hyperx_data.join("downloads");
-    let runtime_dir = hyperx_data.join("runtime");
+    let dolphin_data = data_home.join("dolphin-launcher");
+    let games_dir = dolphin_data.join("games");
+    let prefixes_dir = dolphin_data.join("prefixes");
+    let runners_dir = dolphin_data.join("runners");
+    let downloads_dir = dolphin_data.join("downloads");
+    let runtime_dir = dolphin_data.join("runtime");
     fs::create_dir_all(&games_dir).unwrap();
     fs::create_dir_all(prefixes_dir.join("P1")).unwrap();
     fs::create_dir_all(&runners_dir).unwrap();
@@ -579,39 +583,49 @@ fn perform_uninstall_and_purge_data_spares_games_and_prefixes() {
     fs::create_dir_all(&runtime_dir).unwrap();
     fs::write(games_dir.join("game.bin"), b"game-data").unwrap();
     fs::write(prefixes_dir.join("P1/save.dat"), b"save-data").unwrap();
-    fs::write(hyperx_data.join("active-session.json"), b"{}").unwrap();
+    fs::write(dolphin_data.join("active-session.json"), b"{}").unwrap();
 
-    let hyperx_cfg = config_home.join("hyperx-launcher");
-    let hyperx_cache = cache_home.join("hyperx-launcher");
-    let hyperx_state = state_home.join("hyperx-launcher");
-    fs::create_dir_all(&hyperx_cfg).unwrap();
-    fs::create_dir_all(&hyperx_cache).unwrap();
-    fs::create_dir_all(&hyperx_state).unwrap();
-    fs::write(hyperx_cfg.join("config.json"), b"{}").unwrap();
+    let dolphin_cfg = config_home.join("dolphin-launcher");
+    let dolphin_cache = cache_home.join("dolphin-launcher");
+    let dolphin_state = state_home.join("dolphin-launcher");
+    fs::create_dir_all(&dolphin_cfg).unwrap();
+    fs::create_dir_all(&dolphin_cache).unwrap();
+    fs::create_dir_all(&dolphin_state).unwrap();
+    fs::write(dolphin_cfg.join("config.json"), b"{}").unwrap();
 
-    // First: purge_data = false keeps hyperx-launcher data intact
+    // First: purge_data = false keeps dolphin-launcher data intact
     let report_keep =
         perform_uninstall(&layout, &config_home, &cache_home, &state_home, false).unwrap();
-    assert!(!layout.install_root.exists());
+    assert!(!layout.install_root.join("bin").exists());
+    assert!(!layout.meta_file.exists());
+    assert!(!staging_dir.exists());
+    assert!(layout.install_root.exists());
     assert!(!layout.symlink_path.exists());
     assert!(!layout.desktop_file.exists());
-    assert!(hyperx_cfg.join("config.json").exists());
+    assert!(dolphin_cfg.join("config.json").exists());
     assert!(games_dir.join("game.bin").exists());
+    assert!(prefixes_dir.join("P1/save.dat").exists());
     assert!(report_keep.preserved_games_dir.is_none());
 
-    // Re-create install root for purge_data = true test
+    // Re-create bin/meta/staging for purge_data = true test
     fs::create_dir_all(layout.active_binary.parent().unwrap()).unwrap();
     fs::write(&layout.active_binary, b"bin").unwrap();
+    fs::write(&layout.meta_file, b"{}").unwrap();
+    fs::create_dir_all(&staging_dir).unwrap();
 
     let report_purge =
         perform_uninstall(&layout, &config_home, &cache_home, &state_home, true).unwrap();
-    assert!(!hyperx_cfg.exists());
-    assert!(!hyperx_cache.exists());
-    assert!(!hyperx_state.exists());
+    assert!(!layout.install_root.join("bin").exists());
+    assert!(!layout.meta_file.exists());
+    assert!(!staging_dir.exists());
+    assert!(layout.install_root.exists());
+    assert!(!dolphin_cfg.exists());
+    assert!(!dolphin_cache.exists());
+    assert!(!dolphin_state.exists());
     assert!(!runners_dir.exists());
     assert!(!downloads_dir.exists());
     assert!(!runtime_dir.exists());
-    assert!(!hyperx_data.join("active-session.json").exists());
+    assert!(!dolphin_data.join("active-session.json").exists());
     assert!(games_dir.join("game.bin").exists());
     assert!(prefixes_dir.join("P1/save.dat").exists());
     assert_eq!(report_purge.preserved_games_dir, Some(games_dir));

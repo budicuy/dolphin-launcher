@@ -1,22 +1,22 @@
-//! `hyperx-backend-linux`: Native Linux backend for HyperX Gaming Launcher.
+//! `dolphin-backend-linux`: Native Linux backend for Dolphin Gaming Launcher.
 
 pub mod ops;
 pub mod state;
 
-pub use hyperx_cdn_kuro as kuro_cdn;
-pub use hyperx_cdn_sophon as sophon;
-pub use hyperx_game_downloader as game_downloader;
-pub use hyperx_game_import as game_import;
-pub use hyperx_game_manifest as game_manifest;
-pub use hyperx_media_cache as media_cache;
-pub use hyperx_queue_engine as queue;
-pub use hyperx_storage::fast_startup;
+pub use dolphin_cdn_kuro as kuro_cdn;
+pub use dolphin_cdn_sophon as sophon;
+pub use dolphin_game_downloader as game_downloader;
+pub use dolphin_game_import as game_import;
+pub use dolphin_game_manifest as game_manifest;
+pub use dolphin_media_cache as media_cache;
+pub use dolphin_queue_engine as queue;
+pub use dolphin_storage::fast_startup;
 
-pub use hyperx_game_launcher::*;
-pub use hyperx_game_manifest::*;
-pub use hyperx_queue_engine::*;
-pub use hyperx_storage::*;
-pub use hyperx_wine_prefix::*;
+pub use dolphin_game_launcher::*;
+pub use dolphin_game_manifest::*;
+pub use dolphin_queue_engine::*;
+pub use dolphin_storage::*;
+pub use dolphin_wine_prefix::*;
 pub use ops::*;
 pub use state::LinuxBackendInner;
 
@@ -27,8 +27,8 @@ use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 
-use hyperx_backend_api::{BackendFuture, LauncherBackend};
-use hyperx_domain::{
+use dolphin_backend_api::{BackendFuture, LauncherBackend};
+use dolphin_domain::{
     builtin_catalog_entries, BackendError, BackendEvent, BootstrapSnapshot,
     CreateInstallRequest, ExternalTarget, GameAction, GlobalSettingsPatch,
     InstallDetails, InstallId, InstallSettingPatch, QueueCommand, QueueJob, RunningState,
@@ -138,21 +138,21 @@ impl LinuxBackend {
         let initial_workers = schema.global.download_workers;
         let initial_speed_kbps = schema.global.max_download_speed_kbps;
 
-        let update_layout = hyperx_self_updater::InstallLayout::resolve_from_env();
+        let update_layout = dolphin_self_updater::InstallLayout::resolve_from_env();
         if schema.global.update_channel.is_none()
-            && let Some(meta) = hyperx_self_updater::read_install_meta(&update_layout.meta_file)
+            && let Some(meta) = dolphin_self_updater::read_install_meta(&update_layout.meta_file)
         {
             schema.global.update_channel = Some(meta.channel.into());
         }
         let initial_update_channel = schema.global.to_domain().update_channel;
-        let build_info = hyperx_self_updater::BuildInfo::current();
+        let build_info = dolphin_self_updater::BuildInfo::current();
         let current_exe = std::env::current_exe().unwrap_or_default();
         let (managed_install, unmanaged_reason) =
-            match hyperx_self_updater::detect_install_manageability(&current_exe, &update_layout) {
-                hyperx_self_updater::InstallManageability::Managed => (true, None),
-                hyperx_self_updater::InstallManageability::Unmanaged(reason) => (false, Some(reason)),
+            match dolphin_self_updater::detect_install_manageability(&current_exe, &update_layout) {
+                dolphin_self_updater::InstallManageability::Managed => (true, None),
+                dolphin_self_updater::InstallManageability::Unmanaged(reason) => (false, Some(reason)),
             };
-        let initial_app_update = hyperx_domain::AppUpdateStatus {
+        let initial_app_update = dolphin_domain::AppUpdateStatus {
             current_version: build_info.version.to_string(),
             current_commit: build_info.commit.to_string(),
             current_channel: build_info.channel.to_string(),
@@ -165,7 +165,7 @@ impl LinuxBackend {
             published_at: None,
             managed_install,
             unmanaged_reason,
-            operation: hyperx_domain::AppUpdateOperationState::Idle,
+            operation: dolphin_domain::AppUpdateOperationState::Idle,
         };
 
         let inner = Arc::new(LinuxBackendInner {
@@ -174,7 +174,7 @@ impl LinuxBackend {
             schema: std::sync::Mutex::new(schema),
             subscribers: std::sync::Mutex::new(Vec::new()),
             running_state: std::sync::Mutex::new(initial_running_state),
-            connectivity: std::sync::Mutex::new(hyperx_domain::ConnectivityStatus::Online),
+            connectivity: std::sync::Mutex::new(dolphin_domain::ConnectivityStatus::Online),
             active_launch_handle: std::sync::Mutex::new(None),
             queue,
             media_cache,
@@ -186,7 +186,7 @@ impl LinuxBackend {
             http,
             handle: handle.clone(),
             proton_op_in_progress: std::sync::atomic::AtomicBool::new(false),
-            proton_status: std::sync::Mutex::new(hyperx_domain::NativeProtonStatus::default()),
+            proton_status: std::sync::Mutex::new(dolphin_domain::NativeProtonStatus::default()),
             app_update_op_in_progress: std::sync::atomic::AtomicBool::new(false),
             app_update_status: std::sync::Mutex::new(initial_app_update),
             cached_app_manifest: std::sync::Mutex::new(None),
@@ -198,7 +198,7 @@ impl LinuxBackend {
             let session = attach_persisted_session(
                 info,
                 session_file,
-                hyperx_domain::ConnectivityStatus::Online,
+                dolphin_domain::ConnectivityStatus::Online,
                 move |event| {
                     if let BackendEvent::SessionChanged {
                         running,
@@ -345,14 +345,14 @@ impl LauncherBackend for LinuxBackend {
         &self,
         game_id: &str,
         install_dir: &str,
-    ) -> BackendFuture<Result<hyperx_domain::GamePreflightInfo, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::GamePreflightInfo, BackendError>> {
         self.resolve_game_preflight_impl(game_id, install_dir)
     }
 
     fn verify_install(
         &self,
         install_id: &str,
-        scope: hyperx_domain::VerifyScope,
+        scope: dolphin_domain::VerifyScope,
     ) -> BackendFuture<Result<(), BackendError>> {
         self.verify_install_impl(install_id, scope)
     }
@@ -361,7 +361,7 @@ impl LauncherBackend for LinuxBackend {
         &self,
         install_id: &str,
         package_id: &str,
-        action: hyperx_domain::OptionalPackAction,
+        action: dolphin_domain::OptionalPackAction,
     ) -> BackendFuture<Result<(), BackendError>> {
         self.manage_optional_package_impl(install_id, package_id, action)
     }
@@ -395,31 +395,31 @@ impl LauncherBackend for LinuxBackend {
 
     fn check_proton_update(
         &self,
-    ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::NativeProtonStatus, BackendError>> {
         self.check_proton_update_impl()
     }
 
     fn install_or_update_proton(
         &self,
-    ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::NativeProtonStatus, BackendError>> {
         self.install_or_update_proton_impl()
     }
 
     fn repair_proton(
         &self,
-    ) -> BackendFuture<Result<hyperx_domain::NativeProtonStatus, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::NativeProtonStatus, BackendError>> {
         self.repair_proton_impl()
     }
 
     fn check_app_update(
         &self,
-    ) -> BackendFuture<Result<hyperx_domain::AppUpdateStatus, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::AppUpdateStatus, BackendError>> {
         self.check_app_update_impl()
     }
 
     fn install_app_update(
         &self,
-    ) -> BackendFuture<Result<hyperx_domain::AppUpdateStatus, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::AppUpdateStatus, BackendError>> {
         self.install_app_update_impl()
     }
 
@@ -430,7 +430,7 @@ impl LauncherBackend for LinuxBackend {
     fn get_shader_cache_info(
         &self,
         install_id: &str,
-    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::ShaderCacheInfo, BackendError>> {
         self.get_shader_cache_info_impl(install_id)
     }
 
@@ -441,7 +441,7 @@ impl LauncherBackend for LinuxBackend {
     fn clear_shader_cache(
         &self,
         install_id: &str,
-    ) -> BackendFuture<Result<hyperx_domain::ShaderCacheInfo, BackendError>> {
+    ) -> BackendFuture<Result<dolphin_domain::ShaderCacheInfo, BackendError>> {
         self.clear_shader_cache_impl(install_id)
     }
 

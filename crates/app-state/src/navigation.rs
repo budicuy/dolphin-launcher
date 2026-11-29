@@ -1,6 +1,6 @@
 //! Navigation state and modal layer dismiss stack.
 
-pub use hyperx_domain::{ActivePopup, DialogRequest};
+pub use dolphin_domain::{ActivePopup, DialogRequest};
 
 /// Top-level shell navigation and open overlay state.
 #[derive(Debug, Clone, PartialEq, Eq)]

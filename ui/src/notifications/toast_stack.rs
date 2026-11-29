@@ -4,8 +4,8 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, MouseButton, ParentElement,
     StatefulInteractiveElement, Styled, div, svg,
 };
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
-use hyperx_notifications::{ToastNotification, format_copyable_log};
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
+use dolphin_notifications::{ToastNotification, format_copyable_log};
 
 use crate::dynamic_island::NotificationIsland;
 

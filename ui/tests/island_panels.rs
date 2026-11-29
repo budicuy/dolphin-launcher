@@ -9,14 +9,14 @@ use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, QuitMode, Render, Styled, Window,
     WindowBounds, WindowOptions, bounds, div, point, px, size,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_domain::{
     BackendEvent, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample,
 };
-use hyperx_components::{DesignTokens, RootPalette};
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
-use hyperx_ui::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
+use dolphin_components::{DesignTokens, RootPalette};
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
+use dolphin_ui::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
 
 struct PanelHarness<V: Render + 'static> {
     panel: Entity<V>,
@@ -46,7 +46,7 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
     let completed_ref = Rc::clone(&completed);
 
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -181,7 +181,7 @@ fn downloads_panel_renders_chart_and_dispatches_remove_completed_and_reorder() {
                         details.iter().any(|d| d.contains("Completed job 'job-done' not found")),
                         "Expected RemoveCompleted dispatch, got {details:?}"
                     );
-                    panel.update(cx, |p, cx| p.send_queue_command(hyperx_domain::QueueCommand::ClearCompleted, cx));
+                    panel.update(cx, |p, cx| p.send_queue_command(dolphin_domain::QueueCommand::ClearCompleted, cx));
                 });
                 cx.background_executor().timer(Duration::from_millis(25)).await;
 
@@ -216,7 +216,7 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
     let completed_ref = Rc::clone(&completed);
 
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -262,14 +262,14 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
 
                     assert_eq!(
                         panel.read(cx).after_launch(),
-                        hyperx_domain::AfterLaunchAction::SystemTray
+                        dolphin_domain::AfterLaunchAction::SystemTray
                     );
                     panel.update(cx, |p, cx| {
-                        p.set_after_launch(hyperx_domain::AfterLaunchAction::ExitLauncher, cx);
+                        p.set_after_launch(dolphin_domain::AfterLaunchAction::ExitLauncher, cx);
                     });
                     assert_eq!(
                         panel.read(cx).after_launch(),
-                        hyperx_domain::AfterLaunchAction::ExitLauncher
+                        dolphin_domain::AfterLaunchAction::ExitLauncher
                     );
 
                     panel.update(cx, |p, cx| p.set_allow_downloads_while_playing(true, cx));
@@ -297,17 +297,17 @@ fn settings_panel_validates_downloads_and_saves_lifecycle() {
 #[test]
 fn settings_panel_proton_card_actions_guards_and_island_badge() {
     use std::sync::atomic::Ordering;
-    use hyperx_domain::{
+    use dolphin_domain::{
         NativeProtonStatus, ProtonHealth, ProtonOperationState, RunningState,
     };
-    use hyperx_ui::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
-    use hyperx_ui::entities::UserProfileStore;
+    use dolphin_ui::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
+    use dolphin_ui::entities::UserProfileStore;
 
     let completed = Rc::new(Cell::new(false));
     let completed_ref = Rc::clone(&completed);
 
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -333,7 +333,7 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                         NotificationIsland::new(
                             session.clone(),
                             UserProfileStore::new(
-                                std::env::temp_dir().join("hyperx_island_panel_test"),
+                                std::env::temp_dir().join("dolphin_island_panel_test"),
                             ),
                             cx,
                         )
@@ -369,7 +369,7 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                         version: Some("hyperx-proton-11.0-1".into()),
                         latest_version: Some("hyperx-proton-11.0-2".into()),
                         update_available: true,
-                        path: Some("/home/user/.local/share/hyperx-launcher/runners/HyperX-Proton/current".into()),
+                        path: Some("/home/user/.local/share/dolphin-launcher/runners/HyperX-Proton/current".into()),
                         health: ProtonHealth::Healthy,
                         ..Default::default()
                     },

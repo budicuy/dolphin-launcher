@@ -1,13 +1,13 @@
 [package]
-name = "hyperx-queue-engine"
+name = "dolphin-queue-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_queue_engine"
+name = "dolphin_queue_engine"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
+dolphin-domain = { workspace = true }
 tokio = { workspace = true }

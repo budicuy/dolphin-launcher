@@ -2,10 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
-use hyperx_storage::{
+use dolphin_storage::{
     ConfigFileSchema, LinuxDirs, PersistedInstall, PersistedInstallSettings,
 };
-use hyperx_wine_prefix::{
+use dolphin_wine_prefix::{
     game_appdata_subpaths, generate_unique_prefix_path, has_game_appdata_in_prefix,
     list_prefixes_for_schema, resolve_effective_wineprefix, validate_prefix_removal,
 };

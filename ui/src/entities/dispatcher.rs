@@ -2,8 +2,8 @@
 
 use async_channel::Receiver;
 use gpui::{App, Entity, Task};
-pub use hyperx_app_state::{DispatchTarget, dispatch_backend_event_sync};
-use hyperx_domain::BackendEvent;
+pub use dolphin_app_state::{DispatchTarget, dispatch_backend_event_sync};
+use dolphin_domain::BackendEvent;
 
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
 

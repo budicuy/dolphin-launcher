@@ -2,7 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-pub use hyperx_app_state::LibraryState;
+pub use dolphin_app_state::LibraryState;
 
 /// GPUI entity wrapper for [`LibraryState`].
 #[derive(Debug, Default, Clone, PartialEq)]

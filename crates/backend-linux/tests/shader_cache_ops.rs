@@ -3,11 +3,11 @@ use std::fs;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::ops::launch_ops::apply_shader_cache_env_vars;
-use hyperx_backend_linux::ops::runner_prefix_ops::ensure_idle_for_shader_cache_clear;
-use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::ops::launch_ops::apply_shader_cache_env_vars;
+use dolphin_backend_linux::ops::runner_prefix_ops::ensure_idle_for_shader_cache_clear;
+use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
+use dolphin_domain::{
     BackendError, CreateInstallRequest, RunningState, UninstallOptions,
 };
 

@@ -10,10 +10,10 @@ use gpui::{
     IntoElement, Motion, ObjectFit, ParentElement, Render, Styled, StyledImage, Task, Window, div,
     ease_out_quint, img, linear_color_stop, linear_gradient, relative,
 };
-use hyperx_components::ThemeExt;
-use hyperx_components::tokens::DesignTokens;
-pub use hyperx_home_stage::background::MAX_BACKGROUND_IMAGE_CACHE;
-use hyperx_home_stage::background::{
+use dolphin_components::ThemeExt;
+use dolphin_components::tokens::DesignTokens;
+pub use dolphin_home_stage::background::MAX_BACKGROUND_IMAGE_CACHE;
+use dolphin_home_stage::background::{
     BackgroundChangeAction, BackgroundImageState, ImageLruCache,
 };
 use image::imageops::FilterType;

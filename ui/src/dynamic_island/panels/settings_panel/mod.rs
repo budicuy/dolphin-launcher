@@ -3,14 +3,14 @@
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString, Window};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::{DesignTokens, PathInput, TextInput, ToggleSwitch};
+use dolphin_domain::{
     AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, GlobalSettings,
     NativeProtonStatus, ProtonOperationState, RunningState, UpdateChannel,
 };
-use hyperx_gamepad::GamepadCommand;
-use hyperx_launcher_settings::LauncherSettingsState;
+use dolphin_gamepad::GamepadCommand;
+use dolphin_launcher_settings::LauncherSettingsState;
 
 use crate::entities::SessionEntity;
 use crate::gamepad::{
@@ -341,7 +341,7 @@ impl IslandSettingsPanel {
             );
             let disabled = Self::proton_actions_disabled(&sess.native_proton, sess.running_state);
             let repair = sess.native_proton.installed
-                || sess.native_proton.health == hyperx_domain::ProtonHealth::Corrupted
+                || sess.native_proton.health == dolphin_domain::ProtonHealth::Corrupted
                 || matches!(sess.native_proton.operation, ProtonOperationState::Failed(_));
             (disabled, op_active, repair)
         };
@@ -1232,7 +1232,7 @@ impl IslandSettingsPanel {
 mod tests {
     use super::*;
     use crate::gamepad::FocusRect;
-    use hyperx_gamepad::Direction;
+    use dolphin_gamepad::Direction;
     use std::collections::HashMap;
 
     fn sample_settings_rows() -> Vec<Vec<SettingsPanelFocusTarget>> {
@@ -1361,7 +1361,7 @@ mod tests {
     }
 
     struct MockIslandSettingsBackend {
-        patches: std::sync::Mutex<Vec<hyperx_domain::GlobalSettingsPatch>>,
+        patches: std::sync::Mutex<Vec<dolphin_domain::GlobalSettingsPatch>>,
         check_app_update_calls: std::sync::atomic::AtomicUsize,
         install_app_update_calls: std::sync::atomic::AtomicUsize,
         request_restart_calls: std::sync::atomic::AtomicUsize,
@@ -1377,7 +1377,7 @@ mod tests {
             }
         }
 
-        fn recorded_patches(&self) -> Vec<hyperx_domain::GlobalSettingsPatch> {
+        fn recorded_patches(&self) -> Vec<dolphin_domain::GlobalSettingsPatch> {
             self.patches
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -1385,108 +1385,108 @@ mod tests {
         }
     }
 
-    fn ready<T: Send + 'static>(value: T) -> hyperx_backend_api::BackendFuture<T> {
+    fn ready<T: Send + 'static>(value: T) -> dolphin_backend_api::BackendFuture<T> {
         Box::pin(async move { value })
     }
 
     impl LauncherBackend for MockIslandSettingsBackend {
         fn bootstrap(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::BootstrapSnapshot, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::BootstrapSnapshot, dolphin_domain::BackendError>,
         > {
-            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+            ready(Err(dolphin_domain::BackendError::Validation("unused".into())))
         }
         fn select_install(
             &self,
             _id: &str,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::InstallDetails, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::InstallDetails, dolphin_domain::BackendError>,
         > {
-            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+            ready(Err(dolphin_domain::BackendError::Validation("unused".into())))
         }
         fn add_install(
             &self,
-            _req: hyperx_domain::CreateInstallRequest,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::InstallId, hyperx_domain::BackendError>,
+            _req: dolphin_domain::CreateInstallRequest,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::InstallId, dolphin_domain::BackendError>,
         > {
-            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+            ready(Err(dolphin_domain::BackendError::Validation("unused".into())))
         }
         fn reorder_installs(
             &self,
-            _ordered_ids: Vec<hyperx_domain::InstallId>,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _ordered_ids: Vec<dolphin_domain::InstallId>,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn update_install_setting(
             &self,
             _id: &str,
-            _patch: hyperx_domain::InstallSettingPatch,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _patch: dolphin_domain::InstallSettingPatch,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn remove_install(
             &self,
             _id: &str,
-            _opts: hyperx_domain::UninstallOptions,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _opts: dolphin_domain::UninstallOptions,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn resolve_game_preflight(
             &self,
             _game_id: &str,
             _install_dir: &str,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::GamePreflightInfo, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::GamePreflightInfo, dolphin_domain::BackendError>,
         > {
-            ready(Err(hyperx_domain::BackendError::Validation("unused".into())))
+            ready(Err(dolphin_domain::BackendError::Validation("unused".into())))
         }
         fn verify_install(
             &self,
             _install_id: &str,
-            _scope: hyperx_domain::VerifyScope,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _scope: dolphin_domain::VerifyScope,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn manage_optional_package(
             &self,
             _install_id: &str,
             _package_id: &str,
-            _action: hyperx_domain::OptionalPackAction,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _action: dolphin_domain::OptionalPackAction,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn trigger_game_action(
             &self,
             _install_id: &str,
-            _action: hyperx_domain::GameAction,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _action: dolphin_domain::GameAction,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn queue_command(
             &self,
-            _cmd: hyperx_domain::QueueCommand,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _cmd: dolphin_domain::QueueCommand,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn delete_prefix(
             &self,
             _prefix_name: &str,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn delete_game_data_in_prefix(
             &self,
             _prefix_name: &str,
             _install_id: &str,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn update_global_settings(
             &self,
-            patch: hyperx_domain::GlobalSettingsPatch,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            patch: dolphin_domain::GlobalSettingsPatch,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             self.patches
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
@@ -1495,83 +1495,83 @@ mod tests {
         }
         fn open_external(
             &self,
-            _target: hyperx_domain::ExternalTarget,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+            _target: dolphin_domain::ExternalTarget,
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn get_shader_cache_info(
             &self,
             _install_id: &str,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::ShaderCacheInfo, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::ShaderCacheInfo, dolphin_domain::BackendError>,
         > {
-            ready(Ok(hyperx_domain::ShaderCacheInfo::default()))
+            ready(Ok(dolphin_domain::ShaderCacheInfo::default()))
         }
         fn open_shader_cache_dir(
             &self,
             _install_id: &str,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             ready(Ok(()))
         }
         fn clear_shader_cache(
             &self,
             _install_id: &str,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::ShaderCacheInfo, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::ShaderCacheInfo, dolphin_domain::BackendError>,
         > {
-            ready(Ok(hyperx_domain::ShaderCacheInfo::default()))
+            ready(Ok(dolphin_domain::ShaderCacheInfo::default()))
         }
         fn check_proton_update(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<NativeProtonStatus, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<NativeProtonStatus, dolphin_domain::BackendError>,
         > {
             ready(Ok(NativeProtonStatus::default()))
         }
         fn install_or_update_proton(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<NativeProtonStatus, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<NativeProtonStatus, dolphin_domain::BackendError>,
         > {
             ready(Ok(NativeProtonStatus::default()))
         }
         fn repair_proton(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<NativeProtonStatus, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<NativeProtonStatus, dolphin_domain::BackendError>,
         > {
             ready(Ok(NativeProtonStatus::default()))
         }
         fn check_app_update(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::AppUpdateStatus, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::AppUpdateStatus, dolphin_domain::BackendError>,
         > {
             self.check_app_update_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            ready(Ok(hyperx_domain::AppUpdateStatus::default()))
+            ready(Ok(dolphin_domain::AppUpdateStatus::default()))
         }
         fn install_app_update(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<
-            Result<hyperx_domain::AppUpdateStatus, hyperx_domain::BackendError>,
+        ) -> dolphin_backend_api::BackendFuture<
+            Result<dolphin_domain::AppUpdateStatus, dolphin_domain::BackendError>,
         > {
             self.install_app_update_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            ready(Ok(hyperx_domain::AppUpdateStatus {
+            ready(Ok(dolphin_domain::AppUpdateStatus {
                 managed_install: true,
-                operation: hyperx_domain::AppUpdateOperationState::ReadyToRestart,
+                operation: dolphin_domain::AppUpdateOperationState::ReadyToRestart,
                 ..Default::default()
             }))
         }
         fn request_restart_for_update(
             &self,
-        ) -> hyperx_backend_api::BackendFuture<Result<(), hyperx_domain::BackendError>> {
+        ) -> dolphin_backend_api::BackendFuture<Result<(), dolphin_domain::BackendError>> {
             self.request_restart_calls
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             ready(Ok(()))
         }
-        fn subscribe_events(&self) -> async_channel::Receiver<hyperx_domain::BackendEvent> {
+        fn subscribe_events(&self) -> async_channel::Receiver<dolphin_domain::BackendEvent> {
             async_channel::unbounded().1
         }
     }
@@ -1585,7 +1585,7 @@ mod tests {
                 let (win, session) = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
                     let session = cx.new(|_| {
-                        SessionEntity(hyperx_app_state::SessionState::default())
+                        SessionEntity(dolphin_app_state::SessionState::default())
                     });
                     let sess_c = session.clone();
                     let win = cx
@@ -1645,7 +1645,7 @@ mod tests {
 
     #[test]
     fn launcher_update_action_label_and_disable_rules() {
-        use hyperx_domain::{AppUpdateOperationState, AppUpdateStatus, UpdateChannel};
+        use dolphin_domain::{AppUpdateOperationState, AppUpdateStatus, UpdateChannel};
 
         let regular_update = AppUpdateStatus {
             managed_install: true,
@@ -1728,7 +1728,7 @@ mod tests {
 
     #[test]
     fn launcher_update_channel_and_auto_check_trigger_global_settings_patch() {
-        use hyperx_domain::UpdateChannel;
+        use dolphin_domain::UpdateChannel;
 
         let backend = Arc::new(MockIslandSettingsBackend::new());
         let backend_c = Arc::clone(&backend);
@@ -1737,7 +1737,7 @@ mod tests {
                 let (win, _session) = cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
                     let session = cx.new(|_| {
-                        SessionEntity(hyperx_app_state::SessionState::default())
+                        SessionEntity(dolphin_app_state::SessionState::default())
                     });
                     let sess_c = session.clone();
                     let win = cx

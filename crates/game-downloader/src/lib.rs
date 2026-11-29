@@ -1,5 +1,5 @@
 //! Streaming game downloader with `.hxpart` atomic staging, MD5 verification,
-//! `.hyperx-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
+//! `.dolphin-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
 
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -7,14 +7,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hyperx_cdn_kuro::KuroResolvedRelease;
-use hyperx_cdn_sophon::SophonResolvedRelease;
-use hyperx_domain::{BackendError, BackendEvent, JobId, JobProgressSample};
-use hyperx_queue_engine::JobControl;
-use hyperx_storage::validate_safe_relative_path;
+use dolphin_cdn_kuro::KuroResolvedRelease;
+use dolphin_cdn_sophon::SophonResolvedRelease;
+use dolphin_domain::{BackendError, BackendEvent, JobId, JobProgressSample};
+use dolphin_queue_engine::JobControl;
+use dolphin_storage::validate_safe_relative_path;
 use serde::{Deserialize, Serialize};
 
-pub use hyperx_storage::{HyperxManagedManifest, load_managed_manifest, save_managed_manifest};
+pub use dolphin_storage::{DolphinManagedManifest, load_managed_manifest, save_managed_manifest};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GameDownloadMode {
@@ -540,7 +540,7 @@ pub async fn run_game_download_job_with_shared(
     }
 
     // Remove obsolete managed files on Update or VerifyRepair (e.g. when user removes an optional audio/quality pack;
-    // never touches user mods outside .hyperx-manifest.json)
+    // never touches user mods outside .dolphin-manifest.json)
     if matches!(mode, GameDownloadMode::Update | GameDownloadMode::VerifyRepair)
         && let Some(prev) = load_managed_manifest(install_dir)
     {
@@ -612,7 +612,7 @@ pub async fn run_game_download_job_with_shared(
         }
     };
 
-    let manifest = HyperxManagedManifest {
+    let manifest = DolphinManagedManifest {
         game_id: game_id.to_string(),
         version: manifest_version,
         selected_components: merged_components,

@@ -1,7 +1,7 @@
 //! Game Focus coordinator pausing UI clock ticks and download queue activity
 //! while a game session is active.
 
-use hyperx_domain::RunningState;
+use dolphin_domain::RunningState;
 
 /// Returns `true` when a game session is preparing, launching, or running.
 pub fn is_game_focus_active(running_state: RunningState) -> bool {

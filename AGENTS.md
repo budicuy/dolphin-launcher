@@ -1,4 +1,4 @@
-# Project Agent Instructions (`hyperx-launcher`)
+# Project Agent Instructions (`dolphin-launcher`)
 
 ## Wajib Menggunakan Skill `superpowers`
 

@@ -1,4 +1,4 @@
-use hyperx_domain::{
+use dolphin_domain::{
     builtin_catalog_entries, determine_button_type, format_prefix_folder_name, AfterLaunchAction,
     BackendError, BackendEvent, ButtonDetermineInput, ButtonType, ConnectivityStatus,
     DialogRequest, GlobalSettings, InstallCard, NativeProtonStatus, QueueCommand, RunningState,
@@ -145,11 +145,11 @@ fn builtin_catalog_and_new_events_work() {
     assert!(!default_proton.installed);
     assert_eq!(
         default_proton.health,
-        hyperx_domain::ProtonHealth::NotInstalled
+        dolphin_domain::ProtonHealth::NotInstalled
     );
     assert_eq!(
         default_proton.operation,
-        hyperx_domain::ProtonOperationState::Idle
+        dolphin_domain::ProtonOperationState::Idle
     );
     assert!(!default_proton.externally_managed);
 
@@ -157,7 +157,7 @@ fn builtin_catalog_and_new_events_work() {
         installed: true,
         version: Some("hyperx-proton-11.0-20261125".into()),
         path: Some("/usr/share/hyperx-proton".into()),
-        health: hyperx_domain::ProtonHealth::Healthy,
+        health: dolphin_domain::ProtonHealth::Healthy,
         ..Default::default()
     };
     let ev_proton = BackendEvent::NativeProtonUpdated(native_status.clone());
@@ -174,7 +174,7 @@ fn builtin_catalog_and_new_events_work() {
 
 #[test]
 fn preflight_and_media_asset_info_construct() {
-    use hyperx_domain::{
+    use dolphin_domain::{
         GameManifestSpec, GamePreflightInfo, ManifestProviderKind, MediaAssetInfo,
         OptionalPackageInfo,
     };
@@ -217,7 +217,7 @@ fn preflight_and_media_asset_info_construct() {
         latest_version: Some("3.8.0".into()),
         pack_index_urls: vec![],
         media_image_url: Some("https://example.com/bg.webp".into()),
-        overview: hyperx_domain::GameOverviewMetadata::default(),
+        overview: dolphin_domain::GameOverviewMetadata::default(),
     };
     assert_eq!(spec.provider, ManifestProviderKind::KuroCdn);
     assert_eq!(

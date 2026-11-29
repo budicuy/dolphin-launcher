@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use hyperx_domain::{builtin_catalog_entries, BackendEvent, InstallDetails, RunningState};
+use dolphin_domain::{builtin_catalog_entries, BackendEvent, InstallDetails, RunningState};
 
 use crate::*;
 
@@ -24,7 +24,7 @@ pub struct LinuxBackendInner {
     pub(crate) schema: std::sync::Mutex<ConfigFileSchema>,
     pub(crate) subscribers: std::sync::Mutex<Vec<async_channel::Sender<BackendEvent>>>,
     pub(crate) running_state: std::sync::Mutex<RunningState>,
-    pub(crate) connectivity: std::sync::Mutex<hyperx_domain::ConnectivityStatus>,
+    pub(crate) connectivity: std::sync::Mutex<dolphin_domain::ConnectivityStatus>,
     pub(crate) active_launch_handle: std::sync::Mutex<Option<RunningProcessSession>>,
     pub(crate) queue: Arc<QueueCoordinator>,
     pub(crate) media_cache: media_cache::MediaCacheService,
@@ -36,10 +36,10 @@ pub struct LinuxBackendInner {
     pub(crate) http: reqwest::Client,
     pub(crate) handle: tokio::runtime::Handle,
     pub(crate) proton_op_in_progress: std::sync::atomic::AtomicBool,
-    pub(crate) proton_status: std::sync::Mutex<hyperx_domain::NativeProtonStatus>,
+    pub(crate) proton_status: std::sync::Mutex<dolphin_domain::NativeProtonStatus>,
     pub(crate) app_update_op_in_progress: std::sync::atomic::AtomicBool,
-    pub(crate) app_update_status: std::sync::Mutex<hyperx_domain::AppUpdateStatus>,
-    pub(crate) cached_app_manifest: std::sync::Mutex<Option<hyperx_self_updater::ReleaseManifest>>,
+    pub(crate) app_update_status: std::sync::Mutex<dolphin_domain::AppUpdateStatus>,
+    pub(crate) cached_app_manifest: std::sync::Mutex<Option<dolphin_self_updater::ReleaseManifest>>,
 }
 
 impl LinuxBackendInner {
@@ -57,12 +57,12 @@ impl LinuxBackendInner {
     pub fn sync_cards_and_selected_details(
         &self,
         guard: &ConfigFileSchema,
-    ) -> (Vec<hyperx_domain::InstallCard>, Option<InstallDetails>) {
+    ) -> (Vec<dolphin_domain::InstallCard>, Option<InstallDetails>) {
         let lv = self
             .latest_versions
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        let cards: Vec<hyperx_domain::InstallCard> = guard
+        let cards: Vec<dolphin_domain::InstallCard> = guard
             .installs
             .iter()
             .map(|i| {
@@ -91,7 +91,7 @@ impl LinuxBackendInner {
         (cards, selected_details)
     }
 
-    pub fn build_catalog(&self, cards: &[hyperx_domain::InstallCard]) -> Vec<hyperx_domain::GameEntry> {
+    pub fn build_catalog(&self, cards: &[dolphin_domain::InstallCard]) -> Vec<dolphin_domain::GameEntry> {
         let mut catalog = build_catalog_for_cards(cards, &self.manifest_registry);
         for entry in &mut catalog {
             let cached = self.media_cache.read_cached(&entry.id);
@@ -104,9 +104,9 @@ impl LinuxBackendInner {
 }
 
 pub(crate) fn build_catalog_for_cards(
-    cards: &[hyperx_domain::InstallCard],
+    cards: &[dolphin_domain::InstallCard],
     reg: &game_manifest::GameManifestRegistry,
-) -> Vec<hyperx_domain::GameEntry> {
+) -> Vec<dolphin_domain::GameEntry> {
     let mut catalog = builtin_catalog_entries();
     for spec in reg.all() {
         if let Some(existing) = catalog.iter_mut().find(|c| c.id == spec.game_id) {
@@ -119,7 +119,7 @@ pub(crate) fn build_catalog_for_cards(
             }
             existing.overview = spec.overview.clone();
         } else {
-            catalog.push(hyperx_domain::GameEntry {
+            catalog.push(dolphin_domain::GameEntry {
                 id: spec.game_id.clone(),
                 title: spec.title.clone(),
                 description: spec
@@ -143,7 +143,7 @@ pub(crate) fn build_catalog_for_cards(
 }
 
 pub(crate) fn apply_cached_media_to_card(
-    card: &mut hyperx_domain::InstallCard,
+    card: &mut dolphin_domain::InstallCard,
     cache: &media_cache::MediaCacheService,
 ) {
     let cached = cache.read_cached(&card.game_id);

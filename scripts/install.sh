@@ -2,7 +2,7 @@
 set -eu
 
 CHANNEL="${DOLPHIN_CHANNEL:-stable}"
-REPO="${DOLPHIN_REPO:-budicuy/hyperx-launcher}"
+REPO="${DOLPHIN_REPO:-budicuy/dolphin-launcher}"
 MANIFEST_URL="${DOLPHIN_MANIFEST_URL:-}"
 BUNDLE_PATH="${DOLPHIN_BUNDLE_PATH:-}"
 UNINSTALL=0
@@ -18,7 +18,7 @@ Usage:
 
 Environment variables:
   DOLPHIN_CHANNEL       Release channel: stable (default) or rolling
-  DOLPHIN_REPO          GitHub repository (default: budicuy/hyperx-launcher)
+  DOLPHIN_REPO          GitHub repository (default: budicuy/dolphin-launcher)
   DOLPHIN_MANIFEST_URL  Override manifest JSON URL
   DOLPHIN_BUNDLE_PATH   Install directly from a local .tar.gz bundle
 EOF
@@ -99,7 +99,11 @@ do_uninstall() {
         esac
     fi
 
-    rm -rf "$INSTALL_ROOT"
+    rm -rf \
+        "$INSTALL_ROOT/bin" \
+        "$INSTALL_ROOT/meta.json" \
+        "$INSTALL_ROOT"/.staging-*
+    rmdir "$INSTALL_ROOT" 2>/dev/null || true
     rm -f "$DESKTOP_FILE"
 
     for size in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
@@ -109,22 +113,23 @@ do_uninstall() {
     refresh_desktop_caches
 
     if [ "$PURGE_DATA" -eq 1 ]; then
-        HYPERX_DATA="$XDG_DATA_HOME/hyperx-launcher"
+        DOLPHIN_DATA="$XDG_DATA_HOME/dolphin-launcher"
         rm -rf \
-            "$XDG_CONFIG_HOME/hyperx-launcher" \
-            "$XDG_CACHE_HOME/hyperx-launcher" \
-            "$XDG_STATE_HOME/hyperx-launcher" \
-            "$HYPERX_DATA/runners" \
-            "$HYPERX_DATA/runtime" \
-            "$HYPERX_DATA/downloads" \
-            "$HYPERX_DATA/active-session.json"
+            "$XDG_CONFIG_HOME/dolphin-launcher" \
+            "$XDG_CACHE_HOME/dolphin-launcher" \
+            "$XDG_STATE_HOME/dolphin-launcher" \
+            "$DOLPHIN_DATA/runners" \
+            "$DOLPHIN_DATA/runtime" \
+            "$DOLPHIN_DATA/downloads" \
+            "$DOLPHIN_DATA/active-session.json"
 
-        if [ -d "$HYPERX_DATA/games" ]; then
-            printf 'Preserved games directory (not deleted): %s\n' "$HYPERX_DATA/games"
+        if [ -d "$DOLPHIN_DATA/games" ]; then
+            printf 'Preserved games directory (not deleted): %s\n' "$DOLPHIN_DATA/games"
         fi
-        if [ -d "$HYPERX_DATA/prefixes" ]; then
-            printf 'Preserved prefixes directory (not deleted): %s\n' "$HYPERX_DATA/prefixes"
+        if [ -d "$DOLPHIN_DATA/prefixes" ]; then
+            printf 'Preserved prefixes directory (not deleted): %s\n' "$DOLPHIN_DATA/prefixes"
         fi
+        rmdir "$DOLPHIN_DATA" 2>/dev/null || true
     fi
 
     printf 'Dolphin Launcher has been uninstalled.\n'

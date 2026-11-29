@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, PersistedSessionInfo};
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig, PersistedSessionInfo};
+use dolphin_domain::{
     AppUpdateOperationState, BackendError, BackendEvent, GlobalSettingsPatch, QueueJob,
     UpdateChannel,
 };
-use hyperx_self_updater::{write_install_meta, InstallLayout, InstallMeta};
-use hyperx_storage::LinuxDirs;
+use dolphin_self_updater::{write_install_meta, InstallLayout, InstallMeta};
+use dolphin_storage::LinuxDirs;
 use sha2::{Digest, Sha256};
 use tempfile::{tempdir, TempDir};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

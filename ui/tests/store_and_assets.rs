@@ -1,31 +1,31 @@
 use gpui::AssetSource;
-use hyperx_domain::{
+use dolphin_domain::{
     BackendEvent, ConnectivityStatus, GameEntry, InstallCard, InstallDetails, InstallSettings,
     JobProgressSample, NativeProtonStatus, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::entities::{
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::entities::{
     DispatchTarget, LibraryState, MAX_ACTIVE_TOASTS, QueueState, SessionState,
     dispatch_backend_event_sync,
 };
 
 #[test]
 fn asset_source_lists_and_loads_embedded_assets() {
-    let source = HyperxAssetSource;
+    let source = DolphinAssetSource;
 
     let all_assets = source.list("").expect("failed to list assets");
     assert!(!all_assets.is_empty());
 
     // Should contain icons, fonts, and game icons, while excluding dev_bg/* and desktop-only app_icons/*
-    assert!(all_assets.iter().any(|p| p == "icons/hyperx-logo.png"));
+    assert!(all_assets.iter().any(|p| p == "icons/dolphin-logo.png"));
     assert!(!all_assets.iter().any(|p| p.starts_with("app_icons/")));
     assert!(all_assets.iter().any(|p| p.contains("fonts/")));
     assert!(!all_assets.iter().any(|p| p.contains("dev_bg/")));
     let logo_bytes = source
-        .load("icons/hyperx-logo.png")
+        .load("icons/dolphin-logo.png")
         .expect("logo load should not error")
-        .expect("expected embedded icons/hyperx-logo.png");
-    assert!(!logo_bytes.is_empty(), "icons/hyperx-logo.png must not be empty");
+        .expect("expected embedded icons/dolphin-logo.png");
+    assert!(!logo_bytes.is_empty(), "icons/dolphin-logo.png must not be empty");
     let horizontal_logo_bytes = source
         .load("logo/logo-horizontal.png")
         .expect("horizontal logo load should not error")
@@ -42,7 +42,7 @@ fn asset_source_lists_and_loads_embedded_assets() {
     ] {
         assert!(
             all_assets.iter().any(|p| p == game_icon),
-            "expected {game_icon} in HyperxAssetSource::list"
+            "expected {game_icon} in DolphinAssetSource::list"
         );
         let bytes = source
             .load(game_icon)
@@ -284,9 +284,9 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     assert_eq!(session.native_proton, proton_status);
 
     // 10. GlobalSettingsUpdated
-    let updated_global = hyperx_domain::GlobalSettings {
+    let updated_global = dolphin_domain::GlobalSettings {
         locale: "id_ID".into(),
-        after_launch: hyperx_domain::AfterLaunchAction::ExitLauncher,
+        after_launch: dolphin_domain::AfterLaunchAction::ExitLauncher,
         max_download_speed_kbps: 15_000,
         default_install_dir: "/data/games".into(),
         default_prefix_dir: "/data/prefixes".into(),

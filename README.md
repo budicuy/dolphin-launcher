@@ -1,4 +1,4 @@
-# HyperX Gaming Launcher
+# Dolphin Launcher
 
 Launcher game desktop native untuk Linux yang dibangun dengan Rust dan [GPUI](https://www.gpui.rs/). Aplikasi ini mengelola instalasi game, pengunduhan dan pembaruan file, kompatibilitas Wine/Proton, Steam Linux Runtime, serta pengaturan peluncuran per game dalam satu antarmuka terakselerasi GPU.
 
@@ -71,7 +71,7 @@ make build-production
 
 ## Credits & Open Source Libraries
 
-HyperX Gaming Launcher dibangun di atas berbagai pustaka dan aset open source berikut:
+Dolphin Launcher dibangun di atas berbagai pustaka dan aset open source berikut:
 
 - **UI & Grafis:** [gpui-ce / gpui_ce_platform](https://crates.io/crates/gpui-ce), [rust-embed](https://github.com/pyros2097/rust-embed), [image](https://github.com/image-rs/image)
 - **Async & Jaringan:** [tokio](https://tokio.rs/), [async-channel](https://github.com/smol-rs/async-channel), [reqwest](https://github.com/seanmonstar/reqwest), [rustls](https://github.com/rustls/rustls)

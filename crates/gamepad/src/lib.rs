@@ -74,7 +74,7 @@ impl GamepadService {
         let worker_gate = Arc::clone(&gate);
         let worker_stop = Arc::clone(&stop_flag);
         let join_handle = std::thread::Builder::new()
-            .name("hyperx-gamepad-worker".to_string())
+            .name("dolphin-gamepad-worker".to_string())
             .spawn(move || {
                 gilrs_worker::run_worker(config, sender, worker_gate, worker_stop);
             })

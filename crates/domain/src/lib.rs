@@ -1,4 +1,4 @@
-//! `hyperx-domain`: Pure-Rust UI-first domain models and state machines for HyperX Gaming Launcher.
+//! `dolphin-domain`: Pure-Rust UI-first domain models and state machines for Dolphin Launcher.
 //!
 //! Zero external runtime dependencies (`std` only).
 

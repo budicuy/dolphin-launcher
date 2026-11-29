@@ -1,5 +1,5 @@
 //! GPUI window lifecycle coordinator delegating After Launch state machine and System Tray
-//! supervisor handoff to `hyperx_system_tray`.
+//! supervisor handoff to `dolphin_system_tray`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -10,20 +10,20 @@ use gpui::{
     App, AppContext, Bounds, Entity, Focusable, Task, TitlebarOptions, WindowBounds, WindowHandle,
     WindowOptions, size,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::{LinuxDirs, PersistedSessionInfo};
-use hyperx_components::tokens::ThemeExt;
-use hyperx_domain::{AfterLaunchAction, RunningState};
-use hyperx_gamepad::{GamepadFocusGate, GamepadServiceEvent};
-use hyperx_system_tray::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::{LinuxDirs, PersistedSessionInfo};
+use dolphin_components::tokens::ThemeExt;
+use dolphin_domain::{AfterLaunchAction, RunningState};
+use dolphin_gamepad::{GamepadFocusGate, GamepadServiceEvent};
+use dolphin_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
     EXIT_RESTART_FOR_UPDATE,
 };
-use hyperx_ui::entities::{
+use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
     resolve_profile_dir,
 };
-use hyperx_ui::root_shell::RootShell;
+use dolphin_ui::root_shell::RootShell;
 
 /// Dependencies needed to open the launcher GPUI window cleanly.
 #[derive(Clone)]
@@ -100,7 +100,7 @@ fn open_launcher_window(
     let gamepad_rx = deps.gamepad_rx.clone();
     let gamepad_gate = Arc::clone(&deps.gamepad_gate);
 
-    let allow_startup_video = !hyperx_system_tray::is_tray_reopen();
+    let allow_startup_video = !dolphin_system_tray::is_tray_reopen();
     let handle = cx.open_window(window_options, move |window, cx| {
         let root_view = cx.new(|cx| {
             RootShell::new_with_startup_policy(

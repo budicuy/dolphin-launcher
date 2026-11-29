@@ -1,9 +1,9 @@
-use hyperx_domain::RunningState;
+use dolphin_domain::RunningState;
 
 #[tokio::test]
 async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
-    use hyperx_backend_api::LauncherBackend;
-    use hyperx_backend_linux::{
+    use dolphin_backend_api::LauncherBackend;
+    use dolphin_backend_linux::{
         is_session_alive, LinuxBackend, LinuxBackendConfig, LinuxDirs, PersistedSessionInfo,
     };
 
@@ -21,7 +21,7 @@ async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
     let token = "hx-test-detached-12345".to_string();
     let mut child = std::process::Command::new("sh")
         .args(["-c", "trap '' TERM; setsid sleep 30 & wait"])
-        .env("HYPERX_SESSION_ID", &token)
+        .env("DOLPHIN_SESSION_ID", &token)
         .env("WINEPREFIX", tmp.path().join("pfx"))
         .spawn()
         .expect("spawn dummy detached game");
@@ -47,7 +47,7 @@ async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
 
     // Triggering Cancel (End Session) must kill the detached process tree (including SIGTERM-ignoring sh/sleep)
     backend
-        .trigger_game_action("hsr", hyperx_domain::GameAction::Cancel)
+        .trigger_game_action("hsr", dolphin_domain::GameAction::Cancel)
         .await
         .expect("End Session should succeed");
 

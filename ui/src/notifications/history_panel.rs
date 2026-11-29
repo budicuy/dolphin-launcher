@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, Styled, div, svg};
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, GrabScrollContainer};
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
-use hyperx_notifications::ToastNotification;
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens, GrabScrollContainer};
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_notifications::ToastNotification;
 
 use crate::dynamic_island::NotificationIsland;
 use crate::dynamic_island::morph_and_clock::wrap_expanded_body_reveal;

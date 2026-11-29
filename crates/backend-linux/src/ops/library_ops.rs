@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hyperx_backend_api::BackendFuture;
-use hyperx_domain::{
+use dolphin_backend_api::BackendFuture;
+use dolphin_domain::{
     BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, InstallDetails, InstallId,
     InstallSettingPatch, QueueJob, UninstallOptions,
 };
@@ -118,7 +118,7 @@ impl LinuxBackend {
                 }
             }
 
-            let native_proton = hyperx_game_launcher::probe_hyperx_proton_for_settings(
+            let native_proton = dolphin_game_launcher::probe_hyperx_proton_for_settings(
                 &inner.config.dirs,
                 &global_settings.default_prefix_dir,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
@@ -274,7 +274,7 @@ impl LinuxBackend {
                                 prev.as_deref() != Some(live_ver.as_str())
                             };
                             if changed
-                                && hyperx_domain::is_update_available(&installed_ver, &live_ver)
+                                && dolphin_domain::is_update_available(&installed_ver, &live_ver)
                             {
                                 let (cards, selected_details) = {
                                     let guard = inner_ver
@@ -415,7 +415,7 @@ impl LinuxBackend {
                 }
             };
 
-            let prefix_path = hyperx_wine_prefix::shared_prefix_path(&default_pfx_dir);
+            let prefix_path = dolphin_wine_prefix::shared_prefix_path(&default_pfx_dir);
 
             std::fs::create_dir_all(&prefix_path).map_err(|e| {
                 BackendError::Io(format!(
@@ -617,7 +617,7 @@ impl LinuxBackend {
                 }
                 if let Some(gb) = patch.shader_cache_size_gb {
                     inst.settings.shader_cache_size_gb =
-                        hyperx_domain::normalize_shader_cache_size_gb(gb);
+                        dolphin_domain::normalize_shader_cache_size_gb(gb);
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
@@ -669,7 +669,7 @@ impl LinuxBackend {
 
                 let target = guard.installs.remove(pos);
                 let _ = inner.queue.handle_command(
-                    hyperx_domain::QueueCommand::Cancel(format!("game:{id}")),
+                    dolphin_domain::QueueCommand::Cancel(format!("game:{id}")),
                     &|ev| inner.emit(ev),
                 );
                 game_downloader::remove_download_state(
@@ -682,24 +682,24 @@ impl LinuxBackend {
                 } else {
                     PathBuf::from(guard.global.default_prefix_dir.trim())
                 };
-                let shared_prefix = hyperx_wine_prefix::shared_prefix_path(&default_prefix_dir);
+                let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
                 // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
                 if opts.delete_prefix_data {
-                    let _ = hyperx_wine_prefix::remove_game_data_in_prefix(
+                    let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
                         &shared_prefix,
                         &target.game_id,
                     );
                 }
 
                 // Clean per-game shader cache if no remaining install shares the same slug
-                let target_slug = hyperx_domain::shader_cache_slug(
+                let target_slug = dolphin_domain::shader_cache_slug(
                     &target.display_name,
                     &target.game_id,
                     &target.id,
                 );
                 let slug_shared = guard.installs.iter().any(|other| {
-                    hyperx_domain::shader_cache_slug(
+                    dolphin_domain::shader_cache_slug(
                         &other.display_name,
                         &other.game_id,
                         &other.id,
@@ -759,8 +759,8 @@ impl LinuxBackend {
 
 #[cfg(test)]
 mod tests {
-    use hyperx_backend_api::LauncherBackend;
-    use hyperx_domain::{BackendEvent, CreateInstallRequest};
+    use dolphin_backend_api::LauncherBackend;
+    use dolphin_domain::{BackendEvent, CreateInstallRequest};
     use tempfile::tempdir;
 
     use crate::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
