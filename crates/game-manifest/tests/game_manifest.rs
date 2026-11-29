@@ -2,9 +2,9 @@ use dolphin_domain::ManifestProviderKind;
 use dolphin_game_manifest::{builtin_game_manifests, GameManifestRegistry};
 
 #[test]
-fn test_builtin_manifests_cover_4_global_games() {
+fn test_builtin_manifests_cover_6_global_games() {
     let specs = builtin_game_manifests();
-    assert_eq!(specs.len(), 4);
+    assert_eq!(specs.len(), 8);
 
     let reg = GameManifestRegistry::from_builtin();
 
@@ -31,7 +31,25 @@ fn test_builtin_manifests_cover_4_global_games() {
         "Client/Binaries/Win64/Client-Win64-Shipping.exe"
     );
 
-    assert!(reg.get("endfield").is_none(), "endfield is import-only");
+    let hi3 = reg.get("hi3").expect("hi3 manifest");
+    assert_eq!(hi3.provider, ManifestProviderKind::HoyoverseSophon);
+    assert_eq!(hi3.global_app_id, "5TIVvvcwtM");
+    assert_eq!(hi3.executable_rel_path, "BH3.exe");
+
+    let pgr = reg.get("pgr").expect("pgr manifest");
+    assert_eq!(pgr.provider, ManifestProviderKind::KuroCdn);
+    assert_eq!(pgr.global_app_id, "G143");
+    assert_eq!(pgr.executable_rel_path, "PGR.exe");
+
+    let endfield = reg.get("endfield").expect("endfield manifest missing");
+    assert_eq!(endfield.global_app_id, "YDUTE5gscDZ229CW");
+    assert_eq!(endfield.executable_rel_path, "Endfield.exe");
+    let nte = reg.get("nte").expect("nte manifest missing");
+    assert_eq!(nte.global_app_id, "3000001");
+    assert_eq!(
+        nte.executable_rel_path,
+        "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe"
+    );
 }
 
 #[test]

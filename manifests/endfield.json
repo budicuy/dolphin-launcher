@@ -1,0 +1,46 @@
+{
+  "id": "endfield",
+  "title": "Arknights: Endfield",
+  "description": "3D real-time strategy RPG set on the frontier moon of Talos-II, combining squad combat with automated industrial base building.",
+  "provider": "gryphline",
+  "app_id": "YDUTE5gscDZ229CW",
+  "version": "1.7.2",
+  "executable": "Endfield.exe",
+  "preset": "endfield",
+  "endpoint": "https://launcher.gryphline.com/api/game/get_latest?appcode=YDUTE5gscDZ229CW&channel=6&sub_channel=6",
+  "media_api": "https://launcher.gryphline.com/api/proxy/web/batch_proxy",
+  "media": {
+    "image": "https://gl-utils-public.hg-cdn.com/hg-utils/prod/eppcsuwqpaueijqk/YDUTE5gscDZ229CW/b7/c2/b7c23b1626958a976a6140fe27a3621b.webp"
+  },
+  "overview": {
+    "publisher": "GRYPHLINE",
+    "release_date": "2026-01-22",
+    "latest_update": "2026-11-18",
+    "text_languages": [
+      "English",
+      "Japanese",
+      "Korean",
+      "Chinese (Simplified)",
+      "Chinese (Traditional)",
+      "Spanish",
+      "French",
+      "German",
+      "Portuguese",
+      "Russian",
+      "Indonesian",
+      "Thai",
+      "Vietnamese"
+    ],
+    "audio_languages": [
+      "English",
+      "Japanese",
+      "Korean",
+      "Chinese"
+    ],
+    "links": {
+      "website": "https://endfield.gryphline.com/",
+      "youtube": "https://www.youtube.com/@ArknightsEndfield",
+      "discord": "https://discord.gg/akendfield"
+    }
+  }
+}

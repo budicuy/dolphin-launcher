@@ -12,6 +12,10 @@ const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
     ("hsr.json", include_str!("../../../manifests/hsr.json")),
     ("zzz.json", include_str!("../../../manifests/zzz.json")),
     ("wuwa.json", include_str!("../../../manifests/wuwa.json")),
+    ("hi3.json", include_str!("../../../manifests/hi3.json")),
+    ("pgr.json", include_str!("../../../manifests/pgr.json")),
+    ("endfield.json", include_str!("../../../manifests/endfield.json")),
+    ("nte.json", include_str!("../../../manifests/nte.json")),
 ];
 
 /// Optional media URLs inside a simple local `<game>.json` manifest file.

@@ -54,6 +54,42 @@ pub const BUILTIN_CATALOG_SEEDS: &[CatalogSeed] = &[
         download_size_bytes: 88 * GB,
         installed_size_bytes: 88 * GB,
     },
+    CatalogSeed {
+        id: "hi3",
+        title: "Honkai Impact 3rd",
+        description: "Fast-paced 3D sci-fi action RPG following Valkyries fighting the Honkai across Earth and beyond.",
+        icon: "game_icons/hi3.png",
+        latest_version: "9.1.0",
+        download_size_bytes: 32 * GB,
+        installed_size_bytes: 45 * GB,
+    },
+    CatalogSeed {
+        id: "pgr",
+        title: "Punishing: Gray Raven",
+        description: "Stylish sci-fi action RPG with orb-based real-time combat leading the Gray Raven squad.",
+        icon: "game_icons/pgr.png",
+        latest_version: "4.9.0",
+        download_size_bytes: 28 * GB,
+        installed_size_bytes: 38 * GB,
+    },
+    CatalogSeed {
+        id: "endfield",
+        title: "Arknights: Endfield",
+        description: "3D real-time strategy RPG set on the frontier moon of Talos-II, combining squad combat with automated industrial base building.",
+        icon: "game_icons/endfield.png",
+        latest_version: "1.7.2",
+        download_size_bytes: 67 * GB,
+        installed_size_bytes: 73 * GB,
+    },
+    CatalogSeed {
+        id: "nte",
+        title: "Neverness to Everness",
+        description: "Supernatural urban open-world RPG set in Hethereau, blending anomaly investigations with fast-paced Esper combat.",
+        icon: "game_icons/nte.png",
+        latest_version: "1.5.5",
+        download_size_bytes: 94 * GB,
+        installed_size_bytes: 94 * GB,
+    },
 ];
 
 /// Generates baseline [`GameEntry`] models from [`BUILTIN_CATALOG_SEEDS`] with `installed: false`.

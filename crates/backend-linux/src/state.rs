@@ -170,7 +170,8 @@ mod tests {
     fn build_catalog_for_cards_populates_manifest_overview_metadata() {
         let reg = game_manifest::GameManifestRegistry::from_builtin();
         let catalog = build_catalog_for_cards(&[], &reg);
-        for id in ["wuwa", "genshin", "hsr", "zzz"] {
+        for spec in reg.all() {
+            let id = spec.game_id.as_str();
             let entry = catalog
                 .iter()
                 .find(|e| e.id == id)
