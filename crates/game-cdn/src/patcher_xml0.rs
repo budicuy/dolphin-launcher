@@ -1,0 +1,116 @@
+use std::io::{Read, Write};
+
+use aes::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use dolphin_domain::BackendError;
+use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
+
+const MAGIC: &[u8; 12] = b"PatcherXML0\0";
+
+fn pad16(input: &str, pad_byte: u8) -> [u8; 16] {
+    let mut buf = [pad_byte; 16];
+    let bytes = input.as_bytes();
+    let len = bytes.len().min(16);
+    buf[..len].copy_from_slice(&bytes[..len]);
+    buf
+}
+
+fn derive_key_iv(app_id: &str) -> ([u8; 16], [u8; 16]) {
+    let key = pad16(&format!("{app_id}@Patcher"), b'0');
+    let iv = pad16("PatcherSDK", b'0');
+    (key, iv)
+}
+
+/// Decrypt and zlib-decompress a `PatcherXML0` payload.
+pub fn decrypt_patcher_xml0(raw: &[u8], app_id: &str) -> Result<Vec<u8>, BackendError> {
+    if raw.len() < 16 {
+        return Err(BackendError::Validation(
+            "PatcherXML0 payload too short (< 16 bytes)".to_string(),
+        ));
+    }
+    if &raw[..12] != MAGIC {
+        return Err(BackendError::Validation(
+            "Invalid PatcherXML0 magic header".to_string(),
+        ));
+    }
+
+    let expected_len = u32::from_le_bytes(
+        raw[12..16]
+            .try_into()
+            .map_err(|_| BackendError::Validation("Invalid PatcherXML0 length header".to_string()))?,
+    ) as usize;
+
+    let (key, iv) = derive_key_iv(app_id);
+    let decryptor = cbc::Decryptor::<aes::Aes128>::new_from_slices(&key, &iv)
+        .map_err(|e| BackendError::Validation(format!("Invalid AES key/IV: {e}")))?;
+
+    let mut buf = raw[16..].to_vec();
+    let decrypted = decryptor
+        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+        .map_err(|e| BackendError::Validation(format!("PatcherXML0 AES decryption failed: {e}")))?;
+
+    let mut decoder = ZlibDecoder::new(decrypted);
+    let mut decompressed = Vec::with_capacity(expected_len);
+    decoder
+        .read_to_end(&mut decompressed)
+        .map_err(|e| BackendError::Validation(format!("PatcherXML0 zlib decode failed: {e}")))?;
+
+    if decompressed.len() != expected_len {
+        return Err(BackendError::Validation(format!(
+            "PatcherXML0 decompressed length mismatch: expected {expected_len}, got {}",
+            decompressed.len()
+        )));
+    }
+
+    Ok(decompressed)
+}
+
+/// Zlib-compress and AES-128-CBC encrypt a payload into `PatcherXML0` format.
+pub fn encrypt_patcher_xml0(plain: &[u8], app_id: &str) -> Result<Vec<u8>, BackendError> {
+    let expected_len: u32 = plain.len().try_into().map_err(|_| {
+        BackendError::Validation("PatcherXML0 input exceeds u32 length".to_string())
+    })?;
+
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(plain)
+        .map_err(|e| BackendError::Validation(format!("PatcherXML0 zlib encode failed: {e}")))?;
+    let compressed = encoder
+        .finish()
+        .map_err(|e| BackendError::Validation(format!("PatcherXML0 zlib finish failed: {e}")))?;
+
+    let (key, iv) = derive_key_iv(app_id);
+    let encryptor = cbc::Encryptor::<aes::Aes128>::new_from_slices(&key, &iv)
+        .map_err(|e| BackendError::Validation(format!("Invalid AES key/IV: {e}")))?;
+    let mut buf = vec![0u8; compressed.len() + 16];
+    buf[..compressed.len()].copy_from_slice(&compressed);
+    let encrypted = encryptor
+        .encrypt_padded_mut::<Pkcs7>(&mut buf, compressed.len())
+        .map_err(|e| BackendError::Validation(format!("PatcherXML0 AES encryption failed: {e}")))?;
+
+    let mut out = Vec::with_capacity(16 + encrypted.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&expected_len.to_le_bytes());
+    out.extend_from_slice(encrypted);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trip_encrypt_decrypt() {
+        let xml = br#"<ResList><Res filename="a.pak" filesize="123" md5="abc"/></ResList>"#;
+        let encrypted = encrypt_patcher_xml0(xml, "3000001").expect("encrypt");
+        let decrypted = decrypt_patcher_xml0(&encrypted, "3000001").expect("decrypt");
+        assert_eq!(decrypted, xml);
+    }
+
+    #[test]
+    fn rejects_bad_magic_and_truncated() {
+        assert!(decrypt_patcher_xml0(b"short", "3000001").is_err());
+        let mut bad = vec![0u8; 32];
+        bad[..12].copy_from_slice(b"WrongMagic00");
+        assert!(decrypt_patcher_xml0(&bad, "3000001").is_err());
+    }
+}
