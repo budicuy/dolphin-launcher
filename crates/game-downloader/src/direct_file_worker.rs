@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use dolphin_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
+use dolphin_game_cdn::{DirectFileEntry, DirectFileRelease};
 use dolphin_domain::BackendError;
 use dolphin_queue_engine::JobControl;
 use dolphin_storage::validate_safe_relative_path;
@@ -12,11 +12,11 @@ use super::pool_and_limiter::SharedRateLimiter;
 use super::{PersistedDownloadState, ProgressTracker};
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn process_kuro_file(
+pub(super) async fn process_direct_file(
     http: &reqwest::Client,
     install_dir: &Path,
-    release: &KuroResolvedRelease,
-    file_plan: &KuroFilePlan,
+    release: &DirectFileRelease,
+    file_plan: &DirectFileEntry,
     ctrl: &JobControl,
     rate_limiter: Option<&SharedRateLimiter>,
     state: &Arc<Mutex<PersistedDownloadState>>,
@@ -84,15 +84,11 @@ pub(super) async fn process_kuro_file(
     }
 
     for cdn in &release.cdn_base_urls {
-        let url = if release.resources_base_path.is_empty() {
-            format!("{cdn}/{}", file_plan.dest.trim_start_matches('/'))
-        } else {
-            format!(
-                "{cdn}/{}/{}",
-                release.resources_base_path,
-                file_plan.dest.trim_start_matches('/')
-            )
-        };
+        let url = format!(
+            "{}/{}",
+            cdn.trim_end_matches('/'),
+            file_plan.url_rel_path.trim_start_matches('/')
+        );
 
         let existing_len = tokio::fs::metadata(&part_path)
             .await
@@ -100,7 +96,14 @@ pub(super) async fn process_kuro_file(
             .unwrap_or(0);
 
         let mut req = http.get(&url);
-        if existing_len > 0 && existing_len < file_plan.size {
+        for (k, v) in &release.headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        if let Some(base_offset) = file_plan.source_offset {
+            let range_start = base_offset.saturating_add(existing_len);
+            let range_end = base_offset.saturating_add(file_plan.size.saturating_sub(1));
+            req = req.header(reqwest::header::RANGE, format!("bytes={range_start}-{range_end}"));
+        } else if existing_len > 0 && existing_len < file_plan.size {
             req = req.header(reqwest::header::RANGE, format!("bytes={existing_len}-"));
         }
 
@@ -125,6 +128,13 @@ pub(super) async fn process_kuro_file(
         };
 
         let is_partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if file_plan.source_offset.is_some() && !is_partial {
+            last_err = Some(BackendError::Network(format!(
+                "Expected 206 Partial Content for sliced entry {url}, got {}",
+                resp.status()
+            )));
+            continue;
+        }
         let mut f = if is_partial && existing_len > 0 {
             let already_reported = file_resumed_reported.saturating_add(file_active_reported);
             let delta_resume = existing_len.saturating_sub(already_reported);

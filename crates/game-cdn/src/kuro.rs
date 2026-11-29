@@ -262,29 +262,30 @@ fn append_kuro_resources(
     seen: &mut std::collections::HashMap<String, usize>,
 ) -> Result<(), BackendError> {
     for item in items {
-        let _ = validate_safe_relative_path(&item.dest)?;
+        let normalized_dest = item.dest.trim_start_matches('/').to_string();
+        let _ = validate_safe_relative_path(&normalized_dest)?;
         if exclude_prefixes
             .iter()
-            .any(|p| !p.is_empty() && item.dest.starts_with(p))
+            .any(|p| !p.is_empty() && normalized_dest.starts_with(p))
         {
             continue;
         }
-        if let Some(&idx) = seen.get(&item.dest) {
+        if let Some(&idx) = seen.get(&normalized_dest) {
             let prev_size = files[idx].size;
             *total_size = total_size
                 .saturating_sub(prev_size)
                 .saturating_add(item.size);
             files[idx] = KuroFilePlan {
-                dest: item.dest,
+                dest: normalized_dest,
                 md5: item.md5,
                 size: item.size,
             };
         } else {
             let idx = files.len();
-            seen.insert(item.dest.clone(), idx);
+            seen.insert(normalized_dest.clone(), idx);
             *total_size = total_size.saturating_add(item.size);
             files.push(KuroFilePlan {
-                dest: item.dest,
+                dest: normalized_dest,
                 md5: item.md5,
                 size: item.size,
             });
@@ -470,12 +471,37 @@ pub async fn resolve_kuro_preflight(
     })
 }
 
+fn into_direct_file_entries(
+    resources_base_path: &str,
+    files: Vec<KuroFilePlan>,
+) -> Vec<crate::DirectFileEntry> {
+    let base = resources_base_path.trim_matches('/');
+    files
+        .into_iter()
+        .map(|f| {
+            let dest_rel = f.dest.trim_start_matches('/');
+            let url_rel_path = if base.is_empty() {
+                dest_rel.to_string()
+            } else {
+                format!("{base}/{dest_rel}")
+            };
+            crate::DirectFileEntry {
+                dest: f.dest,
+                url_rel_path,
+                source_offset: None,
+                md5: f.md5,
+                size: f.size,
+            }
+        })
+        .collect()
+}
+
 /// Resolves the full file list from Kuro multi-pack `pack_index_urls` (+ selected quality packs) or `index.json`.
 pub async fn resolve_kuro_release(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
     selected_components: &[String],
-) -> Result<KuroResolvedRelease, BackendError> {
+) -> Result<crate::DirectFileRelease, BackendError> {
     if !spec.pack_index_urls.is_empty() {
         let (origin, base_path) = split_origin_and_base_path(&spec.endpoint_url);
         let cdns = build_multipack_cdns(&origin);
@@ -511,12 +537,12 @@ pub async fn resolve_kuro_release(
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| "3.8.0".to_string());
 
-        return Ok(KuroResolvedRelease {
+        return Ok(crate::DirectFileRelease {
             version,
             cdn_base_urls: cdns,
-            resources_base_path: base_path,
             total_size_bytes: total_size,
-            files,
+            headers: Vec::new(),
+            files: into_direct_file_entries(&base_path, files),
         });
     }
 
@@ -558,12 +584,13 @@ pub async fn resolve_kuro_release(
         &mut seen,
     )?;
 
-    Ok(KuroResolvedRelease {
+    let base_path = def.resources_base_path.trim_matches('/').to_string();
+    Ok(crate::DirectFileRelease {
         version: def.version,
         cdn_base_urls: cdns,
-        resources_base_path: def.resources_base_path.trim_matches('/').to_string(),
         total_size_bytes: total_size,
-        files,
+        headers: Vec::new(),
+        files: into_direct_file_entries(&base_path, files),
     })
 }
 
@@ -726,10 +753,17 @@ pub async fn fetch_kuro_media(
         .split("/launcher/")
         .next()
         .unwrap_or("https://prod-alicdn-gamestarter.kurogame.com");
-    let app_token = spec
+    let Some(app_token) = spec
         .extra_id
         .as_deref()
-        .unwrap_or("50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c");
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(MediaAssetInfo {
+            image_url: spec.media_image_url.clone(),
+            icon_url: None,
+        });
+    };
     let gid = &spec.global_app_id;
     let bg_url = format!("{base_prefix}/launcher/{app_token}/{gid}/background/{bg_hash}/en.json");
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use dolphin_cdn_kuro::{
+use dolphin_game_cdn::kuro::{
     detect_kuro_local_version, fetch_kuro_media, resolve_kuro_pack_only, resolve_kuro_preflight,
     resolve_kuro_release,
 };
@@ -446,10 +446,9 @@ async fn test_kuro_multipack_index_files_combines_common_and_hd() {
     assert_eq!(release.version, "3.8.0");
     assert_eq!(release.total_size_bytes, 3500);
     assert_eq!(release.files.len(), 2);
-    assert_eq!(
-        release.resources_base_path,
-        "launcher/game/G153/50004/3.8.0/hash/zip"
-    );
+    assert!(release.files[0]
+        .url_rel_path
+        .starts_with("launcher/game/G153/50004/3.8.0/hash/zip/"));
     srv.abort();
 }
 
@@ -847,7 +846,7 @@ async fn test_kuro_latest_version_multipack_probes_pack_index_not_zip_endpoint()
     spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
 
     let http = default_http_client();
-    let ver = dolphin_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
+    let ver = dolphin_game_cdn::kuro::resolve_kuro_latest_version(&http, &spec)
         .await
         .expect("multi-pack latest version check must succeed without hitting /zip");
     assert_eq!(ver, "3.8.0");
@@ -902,10 +901,113 @@ async fn test_kuro_latest_version_single_index_fetches_endpoint_version() {
     spec.pack_index_urls.clear();
 
     let http = default_http_client();
-    let ver = dolphin_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
+    let ver = dolphin_game_cdn::kuro::resolve_kuro_latest_version(&http, &spec)
         .await
         .expect("single-index latest version check must succeed");
     assert_eq!(ver, "4.1.0");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn test_kuro_single_index_normalizes_leading_slash_and_rejects_missing_media_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let base_srv = base.clone();
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let base_inner = base_srv.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("/");
+
+                let (status, body) = if path == "/index.json" {
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{
+                                "default": {{
+                                    "version": "3.0.0",
+                                    "resourcesBasePath": "pgr/res",
+                                    "cdnList": [{{"P": 1, "url": "{base_inner}"}}],
+                                    "config": {{"indexFile": "/indexFile.json", "size": 100}}
+                                }}
+                            }}"#
+                        ),
+                    )
+                } else if path == "/indexFile.json" {
+                    (
+                        "200 OK",
+                        r#"{"resource":[{"dest":"/PGR.exe","md5":"abc","size":100}]}"#.to_string(),
+                    )
+                } else if path == "/bad_index.json" {
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{
+                                "default": {{
+                                    "version": "3.0.0",
+                                    "resourcesBasePath": "pgr/res",
+                                    "cdnList": [{{"P": 1, "url": "{base_inner}"}}],
+                                    "config": {{"indexFile": "/bad_indexFile.json", "size": 100}}
+                                }}
+                            }}"#
+                        ),
+                    )
+                } else if path == "/bad_indexFile.json" {
+                    (
+                        "200 OK",
+                        r#"{"resource":[{"dest":"../evil","md5":"abc","size":100}]}"#.to_string(),
+                    )
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+
+    let http = reqwest::Client::new();
+    let mut spec = dolphin_game_manifest::builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.game_id = "pgr".to_string();
+    spec.endpoint_url = format!("{base}/index.json");
+    spec.pack_index_urls.clear();
+    spec.extra_id = None;
+    spec.media_endpoint_url = Some(format!("{base}/launcher/media.json"));
+    spec.media_image_url = Some("https://fallback.example/pgr.jpg".to_string());
+
+    let release = resolve_kuro_release(&http, &spec, &[]).await.unwrap();
+    assert_eq!(release.files.len(), 1);
+    assert_eq!(release.files[0].dest, "PGR.exe");
+    assert_eq!(release.files[0].url_rel_path, "pgr/res/PGR.exe");
+
+    // Without extra_id, fetch_kuro_media must not use the hardcoded WuWa token.
+    let media = fetch_kuro_media(&http, &spec).await.unwrap();
+    assert_eq!(
+        media.image_url.as_deref(),
+        Some("https://fallback.example/pgr.jpg")
+    );
+
+    spec.endpoint_url = format!("{base}/bad_index.json");
+    let err = resolve_kuro_release(&http, &spec, &[]).await.unwrap_err();
+    assert!(matches!(err, dolphin_domain::BackendError::Validation(_)));
 
     srv.abort();
 }

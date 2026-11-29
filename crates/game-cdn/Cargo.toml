@@ -1,16 +1,17 @@
 [package]
-name = "dolphin-cdn-sophon"
+name = "dolphin-game-cdn"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "dolphin_cdn_sophon"
+name = "dolphin_game_cdn"
 path = "src/lib.rs"
 
 [dependencies]
 dolphin-domain = { workspace = true }
 dolphin-storage = { workspace = true }
+flate2 = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

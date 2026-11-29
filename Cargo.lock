@@ -1569,9 +1569,8 @@ version = "0.1.0"
 dependencies = [
  "async-channel",
  "dolphin-backend-api",
- "dolphin-cdn-kuro",
- "dolphin-cdn-sophon",
  "dolphin-domain",
+ "dolphin-game-cdn",
  "dolphin-game-downloader",
  "dolphin-game-import",
  "dolphin-game-launcher",
@@ -1589,36 +1588,6 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tar",
- "tempfile",
- "tokio",
- "zstd",
-]
-
-[[package]]
-name = "dolphin-cdn-kuro"
-version = "0.1.0"
-dependencies = [
- "dolphin-domain",
- "dolphin-game-manifest",
- "dolphin-storage",
- "flate2",
- "reqwest",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "dolphin-cdn-sophon"
-version = "0.1.0"
-dependencies = [
- "dolphin-domain",
- "dolphin-game-manifest",
- "dolphin-storage",
- "reqwest",
- "serde",
- "serde_json",
  "tempfile",
  "tokio",
  "zstd",
@@ -1659,12 +1628,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolphin-game-cdn"
+version = "0.1.0"
+dependencies = [
+ "dolphin-domain",
+ "dolphin-game-manifest",
+ "dolphin-storage",
+ "flate2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zstd",
+]
+
+[[package]]
 name = "dolphin-game-downloader"
 version = "0.1.0"
 dependencies = [
- "dolphin-cdn-kuro",
- "dolphin-cdn-sophon",
  "dolphin-domain",
+ "dolphin-game-cdn",
  "dolphin-queue-engine",
  "dolphin-storage",
  "hex",
@@ -1689,9 +1673,8 @@ dependencies = [
 name = "dolphin-game-import"
 version = "0.1.0"
 dependencies = [
- "dolphin-cdn-kuro",
- "dolphin-cdn-sophon",
  "dolphin-domain",
+ "dolphin-game-cdn",
  "dolphin-storage",
  "tempfile",
 ]
@@ -1784,9 +1767,8 @@ dependencies = [
 name = "dolphin-media-cache"
 version = "0.1.0"
 dependencies = [
- "dolphin-cdn-kuro",
- "dolphin-cdn-sophon",
  "dolphin-domain",
+ "dolphin-game-cdn",
  "dolphin-game-manifest",
  "dolphin-storage",
  "reqwest",

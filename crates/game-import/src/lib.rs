@@ -5,9 +5,8 @@
 use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 
-use dolphin_cdn_kuro::detect_kuro_local_version;
-use dolphin_cdn_sophon::read_hoyo_config_ini_version;
-use dolphin_domain::{BackendError, GameManifestSpec, ManifestProviderKind};
+use dolphin_domain::{BackendError, GameManifestSpec};
+use dolphin_game_cdn::detect_local_version;
 use dolphin_storage::load_managed_manifest;
 
 const IGNORED_HELPER_EXACT: &[&str] = &["clearthirdparty.exe"];
@@ -41,12 +40,7 @@ pub fn detect_local_game_version(
     {
         return Some(mf.version);
     }
-    match spec.map(|s| s.provider) {
-        Some(ManifestProviderKind::HoyoverseSophon) => read_hoyo_config_ini_version(install_dir),
-        Some(ManifestProviderKind::KuroCdn) => detect_kuro_local_version(install_dir),
-        None => read_hoyo_config_ini_version(install_dir)
-            .or_else(|| detect_kuro_local_version(install_dir)),
-    }
+    detect_local_version(spec, install_dir)
 }
 
 fn is_helper_executable(path: &Path) -> bool {
@@ -211,6 +205,12 @@ fn pick_automatic_executable(
                 return Ok(launcher_exe);
             }
         }
+        if s.game_id.eq_ignore_ascii_case("nte") {
+            let nte_exe = root_dir.join("NTEGlobalGame.exe");
+            if nte_exe.is_file() {
+                return Ok(nte_exe);
+            }
+        }
     }
 
     let candidates = scan_primary_executables(root_dir, 3);
@@ -260,6 +260,7 @@ pub fn resolve_existing_install(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dolphin_domain::ManifestProviderKind;
     use dolphin_storage::{DolphinManagedManifest, save_managed_manifest};
     use tempfile::tempdir;
 
@@ -325,6 +326,7 @@ mod tests {
                 version: "1.2.3".into(),
                 selected_components: vec![],
                 managed_files: vec![],
+                file_sizes: Default::default(),
             },
         )
         .unwrap();
@@ -432,6 +434,7 @@ mod tests {
                 version: "5.6.0".into(),
                 selected_components: vec![],
                 managed_files: vec![],
+                file_sizes: Default::default(),
             },
         )
         .unwrap();
@@ -439,5 +442,19 @@ mod tests {
             detect_local_game_version(Some(&hoyo_spec), &hoyo_dir).as_deref(),
             Some("5.6.0")
         );
+    }
+
+    #[test]
+    fn pick_automatic_executable_falls_back_to_nte_global_game_exe() {
+        let tmp = tempfile::tempdir().unwrap();
+        let nte_exe = tmp.path().join("NTEGlobalGame.exe");
+        std::fs::write(&nte_exe, b"mz").unwrap();
+        let spec = sample_spec(
+            "nte",
+            dolphin_domain::ManifestProviderKind::PerfectWorldCdn,
+            "Game/NTE.exe",
+        );
+        let picked = pick_automatic_executable(tmp.path(), Some(&spec)).unwrap();
+        assert_eq!(picked, nte_exe);
     }
 }

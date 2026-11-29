@@ -74,6 +74,8 @@ struct LocalManifestFile {
     #[serde(default)]
     pub sophon_build: Option<String>,
     #[serde(default)]
+    pub fallback_endpoint: Option<String>,
+    #[serde(default)]
     pub media_api: Option<String>,
     #[serde(default)]
     pub version_file: Option<String>,
@@ -94,6 +96,8 @@ impl TryFrom<LocalManifestFile> for GameManifestSpec {
         let provider = match m.provider.trim().to_ascii_lowercase().as_str() {
             "hoyoverse_sophon" | "hoyoverse" | "sophon" => ManifestProviderKind::HoyoverseSophon,
             "kuro_cdn" | "kuro" => ManifestProviderKind::KuroCdn,
+            "gryphline" | "gryphline_cdn" => ManifestProviderKind::GryphlineCdn,
+            "perfectworld" | "perfect_world" | "pw_sdk" => ManifestProviderKind::PerfectWorldCdn,
             other => {
                 return Err(BackendError::Validation(format!(
                     "Unsupported manifest provider '{other}' for game '{}'",
@@ -116,7 +120,7 @@ impl TryFrom<LocalManifestFile> for GameManifestSpec {
             global_app_id: m.app_id,
             launcher_id: m.launcher_id,
             endpoint_url: m.endpoint,
-            secondary_endpoint_url: m.sophon_build,
+            secondary_endpoint_url: m.sophon_build.or(m.fallback_endpoint),
             media_endpoint_url: m.media_api,
             extra_id: m.branch,
             executable_rel_path: m.executable,
@@ -267,5 +271,37 @@ mod tests {
             legacy_spec.media_image_url.as_deref(),
             Some("https://example.invalid/bg.webp")
         );
+    }
+
+    #[test]
+    fn parses_gryphline_and_perfectworld_providers_with_fallback_endpoint() {
+        let gryphline_json = r#"{
+            "id": "endfield",
+            "title": "Arknights: Endfield",
+            "provider": "gryphline",
+            "app_id": "ef_global",
+            "executable": "Endfield.exe",
+            "endpoint": "https://launcher.gryphline.com/api",
+            "fallback_endpoint": "https://fallback.gryphline.com/api"
+        }"#;
+        let parsed: LocalManifestFile = serde_json::from_str(gryphline_json).unwrap();
+        let spec = GameManifestSpec::try_from(parsed).unwrap();
+        assert_eq!(spec.provider, ManifestProviderKind::GryphlineCdn);
+        assert_eq!(
+            spec.secondary_endpoint_url.as_deref(),
+            Some("https://fallback.gryphline.com/api")
+        );
+
+        let pw_json = r#"{
+            "id": "nte",
+            "title": "Neverness to Everness",
+            "provider": "perfectworld",
+            "app_id": "nte_global",
+            "executable": "NTE.exe",
+            "endpoint": "https://pw.example.invalid/config.xml"
+        }"#;
+        let parsed_pw: LocalManifestFile = serde_json::from_str(pw_json).unwrap();
+        let spec_pw = GameManifestSpec::try_from(parsed_pw).unwrap();
+        assert_eq!(spec_pw.provider, ManifestProviderKind::PerfectWorldCdn);
     }
 }

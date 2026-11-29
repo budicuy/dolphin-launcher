@@ -5,8 +5,7 @@ members = [
     "crates/backend-api",
     "crates/storage",
     "crates/game-manifest",
-    "crates/cdn-kuro",
-    "crates/cdn-sophon",
+    "crates/game-cdn",
     "crates/queue-engine",
     "crates/game-downloader",
     "crates/game-import",
@@ -45,8 +44,7 @@ dolphin-domain = { path = "crates/domain" }
 dolphin-backend-api = { path = "crates/backend-api" }
 dolphin-storage = { path = "crates/storage" }
 dolphin-game-manifest = { path = "crates/game-manifest" }
-dolphin-cdn-kuro = { path = "crates/cdn-kuro" }
-dolphin-cdn-sophon = { path = "crates/cdn-sophon" }
+dolphin-game-cdn = { path = "crates/game-cdn" }
 dolphin-queue-engine = { path = "crates/queue-engine" }
 dolphin-game-downloader = { path = "crates/game-downloader" }
 dolphin-game-import = { path = "crates/game-import" }
@@ -98,6 +96,11 @@ gilrs = "0.11.2"
 rodio = { version = "0.20", default-features = false }
 zune-jpeg = "0.5"
 zune-core = "0.5"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+aes = "0.8"
+cbc = "0.1"
+quick-xml = "0.37"
+base64 = "0.22"
 
 # Fast incremental workspace rebuilds while keeping file:line panic backtraces
 [profile.dev]

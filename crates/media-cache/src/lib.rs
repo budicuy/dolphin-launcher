@@ -3,9 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
-use dolphin_cdn_kuro::fetch_kuro_media;
-use dolphin_cdn_sophon::fetch_hoyo_media;
-use dolphin_domain::{BackendError, GameManifestSpec, ManifestProviderKind, MediaAssetInfo};
+use dolphin_domain::{BackendError, GameManifestSpec, MediaAssetInfo};
+use dolphin_game_cdn::resolve_media;
 use dolphin_storage::atomic_write_bytes;
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
@@ -138,10 +137,7 @@ impl MediaCacheService {
             .await
             .map_err(|e| BackendError::Io(e.to_string()))?;
 
-        let asset_info: MediaAssetInfo = match spec.provider {
-            ManifestProviderKind::HoyoverseSophon => fetch_hoyo_media(http, spec).await?,
-            ManifestProviderKind::KuroCdn => fetch_kuro_media(http, spec).await?,
-        };
+        let asset_info: MediaAssetInfo = resolve_media(http, spec).await?;
 
         let mut meta = self.read_meta(&dir);
         let mut current = self.read_cached(&spec.game_id);

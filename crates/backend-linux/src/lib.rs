@@ -3,8 +3,7 @@
 pub mod ops;
 pub mod state;
 
-pub use dolphin_cdn_kuro as kuro_cdn;
-pub use dolphin_cdn_sophon as sophon;
+pub use dolphin_game_cdn as game_cdn;
 pub use dolphin_game_downloader as game_downloader;
 pub use dolphin_game_import as game_import;
 pub use dolphin_game_manifest as game_manifest;
