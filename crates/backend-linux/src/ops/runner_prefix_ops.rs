@@ -353,7 +353,7 @@ impl LinuxBackend {
             }
 
             if prefix_changed {
-                let re_probed = dolphin_game_launcher::probe_hyperx_proton_for_settings(
+                let re_probed = dolphin_game_launcher::probe_dolphin_proton_for_settings(
                     &inner.config.dirs,
                     &domain_global.default_prefix_dir,
                     crate::ops::proton_ops::current_exe_dir().as_deref(),

@@ -130,7 +130,7 @@ impl Render for UniformListRowHarness {
                                 Rc::clone(&row1_b)
                             };
                             let label = if i == 0 {
-                                "HyperX-Proton-10 (longer label)"
+                                "Dolphin-Proton-10 (longer label)"
                             } else {
                                 "Wine-8"
                             };
@@ -520,7 +520,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 cx.update(|cx| {
                     let dd = cx.new(|cx| {
                         SelectDropdown::new(
-                            vec!["HyperX-Proton".to_string(), "Native-Default".to_string()],
+                            vec!["Dolphin Proton".to_string(), "Native-Default".to_string()],
                             |v: &String| v.clone().into(),
                             cx,
                         )

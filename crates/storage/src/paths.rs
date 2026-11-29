@@ -60,13 +60,13 @@ impl LinuxDirs {
         }
     }
 
-    /// Pre-creates the mandatory directory skeleton so HyperX-Proton, prefix storage,
+    /// Pre-creates the mandatory directory skeleton so Dolphin Proton, prefix storage,
     /// and temporary download staging operate without runtime errors.
     pub fn ensure_base_directories(&self) -> io::Result<()> {
         fs::create_dir_all(&self.config_dir)?;
         fs::create_dir_all(self.games_dir())?;
         fs::create_dir_all(self.prefixes_dir())?;
-        fs::create_dir_all(self.runners_dir().join("HyperX-Proton"))?;
+        fs::create_dir_all(self.runners_dir().join("Dolphin-Proton"))?;
         fs::create_dir_all(self.tmp_cache_dir())?;
         fs::create_dir_all(self.media_cache_dir())?;
         fs::create_dir_all(self.downloads_state_dir())?;

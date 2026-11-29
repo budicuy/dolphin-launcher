@@ -28,7 +28,7 @@
 
 ---
 
-### Task 1: Full Migration of Proton Repository (`/home/budicuy/Dokumen/PROJEK/hyperx-proton`)
+### Task 1: Full Migration of Proton Repository (`/home/budicuy/Dokumen/PROJEK/<legacy-proton-repo>`)
 
 **Files:**
 - Modify: `Cargo.toml`, `Cargo.lock` (regenerasi via `cargo test`), `versions.env` (`DOLPHIN_PROTON_VERSION=dolphin-proton-11.0-20261129`)
@@ -89,8 +89,8 @@
 ### Task 3: Migrate Remaining Proton Docs in `dolphin-launcher/docs/superpowers/`
 
 **Files:**
-- Rename & Modify: `docs/superpowers/specs/2026-11-26-hyperx-proton-release-and-auto-updater-design.md` → `docs/superpowers/specs/2026-11-26-dolphin-proton-release-and-auto-updater-design.md`
-- Rename & Modify: `docs/superpowers/plans/2026-11-26-hyperx-proton-release-and-auto-updater.md` → `docs/superpowers/plans/2026-11-26-dolphin-proton-release-and-auto-updater.md`
+- Rename & Modify: `docs/superpowers/specs/2026-11-26-<legacy>-proton-release-and-auto-updater-design.md` → `docs/superpowers/specs/2026-11-26-dolphin-proton-release-and-auto-updater-design.md`
+- Rename & Modify: `docs/superpowers/plans/2026-11-26-<legacy>-proton-release-and-auto-updater.md` → `docs/superpowers/plans/2026-11-26-dolphin-proton-release-and-auto-updater.md`
 - Modify: 19 file `.md` lainnya di `docs/superpowers/{specs,plans}/` yang masih memuat referensi Proton lama (termasuk membuat deskriptif referensi historis di `2026-11-29-dolphin-launcher-full-migration*.md`)
 
 **Interfaces:**
@@ -114,7 +114,7 @@
   - `gh repo rename dolphin-proton --yes` (di repo Proton)
   - `git remote set-url origin https://github.com/budicuy/dolphin-proton.git`
   - `git push origin main && git tag v11.0-20261129 && git push origin v11.0-20261129` (memicu CI `Release Dolphin Proton` di `ubuntu-24.04`)
-  - `mv /home/budicuy/Dokumen/PROJEK/hyperx-proton /home/budicuy/Dokumen/PROJEK/dolphin-proton`
+  - `mv /home/budicuy/Dokumen/PROJEK/<legacy-proton-repo> /home/budicuy/Dokumen/PROJEK/dolphin-proton`
 - [ ] **Step 3: Push `main` di `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`:**
   - `git push origin main` (memicu build rolling `dolphin-launcher` terbaru yang sudah menunjuk ke `budicuy/dolphin-proton` & `Dolphin Proton`).
 - [ ] **Step 4: Verifikasi akhir:** cek status kedua repo GitHub, kedua folder lokal, validitas runner lokal, dan link run GitHub Actions di kedua repo.

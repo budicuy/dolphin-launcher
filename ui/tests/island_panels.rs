@@ -357,7 +357,7 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                     (panel, session, island, win)
                 });
 
-                // 1. Render all HyperX-Proton card states cleanly
+                // 1. Render all Dolphin Proton card states cleanly
                 let states = [
                     NativeProtonStatus {
                         installed: false,
@@ -366,10 +366,10 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                     },
                     NativeProtonStatus {
                         installed: true,
-                        version: Some("hyperx-proton-11.0-1".into()),
-                        latest_version: Some("hyperx-proton-11.0-2".into()),
+                        version: Some("dolphin-proton-11.0-1".into()),
+                        latest_version: Some("dolphin-proton-11.0-2".into()),
                         update_available: true,
-                        path: Some("/home/user/.local/share/dolphin-launcher/runners/HyperX-Proton/current".into()),
+                        path: Some("/home/user/.local/share/dolphin-launcher/runners/Dolphin-Proton/current".into()),
                         health: ProtonHealth::Healthy,
                         ..Default::default()
                     },
@@ -455,11 +455,11 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                     },
                     RunningState::Idle
                 ));
-                // /usr/share/hyperx-proton allows local Install/Update takeover
+                // /usr/share/dolphin-proton allows local Install/Update takeover
                 assert!(!IslandSettingsPanel::proton_actions_disabled(
                     &NativeProtonStatus {
                         installed: true,
-                        path: Some("/usr/share/hyperx-proton".into()),
+                        path: Some("/usr/share/dolphin-proton".into()),
                         externally_managed: true,
                         health: ProtonHealth::Healthy,
                         ..Default::default()
@@ -522,7 +522,7 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                     assert!(!session.read(cx).native_proton.update_available);
                     assert_eq!(
                         session.read(cx).native_proton.version.as_deref(),
-                        Some("hyperx-proton-11.0-next")
+                        Some("dolphin-proton-11.0-next")
                     );
                 });
 
@@ -543,7 +543,7 @@ fn settings_panel_proton_card_actions_guards_and_island_badge() {
                         .read(cx)
                         .notification_history()
                         .iter()
-                        .any(|n| n.is_error && n.message.contains("HyperX-Proton"));
+                        .any(|n| n.is_error && n.message.contains("Dolphin Proton"));
                     assert!(has_err_notif, "Expected error notification on repair failure");
                 });
 

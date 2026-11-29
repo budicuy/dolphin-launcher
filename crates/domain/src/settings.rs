@@ -320,7 +320,7 @@ pub struct GlobalSettingsPatch {
     pub auto_check_updates: Option<bool>,
 }
 
-/// Health state of the local `HyperX-Proton` installation.
+/// Health state of the local `Dolphin Proton` installation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ProtonHealth {
     #[default]
@@ -329,7 +329,7 @@ pub enum ProtonHealth {
     Corrupted,
 }
 
-/// Active background or user-triggered operation on `HyperX-Proton`.
+/// Active background or user-triggered operation on `Dolphin Proton`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ProtonOperationState {
     #[default]
@@ -345,7 +345,7 @@ pub enum ProtonOperationState {
     Failed(String),
 }
 
-/// Native HyperX-Proton installation status.
+/// Native Dolphin Proton installation status.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NativeProtonStatus {
     pub installed: bool,

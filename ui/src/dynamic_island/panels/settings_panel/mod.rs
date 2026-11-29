@@ -807,7 +807,7 @@ impl IslandSettingsPanel {
         self.session.read(cx).notifications.popup_notifications_enabled
     }
 
-    /// Triggers a manual check for `HyperX-Proton` updates.
+    /// Triggers a manual check for `Dolphin Proton` updates.
     pub fn check_proton_update(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
@@ -821,7 +821,7 @@ impl IslandSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Failed to check for HyperX-Proton updates",
+                        "Failed to check for Dolphin Proton updates",
                         true,
                         Some(err.to_string()),
                         "ui::settings",
@@ -833,7 +833,7 @@ impl IslandSettingsPanel {
         .detach();
     }
 
-    /// Triggers installation or update of `HyperX-Proton`.
+    /// Triggers installation or update of `Dolphin Proton`.
     pub fn install_or_update_proton(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
@@ -847,7 +847,7 @@ impl IslandSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Failed to install/update HyperX-Proton",
+                        "Failed to install/update Dolphin Proton",
                         true,
                         Some(err.to_string()),
                         "ui::settings",
@@ -859,7 +859,7 @@ impl IslandSettingsPanel {
         .detach();
     }
 
-    /// Triggers a clean re-download and repair of `HyperX-Proton`.
+    /// Triggers a clean re-download and repair of `Dolphin Proton`.
     pub fn repair_proton(&mut self, cx: &mut Context<Self>) {
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
@@ -873,7 +873,7 @@ impl IslandSettingsPanel {
             Err(err) => {
                 session.update(cx, |sess, cx| {
                     sess.push_notification(
-                        "Failed to repair HyperX-Proton",
+                        "Failed to repair Dolphin Proton",
                         true,
                         Some(err.to_string()),
                         "ui::settings",
@@ -885,7 +885,7 @@ impl IslandSettingsPanel {
         .detach();
     }
 
-    /// Returns whether `HyperX-Proton` install/update/repair actions must be disabled.
+    /// Returns whether `Dolphin Proton` install/update/repair actions must be disabled.
     pub fn proton_actions_disabled(
         proton: &NativeProtonStatus,
         running_state: RunningState,
@@ -899,7 +899,7 @@ impl IslandSettingsPanel {
         );
         let game_running = running_state != RunningState::Idle;
         let env_managed = proton.externally_managed
-            && proton.path.as_deref() != Some("/usr/share/hyperx-proton");
+            && proton.path.as_deref() != Some("/usr/share/dolphin-proton");
         op_active || game_running || env_managed
     }
 

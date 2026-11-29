@@ -288,8 +288,8 @@ impl LinuxBackend {
                 return Ok(());
             }
 
-            // Resolve native HyperX-Proton installation
-            let (proton_path, _) = dolphin_game_launcher::resolve_hyperx_proton_root_for_settings(
+            // Resolve native Dolphin Proton installation
+            let (proton_path, _) = dolphin_game_launcher::resolve_dolphin_proton_root_for_settings(
                 &inner.config.dirs,
                 &default_prefix_dir,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),

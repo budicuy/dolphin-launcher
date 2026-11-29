@@ -270,8 +270,8 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
     // 9. NativeProtonUpdated
     let proton_status = NativeProtonStatus {
         installed: true,
-        version: Some("hyperx-proton-11.0".into()),
-        path: Some("/usr/share/hyperx-proton".into()),
+        version: Some("dolphin-proton-11.0".into()),
+        path: Some("/usr/share/dolphin-proton".into()),
         ..Default::default()
     };
     let target = dispatch_backend_event_sync(

@@ -1,4 +1,4 @@
-//! Native game execution engine using `HyperX-Proton`, env/args parsing,
+//! Native game execution engine using `Dolphin Proton`, env/args parsing,
 //! and process lifecycle monitoring.
 
 use std::collections::{HashSet, VecDeque};
@@ -16,9 +16,9 @@ use dolphin_domain::{
 use dolphin_storage::{atomic_write_bytes, LinuxDirs};
 use dolphin_wine_prefix::resolve_effective_wineprefix;
 
-const SYSTEM_HYPERX_PROTON_ROOT: &str = "/usr/share/hyperx-proton";
+const SYSTEM_DOLPHIN_PROTON_ROOT: &str = "/usr/share/dolphin-proton";
 
-/// Critical runtime files required for a `HyperX-Proton` installation to be considered healthy.
+/// Critical runtime files required for a `Dolphin Proton` installation to be considered healthy.
 pub const REQUIRED_PROTON_RUNTIME_FILES: &[&str] = &[
     "files/bin/wine",
     "files/bin/wineserver",
@@ -38,10 +38,10 @@ struct ProtonNativeManifest {
     version: String,
 }
 
-fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
+fn validate_dolphin_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
     if !root.exists() {
         return Err(BackendError::NotFound(format!(
-            "HyperX-Proton not found at {}",
+            "Dolphin Proton not found at {}",
             root.display()
         )));
     }
@@ -49,7 +49,7 @@ fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStat
     let proton_bin = root.join("proton");
     if !proton_bin.is_file() {
         return Err(BackendError::NotFound(format!(
-            "HyperX-Proton binary not found at {}",
+            "Dolphin Proton binary not found at {}",
             proton_bin.display()
         )));
     }
@@ -62,29 +62,29 @@ fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStat
             .unwrap_or(false);
         if !executable_ok {
             return Err(BackendError::Validation(format!(
-                "HyperX-Proton binary at {} is not executable",
+                "Dolphin Proton binary at {} is not executable",
                 proton_bin.display()
             )));
         }
     }
 
-    let manifest_path = root.join("hyperx-native.json");
+    let manifest_path = root.join("dolphin-native.json");
     if !manifest_path.is_file() {
         return Err(BackendError::NotFound(format!(
-            "HyperX-Proton manifest hyperx-native.json not found in {}",
+            "Dolphin Proton manifest dolphin-native.json not found in {}",
             root.display()
         )));
     }
 
     let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(|e| {
         BackendError::Io(format!(
-            "Failed to read HyperX-Proton manifest {}: {e}",
+            "Failed to read Dolphin Proton manifest {}: {e}",
             manifest_path.display()
         ))
     })?;
     let manifest: ProtonNativeManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
         BackendError::Validation(format!(
-            "Invalid HyperX-Proton manifest {}: {e}",
+            "Invalid Dolphin Proton manifest {}: {e}",
             manifest_path.display()
         ))
     })?;
@@ -92,7 +92,7 @@ fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStat
     if manifest.schema_version != 1 || manifest.runner_mode != "native" || manifest.requires_steamrt
     {
         return Err(BackendError::Validation(format!(
-            "HyperX-Proton manifest {} is not a valid native v1 runner",
+            "Dolphin Proton manifest {} is not a valid native v1 runner",
             manifest_path.display()
         )));
     }
@@ -115,49 +115,49 @@ fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStat
     Ok((root.to_path_buf(), status))
 }
 
-/// Resolves and validates the native `HyperX-Proton` installation root in deterministic order:
-/// 1. `HYPERX_PROTON_PATH` environment override (when set and non-empty)
-/// 2. `<runners_dir>/HyperX-Proton/current`
-/// 3. `/usr/share/hyperx-proton`
-pub fn resolve_hyperx_proton_root(
+/// Resolves and validates the native `Dolphin Proton` installation root in deterministic order:
+/// 1. `DOLPHIN_PROTON_PATH` environment override (when set and non-empty)
+/// 2. `<runners_dir>/Dolphin-Proton/current`
+/// 3. `/usr/share/dolphin-proton`
+pub fn resolve_dolphin_proton_root(
     dirs: &LinuxDirs,
 ) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
-    let env_override = std::env::var_os("HYPERX_PROTON_PATH")
+    let env_override = std::env::var_os("DOLPHIN_PROTON_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
-    resolve_hyperx_proton_root_with_candidates(
+    resolve_dolphin_proton_root_with_candidates(
         env_override.as_deref(),
-        &dirs.runners_dir().join("HyperX-Proton").join("current"),
-        Path::new(SYSTEM_HYPERX_PROTON_ROOT),
+        &dirs.runners_dir().join("Dolphin-Proton").join("current"),
+        Path::new(SYSTEM_DOLPHIN_PROTON_ROOT),
     )
 }
 
 #[doc(hidden)]
-pub fn resolve_hyperx_proton_root_with_candidates(
+pub fn resolve_dolphin_proton_root_with_candidates(
     env_override: Option<&Path>,
     local_current: &Path,
     system_root: &Path,
 ) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
     if let Some(override_root) = env_override {
-        return validate_hyperx_proton_root(override_root);
+        return validate_dolphin_proton_root(override_root);
     }
 
     for candidate in [local_current, system_root] {
         if candidate.exists() {
-            return validate_hyperx_proton_root(candidate);
+            return validate_dolphin_proton_root(candidate);
         }
     }
 
     Err(BackendError::NotFound(format!(
-        "HyperX-Proton is not installed in {} or {}",
+        "Dolphin Proton is not installed in {} or {}",
         system_root.display(),
         local_current.display()
     )))
 }
 
 /// Non-failing probe returning the current [`NativeProtonStatus`] for UI display.
-pub fn probe_hyperx_proton(dirs: &LinuxDirs) -> NativeProtonStatus {
-    resolve_hyperx_proton_root(dirs)
+pub fn probe_dolphin_proton(dirs: &LinuxDirs) -> NativeProtonStatus {
+    resolve_dolphin_proton_root(dirs)
         .map(|(_, status)| status)
         .unwrap_or_default()
 }
@@ -213,7 +213,7 @@ fn is_disallowed_portable_dir(exe_dir: &Path) -> bool {
 ///
 /// Rejects system bin directories, `~/.local/bin`, `~/.cargo/bin`, and Cargo `target/{debug,release}`
 /// unless `DOLPHIN_PORTABLE=1` is explicitly set. Without `DOLPHIN_PORTABLE=1`, also requires
-/// either a `.portable` marker file or an existing `HyperX-Proton` directory.
+/// either a `.portable` marker file or an existing `Dolphin-Proton` directory.
 pub fn is_portable_exe_dir(exe_dir: &Path, portable_env: Option<&str>) -> bool {
     let forced = portable_env
         .map(|v| v.trim() == "1")
@@ -226,11 +226,11 @@ pub fn is_portable_exe_dir(exe_dir: &Path, portable_env: Option<&str>) -> bool {
         return false;
     }
 
-    let has_marker = exe_dir.join(".portable").exists() || exe_dir.join("HyperX-Proton").is_dir();
+    let has_marker = exe_dir.join(".portable").exists() || exe_dir.join("Dolphin-Proton").is_dir();
     has_marker && is_dir_writable(exe_dir)
 }
 
-/// Resolves the writable installation base directory (`.../HyperX-Proton`) for auto-install/update.
+/// Resolves the writable installation base directory (`.../Dolphin-Proton`) for auto-install/update.
 pub fn resolve_proton_install_base(
     dirs: &LinuxDirs,
     default_prefix_dir: &str,
@@ -240,7 +240,7 @@ pub fn resolve_proton_install_base(
     if let Some(dir) = exe_dir
         && is_portable_exe_dir(dir, portable_env.as_deref())
     {
-        return dir.join("HyperX-Proton");
+        return dir.join("Dolphin-Proton");
     }
 
     let trimmed = default_prefix_dir.trim();
@@ -249,17 +249,17 @@ pub fn resolve_proton_install_base(
         if let Some(parent) = prefix_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            return parent.join("runners").join("HyperX-Proton");
+            return parent.join("runners").join("Dolphin-Proton");
         }
-        return prefix_path.join("runners").join("HyperX-Proton");
+        return prefix_path.join("runners").join("Dolphin-Proton");
     }
 
-    dirs.runners_dir().join("HyperX-Proton")
+    dirs.runners_dir().join("Dolphin-Proton")
 }
 
 fn parse_version_tuple(raw: &str) -> Vec<u64> {
     let mut s = raw.trim();
-    if let Some(rest) = s.strip_prefix("hyperx-proton-") {
+    if let Some(rest) = s.strip_prefix("dolphin-proton-") {
         s = rest;
     } else if let Some(rest) = s.strip_prefix('v').or_else(|| s.strip_prefix('V')) {
         s = rest;
@@ -289,17 +289,17 @@ pub fn is_version_newer(installed: &str, latest: &str) -> bool {
     }
 }
 
-/// Performs deep integrity validation of a `HyperX-Proton` root, checking `proton` (+x),
-/// `hyperx-native.json` (schema v1, native, no SteamRT), and all [`REQUIRED_PROTON_RUNTIME_FILES`].
-pub fn validate_hyperx_proton_root_deep(
+/// Performs deep integrity validation of a `Dolphin Proton` root, checking `proton` (+x),
+/// `dolphin-native.json` (schema v1, native, no SteamRT), and all [`REQUIRED_PROTON_RUNTIME_FILES`].
+pub fn validate_dolphin_proton_root_deep(
     root: &Path,
     externally_managed: bool,
 ) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
-    let (resolved, mut status) = validate_hyperx_proton_root(root)?;
+    let (resolved, mut status) = validate_dolphin_proton_root(root)?;
     for rel in REQUIRED_PROTON_RUNTIME_FILES {
         if !resolved.join(rel).is_file() {
             return Err(BackendError::Validation(format!(
-                "HyperX-Proton runtime file missing or corrupted: {rel}"
+                "Dolphin Proton runtime file missing or corrupted: {rel}"
             )));
         }
     }
@@ -310,7 +310,7 @@ pub fn validate_hyperx_proton_root_deep(
 }
 
 fn read_manifest_version_best_effort(root: &Path) -> Option<String> {
-    std::fs::read_to_string(root.join("hyperx-native.json"))
+    std::fs::read_to_string(root.join("dolphin-native.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<ProtonNativeManifest>(&raw).ok())
         .map(|m| m.version.trim().to_string())
@@ -333,15 +333,15 @@ fn build_probe_candidates(
     if let Some(dir) = exe_dir
         && is_portable_exe_dir(dir, portable_env.as_deref())
     {
-        candidates.push((dir.join("HyperX-Proton").join("current"), false));
+        candidates.push((dir.join("Dolphin-Proton").join("current"), false));
     }
 
     let trimmed = default_prefix_dir.trim();
     if !trimmed.is_empty() {
         let prefix_path = Path::new(trimmed);
         let sibling_base = match prefix_path.parent() {
-            Some(p) if !p.as_os_str().is_empty() => p.join("runners").join("HyperX-Proton"),
-            _ => prefix_path.join("runners").join("HyperX-Proton"),
+            Some(p) if !p.as_os_str().is_empty() => p.join("runners").join("Dolphin-Proton"),
+            _ => prefix_path.join("runners").join("Dolphin-Proton"),
         };
         let sibling_current = sibling_base.join("current");
         if !candidates.iter().any(|(p, _)| p == &sibling_current) {
@@ -349,51 +349,51 @@ fn build_probe_candidates(
         }
     }
 
-    let default_current = dirs.runners_dir().join("HyperX-Proton").join("current");
+    let default_current = dirs.runners_dir().join("Dolphin-Proton").join("current");
     if !candidates.iter().any(|(p, _)| p == &default_current) {
         candidates.push((default_current, false));
     }
 
-    candidates.push((PathBuf::from(SYSTEM_HYPERX_PROTON_ROOT), true));
+    candidates.push((PathBuf::from(SYSTEM_DOLPHIN_PROTON_ROOT), true));
     candidates
 }
 
-/// Resolves and deep-validates `HyperX-Proton` using settings (`default_prefix_dir`, portable `exe_dir`).
-pub fn resolve_hyperx_proton_root_for_settings(
+/// Resolves and deep-validates `Dolphin Proton` using settings (`default_prefix_dir`, portable `exe_dir`).
+pub fn resolve_dolphin_proton_root_for_settings(
     dirs: &LinuxDirs,
     default_prefix_dir: &str,
     exe_dir: Option<&Path>,
 ) -> Result<(PathBuf, NativeProtonStatus), BackendError> {
-    if let Some(override_root) = std::env::var_os("HYPERX_PROTON_PATH")
+    if let Some(override_root) = std::env::var_os("DOLPHIN_PROTON_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
     {
-        return validate_hyperx_proton_root_deep(&override_root, true);
+        return validate_dolphin_proton_root_deep(&override_root, true);
     }
 
     for (candidate, ext) in build_probe_candidates(dirs, default_prefix_dir, exe_dir) {
         if candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
-            return validate_hyperx_proton_root_deep(&candidate, ext);
+            return validate_dolphin_proton_root_deep(&candidate, ext);
         }
     }
 
     Err(BackendError::NotFound(
-        "HyperX-Proton is not installed".to_string(),
+        "Dolphin Proton is not installed".to_string(),
     ))
 }
 
 /// Non-failing deep probe returning [`NativeProtonStatus`] (including `Corrupted` with `issue_detail`
 /// and `externally_managed` flags) for UI display and startup orchestration.
-pub fn probe_hyperx_proton_for_settings(
+pub fn probe_dolphin_proton_for_settings(
     dirs: &LinuxDirs,
     default_prefix_dir: &str,
     exe_dir: Option<&Path>,
 ) -> NativeProtonStatus {
-    if let Some(override_root) = std::env::var_os("HYPERX_PROTON_PATH")
+    if let Some(override_root) = std::env::var_os("DOLPHIN_PROTON_PATH")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
     {
-        return match validate_hyperx_proton_root_deep(&override_root, true) {
+        return match validate_dolphin_proton_root_deep(&override_root, true) {
             Ok((_, status)) => status,
             Err(err) => NativeProtonStatus {
                 installed: false,
@@ -413,7 +413,7 @@ pub fn probe_hyperx_proton_for_settings(
 
     for (candidate, ext) in build_probe_candidates(dirs, default_prefix_dir, exe_dir) {
         if candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
-            return match validate_hyperx_proton_root_deep(&candidate, ext) {
+            return match validate_dolphin_proton_root_deep(&candidate, ext) {
                 Ok((_, status)) => status,
                 Err(err) => NativeProtonStatus {
                     installed: false,
@@ -523,7 +523,7 @@ impl LauncherService {
     }
 }
 
-/// Complete execution plan for launching a game directly through native `HyperX-Proton`.
+/// Complete execution plan for launching a game directly through native `Dolphin Proton`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchPlan {
     pub executable: PathBuf,
@@ -593,7 +593,7 @@ pub fn parse_launch_args(raw: &str) -> Result<Vec<String>, BackendError> {
     })
 }
 
-/// Validates executable, prefix, and native `HyperX-Proton` paths, parses env/args,
+/// Validates executable, prefix, and native `Dolphin Proton` paths, parses env/args,
 /// and constructs a fully resolved `LaunchPlan`.
 pub fn prepare_launch_plan(
     executable: impl AsRef<Path>,
@@ -632,19 +632,19 @@ pub fn prepare_launch_plan(
     let proton_path = proton_path.as_ref().to_path_buf();
     if proton_path.as_os_str().is_empty() {
         return Err(BackendError::Validation(
-            "HyperX-Proton path cannot be empty".to_string(),
+            "Dolphin Proton path cannot be empty".to_string(),
         ));
     }
     if !proton_path.exists() {
         return Err(BackendError::NotFound(format!(
-            "HyperX-Proton directory not found at {}",
+            "Dolphin Proton directory not found at {}",
             proton_path.display()
         )));
     }
     let proton_bin = proton_path.join("proton");
     if !proton_bin.is_file() {
         return Err(BackendError::NotFound(format!(
-            "HyperX-Proton binary not found in {}",
+            "Dolphin Proton binary not found in {}",
             proton_path.display()
         )));
     }
@@ -656,7 +656,7 @@ pub fn prepare_launch_plan(
             .unwrap_or(false);
         if !executable_ok {
             return Err(BackendError::Validation(format!(
-                "HyperX-Proton binary at {} is not executable",
+                "Dolphin Proton binary at {} is not executable",
                 proton_bin.display()
             )));
         }
@@ -774,7 +774,7 @@ fn read_recent_driver_error_log(working_dir: &Path, launched_at: SystemTime) -> 
 }
 
 /// Persisted metadata for an active game session so it survives launcher restarts
-/// and can be reliably terminated across `HyperX-Proton` / Wine process groups.
+/// and can be reliably terminated across `Dolphin Proton` / Wine process groups.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedSessionInfo {
     pub install_id: String,
@@ -1095,7 +1095,7 @@ pub fn attach_persisted_session(
     }
 }
 
-/// Spawns the game directly via native `HyperX-Proton` (`proton waitforexitandrun`) and monitors its execution lifecycle.
+/// Spawns the game directly via native `Dolphin Proton` (`proton waitforexitandrun`) and monitors its execution lifecycle.
 ///
 /// Emits state transitions:
 /// - `RunningState::Preparing`

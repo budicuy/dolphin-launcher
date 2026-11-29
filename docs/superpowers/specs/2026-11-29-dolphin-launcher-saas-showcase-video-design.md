@@ -16,7 +16,7 @@ Membangun video promosi *product demo* bergaya SaaS modern (seperti video pelunc
 - **Nama Brand & Istilah Konsisten:**
   - Nama aplikasi di seluruh video, intro, teks kinetik, dan endcard adalah **`Dolphin Launcher`** (dengan huruf `h`, menggunakan emblem Twin Dolphin asli + tipografi vektor tajam `Dolphin Launcher` beserta hati pink di atas huruf `i`).
   - Sisa tulisan `"Dolphin Launcher"` pada area screenshot (mis. titlebar) dipotong atau disamarkan rapi menjadi **`Dolphin Launcher`**.
-  - Nama runner di seluruh teks promosi ditulis **`Proton`** (bukan `"HyperX-Proton"`).
+  - Nama runner di seluruh teks promosi ditulis **`Proton`** (bukan nama brand Proton lama).
 - **Tema Panggung (*Stage Polarity*):** **Dark SaaS Stage** bergaya Linear / Raycast (`#070911` obsidian gelap + pendaran gradien `#F33CE9` magenta / `#7C3AED` violet / `#60EFFF` cyan + tipografi putih bersih + badge resmi Flathub varian gelap), sehingga transisi dari intro, UI gelap launcher, dan video mode switch menyatu 100% mulus.
 
 ---

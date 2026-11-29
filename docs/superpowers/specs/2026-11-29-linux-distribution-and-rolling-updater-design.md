@@ -33,7 +33,7 @@ Tahap ini dirancang untuk **ujicoba rilis end-to-end** menggunakan brand publik 
 - Pembuatan paket AUR, `.deb`, `.rpm`, AppImage, atau manifest Flatpak/Flathub pada tahap ini (namun deteksi `FLATPAK_ID` sudah dibangun sejak awal agar nanti bisa hidup berdampingan dengan Flathub).
 - Migrasi/rename direktori XDG data/config/cache/state dari `dolphin-launcher` ke `dolphin-launcher` (dikerjakan pada proyek terpisah setelah tahap ujicoba rilis selesai).
 - Dukungan arsitektur `aarch64` / macOS / Windows.
-- Penandatanganan kriptografi Ed25519/GPG (skema manifest disiapkan extensible, tetapi tahap ini memakai HTTPS + verifikasi `SHA-256` yang konsisten dengan `hyperx-proton`).
+- Penandatanganan kriptografi Ed25519/GPG (skema manifest disiapkan extensible, tetapi tahap ini memakai HTTPS + verifikasi `SHA-256` yang konsisten dengan `dolphin-proton`).
 
 ### Anti-Goals (Kegagalan Fatal Meski Secara Teknis Jalan)
 - **Jangan pernah** merestart aplikasi ketika sesi game sedang berjalan (`RunningState != Idle`) atau ada antrean download game yang sedang aktif — restart wajib ditahan/diblokir dengan pesan jelas agar tidak memutus sesi pengguna.
@@ -289,7 +289,7 @@ Tanggung jawab inti:
    - Jika ditemukan update baru, munculkan toast/notifikasi informatif (memakai sistem toast/notification eksisting): *"Dolphin Launcher `<version>` is available. Open Settings to update."*
    - Gagal jaringan saat startup check **tidak** menampilkan error toast mengganggu (silent log saja); error hanya ditampilkan sebagai toast/status saat user memicu cek manual.
 2. **Classic Mode Settings (`ui/src/dynamic_island/panels/settings_panel/`):**
-   - Tambahkan bagian **"Launcher Updates"** sejajar dengan kartu HyperX-Proton:
+   - Tambahkan bagian **"Launcher Updates"** sejajar dengan kartu Dolphin Proton:
      - Header menampilkan versi & commit aktif (`v0.1.0 · abc1234`) + status pill (`Up to Date`, `Update Available`, `Checking`, `Downloading 45%`, `Verifying`, `Applying`, `Ready to Restart`, `Managed Externally`, `Failed`).
      - Kontrol **Update Channel** (`Stable` / `Rolling` segmented control) dan toggle **Check on Startup**.
      - Jika ada update: tampilkan target versi/commit + ringkasan `release_notes` singkat (max 2–3 baris).
@@ -326,7 +326,7 @@ Tanggung jawab inti:
 
 ## 6. Hal yang Diserahkan ke Implementer (*Left to the Builder*)
 
-- Detail visual minor (spacing, warna pill, penempatan persis kartu di dalam scroll list Settings Classic & urutan tab di Gamepad Settings) selama konsisten dengan design tokens GPUI (`dolphin-components`) dan kartu HyperX-Proton eksisting.
+- Detail visual minor (spacing, warna pill, penempatan persis kartu di dalam scroll list Settings Classic & urutan tab di Gamepad Settings) selama konsisten dengan design tokens GPUI (`dolphin-components`) dan kartu Dolphin Proton eksisting.
 - Detil pembungkusan HTTP retry/timeout standar (`reqwest` timeout & user-agent).
 - Struktur internal helper parsing JSON di `scripts/install.sh` selama murni POSIX `sh` tanpa dependency eksternal (`jq`/`python`).
 - Opsi caching Cargo yang paling cepat di `.github/workflows/release.yml`.

@@ -111,8 +111,8 @@ impl LauncherBackend for StubBackend {
             queue: QueueSnapshot::default(),
             native_proton: NativeProtonStatus {
                 installed: true,
-                version: Some("hyperx-proton-11.0-test".into()),
-                path: Some("/usr/share/hyperx-proton".into()),
+                version: Some("dolphin-proton-11.0-test".into()),
+                path: Some("/usr/share/dolphin-proton".into()),
                 ..Default::default()
             },
             app_update: dolphin_domain::AppUpdateStatus::default(),
@@ -305,8 +305,8 @@ impl LauncherBackend for StubBackend {
         }
         ready(Ok(NativeProtonStatus {
             installed: true,
-            version: Some("hyperx-proton-11.0-test".into()),
-            latest_version: Some("hyperx-proton-11.0-next".into()),
+            version: Some("dolphin-proton-11.0-test".into()),
+            latest_version: Some("dolphin-proton-11.0-next".into()),
             update_available: true,
             health: dolphin_domain::ProtonHealth::Healthy,
             ..Default::default()
@@ -325,8 +325,8 @@ impl LauncherBackend for StubBackend {
         }
         ready(Ok(NativeProtonStatus {
             installed: true,
-            version: Some("hyperx-proton-11.0-next".into()),
-            latest_version: Some("hyperx-proton-11.0-next".into()),
+            version: Some("dolphin-proton-11.0-next".into()),
+            latest_version: Some("dolphin-proton-11.0-next".into()),
             update_available: false,
             health: dolphin_domain::ProtonHealth::Healthy,
             ..Default::default()
@@ -345,7 +345,7 @@ impl LauncherBackend for StubBackend {
         }
         ready(Ok(NativeProtonStatus {
             installed: true,
-            version: Some("hyperx-proton-11.0-test".into()),
+            version: Some("dolphin-proton-11.0-test".into()),
             health: dolphin_domain::ProtonHealth::Healthy,
             ..Default::default()
         }))

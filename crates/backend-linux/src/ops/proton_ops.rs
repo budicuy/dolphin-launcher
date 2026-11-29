@@ -11,8 +11,8 @@ use dolphin_domain::{
     RunningState,
 };
 use dolphin_game_launcher::{
-    is_version_newer, probe_hyperx_proton_for_settings, resolve_proton_install_base,
-    validate_hyperx_proton_root_deep,
+    is_version_newer, probe_dolphin_proton_for_settings, resolve_proton_install_base,
+    validate_dolphin_proton_root_deep,
 };
 use dolphin_storage::fast_startup::StartupSyncCache;
 use serde::Deserialize;
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use crate::{LinuxBackend, LinuxBackendInner};
 
 pub const DEFAULT_PROTON_MANIFEST_URL: &str =
-    "https://github.com/budicuy/hyperx-proton/releases/latest/download/latest.json";
+    "https://github.com/budicuy/dolphin-proton/releases/latest/download/latest.json";
 
 #[derive(Debug, Clone, Deserialize)]
 #[allow(dead_code)]
@@ -75,7 +75,7 @@ pub(crate) fn current_exe_dir() -> Option<PathBuf> {
 }
 
 fn manifest_url() -> String {
-    std::env::var("HYPERX_PROTON_MANIFEST_URL")
+    std::env::var("DOLPHIN_PROTON_MANIFEST_URL")
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -83,13 +83,13 @@ fn manifest_url() -> String {
 }
 
 fn has_env_proton_override() -> bool {
-    std::env::var_os("HYPERX_PROTON_PATH")
+    std::env::var_os("DOLPHIN_PROTON_PATH")
         .filter(|v| !v.is_empty())
         .is_some()
 }
 
 fn is_auto_download_disabled() -> bool {
-    std::env::var("HYPERX_PROTON_NO_AUTO_DOWNLOAD")
+    std::env::var("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD")
         .map(|v| v.trim() == "1")
         .unwrap_or(false)
 }
@@ -119,7 +119,7 @@ pub fn classify_proton_error(raw: &str) -> String {
             .to_string();
     }
     if lower.contains("timed out") || lower.contains("timeout") {
-        return "Koneksi timeout saat menghubungi server HyperX-Proton.".to_string();
+        return "Koneksi timeout saat menghubungi server Dolphin Proton.".to_string();
     }
     if lower.contains("dns")
         || lower.contains("failed to lookup")
@@ -131,23 +131,23 @@ pub fn classify_proton_error(raw: &str) -> String {
         return format!("Cannot connect to server (check internet/DNS connection): {raw}");
     }
     if lower.contains("no space left") || lower.contains("enospc") {
-        return "Ruang penyimpanan penuh (disk penuh) saat memasang HyperX-Proton.".to_string();
+        return "Ruang penyimpanan penuh (disk penuh) saat memasang Dolphin Proton.".to_string();
     }
     if lower.contains("permission denied") || lower.contains("eacces") || lower.contains("eperm") {
-        return format!("Write permission denied on HyperX-Proton target folder: {raw}");
+        return format!("Write permission denied on Dolphin Proton target folder: {raw}");
     }
     if lower.contains("tar") || lower.contains("zstd") || lower.contains("corrupt") {
-        return format!("HyperX-Proton archive is corrupted or invalid: {raw}");
+        return format!("Dolphin Proton archive is corrupted or invalid: {raw}");
     }
-    format!("Failed to process HyperX-Proton: {raw}")
+    format!("Failed to process Dolphin Proton: {raw}")
 }
 
 fn classify_io_error(err: &std::io::Error) -> String {
     if err.raw_os_error() == Some(28) {
-        return "Ruang penyimpanan penuh (disk penuh) saat memasang HyperX-Proton.".to_string();
+        return "Ruang penyimpanan penuh (disk penuh) saat memasang Dolphin Proton.".to_string();
     }
     if err.kind() == std::io::ErrorKind::PermissionDenied {
-        return format!("Write permission denied on HyperX-Proton target folder: {err}");
+        return format!("Write permission denied on Dolphin Proton target folder: {err}");
     }
     classify_proton_error(&err.to_string())
 }
@@ -346,25 +346,25 @@ fn extract_and_install_atomic(
         }
 
         // Locate extracted root (either staging_dir directly or single top-level directory)
-        let extracted_root = if staging_dir.join("hyperx-native.json").is_file() {
+        let extracted_root = if staging_dir.join("dolphin-native.json").is_file() {
             staging_dir.clone()
         } else {
             let mut found = None;
             for entry in std::fs::read_dir(&staging_dir).map_err(|e| classify_io_error(&e))? {
                 let entry = entry.map_err(|e| classify_io_error(&e))?;
                 let p = entry.path();
-                if p.is_dir() && p.join("hyperx-native.json").is_file() {
+                if p.is_dir() && p.join("dolphin-native.json").is_file() {
                     found = Some(p);
                     break;
                 }
             }
             found.ok_or_else(|| {
-                "HyperX-Proton archive does not contain a valid hyperx-native.json.".to_string()
+                "Dolphin Proton archive does not contain a valid dolphin-native.json.".to_string()
             })?
         };
 
         // Deep integrity validation BEFORE touching active `current`
-        validate_hyperx_proton_root_deep(&extracted_root, false).map_err(|e| e.to_string())?;
+        validate_dolphin_proton_root_deep(&extracted_root, false).map_err(|e| e.to_string())?;
 
         let target_version_dir = install_base.join(version);
         if target_version_dir.exists() {
@@ -550,7 +550,7 @@ pub(crate) async fn run_check_proton_update(
 ) -> Result<NativeProtonStatus, BackendError> {
     let default_prefix_dir = current_default_prefix_dir(inner);
     let exe_dir = current_exe_dir();
-    let local = probe_hyperx_proton_for_settings(
+    let local = probe_dolphin_proton_for_settings(
         &inner.config.dirs,
         &default_prefix_dir,
         exe_dir.as_deref(),
@@ -600,26 +600,26 @@ pub(crate) async fn run_proton_install(
             .unwrap_or_else(|p| p.into_inner());
         if running != RunningState::Idle {
             return Err(BackendError::Validation(
-                "Cannot modify HyperX-Proton while a game is running.".to_string(),
+                "Cannot modify Dolphin Proton while a game is running.".to_string(),
             ));
         }
     }
 
     if has_env_proton_override() {
         return Err(BackendError::Validation(
-            "HyperX-Proton dikelola manual via HYPERX_PROTON_PATH (read-only).".to_string(),
+            "Dolphin Proton dikelola manual via DOLPHIN_PROTON_PATH (read-only).".to_string(),
         ));
     }
 
     let Some(_op_guard) = AtomicFlagGuard::try_acquire(&inner.proton_op_in_progress) else {
         return Err(BackendError::Validation(
-            "Another HyperX-Proton operation is already in progress.".to_string(),
+            "Another Dolphin Proton operation is already in progress.".to_string(),
         ));
     };
 
     let default_prefix_dir = current_default_prefix_dir(&inner);
     let exe_dir = current_exe_dir();
-    let previous = probe_hyperx_proton_for_settings(
+    let previous = probe_dolphin_proton_for_settings(
         &inner.config.dirs,
         &default_prefix_dir,
         exe_dir.as_deref(),
@@ -720,7 +720,7 @@ pub(crate) async fn run_proton_install(
     );
     let _ = sync_cache.save();
 
-    let mut final_status = probe_hyperx_proton_for_settings(
+    let mut final_status = probe_dolphin_proton_for_settings(
         &inner.config.dirs,
         &default_prefix_dir,
         exe_dir.as_deref(),
@@ -732,7 +732,7 @@ pub(crate) async fn run_proton_install(
 
     emit_proton_status(&inner, final_status.clone());
     inner.emit(BackendEvent::info_toast(format!(
-        "HyperX-Proton {} installed successfully",
+        "Dolphin Proton {} installed successfully",
         manifest.version
     )));
 
@@ -753,7 +753,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
     }
 
     let exe_dir = current_exe_dir();
-    let local = probe_hyperx_proton_for_settings(
+    let local = probe_dolphin_proton_for_settings(
         &inner.config.dirs,
         &default_prefix_dir,
         exe_dir.as_deref(),
@@ -764,7 +764,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
         ProtonHealth::NotInstalled => {
             if !local.externally_managed && !no_auto {
                 inner.emit(BackendEvent::info_toast(
-                    "Downloading HyperX-Proton automatically...",
+                    "Downloading Dolphin Proton automatically...",
                 ));
                 let _ = run_proton_install(Arc::clone(&inner), false).await;
             }
@@ -775,7 +775,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                 .as_deref()
                 .unwrap_or("runtime files missing/corrupted");
             inner.emit(BackendEvent::error_toast(
-                "HyperX-Proton is corrupted. Open Settings -> Repair.",
+                "Dolphin Proton is corrupted. Open Settings -> Repair.",
                 detail,
             ));
         }
@@ -798,7 +798,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     if update_avail && sync_cache.should_notify_proton_update(&manifest.version) {
                         sync_cache.mark_proton_notified(&manifest.version);
                         eprintln!(
-                            "[proton_ops] HyperX-Proton update available: {} -> {}",
+                            "[proton_ops] Dolphin Proton update available: {} -> {}",
                             local.version.as_deref().unwrap_or("-"),
                             manifest.version
                         );

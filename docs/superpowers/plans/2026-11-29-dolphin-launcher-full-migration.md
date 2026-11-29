@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Eksekusi dengan Swarm-driven (`gemini-4-hydrogen-medium` / `gemini-4-hydrogen-low` sesuai pilihan user + verifier `gemini-4-neon-high`). Langkah menggunakan sintaks checkbox (`- [ ]`).
 
-**Goal:** Memigrasikan seluruh nama proyek, 31 workspace crates, binary, simbol kode, env vars, path XDG, format video `.dlvid`, aset, skrip, CI, dokumentasi `docs/superpowers/`, data XDG lokal user, repo GitHub (`budicuy/dolphin-launcher`), dan folder proyek lokal dari **brand lama launcher** ke **Dolphin Launcher**, dengan pengecualian tegas untuk **HyperX-Proton**.
+**Goal:** Memigrasikan seluruh nama proyek, 31 workspace crates, binary, simbol kode, env vars, path XDG, format video `.dlvid`, aset, skrip, CI, dokumentasi `docs/superpowers/`, data XDG lokal user, repo GitHub (`budicuy/dolphin-launcher`), dan folder proyek lokal dari **brand lama launcher** ke **Dolphin Launcher**, dengan pengecualian tegas untuk **runtime Proton yang dimigrasi di fase 2**.
 
 **Architecture:** Eksekusi 3 worker paralel non-overlapping pada Wave 1 (Core/App/Components, 19 Backend/Game Crates, UI/Assets/Scripts/CI), dilanjutkan Wave 2 sapuan selektif 63 file `docs/superpowers/`, lalu audit ketat zero-leak & full verification oleh `gemini-4-neon-high`, dan ditutup migrasi data XDG lokal + rename GitHub repo & folder lokal.
 
@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- **Strict Proton Allowlist:** Segala kecocokan pola `hyperx-proton` / `hyperx_proton` (case-insensitive) dan `hyperx-native.json` **TIDAK BOLEH diubah** (termasuk `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `runners/HyperX-Proton`, `probe_hyperx_proton*`, `validate_hyperx_proton*`, label UI Proton, serta nama file `docs/superpowers/*/2026-11-26-hyperx-proton-*`).
+- **Strict Proton Allowlist:** Segala kecocokan pola runtime Proton lama dan file metadata native Proton lama **TIDAK BOLEH diubah pada tahap ini** (dimigrasi di fase 2 ke Dolphin Proton, termasuk URL repo Proton, env vars Proton, direktori `runners/` Proton, helper `probe_*`/`validate_*` Proton, label UI Proton, serta nama file spec/plan Proton `2026-11-26-*`).
 - **Strict Zero-Leak Audit Gate:** Di luar Allowlist Proton di atas, audit `rg` dan `find` untuk nama brand lama dan format video lama wajib mengembalikan **0 baris**.
 - **Safe `--uninstall` Invariant:** Karena `$XDG_DATA_HOME/dolphin-launcher` kini menampung `bin/`/`meta.json` sekaligus `games/`/`prefixes/`, `--uninstall` standar **dilarang** `rm -rf $XDG_DATA_HOME/dolphin-launcher` — hanya menghapus `bin/`, `meta.json`, `.staging-*`, symlink `~/.local/bin/dolphin-launcher`, `.desktop`, dan 8 icon `hicolor`; `--purge-data` juga tetap menjaga `games/` & `prefixes/`.
 - **Zero new external Cargo dependencies.**
@@ -22,7 +22,7 @@
 
 1. **`--uninstall` standar pada `$XDG_DATA_HOME/dolphin-launcher` yang berisi `games/` & `prefixes/`:** Wajib hanya menghapus `bin/`, `meta.json`, `.staging-*` dan menjaga `games/` serta `prefixes/` 100% utuh (diuji di Task 1 & Task 3).
 2. **Validitas biner `.dlvid` (`DLVID001`) setelah konversi:** `startup.dlvid` & `mode_transition.dlvid` wajib lolos decode header + frame + audio pada `cargo test -p dolphin-video-player --test bundled_assets` (diuji di Task 1 & Task 3).
-3. **Kontrak Proton tetap utuh 100%:** `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `runners/HyperX-Proton`, dan `hyperx-native.json` tidak boleh ikut ter-replace; seluruh test `proton_updater_e2e` dan `proton_locator_and_integrity` wajib lulus (diuji di Task 2).
+3. **Kontrak Proton tetap utuh 100% pada fase 1:** URL repo Proton, env vars Proton, direktori `runners/` Proton, dan file metadata native Proton tidak boleh ikut ter-replace pada fase 1 (dimigrasi di fase 2); seluruh test `proton_updater_e2e` dan `proton_locator_and_integrity` wajib lulus (diuji di Task 2).
 4. **Zero-leak `rg` & `find` lintas seluruh repo (termasuk `docs/superpowers/`):** Memastikan tidak ada satu pun referensi brand launcher lama atau format video lama non-Proton tersisa di kode, komentar, aset, skrip, CI, maupun dokumen (diuji di Task 4 & Verifier).
 5. **Migrasi data XDG lokal `7.1 GB` & rewrite `config.json`:** Tidak boleh menimpa `bin/`/`meta.json` yang sudah ada di `~/.local/share/dolphin-launcher` maupun memutus path `default_prefix_dir` / `prefix_path` (diverifikasi di Task 5).
 
@@ -46,7 +46,7 @@
 
 - [ ] **Step 1: Perbarui `Cargo.toml` root + `Cargo.toml` di `app/`, `components/`, dan 10 core crates**
 - [ ] **Step 2: Migrasi simbol, XDG paths, env vars, `DolphinTray`, `DolphinManagedManifest`, `DLVID001`/`Dlvid*`, `DEFAULT_RELEASE_REPO`, dan safe `perform_uninstall`**
-  - Pertahankan Allowlist Proton (`HyperX-Proton`, `runners/HyperX-Proton`, `hyperx-proton-*`).
+  - Pertahankan Allowlist runtime Proton yang dimigrasi di fase 2.
   - Tambahkan/perbarui test di `crates/self-updater/tests/updater_integration.rs` yang membuktikan `perform_uninstall(..., purge_data = false)` menjaga `games/` & `prefixes/` yang berada di dalam `$XDG_DATA_HOME/dolphin-launcher`!
 - [ ] **Step 3: Verifikasi zero-leak `rg` pada scope Task 1**
 
@@ -59,7 +59,7 @@
 
 **Interfaces:**
 - Consumes: `dolphin-domain`, `dolphin-backend-api`, `dolphin-storage`, `dolphin-self-updater`, `dolphin-system-tray`, `dolphin-notifications`, `dolphin-user-profile`, `dolphin-launcher-settings` (Task 1).
-- Produces: 19 crates `dolphin-*` dengan 100% import `dolphin_*`, fixture path `dolphin-launcher`, dan 100% Allowlist Proton (`HyperX-Proton`, `HYPERX_PROTON_*`, `budicuy/hyperx-proton`, `hyperx-native.json`) utuh.
+- Produces: 19 crates `dolphin-*` dengan 100% import `dolphin_*`, fixture path `dolphin-launcher`, dan 100% Allowlist runtime Proton (yang dimigrasi di fase 2) tetap utuh pada fase 1.
 
 - [ ] **Step 1: Rename paket & dependency di 19 `Cargo.toml` dari prefix lama → `dolphin-*`**
 - [ ] **Step 2: Migrasi seluruh import `use` prefix lama, komentar/docstring launcher, dan hardcoded test paths (`~/.config/dolphin-launcher`, `~/.local/share/dolphin-launcher`, `DolphinManagedManifest`) sambil menjaga ketat seluruh simbol/string/URL Proton**
@@ -96,13 +96,13 @@
 ### Task 4: Selective Migration of `docs/superpowers/` (63 Files) & Repo-Wide Zero-Leak Audit
 
 **Files:**
-- Modify: `docs/superpowers/specs/*.md`, `docs/superpowers/plans/*.md` (semua 63 file; nama file `2026-11-26-hyperx-proton-*` dipertahankan karena Allowlist Proton)
+- Modify: `docs/superpowers/specs/*.md`, `docs/superpowers/plans/*.md` (semua 63 file; nama file spec/plan Proton `2026-11-26-*` dipertahankan pada fase 1 karena Allowlist Proton yang dimigrasi di fase 2)
 
 **Interfaces:**
 - Consumes: konvensi final dari Tasks 1–3 (`dolphin-launcher`, `dolphin-*`, `Dolphin Launcher`, `budicuy/dolphin-launcher`, `.dlvid`/`DLVID001`).
 - Produces: 0 hit brand lama / format video lama non-Proton di seluruh repo.
 
-- [ ] **Step 1: Sapuan selektif seluruh 63 file di `docs/superpowers/` mengganti referensi Launcher lama ke Dolphin Launcher / `dolphin-*` / `budicuy/dolphin-launcher` / `.dlvid` sambil menjaga 100% Allowlist Proton (`hyperx-proton` / `hyperx_proton` & `hyperx-native.json`)**
+- [ ] **Step 1: Sapuan selektif seluruh 63 file di `docs/superpowers/` mengganti referensi Launcher lama ke Dolphin Launcher / `dolphin-*` / `budicuy/dolphin-launcher` / `.dlvid` sambil menjaga 100% Allowlist runtime Proton (yang dimigrasi di fase 2)**
 - [ ] **Step 2: Jalankan kedua perintah audit zero-leak repo-wide (`rg` dan `find`) — wajib 0 baris!**
 
 ---

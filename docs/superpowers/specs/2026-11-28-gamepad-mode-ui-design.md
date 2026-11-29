@@ -84,7 +84,7 @@ Dolphin Launcher saat ini memiliki antarmuka **Classic Desktop Mode** (sidebar v
   - **After Launch Action:** `System Tray` / `Keep Open` / `Exit Launcher`.
   - **Downloads:** `Workers (1–8)`, `Speed Limit (KB/s)`, toggle `Download while playing`.
   - **Paths & Storage:** `Default Install Directory`, `Default Prefix Directory`.
-  - **Runner:** Status `HyperX-Proton` + `Check Update` / `Repair`.
+  - **Runner:** Status `Dolphin Proton` + `Check Update` / `Repair`.
   - **Prefix Management:** Daftar prefix (`SHARED` / custom) beserta aksi inspeksi/hapus dengan konfirmasi aman.
 
 ---

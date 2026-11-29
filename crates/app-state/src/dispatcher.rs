@@ -393,8 +393,8 @@ mod tests {
         // 9. NativeProtonUpdated, GlobalSettingsUpdated, PrefixesUpdated
         let proton_status = NativeProtonStatus {
             installed: true,
-            version: Some("hyperx-proton-11.0".into()),
-            path: Some("/usr/share/hyperx-proton".into()),
+            version: Some("dolphin-proton-11.0".into()),
+            path: Some("/usr/share/dolphin-proton".into()),
             ..Default::default()
         };
         assert_eq!(

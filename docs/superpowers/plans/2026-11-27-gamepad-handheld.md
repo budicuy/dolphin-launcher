@@ -351,7 +351,7 @@
     - `Popup Notif`: `On` / `Off`
     - `Downloads`: `WorkersText`, `SpeedLimitText`, `SaveDownloads`, `AllowWhilePlayingToggle`
     - `Paths & Storage`: `InstallDirText`, `InstallDirBrowse`, `PrefixDirText`, `PrefixDirBrowse`, `SavePaths`
-    - `HyperX-Proton`: tombol aksi Proton yang sedang aktif/enabled (install/update/verify/reinstall)
+    - `Dolphin Proton`: tombol aksi Proton yang sedang aktif/enabled (install/update/verify/reinstall)
     - `Prefix Management`: jika `confirm_delete_prefix` atau `confirm_delete_game_in_prefix` aktif, trap fokus pada pasangan `[Cancel, Confirm]` inline banner; selain itu per-prefix `Delete` dan per-game `Delete Data`.
   - Integrasikan `TwoStageEditState` untuk `WorkersText`, `SpeedLimitText`, `InstallDirText`, `PrefixDirText` sehingga `B` keluar edit dulu.
   - `cancel_inline_confirmation`: membatalkan `confirm_delete_prefix` atau `confirm_delete_game_in_prefix` dan mengembalikan `true`.

@@ -14,7 +14,7 @@
 
 - Lokasi proyek terpisah: `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` — **dilarang** memindahkan atau mengubah file asli di repo `dolphin-launcher` maupun proyek `dolpin-startup-video` / `dolpin-transition-enter-gamepad`.
 - Resolusi & framerate: `1920×1080` (`16:9`), `fps: 60`, `qp: 20`, total durasi persis **`120.0s`** (`5+10+17+14+15+6+21+19+13 = 120.0s`).
-- Nama brand konsisten di seluruh video: **`Dolphin Launcher`** (dengan huruf `h`), nama runner **`Proton`** (bukan `HyperX-Proton`), dan tidak boleh ada teks `"Dolphin Launcher"` yang tersisa terlihat di frame mana pun.
+- Nama brand konsisten di seluruh video: **`Dolphin Launcher`** (dengan huruf `h`), nama runner **`Proton`** (bukan nama brand Proton lama), dan tidak boleh ada teks brand lama yang tersisa terlihat di frame mana pun.
 - **Pertahankan 100% desain UI asli:** Seluruh layar produk memakai screenshot asli `/usr/local/bin/dolphin-launcher` dan potongan layer PNG lossless (`assets/crops/`) — jangan menggambar ulang UI dari nol.
 - **Tema Panggung:** Dark SaaS Stage (`#070911` obsidian gelap + pendaran `#F33CE9` magenta, `#7C3AED` violet, `#60EFFF` cyan + tipografi putih `#F8FAFC`, font lokal `Inter` & `JetBrains Mono`).
 - **Nol Audio PS5:** `footage/mode-transition.mp4` hanya dipakai trek videonya; seluruh audio berasal dari `audio/soundtrack.wav` (upbeat SaaS 118 BPM) + `audio/ui-accents.wav` (aksen SaaS halus).
@@ -45,7 +45,7 @@
 **Interfaces:**
 - Consumes: `/usr/local/bin/dolphin-launcher`, `~/.config/dolphin-launcher/config.json` (read/temp-backup/restore), `/home/budicuy/Dokumen/PROJEK/dolpin-transition-enter-gamepad/out/dolpin-transition-1080p60.mp4`, `/home/budicuy/Dokumen/PROJEK/dolpin-startup-video/assets/layers/{emblem,heart}.png`, `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/assets/fonts/*.ttf`.
 - Produces:
-  - 11 screenshot bersih 16:9 di `assets/screenshots/`: `classic-home-genshin.png`, `classic-home-wuwa.png`, `classic-home-hsr.png`, `classic-home-zzz.png`, `classic-island-menu.png`, `classic-global-settings.png`, `classic-download-wizard.png`, `classic-game-settings.png`, `gamepad-home.png`, `gamepad-detail.png`, `gamepad-settings.png` (semua bebas OS bar, titlebar `"Dolphin Launcher"`, dan teks `"HyperX-Proton"` sudah dibersihkan rapi jadi `"Proton"` / `"Dolphin Launcher"` di area teks terkait tanpa mengubah desain UI!).
+  - 11 screenshot bersih 16:9 di `assets/screenshots/`: `classic-home-genshin.png`, `classic-home-wuwa.png`, `classic-home-hsr.png`, `classic-home-zzz.png`, `classic-island-menu.png`, `classic-global-settings.png`, `classic-download-wizard.png`, `classic-game-settings.png`, `gamepad-home.png`, `gamepad-detail.png`, `gamepad-settings.png` (semua bebas OS bar, titlebar `"Dolphin Launcher"`, dan teks brand Proton lama sudah dibersihkan rapi jadi `"Proton"` / `"Dolphin Launcher"` di area teks terkait tanpa mengubah desain UI!).
   - Layer crop lossless di `assets/crops/` + `assets/crops/manifest.json` berisi `{ "<name>": { "file": "...", "source": "...", "x": int, "y": int, "w": int, "h": int, "src_w": int, "src_h": int } }` (minimal: `sidebar.png`, `island-pill.png`, `island-panel.png`, `download-panel.png`, `proton-card.png`, `prefix-card.png`, `gamepad-carousel.png`, `gamepad-settings-pane.png`).
   - `assets/brand/flathub-logo.svg` & `assets/brand/flathub-badge-en.svg` (SVG resmi valid), `assets/brand/emblem.png`, `assets/brand/heart.png`, `assets/fonts/*.ttf`, `footage/mode-transition.mp4`.
 
@@ -62,7 +62,7 @@ Salin (jangan pindahkan!) `emblem.png`, `heart.png`, `Inter-*.ttf`, `JetBrainsMo
 
 - [ ] **Step 3: Buat `scripts/crop_ui_layers.py` untuk masking teks lama & memotong layer UI presisi**
 
-- Bersihkan/samarkan rapi (pakai sampling warna latar lokal + font `Inter` lokal) jika ada teks `"Dolphin Launcher"`, `"HyperX-Proton"` → `"Proton"`, atau username `/home/budicuy` → `~/Games` pada screenshot terkait (Review Focus #1).
+- Bersihkan/samarkan rapi (pakai sampling warna latar lokal + font `Inter` lokal) jika ada teks brand launcher/Proton lama → `"Proton"`, atau username `/home/budicuy` → `~/Games` pada screenshot terkait (Review Focus #1).
 - Potong layer-layer kunci ke `assets/crops/*.png` dan tulis `assets/crops/manifest.json` lengkap dengan koordinat sumber `(x, y, w, h, src_w, src_h)`.
 
 - [ ] **Step 4: Verifikasi seluruh aset Task 1**

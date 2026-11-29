@@ -3,11 +3,11 @@
 Tanggal: 2026-11-27
 Repo terdampak:
 - `dolphin-launcher` (`/home/budicuy/Dokumen/PROJEK/dolphin-launcher`)
-- `hyperx-proton` (`/home/budicuy/Dokumen/PROJEK/hyperx-proton`)
+- `dolphin-proton` (`/home/budicuy/Dokumen/PROJEK/dolphin-proton`)
 
 ## 1. Tujuan
 
-Membereskan seluruh temuan ketidaksesuaian tipe data dari hasil audit Swarm di `dolphin-launcher` dan `hyperx-proton` dengan jaminan **100% kompatibilitas mundur** terhadap `config.json`, `active-session.json`, `.state` download, dan `hyperx-native.json` yang sudah ada di disk.
+Membereskan seluruh temuan ketidaksesuaian tipe data dari hasil audit Swarm di `dolphin-launcher` dan `dolphin-proton` dengan jaminan **100% kompatibilitas mundur** terhadap `config.json`, `active-session.json`, `.state` download, dan `dolphin-native.json` yang sudah ada di disk.
 
 ---
 
@@ -49,7 +49,7 @@ Semua pembagian rasio byte `u64 / u64` wajib dilakukan dalam **`f64`** terlebih 
 - `PersistedSessionInfo` (`crates/game-launcher/src/lib.rs`): ubah `wineprefix`, `proton_path`, `executable` dari `String` → `PathBuf` (serialisasi JSON tetap string identik).
 - `PersistedDownloadState` (`crates/game-downloader/src/lib.rs`): ubah `install_dir: PathBuf` dan `created_files: Vec<PathBuf>` (serialisasi JSON tetap identik).
 - `crates/domain`: tambah helper terpusat `pub fn is_version_synced(version: &str) -> bool` agar logika pengecekan sentinel `""` / `"imported"` / `"unknown"` tidak tersebar di `storage` dan `ui`.
-- `hyperx-proton`:
+- `dolphin-proton`:
   - `src/config.rs`: ubah `ProtonNativeManifest::runner_mode` dari `String` → enum `RunnerMode` (`#[serde(rename_all = "lowercase")] pub enum RunnerMode { Native }`), yang otomatis menolak mode invalid saat deserialisasi JSON.
   - `src/rules.rs`: ubah `EnsureFileRule::{if_exists_rel, create_rel}` dari `String` → `PathBuf`.
   - `src/doctor.rs`: ubah `find_host_lib(...)` mengembalikan `Option<PathBuf>`.
@@ -60,11 +60,11 @@ Semua pembagian rasio byte `u64 / u64` wajib dilakukan dalam **`f64`** terlebih 
 
 Semua perubahan di bawah ini **100% kompatibel** dengan file JSON lama di disk:
 1. **`download_workers: u8`** (`1..=8`, default `6`) pada `PersistedGlobalSettings`, `GlobalSettings`, `GlobalSettingsPatch`, `launcher-settings`, `game-downloader/pool_and_limiter.rs`, `backend-linux`, dan `ui`.
-2. **`schema_version: u8`** pada `ConfigFileSchema` (`crates/storage/src/store.rs`), `ProtonReleaseManifest` (`crates/backend-linux/src/ops/proton_ops.rs`), `ProtonNativeManifest` (`crates/game-launcher/src/lib.rs` dan `hyperx-proton/src/config.rs`).
+2. **`schema_version: u8`** pada `ConfigFileSchema` (`crates/storage/src/store.rs`), `ProtonReleaseManifest` (`crates/backend-linux/src/ops/proton_ops.rs`), `ProtonNativeManifest` (`crates/game-launcher/src/lib.rs` dan `dolphin-proton/src/config.rs`).
 3. **`sort_order: u16`** pada `PersistedInstall` (`crates/storage/src/store.rs`) dan `InstallCard` (`crates/domain/src/library.rs`) — integer fixed-width untuk JSON alih-alih `usize`.
 4. **`unread_count: u16`** pada `NotificationState` (`crates/notifications/src/state.rs`), `SessionStore` (`crates/app-state/src/session.rs`), dan `ui/src/dynamic_island/mod.rs` (dibatasi `MAX_NOTIFICATION_HISTORY = 200`).
 5. **Persentase `pct: u8` + `.round()`** di `crates/home-stage/src/overlays.rs`, `ui/src/dynamic_island/mod.rs`, `ui/src/dynamic_island/panels/settings_panel/sections.rs`, dan `ui/src/dynamic_island/panels/downloads_panel.rs` (memperbaiki bug truncation di `downloads_panel.rs`).
-6. **`hyperx-proton` (`src/main.rs`, `src/doctor.rs`):**
+6. **`dolphin-proton` (`src/main.rs`, `src/doctor.rs`):**
    - `TARGET_NOFILE_SOFT: libc::rlim_t` dan `raise_nofile_limit(target_soft: libc::rlim_t) -> Option<libc::rlim_t>`.
    - Konversi exit code: `(code & 0xff) as u8` agar bit bawah exit code POSIX tidak terlumati menjadi `1`.
    - `MIN_GLIBC_VERSION: (u16, u16)` dan `parse_glibc_version -> Option<(u16, u16)>`.
@@ -86,5 +86,5 @@ Semua perubahan di bawah ini **100% kompatibel** dengan file JSON lama di disk:
    - Presisi rasio `u64 -> f64 -> f32` untuk angka > 16.7 MB (mis. 50 GB download, 500 MB/s NVMe chart).
    - `capped_prealloc_capacity` menahan `Content-Length` raksasa (`u64::MAX` → `16 MiB`), dan varint overflow di `cdn-sophon` menghasilkan `BackendError::Validation`.
    - `WuwaQualityTier` parsing/serialization backward-compat (`""` → `None`, `"sd"`/`"hd"`/`"uhd"` → `Some(...)`).
-   - `download_workers: u8`, `schema_version: u8`, `sort_order: u16`, `unread_count: u16`, `pct: u8` rounding, `RunnerMode::Native`, `PathBuf` round-trip JSON, dan exit code `(code & 0xff) as u8` di `hyperx-proton`.
-2. Full clippy (`-D warnings`) + full test suite di kedua repo (`dolphin-launcher` & `hyperx-proton`), audit verifier `gemini-4-neon-high`, lalu build release + install lokal + commit lokal.
+   - `download_workers: u8`, `schema_version: u8`, `sort_order: u16`, `unread_count: u16`, `pct: u8` rounding, `RunnerMode::Native`, `PathBuf` round-trip JSON, dan exit code `(code & 0xff) as u8` di `dolphin-proton`.
+2. Full clippy (`-D warnings`) + full test suite di kedua repo (`dolphin-launcher` & `dolphin-proton`), audit verifier `gemini-4-neon-high`, lalu build release + install lokal + commit lokal.

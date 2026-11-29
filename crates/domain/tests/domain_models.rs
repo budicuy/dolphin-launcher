@@ -155,8 +155,8 @@ fn builtin_catalog_and_new_events_work() {
 
     let native_status = NativeProtonStatus {
         installed: true,
-        version: Some("hyperx-proton-11.0-20261125".into()),
-        path: Some("/usr/share/hyperx-proton".into()),
+        version: Some("dolphin-proton-11.0-20261125".into()),
+        path: Some("/usr/share/dolphin-proton".into()),
         health: dolphin_domain::ProtonHealth::Healthy,
         ..Default::default()
     };

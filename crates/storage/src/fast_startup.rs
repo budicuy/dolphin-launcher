@@ -82,7 +82,7 @@ impl StartupSyncCache {
             .insert(game_id.to_string(), now_s);
     }
 
-    /// Returns `true` if HyperX-Proton update check is missing or older than [`METADATA_SYNC_TTL_SECS`].
+    /// Returns `true` if Dolphin Proton update check is missing or older than [`METADATA_SYNC_TTL_SECS`].
     pub fn should_sync_proton(&self, now_s: u64) -> bool {
         if self.state.last_proton_check_unix == 0 {
             return true;
@@ -90,7 +90,7 @@ impl StartupSyncCache {
         now_s.saturating_sub(self.state.last_proton_check_unix) >= METADATA_SYNC_TTL_SECS
     }
 
-    /// Records the timestamp and latest release metadata for HyperX-Proton.
+    /// Records the timestamp and latest release metadata for Dolphin Proton.
     pub fn mark_proton_synced(
         &mut self,
         now_s: u64,
@@ -102,7 +102,7 @@ impl StartupSyncCache {
         self.state.cached_proton_release_notes = release_notes;
     }
 
-    /// Returns the cached `(latest_version, release_notes)` for HyperX-Proton.
+    /// Returns the cached `(latest_version, release_notes)` for Dolphin Proton.
     pub fn cached_proton_latest(&self) -> (Option<&str>, Option<&str>) {
         (
             self.state.cached_proton_latest_version.as_deref(),
@@ -185,14 +185,14 @@ mod tests {
         let mut cache = StartupSyncCache::load(tmp.path());
         assert!(cache.should_sync_proton(now));
         assert_eq!(cache.cached_proton_latest(), (None, None));
-        assert!(cache.should_notify_proton_update("hyperx-proton-11.0-20261201"));
+        assert!(cache.should_notify_proton_update("dolphin-proton-11.0-20261201"));
 
         cache.mark_proton_synced(
             now,
-            Some("hyperx-proton-11.0-20261201".into()),
+            Some("dolphin-proton-11.0-20261201".into()),
             Some("DXVK update".into()),
         );
-        cache.mark_proton_notified("hyperx-proton-11.0-20261201");
+        cache.mark_proton_notified("dolphin-proton-11.0-20261201");
         cache.save().unwrap();
 
         let reloaded = StartupSyncCache::load(tmp.path());
@@ -200,9 +200,9 @@ mod tests {
         assert!(reloaded.should_sync_proton(now + METADATA_SYNC_TTL_SECS));
         assert_eq!(
             reloaded.cached_proton_latest(),
-            (Some("hyperx-proton-11.0-20261201"), Some("DXVK update"))
+            (Some("dolphin-proton-11.0-20261201"), Some("DXVK update"))
         );
-        assert!(!reloaded.should_notify_proton_update("hyperx-proton-11.0-20261201"));
-        assert!(reloaded.should_notify_proton_update("hyperx-proton-11.0-20261205"));
+        assert!(!reloaded.should_notify_proton_update("dolphin-proton-11.0-20261201"));
+        assert!(reloaded.should_notify_proton_update("dolphin-proton-11.0-20261205"));
     }
 }

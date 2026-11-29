@@ -1,4 +1,4 @@
-# Desain Migrasi Total: Brand Lama Launcher → Dolphin Launcher (Kecuali HyperX-Proton)
+# Desain Migrasi Total: Brand Lama Launcher → Dolphin Launcher (Tahap 1: Launcher)
 
 **Tanggal:** 2026-11-29  
 **Status:** Disetujui & Dimigrasi  
@@ -10,10 +10,10 @@
 
 Menghapus seluruh sisa penamaan brand lama launcher, paket workspace lama, dan ekstensi video lama di seluruh proyek (nama repo GitHub, folder proyek lokal, 31 crate workspace, binary, simbol kode, komentar, teks UI, aset, skrip, CI, dokumentasi `docs/superpowers/`, serta data XDG lokal pengguna) dan memigrasikannya secara menyeluruh ke **Dolphin Launcher** / `dolphin-launcher` / `dolphin-*` / `.dlvid`.
 
-**Pengecualian Eksplisit (Ditahan untuk Fase Proton):**
-Segala hal yang merujuk ke runtime **HyperX-Proton** tetap dipertahankan apa adanya. Allowlist audit ketat hanya mengizinkan 2 pola:
-1. Pola Proton (`hyperx-proton` / `hyperx_proton` / `hyperxproton` case-insensitive: `HyperX-Proton`, `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `probe_hyperx_proton*`, `validate_hyperx_proton*`, `runners/HyperX-Proton`, label UI & test Proton).
-2. `hyperx-native.json` (file metadata di dalam arsip `HyperX-Proton`).
+**Pengecualian Eksplisit (Ditahan untuk Fase Proton — dimigrasi di fase 2):**
+Segala hal yang merujuk ke runtime Proton (yang kemudian dimigrasi penuh ke **Dolphin Proton** pada fase 2) tetap dipertahankan pada tahap ini. Allowlist audit ketat hanya mengizinkan 2 pola:
+1. Pola runtime Proton lama (nama brand Proton, URL repo Proton, env vars Proton, helper probe/validate Proton, direktori `runners/` Proton, label UI & test Proton).
+2. File metadata native di dalam arsip runtime Proton lama (yang di fase 2 dimigrasi ke `dolphin-native.json`).
 
 Di luar 2 pola tersebut, **0 kemunculan nama brand lama maupun format video lama** boleh tersisa di seluruh repo.
 
@@ -24,7 +24,7 @@ Di luar 2 pola tersebut, **0 kemunculan nama brand lama maupun format video lama
 | Pendekatan | Ringkasan | Trade-off | Status |
 |---|---|---|---|
 | **A. Migrasi Terstruktur Berbasis Wave Paralel + Strict Regex Gate** | Membagi migrasi kode/aset/infra ke 3 worker paralel non-overlapping (Wave 1), sapuan selektif 63 dokumen `docs/superpowers/` (Wave 2), verifikasi ketat `gemini-4-neon-high` (`rg`/`find` zero-leak + `clippy` + full test suite), lalu migrasi data XDG lokal + rename GitHub repo & folder proyek. | Cepat, zero konflik file antar worker, audit otomatis menjamin 0 kebocoran sambil menjaga Allowlist Proton 100% utuh. | **Dipilih** |
-| **B. Blind Global Find-and-Replace (`sed` seluruh repo)** | Menjalankan replace massal tanpa pemisahan konteks. | Sangat berisiko merusak URL `budicuy/hyperx-proton`, env `HYPERX_PROTON_*`, `hyperx-native.json`, dan nama symbol/case sensitif (PascalCase vs UPPER_SNAKE vs kebab-case). | Ditolak |
+| **B. Blind Global Find-and-Replace (`sed` seluruh repo)** | Menjalankan replace massal tanpa pemisahan konteks. | Sangat berisiko merusak URL repo Proton, env vars Proton, file metadata native Proton, dan nama symbol/case sensitif (PascalCase vs UPPER_SNAKE vs kebab-case). | Ditolak |
 
 ---
 
@@ -39,7 +39,7 @@ Di luar 2 pola tersebut, **0 kemunculan nama brand lama maupun format video lama
   - `User-Agent` HTTP (`crates/storage/src/http_client.rs`): `"dolphin-launcher/0.1"`.
   - Element ID GPUI: prefix lama → `dolphin_root_shell*`.
   - Teks UI: `"Welcome to Dolphin Launcher"`, `"Dolphin Purple"` (`components/src/tokens.rs`), `"Linux compatibility installation managed by Dolphin Launcher."`, `"Uninstalling will remove this installation from Dolphin Launcher..."`.
-- **8 Env Vars Launcher:** env vars config/data/cache/profile/log/ui-child/tray-reopen/skip-tray-session-token lama → `DOLPHIN_*` (sementara `HYPERX_PROTON_*` tetap utuh).
+- **8 Env Vars Launcher:** env vars config/data/cache/profile/log/ui-child/tray-reopen/skip-tray-session-token lama → `DOLPHIN_*` (sementara env vars runtime Proton dipertahankan sampai fase 2).
 - **Aset & Video Format `.dlvid`:**
   - Logo PNG lama → `assets/icons/dolphin-logo.png` (+ update `ui/src/lib.rs`, `assets/ATTRIBUTION.md`, `ui/tests/store_and_assets.rs`).
   - Skrip packer video lama → `scripts/pack_dlvid.py` (`MAGIC = b"DLVID001"`).
@@ -58,7 +58,7 @@ Di luar 2 pola tersebut, **0 kemunculan nama brand lama maupun format video lama
   - `--uninstall --purge-data` dodatkowo menghapus `$XDG_CONFIG_HOME/dolphin-launcher`, `$XDG_CACHE_HOME/dolphin-launcher`, `$XDG_STATE_HOME/dolphin-launcher`, dan `runners/`, `runtime/`, `downloads/`, `active-session.json` di `$XDG_DATA_HOME/dolphin-launcher`, sambil **selalu menjaga** `games/` dan `prefixes/` tetap utuh.
 
 ### 3.3 Dokumen `docs/superpowers/`
-- Seluruh 63 file di `docs/superpowers/{specs,plans}/` dibersihkan secara selektif dari referensi brand launcher lama dan format video lama menuju `dolphin-launcher` / `dolphin-*` / `Dolphin Launcher` / `.dlvid`, dengan menjaga ketat seluruh referensi Allowlist Proton (`HyperX-Proton`, `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `hyperx-native.json`, serta nama file spec/plan `2026-11-26-hyperx-proton-*`).
+- Seluruh 63 file di `docs/superpowers/{specs,plans}/` dibersihkan secara selektif dari referensi brand launcher lama dan format video lama menuju `dolphin-launcher` / `dolphin-*` / `Dolphin Launcher` / `.dlvid`, dengan menjaga referensi runtime Proton yang dimigrasi di fase 2.
 
 ### 3.4 Migrasi Data Lokal Pengguna, Repo GitHub, & Folder Proyek (Pasca-Verifikasi PASS)
 1. **Data Lokal XDG (Zero Data Loss, O(1) move di filesystem sama):**
@@ -74,7 +74,7 @@ Di luar 2 pola tersebut, **0 kemunculan nama brand lama maupun format video lama
 ---
 
 ## 4. Kriteria Selesai (*Definition of Done*)
-1. Audit grep zero-leak repo-wide (di luar Allowlist Proton `hyperx-proton` / `hyperx_proton` & `hyperx-native.json`) → **0 baris**.
+1. Audit grep zero-leak repo-wide (di luar Allowlist runtime Proton yang dimigrasi di fase 2) → **0 baris**.
 2. Audit `find` nama file/direktori zero-leak repo-wide (di luar Allowlist Proton) → **0 baris**.
 3. `cargo clippy --workspace --all-targets -- -D warnings` → **0 warnings**.
 4. `cargo test --workspace` → **100% PASS**.

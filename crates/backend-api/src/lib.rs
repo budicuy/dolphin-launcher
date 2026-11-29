@@ -91,7 +91,7 @@ pub trait LauncherBackend: Send + Sync {
         install_id: &str,
     ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>>;
 
-    // HyperX-Proton Management
+    // Dolphin Proton Management
     fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
     fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;
     fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>>;

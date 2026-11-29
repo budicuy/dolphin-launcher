@@ -36,7 +36,7 @@ use dolphin_domain::{
 };
 
 
-/// Native Linux implementation of [`LauncherBackend`] providing direct `HyperX-Proton`
+/// Native Linux implementation of [`LauncherBackend`] providing direct `Dolphin Proton`
 /// execution and atomic persistence.
 pub struct LinuxBackend {
     pub(crate) inner: Arc<LinuxBackendInner>,
