@@ -69,7 +69,7 @@ impl DownloadPlan {
         match self {
             Self::Sophon(r) => r.required_disk_bytes.max(r.download_size_bytes),
             Self::DirectFiles(r) => r.total_size_bytes,
-            Self::SplitZip(r) => r.required_disk_bytes.max(r.download_size_bytes),
+            Self::SplitZip(r) => r.download_size_bytes.saturating_add(r.unpacked_size_bytes),
         }
     }
 }
@@ -107,6 +107,7 @@ pub mod direct_file_worker;
 pub mod disk_and_hash;
 pub mod pool_and_limiter;
 pub mod sophon_worker;
+pub mod split_zip_worker;
 
 use direct_file_worker::process_direct_file;
 pub use disk_and_hash::{
@@ -458,6 +459,7 @@ pub async fn run_game_download_job_with_shared(
     ));
 
     let mut managed_files: Vec<String> = Vec::new();
+    let mut managed_file_sizes: std::collections::HashMap<String, u64> = Default::default();
     let target_version = plan.version().to_string();
 
     match plan {
@@ -544,10 +546,24 @@ pub async fn run_game_download_job_with_shared(
                 }
             }
         }
-        DownloadPlan::SplitZip(_) => {
-            return Err(BackendError::Validation(
-                "SplitZip worker not yet implemented".to_string(),
-            ));
+        DownloadPlan::SplitZip(rel) => {
+            if let Some((files, sizes)) = split_zip_worker::run_split_zip_job(
+                &http,
+                install_dir,
+                state_dir,
+                &rel,
+                mode,
+                &ctrl,
+                &worker_pool,
+                rate_limiter.as_ref(),
+                &state,
+                &tracker,
+            )
+            .await?
+            {
+                managed_files = files;
+                managed_file_sizes = sizes;
+            }
         }
     }
 
@@ -641,7 +657,7 @@ pub async fn run_game_download_job_with_shared(
         version: manifest_version,
         selected_components: merged_components,
         managed_files: merged_files,
-        file_sizes: Default::default(),
+        file_sizes: managed_file_sizes,
     };
     save_managed_manifest(install_dir, &manifest)?;
     let _ = std::fs::remove_file(state_path);
