@@ -9,10 +9,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::game_manifest::GameManifestRegistry;
-use hyperx_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
-use hyperx_domain::CreateInstallRequest;
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::game_manifest::GameManifestRegistry;
+use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
+use dolphin_domain::CreateInstallRequest;
 
 struct MockServer {
     base_url: String,

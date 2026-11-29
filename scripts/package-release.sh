@@ -9,7 +9,7 @@ CHANNEL="${DOLPHIN_CHANNEL:-}"
 VERSION=""
 TAG=""
 COMMIT=""
-REPO="${DOLPHIN_REPO:-budicuy/hyperx-launcher}"
+REPO="${DOLPHIN_REPO:-budicuy/dolphin-launcher}"
 NOTES=""
 OUT_DIR=""
 

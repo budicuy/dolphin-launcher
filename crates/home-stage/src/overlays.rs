@@ -1,8 +1,8 @@
 //! Pure presentation helpers for HomeStage overlay controls, version badges,
 //! connectivity banners, and active action state resolution.
 
-use hyperx_app_state::QueueState;
-use hyperx_domain::{
+use dolphin_app_state::QueueState;
+use dolphin_domain::{
     AfterLaunchAction, ButtonTone, ButtonType, ConnectivityStatus, GameAction, InstallCard,
     InstallDetails, InstallSettings, JobId, RunningState,
 };
@@ -313,7 +313,7 @@ pub fn resolve_active_action_state(
 
     let has_install = installed_ver != "0.0.0" || has_paused;
 
-    let button_type = hyperx_domain::determine_button_type(hyperx_domain::ButtonDetermineInput {
+    let button_type = dolphin_domain::determine_button_type(dolphin_domain::ButtonDetermineInput {
         has_install,
         installed_version: Some(installed_ver),
         latest_version: Some(latest_ver),
@@ -337,8 +337,8 @@ pub fn resolve_active_action_state(
 
 #[cfg(test)]
 mod tests {
-    use hyperx_app_state::format_speed_bps;
-    use hyperx_domain::{JobProgressSample, QueueJob, QueueSnapshot};
+    use dolphin_app_state::format_speed_bps;
+    use dolphin_domain::{JobProgressSample, QueueJob, QueueSnapshot};
 
     use super::*;
 

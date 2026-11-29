@@ -1,19 +1,19 @@
 [package]
-name = "hyperx-game-downloader"
+name = "dolphin-game-downloader"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_game_downloader"
+name = "dolphin_game_downloader"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-storage = { workspace = true }
-hyperx-queue-engine = { workspace = true }
-hyperx-cdn-kuro = { workspace = true }
-hyperx-cdn-sophon = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-storage = { workspace = true }
+dolphin-queue-engine = { workspace = true }
+dolphin-cdn-kuro = { workspace = true }
+dolphin-cdn-sophon = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

@@ -5,14 +5,14 @@ use gpui::{
     App, Context, ElementId, Focusable, InteractiveElement, ParentElement, Pixels, Point,
     StatefulInteractiveElement, Styled, Window,
 };
-use hyperx_components::tokens::ThemeExt;
-use hyperx_domain::{
+use dolphin_components::tokens::ThemeExt;
+use dolphin_domain::{
     ExternalTarget, GameSettingTab, InstallSettingPatch, OptionalPackAction, VerifyScope,
 };
-use hyperx_game_settings_ctrl::{
+use dolphin_game_settings_ctrl::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
-use hyperx_gamepad::{Direction, GamepadCommand};
+use dolphin_gamepad::{Direction, GamepadCommand};
 
 use super::{EmbeddedNavOutcome, GameSettingsModal, SettingsFocusTarget};
 use crate::gamepad::{
@@ -239,7 +239,7 @@ impl GameSettingsModal {
 
     pub fn select_installed_wuwa_quality(
         &mut self,
-        tier: hyperx_domain::WuwaQualityTier,
+        tier: dolphin_domain::WuwaQualityTier,
         cx: &mut Context<Self>,
     ) {
         if self.ctrl.install_id.is_empty() {
@@ -290,7 +290,7 @@ impl GameSettingsModal {
 
     pub fn request_wuwa_quality_download(
         &mut self,
-        tier: hyperx_domain::WuwaQualityTier,
+        tier: dolphin_domain::WuwaQualityTier,
         cx: &mut Context<Self>,
     ) {
         self.ctrl.pending_quality_download = Some(tier);
@@ -478,7 +478,7 @@ impl GameSettingsModal {
     pub(crate) fn gamepad_focus_ring(
         &self,
         target: SettingsFocusTarget,
-        t: &hyperx_components::tokens::DesignTokens,
+        t: &dolphin_components::tokens::DesignTokens,
         cx: &App,
         child: impl gpui::IntoElement,
     ) -> gpui::Stateful<gpui::Div> {
@@ -924,7 +924,7 @@ impl GameSettingsModal {
                 cx.notify();
             }
             SettingsFocusTarget::WuwaQuality(idx) => {
-                if let Some(&tier) = hyperx_domain::WuwaQualityTier::ALL.get(idx) {
+                if let Some(&tier) = dolphin_domain::WuwaQualityTier::ALL.get(idx) {
                     let is_installed = self
                         .ctrl
                         .installed_optional_packages
@@ -1056,16 +1056,16 @@ impl GameSettingsModal {
         if self.ctrl.install_id.is_empty() {
             return;
         }
-        let normalized = hyperx_domain::normalize_shader_cache_size_gb(size_gb);
+        let normalized = dolphin_domain::normalize_shader_cache_size_gb(size_gb);
         let prev_gb = self.ctrl.active_shader_cache_size_gb;
         self.ctrl.active_shader_cache_size_gb = normalized;
-        let idx = hyperx_game_settings_ctrl::shader_cache_size_index(normalized);
+        let idx = dolphin_game_settings_ctrl::shader_cache_size_index(normalized);
         self.shader_cache_size_dropdown.update(cx, |dd, cx| {
             dd.set_selected_index(Some(idx), cx);
         });
         cx.notify();
 
-        let patch = hyperx_domain::InstallSettingPatch {
+        let patch = dolphin_domain::InstallSettingPatch {
             shader_cache_size_gb: Some(normalized),
             ..Default::default()
         };
@@ -1094,7 +1094,7 @@ impl GameSettingsModal {
                         {
                             modal.ctrl.active_shader_cache_size_gb = prev_gb;
                             let prev_idx =
-                                hyperx_game_settings_ctrl::shader_cache_size_index(prev_gb);
+                                dolphin_game_settings_ctrl::shader_cache_size_index(prev_gb);
                             modal.shader_cache_size_dropdown.update(cx, |dd, cx| {
                                 dd.set_selected_index(Some(prev_idx), cx);
                             });
@@ -1161,7 +1161,7 @@ impl GameSettingsModal {
             || self.ctrl.is_clearing_shader_cache
             || !matches!(
                 self.session.read(cx).running_state,
-                hyperx_domain::RunningState::Idle
+                dolphin_domain::RunningState::Idle
             )
         {
             return;
@@ -1182,7 +1182,7 @@ impl GameSettingsModal {
             || self.ctrl.is_clearing_shader_cache
             || !matches!(
                 self.session.read(cx).running_state,
-                hyperx_domain::RunningState::Idle
+                dolphin_domain::RunningState::Idle
             )
         {
             return;

@@ -1,12 +1,12 @@
 [package]
-name = "hyperx-download-wizard"
+name = "dolphin-download-wizard"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_download_wizard"
+name = "dolphin_download_wizard"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
+dolphin-domain = { workspace = true }

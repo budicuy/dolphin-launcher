@@ -2,22 +2,22 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{AppContext, QuitMode, WindowOptions};
-use hyperx_app::{collect_embedded_fonts, create_configured_session_state};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::LinuxBackend;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::entities::{
+use dolphin_app::{collect_embedded_fonts, create_configured_session_state};
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::LinuxBackend;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
     resolve_profile_dir,
 };
-use hyperx_ui::root_shell::RootShell;
+use dolphin_ui::root_shell::RootShell;
 
 #[test]
 fn profile_frontend_startup_baseline() {
     let t_total = Instant::now();
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
 
     app.run(move |cx| {

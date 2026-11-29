@@ -2,8 +2,8 @@ use gpui::{
     AnyElement, Context, Focusable, InteractiveElement, IntoElement, ParentElement,
     StatefulInteractiveElement, Styled, Window, div, svg,
 };
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens};
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens};
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 
 use crate::entities::{PRESET_AVATAR_PATHS, ProfileAvatar, UserProfile};
 use crate::gamepad::{current_input_mode, cycle_index};

@@ -1,4 +1,4 @@
-//! Canonical byte, throughput, and time formatting utilities for HyperX Gaming Launcher.
+//! Canonical byte, throughput, and time formatting utilities for Dolphin Launcher.
 
 /// Binary scale unit constants (1024 base).
 pub const KB_BYTES: f64 = 1024.0;

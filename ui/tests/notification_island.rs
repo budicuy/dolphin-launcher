@@ -13,15 +13,15 @@ use gpui::{
     ParentElement, Pixels, PlatformInput, QuitMode, Render, Styled, Window, WindowBounds,
     WindowOptions, bounds, div, point, px, size,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{QueueJob, QueueSnapshot};
-use hyperx_components::DesignTokens;
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::dynamic_island::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_domain::{QueueJob, QueueSnapshot};
+use dolphin_components::DesignTokens;
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::dynamic_island::{
     AvatarPathPrompt, ClipboardWriter, IslandHubDeps, IslandMenuTab, IslandMode, LogDirOpener,
     NotificationIsland, format_local_clock_12h, format_local_date_short,
 };
-use hyperx_ui::entities::{
+use dolphin_ui::entities::{
     LibraryEntity, ProfileAvatar, QueueUiEntity, SessionEntity, SessionFileLogger, SessionState,
     UserProfileStore,
 };
@@ -32,7 +32,7 @@ fn make_temp_dir(prefix: &str) -> PathBuf {
         .unwrap_or_default()
         .as_nanos();
     let dir = std::env::temp_dir().join(format!(
-        "hyperx_island_test_{prefix}_{}_{}",
+        "dolphin_island_test_{prefix}_{}_{}",
         std::process::id(),
         nanos
     ));
@@ -87,7 +87,7 @@ fn idle_mode_renders_avatar_clock_and_notification_bell_without_overlap() {
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -179,7 +179,7 @@ fn active_toasts_stack_shows_three_sharp_and_blurs_fourth_plus_with_promotion_an
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -362,7 +362,7 @@ fn history_expanded_opens_log_dir_clears_active_and_clears_history() {
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -478,7 +478,7 @@ fn profile_expanded_imports_photo_via_prompt_selects_preset_rejects_corrupt_and_
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -601,7 +601,7 @@ fn single_morphing_island_expands_with_12h_seconds_date_and_single_profile_avata
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -821,7 +821,7 @@ fn idle_mode_shows_active_game_progress_badge_between_menu_and_bell() {
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -945,7 +945,7 @@ fn menu_tab_switching_does_not_replay_morph_epoch_and_keeps_height_capped() {
     let log_dir_w = log_dir.clone();
     let profile_dir_w = profile_dir.clone();
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -1052,7 +1052,7 @@ fn notification_popup_toggle_and_auto_hide_expiration() {
     let profile_dir_clone = profile_dir.clone();
 
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -1156,7 +1156,7 @@ fn game_download_widens_island_for_two_seconds_then_minimizes() {
     let profile_dir_clone = profile_dir.clone();
 
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.set_global(DesignTokens::default());
@@ -1210,7 +1210,7 @@ fn game_download_widens_island_for_two_seconds_then_minimizes() {
                     // Simulate starting a new game download job in queue.
                     queue.update(cx, |q, cx| {
                         let mut snap = q.snapshot.clone();
-                        snap.running = Some(hyperx_domain::QueueJob {
+                        snap.running = Some(dolphin_domain::QueueJob {
                             id: "job-peek-1".to_string(),
                             install_id: "game-1".to_string(),
                             title: "Stellar Odyssey 1.0 Download".to_string(),

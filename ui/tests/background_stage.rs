@@ -6,14 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{AppContext, Context, IntoElement, QuitMode, Render, Window};
-use hyperx_components::tokens::DesignTokens;
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::gamepad_mode::poster_cache::load_poster_blocking;
-use hyperx_ui::home_stage::background_stage::{BackgroundStage, MAX_BACKGROUND_IMAGE_CACHE};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::gamepad_mode::poster_cache::load_poster_blocking;
+use dolphin_ui::home_stage::background_stage::{BackgroundStage, MAX_BACKGROUND_IMAGE_CACHE};
 
 fn create_temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "hyperx_bg_stage_test_{}_{}",
+        "dolphin_bg_stage_test_{}_{}",
         name,
         std::process::id()
     ));
@@ -33,7 +33,7 @@ fn background_stage_handles_missing_image_without_glitch_transition() {
     let missing_img = temp_dir.join("nonexistent.webp").to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
@@ -101,7 +101,7 @@ fn background_stage_decodes_static_png_caches_and_crossfades_cleanly() {
         .collect();
 
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
@@ -261,7 +261,7 @@ fn background_stage_toggles_detail_focus_dim_cleanly() {
     }
 
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
@@ -332,8 +332,8 @@ fn poster_cache_returns_none_for_missing_or_corrupt_image_and_resizes_valid_png(
 
 #[test]
 fn game_focus_controller_transitions() {
-    use hyperx_domain::RunningState;
-    use hyperx_game_focus::{
+    use dolphin_domain::RunningState;
+    use dolphin_game_focus::{
         GameFocusController, is_game_focus_active, should_pause_clock_ticks,
         should_pause_queue_downloads,
     };
@@ -415,7 +415,7 @@ fn background_stage_holds_active_image_across_rapid_uncached_switches() {
     let path_c = png_c.to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
@@ -486,7 +486,7 @@ fn background_stage_clears_previous_image_on_corrupt_decode() {
     let path_b = corrupt_b.to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
@@ -537,16 +537,16 @@ fn background_stage_clears_previous_image_on_corrupt_decode() {
 fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_removal() {
     use common::StubBackend;
     use gpui::WindowOptions;
-    use hyperx_backend_api::LauncherBackend;
-    use hyperx_gamepad::GamepadCommand;
-    use hyperx_gamepad_ui_ctrl::GamepadSurface;
-    use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-    use hyperx_ui::gamepad_mode::GamepadShell;
-    use hyperx_ui_sfx::UiSfxEngine;
+    use dolphin_backend_api::LauncherBackend;
+    use dolphin_gamepad::GamepadCommand;
+    use dolphin_gamepad_ui_ctrl::GamepadSurface;
+    use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+    use dolphin_ui::gamepad_mode::GamepadShell;
+    use dolphin_ui_sfx::UiSfxEngine;
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
     gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             cx.spawn(async move |cx| {
@@ -666,7 +666,7 @@ fn background_stage_image_for_path_never_returns_stale_previous_image() {
     let path_b = png_b.to_string_lossy().to_string();
 
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());
@@ -735,7 +735,7 @@ fn background_stage_image_for_path_never_returns_stale_previous_image() {
 #[test]
 fn background_stage_set_ambient_paused_toggles_and_is_idempotent() {
     let app = gpui_platform::headless()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit);
     app.run(move |cx| {
         cx.set_global(DesignTokens::default());

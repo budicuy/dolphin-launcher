@@ -6,9 +6,9 @@ use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, div,
 };
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens};
-use hyperx_domain::AfterLaunchAction;
-use hyperx_launcher_settings::after_launch_options;
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens};
+use dolphin_domain::AfterLaunchAction;
+use dolphin_launcher_settings::after_launch_options;
 
 use crate::gamepad::record_focus_bounds;
 

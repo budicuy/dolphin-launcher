@@ -1,27 +1,27 @@
 [package]
-name = "hyperx-backend-linux"
+name = "dolphin-backend-linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_backend_linux"
+name = "dolphin_backend_linux"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-backend-api = { workspace = true }
-hyperx-storage = { workspace = true }
-hyperx-game-manifest = { workspace = true }
-hyperx-cdn-kuro = { workspace = true }
-hyperx-cdn-sophon = { workspace = true }
-hyperx-queue-engine = { workspace = true }
-hyperx-game-downloader = { workspace = true }
-hyperx-game-import = { workspace = true }
-hyperx-media-cache = { workspace = true }
-hyperx-wine-prefix = { workspace = true }
-hyperx-game-launcher = { workspace = true }
-hyperx-self-updater = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-backend-api = { workspace = true }
+dolphin-storage = { workspace = true }
+dolphin-game-manifest = { workspace = true }
+dolphin-cdn-kuro = { workspace = true }
+dolphin-cdn-sophon = { workspace = true }
+dolphin-queue-engine = { workspace = true }
+dolphin-game-downloader = { workspace = true }
+dolphin-game-import = { workspace = true }
+dolphin-media-cache = { workspace = true }
+dolphin-wine-prefix = { workspace = true }
+dolphin-game-launcher = { workspace = true }
+dolphin-self-updater = { workspace = true }
 async-channel = { workspace = true }
 tokio = { workspace = true }
 reqwest = { workspace = true }

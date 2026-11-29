@@ -2,12 +2,12 @@ use gpui::{
     Context, Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     Render, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, relative,
 };
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::modal::{ModalBackdrop, PopupFrame};
-use hyperx_components::tokens::ThemeExt;
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::modal::{ModalBackdrop, PopupFrame};
+use dolphin_components::tokens::ThemeExt;
 
-use hyperx_app_state::format_bytes;
-use hyperx_gamepad::InputMode;
+use dolphin_app_state::format_bytes;
+use dolphin_gamepad::InputMode;
 
 use crate::gamepad::current_input_mode;
 use crate::popups::{focusable_button, focusable_toggle};
@@ -100,7 +100,7 @@ impl Render for DownloadGameModal {
         body = body.child(install_path_row);
 
         // 3. Prefix Path (read-only shared prefix)
-        let shared_prefix_display = hyperx_download_wizard::resolve_default_prefix_path(
+        let shared_prefix_display = dolphin_download_wizard::resolve_default_prefix_path(
             &self.session.read(cx).global_settings.default_prefix_dir,
         );
         let shared_prefix_for_btn = shared_prefix_display.clone();

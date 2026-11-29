@@ -2,7 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-pub use hyperx_app_state::SessionState;
+pub use dolphin_app_state::SessionState;
 
 /// GPUI entity wrapper for [`SessionState`].
 #[derive(Debug, Default, Clone)]

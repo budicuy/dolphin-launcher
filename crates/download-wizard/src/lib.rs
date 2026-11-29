@@ -5,13 +5,13 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hyperx_domain::{CreateInstallRequest, DiskSpaceEstimate, GamePreflightInfo};
+use dolphin_domain::{CreateInstallRequest, DiskSpaceEstimate, GamePreflightInfo};
 
 static SUFFIX_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Independent rules and state for folder-first Existing Game Import flows.
 pub mod import_rules {
-    use hyperx_domain::CreateInstallRequest;
+    use dolphin_domain::CreateInstallRequest;
 
     use crate::build_download_request;
 
@@ -405,7 +405,7 @@ mod tests {
         build_modal_submit_request, should_reveal_exe_override_on_error, ImportFormState,
     };
     use super::*;
-    use hyperx_domain::OptionalPackageInfo;
+    use dolphin_domain::OptionalPackageInfo;
 
     #[test]
     fn build_download_request_trims_fields() {

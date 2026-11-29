@@ -5,6 +5,6 @@ pub mod library_ops;
 pub mod proton_ops;
 pub mod runner_prefix_ops;
 
-pub use hyperx_wine_prefix::{
+pub use dolphin_wine_prefix::{
     game_appdata_subpaths, has_game_appdata_in_prefix, list_prefixes_for_schema,
 };

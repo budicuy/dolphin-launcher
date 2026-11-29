@@ -1,10 +1,10 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, ParentElement, Styled, Window, div};
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::VerifyScope;
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::VerifyScope;
 
-use hyperx_app_state::format_bytes;
+use dolphin_app_state::format_bytes;
 use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{focusable_button, GameSettingsModal};
 

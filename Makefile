@@ -17,16 +17,16 @@ fresh:
 	cache_home="$${XDG_CACHE_HOME:-$$HOME/.cache}"; \
 	state_home="$${XDG_STATE_HOME:-$$HOME/.local/state}"; \
 	rm -rf \
-		"$$cfg_home/hyperx-launcher" \
-		"$$data_home/hyperx-launcher/runners" \
-		"$$data_home/hyperx-launcher/prefixes" \
-		"$$data_home/hyperx-launcher/runtime" \
-		"$$data_home/hyperx-launcher/downloads" \
-		"$$data_home/hyperx-launcher/active-session.json" \
+		"$$cfg_home/dolphin-launcher" \
+		"$$data_home/dolphin-launcher/runners" \
+		"$$data_home/dolphin-launcher/prefixes" \
+		"$$data_home/dolphin-launcher/runtime" \
+		"$$data_home/dolphin-launcher/downloads" \
+		"$$data_home/dolphin-launcher/active-session.json" \
 		"$$data_home/umu/steamrt3" \
 		"$$data_home/umu/steamrt4" \
-		"$$cache_home/hyperx-launcher" \
-		"$$state_home/hyperx-launcher"; \
+		"$$cache_home/dolphin-launcher" \
+		"$$state_home/dolphin-launcher"; \
 	echo "Fresh reset complete: cleared launcher XDG and UMU runtime state."
 	@$(MAKE) dev
 

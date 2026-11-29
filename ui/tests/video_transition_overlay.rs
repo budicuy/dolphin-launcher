@@ -5,14 +5,14 @@ use std::time::Duration;
 
 use common::StubBackend;
 use gpui::{AnyWindowHandle, App, AppContext, WindowOptions};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_gamepad::GamepadCommand;
-use hyperx_ui::entities::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_gamepad::GamepadCommand;
+use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
 };
-use hyperx_ui::root_shell::RootShell;
-use hyperx_video_player::{MODE_BLUR_IN, MODE_BLUR_OUT, STARTUP_BLUR_OUT, VideoOverlayPhase};
+use dolphin_ui::root_shell::RootShell;
+use dolphin_video_player::{MODE_BLUR_IN, MODE_BLUR_OUT, STARTUP_BLUR_OUT, VideoOverlayPhase};
 
 fn draw_window(window: AnyWindowHandle, cx: &mut App) {
     let arena = cx

@@ -1,4 +1,4 @@
-use hyperx_components::text_buffer::TextBuffer;
+use dolphin_components::text_buffer::TextBuffer;
 
 #[test]
 fn utf8_multibyte_cursor_and_single_line_paste_never_split_codepoints() {
@@ -17,13 +17,13 @@ fn utf8_multibyte_cursor_and_single_line_paste_never_split_codepoints() {
 #[test]
 fn utf8_emoji_four_byte_boundaries_and_navigation() {
     let mut buf = TextBuffer::new(true);
-    buf.insert_str("HyperX 🎮 Launch 🔥");
-    assert_eq!(buf.text(), "HyperX 🎮 Launch 🔥");
+    buf.insert_str("Dolphin 🎮 Launch 🔥");
+    assert_eq!(buf.text(), "Dolphin 🎮 Launch 🔥");
     assert_eq!(buf.cursor_byte(), buf.text().len());
 
     // Backspace should delete the entire 4-byte emoji 🔥, not a single byte
     buf.backspace();
-    assert_eq!(buf.text(), "HyperX 🎮 Launch ");
+    assert_eq!(buf.text(), "Dolphin 🎮 Launch ");
     assert!(buf.text().is_char_boundary(buf.cursor_byte()));
 
     // Move left past space, word "Launch", and preceding space
@@ -33,7 +33,7 @@ fn utf8_emoji_four_byte_boundaries_and_navigation() {
     }
     // Now cursor is right after 🎮
     buf.backspace();
-    assert_eq!(buf.text(), "HyperX  Launch ");
+    assert_eq!(buf.text(), "Dolphin  Launch ");
     assert!(buf.text().is_char_boundary(buf.cursor_byte()));
 }
 

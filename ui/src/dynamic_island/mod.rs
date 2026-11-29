@@ -16,17 +16,17 @@ use gpui::{
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div,
     ease_out_quint, prelude::FluentBuilder, svg,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::{
     Button, ButtonSize, ButtonTone, CircularProgressRing, DesignTokens, GrabDragState,
     GrabScrollContainer, TextInput, ThemeExt,
 };
-pub use hyperx_dynamic_island::{
+pub use dolphin_dynamic_island::{
     ClockDisplayState, DownloadPeekTarget, ExpandedPanel, IslandMenuTab, IslandMode,
     IslandMorphController, active_game_download_stats, compute_download_peek_info,
     format_badge_count, inline_date_visible,
 };
-use hyperx_gamepad::GamepadCommand;
+use dolphin_gamepad::GamepadCommand;
 use morph_and_clock::IslandClock;
 
 use crate::dynamic_island::panels::{IslandDownloadsPanel, IslandSettingsPanel};
@@ -102,10 +102,10 @@ pub(crate) struct IslandSessionFingerprint {
 
 impl IslandSessionFingerprint {
     fn from_session(sess: &SessionEntity) -> Self {
-        let proton_has_error = sess.native_proton.health == hyperx_domain::ProtonHealth::Corrupted
+        let proton_has_error = sess.native_proton.health == dolphin_domain::ProtonHealth::Corrupted
             || matches!(
                 sess.native_proton.operation,
-                hyperx_domain::ProtonOperationState::Failed(_)
+                dolphin_domain::ProtonOperationState::Failed(_)
             );
         Self {
             active_toast_ids: sess
@@ -333,11 +333,11 @@ impl NotificationIsland {
     }
 
     /// Returns whether the Settings tab should display an attention badge.
-    pub fn settings_tab_needs_attention(proton: &hyperx_domain::NativeProtonStatus) -> bool {
-        proton.health == hyperx_domain::ProtonHealth::Corrupted
+    pub fn settings_tab_needs_attention(proton: &dolphin_domain::NativeProtonStatus) -> bool {
+        proton.health == dolphin_domain::ProtonHealth::Corrupted
             || matches!(
                 proton.operation,
-                hyperx_domain::ProtonOperationState::Failed(_)
+                dolphin_domain::ProtonOperationState::Failed(_)
             )
     }
 
@@ -1173,10 +1173,10 @@ impl NotificationIsland {
     ) -> AnyElement {
         let proton_status = &self.session.read(cx).native_proton;
         let settings_needs_attention = Self::settings_tab_needs_attention(proton_status);
-        let settings_has_error = proton_status.health == hyperx_domain::ProtonHealth::Corrupted
+        let settings_has_error = proton_status.health == dolphin_domain::ProtonHealth::Corrupted
             || matches!(
                 proton_status.operation,
-                hyperx_domain::ProtonOperationState::Failed(_)
+                dolphin_domain::ProtonOperationState::Failed(_)
             );
 
         let tabs: [(IslandMenuTab, &'static str, Option<usize>); 2] = [
@@ -1658,7 +1658,7 @@ impl Render for NotificationIsland {
                 .child(self.render_menu_body(tab, game_badge, &t, cx)),
             IslandMode::ProfileExpanded => {
                 let name_focused = crate::gamepad::current_input_mode(cx)
-                    == hyperx_gamepad::InputMode::Gamepad
+                    == dolphin_gamepad::InputMode::Gamepad
                     && self.profile_focus_idx == Some(0);
                 let display_name_block = wrap_expanded_body_reveal(
                     div()
@@ -1809,8 +1809,8 @@ mod tests {
     use crate::dynamic_island::panels::downloads_panel::DownloadsFocusTarget;
     use crate::dynamic_island::panels::settings_panel::SettingsPanelFocusTarget;
     use crate::gamepad::TwoStageEditState;
-    use hyperx_domain::GlobalSettings;
-    use hyperx_launcher_settings::LauncherSettingsState;
+    use dolphin_domain::GlobalSettings;
+    use dolphin_launcher_settings::LauncherSettingsState;
 
     #[test]
     fn island_cycle_panel_wraps_across_all_four_expanded_panels() {

@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use hyperx_domain::BackendError;
+use dolphin_domain::BackendError;
 
 use crate::apply::{InstallLayout, refresh_desktop_caches_best_effort};
 
@@ -64,30 +64,65 @@ pub fn perform_uninstall(
         remove_file_if_exists(&icon_path, &mut report.removed_paths)?;
     }
 
-    remove_dir_if_exists(&layout.install_root, &mut report.removed_paths)?;
+    remove_dir_if_exists(&layout.install_root.join("bin"), &mut report.removed_paths)?;
+    remove_file_if_exists(&layout.meta_file, &mut report.removed_paths)?;
+    if layout.install_root.is_dir() {
+        let entries = fs::read_dir(&layout.install_root).map_err(|e| {
+            BackendError::Io(format!(
+                "Failed to read {}: {e}",
+                layout.install_root.display()
+            ))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to inspect entry in {}: {e}",
+                    layout.install_root.display()
+                ))
+            })?;
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(".staging-"))
+            {
+                let path = entry.path();
+                if path.is_dir() {
+                    remove_dir_if_exists(&path, &mut report.removed_paths)?;
+                } else {
+                    remove_file_if_exists(&path, &mut report.removed_paths)?;
+                }
+            }
+        }
+        if fs::remove_dir(&layout.install_root).is_ok() {
+            report.removed_paths.push(layout.install_root.clone());
+        }
+    }
     refresh_desktop_caches_best_effort(layout);
 
     if purge_data {
-        remove_dir_if_exists(&config_home.join("hyperx-launcher"), &mut report.removed_paths)?;
-        remove_dir_if_exists(&cache_home.join("hyperx-launcher"), &mut report.removed_paths)?;
-        remove_dir_if_exists(&state_home.join("hyperx-launcher"), &mut report.removed_paths)?;
+        remove_dir_if_exists(&config_home.join("dolphin-launcher"), &mut report.removed_paths)?;
+        remove_dir_if_exists(&cache_home.join("dolphin-launcher"), &mut report.removed_paths)?;
+        remove_dir_if_exists(&state_home.join("dolphin-launcher"), &mut report.removed_paths)?;
 
-        let hyperx_data = layout.data_home.join("hyperx-launcher");
+        let dolphin_data = layout.data_home.join("dolphin-launcher");
         for sub in ["runners", "runtime", "downloads"] {
-            remove_dir_if_exists(&hyperx_data.join(sub), &mut report.removed_paths)?;
+            remove_dir_if_exists(&dolphin_data.join(sub), &mut report.removed_paths)?;
         }
         remove_file_if_exists(
-            &hyperx_data.join("active-session.json"),
+            &dolphin_data.join("active-session.json"),
             &mut report.removed_paths,
         )?;
 
-        let games_dir = hyperx_data.join("games");
+        let games_dir = dolphin_data.join("games");
         if games_dir.exists() {
             report.preserved_games_dir = Some(games_dir);
         }
-        let prefixes_dir = hyperx_data.join("prefixes");
+        let prefixes_dir = dolphin_data.join("prefixes");
         if prefixes_dir.exists() {
             report.preserved_prefixes_dir = Some(prefixes_dir);
+        }
+        if layout.install_root.is_dir() && fs::remove_dir(&layout.install_root).is_ok() {
+            report.removed_paths.push(layout.install_root.clone());
         }
     }
 

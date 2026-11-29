@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack an MP4 video into a pure-Rust .hxvid (HXVID001) archive."""
+"""Pack an MP4 video into a pure-Rust .dlvid (DLVID001) archive."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import struct
 import subprocess
 import tempfile
 
-MAGIC = b"HXVID001"
+MAGIC = b"DLVID001"
 SAMPLE_RATE = 48000
 CHANNELS = 2
 
@@ -53,10 +53,10 @@ def probe_video(input_mp4: str) -> tuple[int, int, int, int]:
     return int(w_s), int(h_s), int(num_s), int(den_s)
 
 
-def pack_hxvid(input_mp4: str, output_hxvid: str, qscale: int) -> None:
+def pack_dlvid(input_mp4: str, output_dlvid: str, qscale: int) -> None:
     width, height, fps_num, fps_den = probe_video(input_mp4)
 
-    with tempfile.TemporaryDirectory(prefix="hxvid_") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="dlvid_") as tmpdir:
         frame_pattern = os.path.join(tmpdir, "frame_%06d.jpg")
         pcm_path = os.path.join(tmpdir, "audio.pcm")
 
@@ -140,8 +140,8 @@ def pack_hxvid(input_mp4: str, output_hxvid: str, qscale: int) -> None:
         audio_offset = header_len + table_len
         audio_len = len(audio_zstd)
 
-        os.makedirs(os.path.dirname(os.path.abspath(output_hxvid)), exist_ok=True)
-        with open(output_hxvid, "wb") as out:
+        os.makedirs(os.path.dirname(os.path.abspath(output_dlvid)), exist_ok=True)
+        with open(output_dlvid, "wb") as out:
             out.write(
                 struct.pack(
                     "<8sIIIIIIHHII",
@@ -168,24 +168,24 @@ def pack_hxvid(input_mp4: str, output_hxvid: str, qscale: int) -> None:
             for frame in frames_data:
                 out.write(frame)
 
-    size_mb = os.path.getsize(output_hxvid) / (1024 * 1024)
+    size_mb = os.path.getsize(output_dlvid) / (1024 * 1024)
     print(
-        f"Packed {output_hxvid}: {width}x{height} @ {fps_num}/{fps_den}fps, "
+        f"Packed {output_dlvid}: {width}x{height} @ {fps_num}/{fps_den}fps, "
         f"{frame_count} frames, audio={audio_len}B, total={size_mb:.2f} MiB"
     )
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Pack MP4 into .hxvid archive")
+    parser = argparse.ArgumentParser(description="Pack MP4 into .dlvid archive")
     parser.add_argument("input_mp4", help="Source MP4 path")
-    parser.add_argument("output_hxvid", help="Destination .hxvid path")
+    parser.add_argument("output_dlvid", help="Destination .dlvid path")
     parser.add_argument("--qscale", type=int, default=3, help="FFmpeg JPEG q:v (default: 3)")
     args = parser.parse_args()
 
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
         raise RuntimeError("ffmpeg and ffprobe are required")
 
-    pack_hxvid(args.input_mp4, args.output_hxvid, args.qscale)
+    pack_dlvid(args.input_mp4, args.output_dlvid, args.qscale)
 
 
 if __name__ == "__main__":

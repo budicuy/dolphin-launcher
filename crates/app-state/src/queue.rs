@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use hyperx_domain::{JobId, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample};
+use dolphin_domain::{JobId, JobProgressSample, QueueJob, QueueSnapshot, TelemetrySample};
 
 /// Maximum number of bandwidth telemetry points retained for speed charts.
 pub const MAX_TELEMETRY_SAMPLES: usize = 120;

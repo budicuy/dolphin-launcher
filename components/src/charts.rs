@@ -7,7 +7,7 @@ use gpui::{
     PaintQuad, ParentElement, PathBuilder, Pixels, Point, RenderOnce, StatefulInteractiveElement,
     Styled, Window, canvas, div, point, size,
 };
-use hyperx_domain::TelemetrySample;
+use dolphin_domain::TelemetrySample;
 
 use crate::tokens::ThemeExt;
 

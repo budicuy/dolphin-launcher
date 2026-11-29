@@ -18,7 +18,7 @@ pub fn run_worker(
     let mut gilrs = match Gilrs::new() {
         Ok(g) => g,
         Err(err) => {
-            eprintln!("[hyperx-gamepad] gilrs init failed (degrading to no-op): {err}");
+            eprintln!("[dolphin-gamepad] gilrs init failed (degrading to no-op): {err}");
             return;
         }
     };

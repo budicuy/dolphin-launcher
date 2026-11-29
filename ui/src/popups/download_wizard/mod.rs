@@ -4,19 +4,19 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Context, Entity, FocusHandle, Focusable, ScrollHandle, Window};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::text_input::PathInput;
-use hyperx_components::toggle_switch::ToggleSwitch;
-use hyperx_components::tokens::{DesignTokens, ThemeExt};
-use hyperx_domain::{DiskSpaceEstimate, GamePreflightInfo};
-pub use hyperx_download_wizard::import_rules;
-use hyperx_download_wizard::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::text_input::PathInput;
+use dolphin_components::toggle_switch::ToggleSwitch;
+use dolphin_components::tokens::{DesignTokens, ThemeExt};
+use dolphin_domain::{DiskSpaceEstimate, GamePreflightInfo};
+pub use dolphin_download_wizard::import_rules;
+use dolphin_download_wizard::{
     compute_disk_estimate_from_preflight, default_disk_estimate, default_install_path,
     effective_download_bytes, effective_required_bytes,
     import_rules::{ImportFormState, build_modal_submit_request, should_reveal_exe_override_on_error},
     resolve_default_prefix_path, toggle_optional_package_in_set,
 };
-use hyperx_gamepad::{Direction, GamepadCommand};
+use dolphin_gamepad::{Direction, GamepadCommand};
 
 use super::cycle_modal_focus;
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
@@ -214,7 +214,7 @@ impl DownloadGameModal {
 
     /// Moves initial focus into the install directory field when opened.
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if crate::gamepad::current_input_mode(cx) == hyperx_gamepad::InputMode::Gamepad {
+        if crate::gamepad::current_input_mode(cx) == dolphin_gamepad::InputMode::Gamepad {
             self.focus_handle.focus(window, cx);
             self.gamepad_focus = Some(DownloadFocusTarget::ExistingInstallToggle);
             self.focused_control_idx = Some(0);

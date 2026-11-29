@@ -2,8 +2,8 @@ use std::borrow::Cow;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use hyperx_video_player::{
-    HxvidArchive, VideoPlaybackHandle, decode_audio_f32, decode_frame_bgra,
+use dolphin_video_player::{
+    DlvidArchive, VideoPlaybackHandle, decode_audio_f32, decode_frame_bgra,
 };
 
 fn asset_path(name: &str) -> PathBuf {
@@ -13,15 +13,15 @@ fn asset_path(name: &str) -> PathBuf {
 }
 
 #[test]
-fn decodes_first_frame_and_audio_from_bundled_startup_and_mode_transition_hxvid() {
+fn decodes_first_frame_and_audio_from_bundled_startup_and_mode_transition_dlvid() {
     let cases = [
-        ("startup.hxvid", 270u32),
-        ("mode_transition.hxvid", 99u32),
+        ("startup.dlvid", 270u32),
+        ("mode_transition.dlvid", 99u32),
     ];
 
     for (filename, expected_frames) in cases {
-        let bytes = std::fs::read(asset_path(filename)).expect("read bundled hxvid");
-        let archive = HxvidArchive::from_bytes(&bytes).expect("parse bundled hxvid");
+        let bytes = std::fs::read(asset_path(filename)).expect("read bundled dlvid");
+        let archive = DlvidArchive::from_bytes(&bytes).expect("parse bundled dlvid");
         assert_eq!(archive.header().width, 1920);
         assert_eq!(archive.header().height, 1080);
         assert_eq!(archive.header().fps_num, 60);

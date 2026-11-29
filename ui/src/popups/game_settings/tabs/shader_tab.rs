@@ -1,9 +1,9 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{Context, IntoElement, ParentElement, SharedString, Styled, Window, div};
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::RunningState;
-use hyperx_game_settings_ctrl::format_shader_cache_size_mb;
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::RunningState;
+use dolphin_game_settings_ctrl::format_shader_cache_size_mb;
 
 use super::super::super::focusable_button;
 use super::super::{GameSettingsModal, SettingsFocusTarget};

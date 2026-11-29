@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use hyperx_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
-use hyperx_cdn_sophon::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
-use hyperx_game_downloader::{
+use dolphin_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
+use dolphin_cdn_sophon::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
+use dolphin_game_downloader::{
     available_disk_bytes, load_incomplete_download_states, run_game_download_job, DownloadPlan,
-    DownloadJobOutcome, GameDownloadMode, HyperxManagedManifest,
+    DownloadJobOutcome, GameDownloadMode, DolphinManagedManifest,
 };
-use hyperx_queue_engine::JobControl;
+use dolphin_queue_engine::JobControl;
 use md5::{Digest, Md5};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -128,8 +128,8 @@ async fn test_sophon_fresh_download_reassembles_chunks_and_verifies_md5() {
     assert_eq!(std::fs::read(install_dir.join("Sub/data.bin")).unwrap(), full);
     assert!(!install_dir.join("Sub/data.bin.hxpart").exists());
 
-    let mf: HyperxManagedManifest = serde_json::from_str(
-        &std::fs::read_to_string(install_dir.join(".hyperx-manifest.json")).unwrap(),
+    let mf: DolphinManagedManifest = serde_json::from_str(
+        &std::fs::read_to_string(install_dir.join(".dolphin-manifest.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(mf.version, "3.3.0");
@@ -155,14 +155,14 @@ async fn test_delta_update_skips_matching_files_and_protects_user_mods() {
     std::fs::write(install_dir.join("Mods/custom_xxmi.ini"), b"user-mod").unwrap();
 
     // Write previous managed manifest (does NOT list Mods/custom_xxmi.ini)
-    let prev_mf = HyperxManagedManifest {
+    let prev_mf = DolphinManagedManifest {
         game_id: "wuwa".into(),
         version: "3.7.0".into(),
         selected_components: vec![],
         managed_files: vec!["a.pak".into(), "b.pak".into(), "obsolete.pak".into()],
     };
     std::fs::write(
-        install_dir.join(".hyperx-manifest.json"),
+        install_dir.join(".dolphin-manifest.json"),
         serde_json::to_vec(&prev_mf).unwrap(),
     )
     .unwrap();
@@ -441,7 +441,7 @@ fn test_preflight_disk_space_check_returns_real_bytes() {
 
 #[tokio::test]
 async fn test_worker_pool_no_lost_wakeup_under_contention() {
-    let pool = Arc::new(hyperx_game_downloader::WorkerPool::new(1));
+    let pool = Arc::new(dolphin_game_downloader::WorkerPool::new(1));
 
     let mut handles = Vec::new();
     for _ in 0..32 {
@@ -555,7 +555,7 @@ async fn test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rej
 
 #[tokio::test]
 async fn test_kuro_emits_throttled_midfile_progress_and_excludes_resumed_offset_from_speed() {
-    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use dolphin_domain::{BackendEvent, JobProgressSample};
     use std::sync::Mutex;
 
     let tmp = tempdir().unwrap();
@@ -669,7 +669,7 @@ async fn test_kuro_emits_throttled_midfile_progress_and_excludes_resumed_offset_
 
 #[tokio::test]
 async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back_mismatch() {
-    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use dolphin_domain::{BackendEvent, JobProgressSample};
     use std::sync::Mutex;
 
     let tmp = tempdir().unwrap();
@@ -841,7 +841,7 @@ async fn test_verify_existing_only_reports_zero_net_positive_disk_and_rolls_back
 
 #[tokio::test]
 async fn test_kuro_cdn_fallback_prevents_double_count_on_206_and_200_truncate() {
-    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use dolphin_domain::{BackendEvent, JobProgressSample};
     use std::sync::Mutex;
 
     let tmp = tempdir().unwrap();
@@ -1026,7 +1026,7 @@ async fn test_kuro_cdn_fallback_prevents_double_count_on_206_and_200_truncate() 
 
 #[tokio::test]
 async fn test_sophon_telemetry_separates_compressed_net_from_uncompressed_progress_and_no_postdownload_double_count() {
-    use hyperx_domain::{BackendEvent, JobProgressSample};
+    use dolphin_domain::{BackendEvent, JobProgressSample};
     use std::sync::Mutex;
 
     let tmp = tempdir().unwrap();
@@ -1472,13 +1472,13 @@ async fn test_verify_core_only_preserves_installed_pack_files_and_components() {
     std::fs::write(install_dir.join("core.bin"), core_bytes).unwrap();
     std::fs::write(install_dir.join("pack_jp.pck"), pack_bytes).unwrap();
 
-    let initial_manifest = HyperxManagedManifest {
+    let initial_manifest = DolphinManagedManifest {
         game_id: "genshin".into(),
         version: "3.3.0".into(),
         selected_components: vec!["en-us".into(), "ja-jp".into()],
         managed_files: vec!["core.bin".into(), "pack_jp.pck".into()],
     };
-    hyperx_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
+    dolphin_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
 
     let plan = DownloadPlan::Kuro(KuroResolvedRelease {
         version: "3.3.0".into(),
@@ -1514,7 +1514,7 @@ async fn test_verify_core_only_preserves_installed_pack_files_and_components() {
     assert!(install_dir.join("core.bin").exists());
     assert!(install_dir.join("pack_jp.pck").exists());
 
-    let updated = hyperx_game_downloader::load_managed_manifest(&install_dir).unwrap();
+    let updated = dolphin_game_downloader::load_managed_manifest(&install_dir).unwrap();
     assert_eq!(updated.version, "3.3.0");
     assert_eq!(updated.selected_components, vec!["en-us", "ja-jp"]);
     assert_eq!(updated.managed_files, vec!["core.bin", "pack_jp.pck"]);
@@ -1531,13 +1531,13 @@ async fn test_pack_install_merges_into_existing_manifest_without_touching_core()
     let pack_bytes = b"jp-audio-pack";
     std::fs::write(install_dir.join("core.bin"), core_bytes).unwrap();
 
-    let initial_manifest = HyperxManagedManifest {
+    let initial_manifest = DolphinManagedManifest {
         game_id: "genshin".into(),
         version: "3.3.0".into(),
         selected_components: vec!["en-us".into()],
         managed_files: vec!["core.bin".into()],
     };
-    hyperx_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
+    dolphin_game_downloader::save_managed_manifest(&install_dir, &initial_manifest).unwrap();
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1596,7 +1596,7 @@ async fn test_pack_install_merges_into_existing_manifest_without_touching_core()
     assert_eq!(std::fs::read(install_dir.join("core.bin")).unwrap(), core_bytes);
     assert_eq!(std::fs::read(install_dir.join("pack_jp.pck")).unwrap(), pack_bytes);
 
-    let updated = hyperx_game_downloader::load_managed_manifest(&install_dir).unwrap();
+    let updated = dolphin_game_downloader::load_managed_manifest(&install_dir).unwrap();
     assert_eq!(updated.version, "3.3.0");
     assert_eq!(updated.selected_components, vec!["en-us", "ja-jp"]);
     assert_eq!(updated.managed_files, vec!["core.bin", "pack_jp.pck"]);

@@ -4,10 +4,10 @@ use gpui::{
     AnimationExt, AnyElement, BoxShadow, ColorExt, Entity, ImageSource, InteractiveElement,
     IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::{ButtonTone, ButtonType};
-use hyperx_gamepad_ui_ctrl::{CardMorphPhase, GamepadDetailTab};
-use hyperx_home_stage::PrimaryButtonPresentation;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::{ButtonTone, ButtonType};
+use dolphin_gamepad_ui_ctrl::{CardMorphPhase, GamepadDetailTab};
+use dolphin_home_stage::PrimaryButtonPresentation;
 
 use crate::assets::CachedImageHandle;
 use crate::popups::game_settings::GameSettingsModal;

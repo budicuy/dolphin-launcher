@@ -1,8 +1,8 @@
 //! Headless state machine for Gamepad Mode UI navigation, morphing, drawers, and SFX mapping.
 
-use hyperx_domain::ButtonType;
-use hyperx_gamepad::{Direction, GamepadCommand};
-use hyperx_ui_sfx::UiSfxKind;
+use dolphin_domain::ButtonType;
+use dolphin_gamepad::{Direction, GamepadCommand};
+use dolphin_ui_sfx::UiSfxKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum GamepadSurface {

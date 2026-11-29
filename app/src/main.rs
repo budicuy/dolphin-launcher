@@ -1,21 +1,21 @@
-//! Clean-room Linux GPUI binary entrypoint for HyperX Gaming Launcher.
+//! Clean-room Linux GPUI binary entrypoint for Dolphin Launcher.
 
 use std::sync::Arc;
 
 use gpui::{App, AppContext, Entity, QuitMode};
-use hyperx_app::window_lifecycle::{LauncherWindowDeps, init_after_launch_coordinator};
-use hyperx_app::{collect_embedded_fonts, hydrate_initial_bootstrap_blocking};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::LinuxBackend;
-use hyperx_components::tokens::init_design_system;
-use hyperx_gamepad::{GamepadConfig, GamepadService, GamepadServiceHandle};
-use hyperx_system_tray::{is_ui_child_process, run_tray_supervisor};
-use hyperx_ui::assets::HyperxAssetSource;
-use hyperx_ui::entities::{
+use dolphin_app::window_lifecycle::{LauncherWindowDeps, init_after_launch_coordinator};
+use dolphin_app::{collect_embedded_fonts, hydrate_initial_bootstrap_blocking};
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::LinuxBackend;
+use dolphin_components::tokens::init_design_system;
+use dolphin_gamepad::{GamepadConfig, GamepadService, GamepadServiceHandle};
+use dolphin_system_tray::{is_ui_child_process, run_tray_supervisor};
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
     resolve_profile_dir, spawn_event_dispatcher,
 };
-use hyperx_ui::gamepad::init_gamepad_input_mode;
+use dolphin_ui::gamepad::init_gamepad_input_mode;
 
 struct GamepadServiceGlobal(#[allow(dead_code)] GamepadServiceHandle);
 
@@ -34,17 +34,17 @@ fn resolve_xdg_base(var: &str, fallback_subpath: &str) -> std::path::PathBuf {
 fn handle_cli_flags() -> Option<i32> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        let info = hyperx_self_updater::BuildInfo::current();
+        let info = dolphin_self_updater::BuildInfo::current();
         println!("{}", info.format_cli_version());
         return Some(0);
     }
     if args.iter().any(|a| a == "--uninstall") {
         let purge_data = args.iter().any(|a| a == "--purge-data");
-        let layout = hyperx_self_updater::InstallLayout::resolve_from_env();
+        let layout = dolphin_self_updater::InstallLayout::resolve_from_env();
         let config_home = resolve_xdg_base("XDG_CONFIG_HOME", ".config");
         let cache_home = resolve_xdg_base("XDG_CACHE_HOME", ".cache");
         let state_home = resolve_xdg_base("XDG_STATE_HOME", ".local/state");
-        match hyperx_self_updater::perform_uninstall(
+        match dolphin_self_updater::perform_uninstall(
             &layout,
             &config_home,
             &cache_home,
@@ -83,7 +83,7 @@ fn main() {
     }
 
     gpui_platform::application()
-        .with_assets(HyperxAssetSource)
+        .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
         .run(launch_application);
 }
@@ -109,7 +109,7 @@ fn launch_application(cx: &mut App) {
     let navigation = cx.new(|_| NavigationEntity::new());
     let library = cx.new(|_| LibraryEntity::new());
     let queue = cx.new(|_| QueueUiEntity::new());
-    let configured_session = hyperx_app::create_configured_session_state(
+    let configured_session = dolphin_app::create_configured_session_state(
         resolve_log_dir(),
         resolve_profile_dir(),
         backend_label,
@@ -140,7 +140,7 @@ fn launch_application(cx: &mut App) {
     };
 
     if let Err(err) = init_after_launch_coordinator(window_deps, cx) {
-        eprintln!("Failed to open HyperX Gaming Launcher window: {err}");
+        eprintln!("Failed to open Dolphin Launcher window: {err}");
         cx.quit();
         return;
     }

@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hyperx_cdn_sophon::SophonAssetPlan;
-use hyperx_domain::BackendError;
-use hyperx_queue_engine::JobControl;
-use hyperx_storage::validate_safe_relative_path;
+use dolphin_cdn_sophon::SophonAssetPlan;
+use dolphin_domain::BackendError;
+use dolphin_queue_engine::JobControl;
+use dolphin_storage::validate_safe_relative_path;
 use md5::{Digest, Md5};
 use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 

@@ -3,13 +3,13 @@ use std::sync::Arc;
 
 use flate2::write::GzEncoder;
 use flate2::Compression;
-use hyperx_cdn_kuro::{
+use dolphin_cdn_kuro::{
     detect_kuro_local_version, fetch_kuro_media, resolve_kuro_pack_only, resolve_kuro_preflight,
     resolve_kuro_release,
 };
-use hyperx_domain::BackendError;
-use hyperx_game_manifest::builtin_game_manifests;
-use hyperx_storage::default_http_client;
+use dolphin_domain::BackendError;
+use dolphin_game_manifest::builtin_game_manifests;
+use dolphin_storage::default_http_client;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -276,7 +276,7 @@ async fn test_kuro_media_extracts_first_frame_and_mp4() {
 
     let tmp = tempdir().unwrap();
     std::fs::write(
-        tmp.path().join(".hyperx-manifest.json"),
+        tmp.path().join(".dolphin-manifest.json"),
         r#"{"game_id":"wuwa","version":"3.7.1","selected_components":[],"managed_files":[]}"#,
     )
     .unwrap();
@@ -847,7 +847,7 @@ async fn test_kuro_latest_version_multipack_probes_pack_index_not_zip_endpoint()
     spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
 
     let http = default_http_client();
-    let ver = hyperx_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
+    let ver = dolphin_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
         .await
         .expect("multi-pack latest version check must succeed without hitting /zip");
     assert_eq!(ver, "3.8.0");
@@ -902,7 +902,7 @@ async fn test_kuro_latest_version_single_index_fetches_endpoint_version() {
     spec.pack_index_urls.clear();
 
     let http = default_http_client();
-    let ver = hyperx_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
+    let ver = dolphin_cdn_kuro::resolve_kuro_latest_version(&http, &spec)
         .await
         .expect("single-index latest version check must succeed");
     assert_eq!(ver, "4.1.0");

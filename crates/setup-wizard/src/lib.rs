@@ -1,8 +1,8 @@
 //! Pure headless first-run setup wizard logic, profile updates,
 //! and global settings patch validation.
 
-use hyperx_domain::GlobalSettingsPatch;
-use hyperx_user_profile::{ProfileAvatar, UserProfile, UserProfileStore};
+use dolphin_domain::GlobalSettingsPatch;
+use dolphin_user_profile::{ProfileAvatar, UserProfile, UserProfileStore};
 
 /// Input payload collected from the first-run setup form prior to validation.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -93,7 +93,7 @@ mod tests {
     fn setup_validation_builds_global_settings_patch() {
         let input = SetupSubmitInput {
             display_name: "  Trailblazer  ".into(),
-            default_install_dir: "  /games/hyperx  ".into(),
+            default_install_dir: "  /games/dolphin  ".into(),
             default_prefix_dir: "   ".into(),
         };
         let res = validate_and_build_setup_patch(&input).expect("valid setup");
@@ -101,7 +101,7 @@ mod tests {
         assert_eq!(
             res.global_settings_patch,
             GlobalSettingsPatch {
-                default_install_dir: Some("/games/hyperx".into()),
+                default_install_dir: Some("/games/dolphin".into()),
                 default_prefix_dir: None,
                 setup_completed: Some(true),
                 ..Default::default()

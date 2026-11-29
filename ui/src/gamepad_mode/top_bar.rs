@@ -5,7 +5,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
     svg,
 };
-use hyperx_components::tokens::DesignTokens;
+use dolphin_components::tokens::DesignTokens;
 
 /// Formats a local timestamp as a clean 12-hour AM/PM clock string (e.g. `"8:05 AM"`, `"1:30 PM"`).
 pub fn format_clock_12h(dt: chrono::DateTime<Local>) -> String {

@@ -1,32 +1,32 @@
 [package]
-name = "hyperx-ui"
+name = "dolphin-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_ui"
+name = "dolphin_ui"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-backend-api = { workspace = true }
-hyperx-components = { workspace = true }
-hyperx-notifications = { workspace = true }
-hyperx-user-profile = { workspace = true }
-hyperx-app-state = { workspace = true }
-hyperx-game-focus = { workspace = true }
-hyperx-setup-wizard = { workspace = true }
-hyperx-launcher-settings = { workspace = true }
-hyperx-dynamic-island = { workspace = true }
-hyperx-home-stage = { workspace = true }
-hyperx-download-wizard = { workspace = true }
-hyperx-game-settings-ctrl = { workspace = true }
-hyperx-wine-prefix = { workspace = true }
-hyperx-gamepad = { workspace = true }
-hyperx-ui-sfx = { workspace = true }
-hyperx-gamepad-ui-ctrl = { workspace = true }
-hyperx-video-player = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-backend-api = { workspace = true }
+dolphin-components = { workspace = true }
+dolphin-notifications = { workspace = true }
+dolphin-user-profile = { workspace = true }
+dolphin-app-state = { workspace = true }
+dolphin-game-focus = { workspace = true }
+dolphin-setup-wizard = { workspace = true }
+dolphin-launcher-settings = { workspace = true }
+dolphin-dynamic-island = { workspace = true }
+dolphin-home-stage = { workspace = true }
+dolphin-download-wizard = { workspace = true }
+dolphin-game-settings-ctrl = { workspace = true }
+dolphin-wine-prefix = { workspace = true }
+dolphin-gamepad = { workspace = true }
+dolphin-ui-sfx = { workspace = true }
+dolphin-gamepad-ui-ctrl = { workspace = true }
+dolphin-video-player = { workspace = true }
 gpui = { workspace = true }
 async-channel = { workspace = true }
 chrono = { workspace = true }

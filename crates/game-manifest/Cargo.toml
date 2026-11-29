@@ -1,14 +1,14 @@
 [package]
-name = "hyperx-game-manifest"
+name = "dolphin-game-manifest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_game_manifest"
+name = "dolphin_game_manifest"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
+dolphin-domain = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -10,11 +10,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncBufReadExt;
 
-use hyperx_domain::{
+use dolphin_domain::{
     BackendError, BackendEvent, ConnectivityStatus, NativeProtonStatus, ProtonHealth, RunningState,
 };
-use hyperx_storage::{atomic_write_bytes, LinuxDirs};
-use hyperx_wine_prefix::resolve_effective_wineprefix;
+use dolphin_storage::{atomic_write_bytes, LinuxDirs};
+use dolphin_wine_prefix::resolve_effective_wineprefix;
 
 const SYSTEM_HYPERX_PROTON_ROOT: &str = "/usr/share/hyperx-proton";
 
@@ -30,7 +30,7 @@ pub const REQUIRED_PROTON_RUNTIME_FILES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, Deserialize)]
-struct HyperxNativeManifest {
+struct ProtonNativeManifest {
     schema_version: u8,
     runner_mode: String,
     requires_steamrt: bool,
@@ -82,7 +82,7 @@ fn validate_hyperx_proton_root(root: &Path) -> Result<(PathBuf, NativeProtonStat
             manifest_path.display()
         ))
     })?;
-    let manifest: HyperxNativeManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
+    let manifest: ProtonNativeManifest = serde_json::from_str(&manifest_raw).map_err(|e| {
         BackendError::Validation(format!(
             "Invalid HyperX-Proton manifest {}: {e}",
             manifest_path.display()
@@ -166,7 +166,7 @@ fn is_dir_writable(dir: &Path) -> bool {
     if !dir.is_dir() {
         return false;
     }
-    let probe = dir.join(format!(".hyperx-write-probe-{}", std::process::id()));
+    let probe = dir.join(format!(".dolphin-write-probe-{}", std::process::id()));
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -212,7 +212,7 @@ fn is_disallowed_portable_dir(exe_dir: &Path) -> bool {
 /// Returns `true` only when `exe_dir` is a safe writable portable launcher directory.
 ///
 /// Rejects system bin directories, `~/.local/bin`, `~/.cargo/bin`, and Cargo `target/{debug,release}`
-/// unless `HYPERX_PORTABLE=1` is explicitly set. Without `HYPERX_PORTABLE=1`, also requires
+/// unless `DOLPHIN_PORTABLE=1` is explicitly set. Without `DOLPHIN_PORTABLE=1`, also requires
 /// either a `.portable` marker file or an existing `HyperX-Proton` directory.
 pub fn is_portable_exe_dir(exe_dir: &Path, portable_env: Option<&str>) -> bool {
     let forced = portable_env
@@ -236,7 +236,7 @@ pub fn resolve_proton_install_base(
     default_prefix_dir: &str,
     exe_dir: Option<&Path>,
 ) -> PathBuf {
-    let portable_env = std::env::var("HYPERX_PORTABLE").ok();
+    let portable_env = std::env::var("DOLPHIN_PORTABLE").ok();
     if let Some(dir) = exe_dir
         && is_portable_exe_dir(dir, portable_env.as_deref())
     {
@@ -312,7 +312,7 @@ pub fn validate_hyperx_proton_root_deep(
 fn read_manifest_version_best_effort(root: &Path) -> Option<String> {
     std::fs::read_to_string(root.join("hyperx-native.json"))
         .ok()
-        .and_then(|raw| serde_json::from_str::<HyperxNativeManifest>(&raw).ok())
+        .and_then(|raw| serde_json::from_str::<ProtonNativeManifest>(&raw).ok())
         .map(|m| m.version.trim().to_string())
         .filter(|v| !v.is_empty())
         .or_else(|| {
@@ -329,7 +329,7 @@ fn build_probe_candidates(
     exe_dir: Option<&Path>,
 ) -> Vec<(PathBuf, bool)> {
     let mut candidates: Vec<(PathBuf, bool)> = Vec::new();
-    let portable_env = std::env::var("HYPERX_PORTABLE").ok();
+    let portable_env = std::env::var("DOLPHIN_PORTABLE").ok();
     if let Some(dir) = exe_dir
         && is_portable_exe_dir(dir, portable_env.as_deref())
     {
@@ -823,7 +823,7 @@ pub fn collect_descendants(root_pid: u32, pid_ppid_pairs: &[(u32, u32)]) -> Vec<
 
 /// Returns true if a `/proc/<pid>/environ` NUL-delimited byte slice belongs to `info`.
 pub fn environ_matches_session(environ_bytes: &[u8], info: &PersistedSessionInfo) -> bool {
-    let token_entry = format!("HYPERX_SESSION_ID={}", info.session_token);
+    let token_entry = format!("DOLPHIN_SESSION_ID={}", info.session_token);
     let prefix_str = info.wineprefix.to_string_lossy();
     let prefix_entry = (!prefix_str.is_empty()).then(|| format!("WINEPREFIX={prefix_str}"));
     let compat_entry =
@@ -1220,7 +1220,7 @@ fn spawn_and_track_game_inner(
     for (k, v) in &plan.env_pairs {
         cmd.env(k, v);
     }
-    cmd.env("HYPERX_SESSION_ID", &session_token);
+    cmd.env("DOLPHIN_SESSION_ID", &session_token);
 
     // 3. Launching transition
     on_event(BackendEvent::SessionChanged {

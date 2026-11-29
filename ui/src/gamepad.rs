@@ -2,8 +2,8 @@
 //! two-stage text edit state, scroll/index helpers, and contextual hint builder.
 
 use gpui::{App, Bounds, Global, Pixels, Point, ScrollHandle};
-use hyperx_components::{GamepadGlyph, GamepadHint};
-use hyperx_gamepad::{Direction, InputMode};
+use dolphin_components::{GamepadGlyph, GamepadHint};
+use dolphin_gamepad::{Direction, InputMode};
 
 /// Global input mode state tracking whether the user is navigating via pointer or gamepad.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -137,7 +137,7 @@ pub fn scroll_handle_by_gamepad(handle: &ScrollHandle, delta_y: i8, step_px: Pix
     handle.set_offset(offset);
 }
 
-pub use hyperx_components::tokens::focus_glow_shadow;
+pub use dolphin_components::tokens::focus_glow_shadow;
 
 /// Pure calculation for the next vertical scroll offset `y` (in `[-max_y, 0.0]`) to keep
 /// `rect` comfortably inside `[vp_top, vp_top + vp_h]`, snapping cleanly to top/bottom on first/last row.
@@ -823,7 +823,7 @@ mod tests {
 
     #[test]
     fn focus_glow_shadow_returns_two_theme_colored_layers() {
-        let t = hyperx_components::tokens::DesignTokens::default();
+        let t = dolphin_components::tokens::DesignTokens::default();
         let shadows = focus_glow_shadow(&t);
         assert_eq!(shadows.len(), 2);
 

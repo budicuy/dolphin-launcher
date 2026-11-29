@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use hyperx_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
-use hyperx_domain::BackendError;
-use hyperx_queue_engine::JobControl;
-use hyperx_storage::validate_safe_relative_path;
+use dolphin_cdn_kuro::{KuroFilePlan, KuroResolvedRelease};
+use dolphin_domain::BackendError;
+use dolphin_queue_engine::JobControl;
+use dolphin_storage::validate_safe_relative_path;
 use tokio::io::AsyncWriteExt;
 
 use super::disk_and_hash::file_matches_size_and_md5_with_progress;

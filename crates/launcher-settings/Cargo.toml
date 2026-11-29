@@ -1,12 +1,12 @@
 [package]
-name = "hyperx-launcher-settings"
+name = "dolphin-launcher-settings"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_launcher_settings"
+name = "dolphin_launcher_settings"
 path = "src/lib.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
+dolphin-domain = { workspace = true }

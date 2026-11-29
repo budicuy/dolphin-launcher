@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use hyperx_cdn_sophon::{
+use dolphin_cdn_sophon::{
     fetch_hoyo_media, parse_sophon_manifest_protobuf, read_hoyo_config_ini_version,
     resolve_sophon_pack_only, resolve_sophon_preflight, resolve_sophon_release,
     write_hoyo_config_ini_version,
 };
-use hyperx_domain::BackendError;
-use hyperx_game_manifest::builtin_game_manifests;
-use hyperx_storage::{default_http_client, validate_safe_relative_path};
+use dolphin_domain::BackendError;
+use dolphin_game_manifest::builtin_game_manifests;
+use dolphin_storage::{default_http_client, validate_safe_relative_path};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -139,7 +139,7 @@ fn test_sophon_rejects_path_traversal_and_absolute_paths() {
         "Client/Binaries/Win64/Game.exe"
     );
 
-    // Also verify protobuf parser rejects unsafe paths via hyperx_storage::validate_safe_relative_path
+    // Also verify protobuf parser rejects unsafe paths via dolphin_storage::validate_safe_relative_path
     let bad_asset = build_asset_msg("../evil.dll", vec![], 0, 10, "000");
     let mut manifest = Vec::new();
     push_bytes(&mut manifest, 1, &bad_asset);

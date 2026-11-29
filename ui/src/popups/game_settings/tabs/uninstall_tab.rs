@@ -1,6 +1,6 @@
 use gpui::{Context, ParentElement, Styled, Window, div};
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::tokens::DesignTokens;
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::tokens::DesignTokens;
 
 use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{can_confirm_uninstall, focusable_button, focusable_toggle, GameSettingsModal};
@@ -42,7 +42,7 @@ impl GameSettingsModal {
                                 div()
                                     .text_size(t.typography.xs())
                                     .text_color(t.colors.text_secondary)
-                                    .child("Uninstalling will remove this installation from HyperX Gaming Launcher. Review removal options below carefully."),
+                                    .child("Uninstalling will remove this installation from Dolphin Launcher. Review removal options below carefully."),
                             ),
                     )
                     .child(

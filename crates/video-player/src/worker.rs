@@ -5,7 +5,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::archive::{HxvidArchive, HxvidHeader, VideoError};
+use crate::archive::{DlvidArchive, DlvidHeader, VideoError};
 use crate::audio::VideoAudioPlayer;
 use crate::decode::{DecodedBgraFrame, decode_audio_f32, decode_frame_bgra};
 
@@ -19,7 +19,7 @@ struct SharedBuffer {
 }
 
 pub struct VideoPlaybackHandle {
-    header: HxvidHeader,
+    header: DlvidHeader,
     duration: Duration,
     shared: Arc<SharedBuffer>,
     audio: VideoAudioPlayer,
@@ -28,7 +28,7 @@ pub struct VideoPlaybackHandle {
 
 impl VideoPlaybackHandle {
     pub fn spawn(archive_bytes: Cow<'static, [u8]>, audio_enabled: bool) -> Result<Self, VideoError> {
-        let archive = HxvidArchive::from_bytes(&archive_bytes)?;
+        let archive = DlvidArchive::from_bytes(&archive_bytes)?;
         let header = *archive.header();
         let duration = archive.duration();
 
@@ -48,9 +48,9 @@ impl VideoPlaybackHandle {
 
         let thread_shared = Arc::clone(&shared);
         let worker = std::thread::Builder::new()
-            .name("hyperx-video-decode".to_string())
+            .name("dolphin-video-decode".to_string())
             .spawn(move || {
-                let Ok(archive) = HxvidArchive::from_bytes(&archive_bytes) else {
+                let Ok(archive) = DlvidArchive::from_bytes(&archive_bytes) else {
                     return;
                 };
                 let frame_count = archive.header().frame_count as usize;
@@ -124,7 +124,7 @@ impl VideoPlaybackHandle {
         })
     }
 
-    pub fn header(&self) -> &HxvidHeader {
+    pub fn header(&self) -> &DlvidHeader {
         &self.header
     }
 

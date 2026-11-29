@@ -1,6 +1,6 @@
 //! Pure positioning and move-up/move-down helpers for the install context menu.
 
-use hyperx_domain::InstallId;
+use dolphin_domain::InstallId;
 
 use crate::sidebar::compute_reordered_ids;
 

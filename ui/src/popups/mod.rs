@@ -10,15 +10,15 @@ use gpui::{
     App, ElementId, Entity, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Styled, Window, div,
 };
-use hyperx_components::button::Button;
-use hyperx_components::toggle_switch::ToggleSwitch;
-use hyperx_components::tokens::ThemeExt;
+use dolphin_components::button::Button;
+use dolphin_components::toggle_switch::ToggleSwitch;
+use dolphin_components::tokens::ThemeExt;
 
 pub use dialog_overlay::DialogOverlay;
 pub use download_wizard::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
-pub use hyperx_download_wizard::build_download_request;
-pub use hyperx_game_settings_ctrl::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
+pub use dolphin_download_wizard::build_download_request;
+pub use dolphin_game_settings_ctrl::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
 
 /// Helper to cycle focus across an ordered slice of [`FocusHandle`]s in a modal.
 pub fn cycle_modal_focus(

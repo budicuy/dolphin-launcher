@@ -6,13 +6,13 @@ use gpui::{
     Context, Entity, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render,
     StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, svg,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{ActivePopup, GameAction, GameSettingTab, InstallId};
-use hyperx_components::tokens::DesignTokens;
-use hyperx_components::ThemeExt;
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_backend_api::LauncherBackend;
+use dolphin_domain::{ActivePopup, GameAction, GameSettingTab, InstallId};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_components::ThemeExt;
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 
-use hyperx_home_stage::{clamp_context_menu_y, compute_reordered_ids};
+use dolphin_home_stage::{clamp_context_menu_y, compute_reordered_ids};
 
 use crate::entities::{LibraryEntity, NavigationEntity};
 use crate::gamepad::{current_input_mode, cycle_index};

@@ -1,6 +1,6 @@
 //! Pure synchronous backend event reducer.
 
-use hyperx_domain::BackendEvent;
+use dolphin_domain::BackendEvent;
 
 use crate::library::LibraryState;
 use crate::queue::QueueState;
@@ -138,7 +138,7 @@ pub fn dispatch_backend_event_sync(
 
 #[cfg(test)]
 mod tests {
-    use hyperx_domain::{
+    use dolphin_domain::{
         BackendEvent, ConnectivityStatus, GameEntry, InstallCard, InstallDetails,
         InstallSettings, JobProgressSample, NativeProtonStatus, PrefixEntryInfo, QueueJob,
         QueueSnapshot, RunningState,
@@ -293,7 +293,7 @@ mod tests {
                 description: "Desc".into(),
                 icon_url: None,
                 background_image_path: None,
-                overview: hyperx_domain::GameOverviewMetadata::default(),
+                overview: dolphin_domain::GameOverviewMetadata::default(),
                 latest_version: "1.0.0".into(),
                 installed: true,
                 download_size_bytes: 0,
@@ -408,9 +408,9 @@ mod tests {
         );
         assert_eq!(session.native_proton, proton_status);
 
-        let updated_global = hyperx_domain::GlobalSettings {
+        let updated_global = dolphin_domain::GlobalSettings {
             locale: "id_ID".into(),
-            after_launch: hyperx_domain::AfterLaunchAction::ExitLauncher,
+            after_launch: dolphin_domain::AfterLaunchAction::ExitLauncher,
             max_download_speed_kbps: 15_000,
             default_install_dir: "/data/games".into(),
             default_prefix_dir: "/data/prefixes".into(),
@@ -499,11 +499,11 @@ mod tests {
         let mut queue = QueueState::default();
         let mut session = SessionState::default();
 
-        let status = hyperx_domain::AppUpdateStatus {
+        let status = dolphin_domain::AppUpdateStatus {
             current_version: "0.1.0".into(),
             current_commit: "abc123def456".into(),
             current_channel: "stable".into(),
-            channel: hyperx_domain::UpdateChannel::Rolling,
+            channel: dolphin_domain::UpdateChannel::Rolling,
             latest_version: Some("0.1.0-rolling.deadbeef1234".into()),
             latest_commit: Some("deadbeef1234".into()),
             update_available: true,
@@ -512,7 +512,7 @@ mod tests {
             published_at: None,
             managed_install: true,
             unmanaged_reason: None,
-            operation: hyperx_domain::AppUpdateOperationState::ReadyToRestart,
+            operation: dolphin_domain::AppUpdateOperationState::ReadyToRestart,
         };
 
         assert_eq!(

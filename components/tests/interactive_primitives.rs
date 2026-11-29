@@ -1,7 +1,7 @@
-use hyperx_components::button::{Button, ButtonSize, ButtonTone};
-use hyperx_components::modal::{ModalBackdrop, PopupFrame};
-use hyperx_components::tokens::DesignTokens;
-use hyperx_components::{ToggleSwitch, TooltipPlacement, TooltipWrapper};
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::modal::{ModalBackdrop, PopupFrame};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{ToggleSwitch, TooltipPlacement, TooltipWrapper};
 
 #[test]
 fn button_builder_tones_and_sizes_construct_cleanly() {
@@ -91,7 +91,7 @@ fn radio_tokens_and_item_builder_state() {
     assert!(tokens.scale.radio_size() > tokens.scale.radio_dot_size());
     assert!(tokens.scale.radio_dot_size() > gpui::Pixels::ZERO);
 
-    let item = hyperx_components::RadioItem::new("quality-high", "High")
+    let item = dolphin_components::RadioItem::new("quality-high", "High")
         .selected(true)
         .disabled(false)
         .status_badge("Recommended", tokens.colors.accent_primary)
@@ -102,7 +102,7 @@ fn radio_tokens_and_item_builder_state() {
     assert!(!item.is_disabled());
     assert_eq!(item.label().as_ref(), "High");
 
-    let disabled_item = hyperx_components::RadioItem::new("quality-low", "Low").disabled(true);
+    let disabled_item = dolphin_components::RadioItem::new("quality-low", "Low").disabled(true);
     assert!(!disabled_item.is_selected());
     assert!(disabled_item.is_disabled());
     assert_eq!(disabled_item.label().as_ref(), "Low");

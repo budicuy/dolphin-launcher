@@ -7,13 +7,13 @@ use gpui::{
     ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, svg,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::{
     Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SurfaceCard, SurfacePadding,
     TextInput, ThemeExt, TooltipWrapper,
 };
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
-use hyperx_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
 use crate::dynamic_island::render_avatar_circle;
 use crate::entities::{PRESET_AVATAR_PATHS, ProfileAvatar, SessionEntity, UserProfileStore};
@@ -456,7 +456,7 @@ impl Render for SetupScreen {
                             .text_size(t.typography.lg())
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(t.colors.text_primary)
-                            .child("Welcome to HyperX Launcher"),
+                            .child("Welcome to Dolphin Launcher"),
                     )
                     .child(
                         div()
@@ -617,7 +617,7 @@ impl Render for SetupScreen {
                                         )
                                         .when(
                                             native_proton.health
-                                                == hyperx_domain::ProtonHealth::NotInstalled,
+                                                == dolphin_domain::ProtonHealth::NotInstalled,
                                             |col| {
                                                 col.child(
                                                     div()

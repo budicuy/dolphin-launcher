@@ -11,20 +11,20 @@ use rust_embed::RustEmbed;
 #[folder = "../assets"]
 #[exclude = "ATTRIBUTION.md"]
 #[exclude = "app_icons/*"]
-pub struct HyperxAssets;
+pub struct DolphinAssets;
 
 /// Custom asset source implementing [`gpui::AssetSource`] via embedded resources.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HyperxAssetSource;
+pub struct DolphinAssetSource;
 
-impl AssetSource for HyperxAssetSource {
+impl AssetSource for DolphinAssetSource {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         let clean = path.strip_prefix('/').unwrap_or(path);
-        if let Some(file) = HyperxAssets::get(clean) {
+        if let Some(file) = DolphinAssets::get(clean) {
             return Ok(Some(file.data));
         }
         if let Some(stripped) = clean.strip_prefix("assets/")
-            && let Some(file) = HyperxAssets::get(stripped)
+            && let Some(file) = DolphinAssets::get(stripped)
         {
             return Ok(Some(file.data));
         }
@@ -35,7 +35,7 @@ impl AssetSource for HyperxAssetSource {
         let clean = path.strip_prefix('/').unwrap_or(path);
         let prefix = clean.strip_prefix("assets/").unwrap_or(clean);
         let mut results = Vec::new();
-        for file in HyperxAssets::iter() {
+        for file in DolphinAssets::iter() {
             if prefix.is_empty() || file.starts_with(prefix) {
                 results.push(SharedString::from(file.to_string()));
             }

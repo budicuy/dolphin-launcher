@@ -2,9 +2,9 @@ use gpui::{
     AnyElement, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled,
     div, svg,
 };
-use hyperx_components::tokens::DesignTokens;
-use hyperx_gamepad::InputMode;
-use hyperx_gamepad_ui_ctrl::GamepadSurface;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_gamepad::InputMode;
+use dolphin_gamepad_ui_ctrl::GamepadSurface;
 
 /// Strongly-typed input icon identifier for the bottom controller/keyboard guide bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,7 +213,7 @@ fn render_guide_prompt(prompt: GuidePrompt, t: &DesignTokens) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::HyperxAssets;
+    use crate::assets::DolphinAssets;
 
     #[test]
     fn guide_prompts_cover_all_surfaces_and_modes() {
@@ -317,7 +317,7 @@ mod tests {
         ];
 
         for path in expected_svgs {
-            let file = HyperxAssets::get(path)
+            let file = DolphinAssets::get(path)
                 .unwrap_or_else(|| panic!("missing embedded SVG asset: {path}"));
             let xml = std::str::from_utf8(file.data.as_ref())
                 .unwrap_or_else(|e| panic!("non-UTF8 SVG {path}: {e}"));

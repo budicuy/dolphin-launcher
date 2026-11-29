@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Instant;
 
 use flate2::read::GzDecoder;
-use hyperx_domain::{AppUpdateOperationState, BackendError, UpdateChannel};
+use dolphin_domain::{AppUpdateOperationState, BackendError, UpdateChannel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -68,7 +68,7 @@ impl InstallLayout {
 }
 
 mod channel_serde {
-    use hyperx_domain::UpdateChannel;
+    use dolphin_domain::UpdateChannel;
     use serde::{Deserialize, Deserializer, Serializer};
 
     pub fn serialize<S>(channel: &UpdateChannel, serializer: S) -> Result<S::Ok, S::Error>

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-/// Resolved base directories following XDG Base Directory specification and HyperX overrides.
+/// Resolved base directories following XDG Base Directory specification and Dolphin overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinuxDirs {
     pub config_dir: PathBuf,
@@ -16,41 +16,41 @@ impl LinuxDirs {
     /// Resolves directory locations from environment variables with fallbacks.
     ///
     /// Resolution order:
-    /// - `config_dir`: `HYPERX_CONFIG_DIR` -> `HYPERX_PROFILE_DIR` -> `$XDG_CONFIG_HOME/hyperx-launcher` -> `$HOME/.config/hyperx-launcher`
-    /// - `data_dir`: `HYPERX_DATA_DIR` -> `$XDG_DATA_HOME/hyperx-launcher` -> `$HOME/.local/share/hyperx-launcher`
-    /// - `cache_dir`: `HYPERX_CACHE_DIR` -> `$XDG_CACHE_HOME/hyperx-launcher` -> `$HOME/.cache/hyperx-launcher`
+    /// - `config_dir`: `DOLPHIN_CONFIG_DIR` -> `DOLPHIN_PROFILE_DIR` -> `$XDG_CONFIG_HOME/dolphin-launcher` -> `$HOME/.config/dolphin-launcher`
+    /// - `data_dir`: `DOLPHIN_DATA_DIR` -> `$XDG_DATA_HOME/dolphin-launcher` -> `$HOME/.local/share/dolphin-launcher`
+    /// - `cache_dir`: `DOLPHIN_CACHE_DIR` -> `$XDG_CACHE_HOME/dolphin-launcher` -> `$HOME/.cache/dolphin-launcher`
     pub fn resolve_from_env() -> Self {
         let home = std::env::var_os("HOME").map(PathBuf::from);
 
-        let config_dir = std::env::var_os("HYPERX_CONFIG_DIR")
-            .or_else(|| std::env::var_os("HYPERX_PROFILE_DIR"))
+        let config_dir = std::env::var_os("DOLPHIN_CONFIG_DIR")
+            .or_else(|| std::env::var_os("DOLPHIN_PROFILE_DIR"))
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 std::env::var_os("XDG_CONFIG_HOME")
                     .map(PathBuf::from)
-                    .map(|p| p.join("hyperx-launcher"))
-                    .or_else(|| home.as_ref().map(|h| h.join(".config").join("hyperx-launcher")))
-                    .unwrap_or_else(|| PathBuf::from(".config/hyperx-launcher"))
+                    .map(|p| p.join("dolphin-launcher"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".config").join("dolphin-launcher")))
+                    .unwrap_or_else(|| PathBuf::from(".config/dolphin-launcher"))
             });
 
-        let data_dir = std::env::var_os("HYPERX_DATA_DIR")
+        let data_dir = std::env::var_os("DOLPHIN_DATA_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 std::env::var_os("XDG_DATA_HOME")
                     .map(PathBuf::from)
-                    .map(|p| p.join("hyperx-launcher"))
-                    .or_else(|| home.as_ref().map(|h| h.join(".local").join("share").join("hyperx-launcher")))
-                    .unwrap_or_else(|| PathBuf::from(".local/share/hyperx-launcher"))
+                    .map(|p| p.join("dolphin-launcher"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".local").join("share").join("dolphin-launcher")))
+                    .unwrap_or_else(|| PathBuf::from(".local/share/dolphin-launcher"))
             });
 
-        let cache_dir = std::env::var_os("HYPERX_CACHE_DIR")
+        let cache_dir = std::env::var_os("DOLPHIN_CACHE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
                 std::env::var_os("XDG_CACHE_HOME")
                     .map(PathBuf::from)
-                    .map(|p| p.join("hyperx-launcher"))
-                    .or_else(|| home.as_ref().map(|h| h.join(".cache").join("hyperx-launcher")))
-                    .unwrap_or_else(|| PathBuf::from(".cache/hyperx-launcher"))
+                    .map(|p| p.join("dolphin-launcher"))
+                    .or_else(|| home.as_ref().map(|h| h.join(".cache").join("dolphin-launcher")))
+                    .unwrap_or_else(|| PathBuf::from(".cache/dolphin-launcher"))
             });
 
         Self {

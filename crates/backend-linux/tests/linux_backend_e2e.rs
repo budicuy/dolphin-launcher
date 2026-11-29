@@ -7,11 +7,11 @@ use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_linux::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_linux::{
     LinuxBackend, LinuxBackendConfig, LinuxDirs,
 };
-use hyperx_domain::{
+use dolphin_domain::{
     builtin_catalog_entries, BackendError, BackendEvent, CreateInstallRequest, GameAction,
     InstallSettingPatch, RunningState, UninstallOptions,
 };
@@ -250,7 +250,7 @@ async fn test_e2e_launch_game_with_native_hyperx_proton() {
         r#"{"schema_version":1,"runner_mode":"native","requires_steamrt":false,"name":"HyperX-Proton","version":"hyperx-proton-11.0-test","arch":"x86_64"}"#,
     )
     .unwrap();
-    for rel in hyperx_game_launcher::REQUIRED_PROTON_RUNTIME_FILES {
+    for rel in dolphin_game_launcher::REQUIRED_PROTON_RUNTIME_FILES {
         let p = proton_dir.join(rel);
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -475,7 +475,7 @@ async fn test_e2e_reorder_installs() {
 
 #[tokio::test]
 async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
-    use hyperx_domain::{ExternalTarget, QueueCommand};
+    use dolphin_domain::{ExternalTarget, QueueCommand};
 
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
@@ -716,7 +716,7 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     .await;
 
     let config = create_test_config(&tmp, &server.base_url);
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
@@ -730,7 +730,7 @@ async fn test_e2e_direct_download_installs_game_applies_preset_and_caches_media(
     spec.media_image_url = Some(format!("{}/bg.webp", server.base_url));
     let backend = LinuxBackend::with_config_and_registry(
         config.clone(),
-        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
     .expect("init backend");
 
@@ -846,8 +846,8 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
-    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
-    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
         id: "wuwa".into(),
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
@@ -869,12 +869,12 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
     fs::create_dir_all(config.dirs.downloads_state_dir()).unwrap();
     fs::write(
         config.dirs.downloads_state_dir().join("wuwa.json"),
-        serde_json::to_vec(&hyperx_backend_linux::game_downloader::PersistedDownloadState {
+        serde_json::to_vec(&dolphin_backend_linux::game_downloader::PersistedDownloadState {
             install_id: "wuwa".into(),
             game_id: "wuwa".into(),
             install_dir: tmp.path().join("wuwa"),
             target_version: "3.7.1".into(),
-            mode: hyperx_backend_linux::game_downloader::GameDownloadMode::FreshInstall,
+            mode: dolphin_backend_linux::game_downloader::GameDownloadMode::FreshInstall,
             selected_components: vec![],
             completed_keys: Default::default(),
             created_files: vec![],
@@ -895,8 +895,8 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
 
 #[test]
 fn test_e2e_duplicate_register_control_is_rejected_atomically() {
-    let q = hyperx_backend_linux::queue::QueueCoordinator::new();
-    let job_id: hyperx_domain::JobId = "game:wuwa".into();
+    let q = dolphin_backend_linux::queue::QueueCoordinator::new();
+    let job_id: dolphin_domain::JobId = "game:wuwa".into();
     let first = q.register_control_if_inactive(&job_id);
     assert!(first.is_some(), "first registration must succeed");
     let second = q.register_control_if_inactive(&job_id);
@@ -918,8 +918,8 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
     let exe_path = game_dir.join("Client-Win64-Shipping.exe");
     fs::write(&exe_path, b"exe").unwrap();
 
-    let mut schema = hyperx_backend_linux::ConfigFileSchema::default();
-    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::default();
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
         id: "wuwa".into(),
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
@@ -963,7 +963,7 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
         map
     })
     .await;
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
@@ -974,7 +974,7 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
 
     let backend = LinuxBackend::with_config_and_registry(
         config,
-        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
     .expect("init backend");
     backend
@@ -1003,7 +1003,7 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
 
 #[tokio::test]
 async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orphan_on_bootstrap() {
-    use hyperx_domain::QueueCommand;
+    use dolphin_domain::QueueCommand;
 
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
@@ -1016,8 +1016,8 @@ async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orpha
     let exe_path = game_dir.join("StarRail.exe");
     fs::write(&exe_path, b"exe").unwrap();
 
-    let mut schema = hyperx_backend_linux::store::ConfigFileSchema::for_dirs(&config.dirs);
-    schema.installs.push(hyperx_backend_linux::store::PersistedInstall {
+    let mut schema = dolphin_backend_linux::store::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::store::PersistedInstall {
         id: "hsr".into(),
         game_id: "hsr".into(),
         display_name: "Honkai: Star Rail".into(),
@@ -1101,9 +1101,9 @@ async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orpha
 
 #[test]
 fn test_pause_all_active_and_queued_moves_jobs_to_paused_and_sets_control() {
-    use hyperx_domain::QueueJob;
+    use dolphin_domain::QueueJob;
 
-    let q = hyperx_backend_linux::queue::QueueCoordinator::new();
+    let q = dolphin_backend_linux::queue::QueueCoordinator::new();
     let active_ctrl = q.register_control(&"game:hsr".into());
     let queued_ctrl = q.register_control(&"game:zzz".into());
 
@@ -1213,14 +1213,14 @@ fn test_e2e_bootstrap_initial_snapshot_blocking_hydrates_install_and_catalog() {
 
 #[tokio::test]
 async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heuristics() {
-    use hyperx_backend_linux::game_import::{normalize_game_root, resolve_existing_install};
+    use dolphin_backend_linux::game_import::{normalize_game_root, resolve_existing_install};
     use std::path::Path;
 
     let tmp = tempdir().expect("tempdir");
     let server = start_mock_server(|_| HashMap::new()).await;
     let config = create_test_config(&tmp, &server.base_url);
 
-    // 1. Fake WuWa tree with .hyperx-manifest.json + nested Client-Win64-Shipping.exe
+    // 1. Fake WuWa tree with .dolphin-manifest.json + nested Client-Win64-Shipping.exe
     let wuwa_root = tmp.path().join("WuWa");
     let win64_dir = wuwa_root.join("Client/Binaries/Win64");
     let paks_dir = wuwa_root.join("Client/Content/Paks");
@@ -1232,7 +1232,7 @@ async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heu
     fs::write(win64_dir.join("ClearThirdParty.exe"), b"MZ-helper").unwrap();
     fs::write(paks_dir.join("pak0.pak"), vec![1u8; 4096]).unwrap();
     fs::write(
-        wuwa_root.join(".hyperx-manifest.json"),
+        wuwa_root.join(".dolphin-manifest.json"),
         r#"{"game_id":"wuwa","version":"3.8.0","selected_components":["hd"],"managed_files":[]}"#,
     )
     .unwrap();
@@ -1265,7 +1265,7 @@ async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heu
     assert_eq!(inst_settings.executable_path, shipping_exe.to_string_lossy());
 
     // 3. Direct pure resolver cases
-    let registry = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin();
+    let registry = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin();
     let wuwa_spec = registry.get("wuwa").expect("wuwa spec seeded");
 
     // (a) Selecting .../Client normalizes up to wuwa_root
@@ -1323,7 +1323,7 @@ async fn test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heu
 
 #[tokio::test]
 async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_completes() {
-    use hyperx_domain::QueueCommand;
+    use dolphin_domain::QueueCommand;
     use md5::{Digest, Md5};
 
     let tmp = tempdir().expect("tempdir");
@@ -1370,18 +1370,18 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
     .await;
 
     let config = create_test_config(&tmp, &server.base_url);
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
     spec.endpoint_url = format!("{}/wuwa/index.json", server.base_url);
     spec.pack_index_urls.clear();
-    let registry = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]);
+    let registry = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]);
 
     let game_dir = tmp.path().join("WuWaResume");
     let exe_path = game_dir.join("Client/Binaries/Win64/Client-Win64-Shipping.exe");
-    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
-    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
         id: "wuwa".into(),
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
@@ -1405,12 +1405,12 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
     let state_path = config.dirs.downloads_state_dir().join("wuwa.json");
     fs::write(
         &state_path,
-        serde_json::to_vec(&hyperx_backend_linux::game_downloader::PersistedDownloadState {
+        serde_json::to_vec(&dolphin_backend_linux::game_downloader::PersistedDownloadState {
             install_id: "wuwa".into(),
             game_id: "wuwa".into(),
             install_dir: game_dir.to_path_buf(),
             target_version: "3.8.0".into(),
-            mode: hyperx_backend_linux::game_downloader::GameDownloadMode::VerifyRepair,
+            mode: dolphin_backend_linux::game_downloader::GameDownloadMode::VerifyRepair,
             selected_components: vec![],
             completed_keys: Default::default(),
             created_files: vec![],
@@ -1468,7 +1468,7 @@ async fn setup_mock_wuwa_multipack_env(
     sd_bytes: &'static [u8],
     hd_bytes: &'static [u8],
     uhd_bytes: &'static [u8],
-) -> (MockServer, LinuxBackendConfig, hyperx_backend_linux::game_manifest::GameManifestRegistry) {
+) -> (MockServer, LinuxBackendConfig, dolphin_backend_linux::game_manifest::GameManifestRegistry) {
     use md5::{Digest, Md5};
 
     let exe_md5 = hex::encode(Md5::digest(exe_bytes));
@@ -1555,14 +1555,14 @@ async fn setup_mock_wuwa_multipack_env(
     .await;
 
     let config = create_test_config(tmp, &server.base_url);
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
     spec.latest_version = Some(version.to_string());
     spec.endpoint_url = format!("{}/res", server.base_url);
     spec.pack_index_urls = vec![format!("{}/packs/common/indexFile.json", server.base_url)];
-    let registry = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]);
+    let registry = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]);
 
     (server, config, registry)
 }
@@ -1633,8 +1633,8 @@ async fn test_e2e_import_existing_verify_on_import_persists_and_syncs_optional_p
     assert!(!game_dir.join("Client/Content/Paks/sd_pack.pak").exists());
     assert!(!game_dir.join("Client/Content/Paks/uhd_pack.pak").exists());
 
-    let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&game_dir)
-        .expect(".hyperx-manifest.json written after verify_on_import");
+    let manifest = dolphin_backend_linux::game_downloader::load_managed_manifest(&game_dir)
+        .expect(".dolphin-manifest.json written after verify_on_import");
     assert_eq!(manifest.selected_components, vec!["hd".to_string()]);
 
     // Reconstruct backend to confirm selected_optional_packages persisted in config.json
@@ -1688,7 +1688,7 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
         .expect("select imported install");
     assert_eq!(details.selected_optional_packages, vec!["uhd".to_string()]);
     assert!(
-        !game_dir.join(".hyperx-manifest.json").exists(),
+        !game_dir.join(".dolphin-manifest.json").exists(),
         "manifest must not exist yet when verify_on_import is false"
     );
     assert!(
@@ -1696,7 +1696,7 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
         "optional pack must not be downloaded when verify_on_import is false"
     );
 
-    // Reload from config.json and run manual verify_install before any .hyperx-manifest.json exists
+    // Reload from config.json and run manual verify_install before any .dolphin-manifest.json exists
     let backend2 = LinuxBackend::with_config_and_registry(config, registry)
         .expect("reconstruct backend");
     let details2 = backend2
@@ -1706,7 +1706,7 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
     assert_eq!(details2.selected_optional_packages, vec!["uhd".to_string()]);
 
     backend2
-        .verify_install(&install_id, hyperx_domain::VerifyScope::GameAndOptionalPacks)
+        .verify_install(&install_id, dolphin_domain::VerifyScope::GameAndOptionalPacks)
         .await
         .expect("manual verify_install succeeds");
 
@@ -1736,8 +1736,8 @@ async fn test_e2e_import_existing_without_verify_uses_persisted_optional_package
     assert!(!game_dir.join("Client/Content/Paks/sd_pack.pak").exists());
     assert!(!game_dir.join("Client/Content/Paks/hd_pack.pak").exists());
 
-    let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&game_dir)
-        .expect(".hyperx-manifest.json written after manual verify");
+    let manifest = dolphin_backend_linux::game_downloader::load_managed_manifest(&game_dir)
+        .expect(".dolphin-manifest.json written after manual verify");
     assert_eq!(manifest.selected_components, vec!["uhd".to_string()]);
 }
 
@@ -1779,7 +1779,7 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
     let settings = snap.install_settings.get(&wuwa_id).expect("wuwa settings");
     assert_eq!(
         settings.wuwa_quality,
-        Some(hyperx_domain::WuwaQualityTier::Uhd)
+        Some(dolphin_domain::WuwaQualityTier::Uhd)
     );
 
     // Switch active quality to "hd"
@@ -1787,7 +1787,7 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
         .update_install_setting(
             &wuwa_id,
             InstallSettingPatch {
-                wuwa_quality: Some(Some(hyperx_domain::WuwaQualityTier::Hd)),
+                wuwa_quality: Some(Some(dolphin_domain::WuwaQualityTier::Hd)),
                 ..Default::default()
             },
         )
@@ -1801,12 +1801,12 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
         .expect("wuwa settings after switch");
     assert_eq!(
         settings_after_switch.wuwa_quality,
-        Some(hyperx_domain::WuwaQualityTier::Hd)
+        Some(dolphin_domain::WuwaQualityTier::Hd)
     );
 
     // Remove "hd" pack -> should automatically fall back to "uhd"
     backend
-        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Remove)
+        .manage_optional_package(&wuwa_id, "hd", dolphin_domain::OptionalPackAction::Remove)
         .await
         .expect("remove hd optional package");
 
@@ -1817,7 +1817,7 @@ async fn test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed() {
         .expect("wuwa settings after remove");
     assert_eq!(
         settings_after_remove.wuwa_quality,
-        Some(hyperx_domain::WuwaQualityTier::Uhd)
+        Some(dolphin_domain::WuwaQualityTier::Uhd)
     );
 }
 
@@ -1859,7 +1859,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
 
     // 1. VerifyScope::GameAndOptionalPacks with 0 packs installed -> Validation error
     let err = backend
-        .verify_install(&wuwa_id, hyperx_domain::VerifyScope::GameAndOptionalPacks)
+        .verify_install(&wuwa_id, dolphin_domain::VerifyScope::GameAndOptionalPacks)
         .await
         .expect_err("verify with packs must fail when no packs installed");
     assert!(
@@ -1869,7 +1869,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
 
     // 2. Install "hd" pack via manage_optional_package(Install)
     backend
-        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Install)
+        .manage_optional_package(&wuwa_id, "hd", dolphin_domain::OptionalPackAction::Install)
         .await
         .expect("queue install hd pack");
     for _ in 0..80 {
@@ -1885,7 +1885,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
 
     // 3. VerifyScope::GameFilesOnly verifies core without deleting installed pack files
     backend
-        .verify_install(&wuwa_id, hyperx_domain::VerifyScope::GameFilesOnly)
+        .verify_install(&wuwa_id, dolphin_domain::VerifyScope::GameFilesOnly)
         .await
         .expect("verify core only");
     for _ in 0..80 {
@@ -1910,7 +1910,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
     let hd_pak = wuwa_dir.join("Client/Content/Paks/hd_pack.pak");
     fs::write(&hd_pak, b"CORRUPTED").unwrap();
     backend
-        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Repair)
+        .manage_optional_package(&wuwa_id, "hd", dolphin_domain::OptionalPackAction::Repair)
         .await
         .expect("queue repair hd pack");
     for _ in 0..80 {
@@ -1927,7 +1927,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
 
     // 5. Install "uhd" pack, then Remove "hd" pack -> deletes "hd", preserves core + "uhd", falls back wuwa_quality to "uhd"
     backend
-        .manage_optional_package(&wuwa_id, "uhd", hyperx_domain::OptionalPackAction::Install)
+        .manage_optional_package(&wuwa_id, "uhd", dolphin_domain::OptionalPackAction::Install)
         .await
         .expect("queue install uhd pack");
     for _ in 0..80 {
@@ -1940,7 +1940,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
     assert!(wuwa_dir.join("Client/Content/Paks/uhd_pack.pak").exists());
 
     backend
-        .manage_optional_package(&wuwa_id, "hd", hyperx_domain::OptionalPackAction::Remove)
+        .manage_optional_package(&wuwa_id, "hd", dolphin_domain::OptionalPackAction::Remove)
         .await
         .expect("remove hd pack");
     assert!(!hd_pak.exists(), "hd pack file must be deleted on Remove");
@@ -2021,7 +2021,7 @@ async fn test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_defaul
     let settings = snap.install_settings.get(&wuwa_id).expect("wuwa settings");
     assert_eq!(
         settings.wuwa_quality,
-        Some(hyperx_domain::WuwaQualityTier::Uhd)
+        Some(dolphin_domain::WuwaQualityTier::Uhd)
     );
 
     let mut completed = false;
@@ -2055,8 +2055,8 @@ async fn test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_defaul
         sd_bytes
     );
 
-    let manifest = hyperx_backend_linux::game_downloader::load_managed_manifest(&wuwa_dir)
-        .expect(".hyperx-manifest.json written");
+    let manifest = dolphin_backend_linux::game_downloader::load_managed_manifest(&wuwa_dir)
+        .expect(".dolphin-manifest.json written");
     assert_eq!(
         manifest.selected_components,
         vec![
@@ -2090,7 +2090,7 @@ async fn test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_defaul
     let settings2 = snap2.install_settings.get(&wuwa_id2).expect("wuwa2 settings");
     assert_eq!(
         settings2.wuwa_quality,
-        Some(hyperx_domain::WuwaQualityTier::Hd)
+        Some(dolphin_domain::WuwaQualityTier::Hd)
     );
 
     // 3. Non-WuWa game deduplicates and trims without stripping non-WuWa packs
@@ -2155,8 +2155,8 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
     fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
     fs::write(&exe_path, b"EXE").unwrap();
 
-    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
-    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
         id: "wuwa".into(),
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
@@ -2177,7 +2177,7 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
     )
     .unwrap();
 
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
@@ -2188,7 +2188,7 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
 
     let backend = LinuxBackend::with_config_and_registry(
         config,
-        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
     .expect("init backend");
     let rx = backend.subscribe_events();
@@ -2218,7 +2218,7 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
     assert_eq!(cards[0].latest_version, "3.8.0");
     assert_eq!(cards[0].installed_version, "3.7.0");
     let snap = backend.bootstrap().await.expect("boot");
-    assert_eq!(snap.running_state, hyperx_domain::RunningState::Idle);
+    assert_eq!(snap.running_state, dolphin_domain::RunningState::Idle);
 }
 
 #[tokio::test]
@@ -2230,8 +2230,8 @@ async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
     fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
     fs::write(&exe_path, b"EXE").unwrap();
 
-    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
-    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
         id: "wuwa".into(),
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
@@ -2251,7 +2251,7 @@ async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
     )
     .unwrap();
 
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
@@ -2262,7 +2262,7 @@ async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
 
     let backend = LinuxBackend::with_config_and_registry(
         config,
-        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
     .expect("init backend");
 
@@ -2318,8 +2318,8 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
     fs::create_dir_all(exe_path.parent().unwrap()).unwrap();
     fs::write(&exe_path, b"EXE").unwrap();
 
-    let mut schema = hyperx_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
-    schema.installs.push(hyperx_backend_linux::PersistedInstall {
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
         id: "wuwa".into(),
         game_id: "wuwa".into(),
         display_name: "Wuthering Waves".into(),
@@ -2340,7 +2340,7 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
     )
     .unwrap();
 
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
@@ -2352,7 +2352,7 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
 
     let backend = LinuxBackend::with_config_and_registry(
         config,
-        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
     .expect("init backend");
     let rx = backend.subscribe_events();
@@ -2422,12 +2422,12 @@ async fn test_e2e_startup_prunes_stale_media_within_24h_ttl_without_cdn_requests
     fs::write(game_media_dir.join("old_thumb.jpg"), b"OLD_THUMB").unwrap();
 
     fs::create_dir_all(&config.dirs.cache_dir).unwrap();
-    let mut sync_cache = hyperx_backend_linux::fast_startup::StartupSyncCache::load(&config.dirs.cache_dir);
-    let now_s = hyperx_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
+    let mut sync_cache = dolphin_backend_linux::fast_startup::StartupSyncCache::load(&config.dirs.cache_dir);
+    let now_s = dolphin_backend_linux::fast_startup::StartupSyncCache::now_epoch_secs();
     sync_cache.mark_media_synced("wuwa", now_s);
     sync_cache.save().unwrap();
 
-    let mut spec = hyperx_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+    let mut spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
         .get("wuwa")
         .cloned()
         .unwrap();
@@ -2437,7 +2437,7 @@ async fn test_e2e_startup_prunes_stale_media_within_24h_ttl_without_cdn_requests
 
     let backend = LinuxBackend::with_config_and_registry(
         config,
-        hyperx_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![spec]),
     )
     .expect("init backend");
 

@@ -1,10 +1,10 @@
 [package]
-name = "hyperx-gamepad-ui-ctrl"
+name = "dolphin-gamepad-ui-ctrl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-gamepad = { workspace = true }
-hyperx-ui-sfx = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-gamepad = { workspace = true }
+dolphin-ui-sfx = { workspace = true }

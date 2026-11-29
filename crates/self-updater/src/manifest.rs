@@ -1,7 +1,7 @@
-use hyperx_domain::{BackendError, UpdateChannel};
+use dolphin_domain::{BackendError, UpdateChannel};
 use serde::{Deserialize, Serialize};
 
-pub const DEFAULT_RELEASE_REPO: &str = "budicuy/hyperx-launcher";
+pub const DEFAULT_RELEASE_REPO: &str = "budicuy/dolphin-launcher";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseManifest {

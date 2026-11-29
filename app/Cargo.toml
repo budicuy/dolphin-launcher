@@ -1,33 +1,33 @@
 [package]
-name = "hyperx-launcher"
+name = "dolphin-launcher"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_app"
+name = "dolphin_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "hyperx-launcher"
+name = "dolphin-launcher"
 path = "src/main.rs"
 
 [dependencies]
-hyperx-domain = { workspace = true }
-hyperx-backend-api = { workspace = true }
-hyperx-backend-linux = { workspace = true }
-hyperx-system-tray = { workspace = true }
-hyperx-notifications = { workspace = true }
-hyperx-user-profile = { workspace = true }
-hyperx-app-state = { workspace = true }
-hyperx-components = { workspace = true }
-hyperx-gamepad = { workspace = true }
-hyperx-self-updater = { workspace = true }
-hyperx-ui = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-backend-api = { workspace = true }
+dolphin-backend-linux = { workspace = true }
+dolphin-system-tray = { workspace = true }
+dolphin-notifications = { workspace = true }
+dolphin-user-profile = { workspace = true }
+dolphin-app-state = { workspace = true }
+dolphin-components = { workspace = true }
+dolphin-gamepad = { workspace = true }
+dolphin-self-updater = { workspace = true }
+dolphin-ui = { workspace = true }
 async-channel = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 
 [dev-dependencies]
-hyperx-domain = { workspace = true, features = ["test-helpers"] }
+dolphin-domain = { workspace = true, features = ["test-helpers"] }
 tempfile = { workspace = true }

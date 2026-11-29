@@ -1,16 +1,16 @@
 [package]
-name = "hyperx-dynamic-island"
+name = "dolphin-dynamic-island"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "hyperx_dynamic_island"
+name = "dolphin_dynamic_island"
 path = "src/lib.rs"
 
 [dependencies]
 chrono = { workspace = true }
-hyperx-app-state = { workspace = true }
-hyperx-domain = { workspace = true }
-hyperx-notifications = { workspace = true }
-hyperx-user-profile = { workspace = true }
+dolphin-app-state = { workspace = true }
+dolphin-domain = { workspace = true }
+dolphin-notifications = { workspace = true }
+dolphin-user-profile = { workspace = true }

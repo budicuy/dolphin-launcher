@@ -2,7 +2,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-pub use hyperx_app_state::NavigationState;
+pub use dolphin_app_state::NavigationState;
 
 /// GPUI entity wrapper for [`NavigationState`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

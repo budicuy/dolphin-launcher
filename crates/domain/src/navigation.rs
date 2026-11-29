@@ -1,4 +1,4 @@
-//! Navigation and UI dialog models for HyperX Gaming Launcher.
+//! Navigation and UI dialog models for Dolphin Launcher.
 
 pub type GameId = String;
 pub type InstallId = String;

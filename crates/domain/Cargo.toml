@@ -1,5 +1,5 @@
 [package]
-name = "hyperx-domain"
+name = "dolphin-domain"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,6 @@ license.workspace = true
 test-helpers = []
 
 [dev-dependencies]
-hyperx-domain = { path = ".", features = ["test-helpers"] }
+dolphin-domain = { path = ".", features = ["test-helpers"] }
 
 [dependencies]

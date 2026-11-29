@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use hyperx_domain::UpdateChannel;
+use dolphin_domain::UpdateChannel;
 
 use crate::manifest::ReleaseManifest;
 

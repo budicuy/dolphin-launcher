@@ -1,8 +1,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hyperx_game_manifest::builtin_game_manifests;
-use hyperx_media_cache::{CachedGameMedia, MediaCacheService};
+use dolphin_game_manifest::builtin_game_manifests;
+use dolphin_media_cache::{CachedGameMedia, MediaCacheService};
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

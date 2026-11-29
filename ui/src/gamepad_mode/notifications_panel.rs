@@ -6,9 +6,9 @@ use gpui::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, svg,
 };
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
-use hyperx_gamepad::GamepadCommand;
-use hyperx_notifications::{ToastNotification, format_copyable_log, format_utc_iso};
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt};
+use dolphin_gamepad::GamepadCommand;
+use dolphin_notifications::{ToastNotification, format_copyable_log, format_utc_iso};
 
 use crate::entities::SessionEntity;
 use crate::gamepad::{
@@ -535,8 +535,8 @@ impl Render for GamepadNotificationsPanel {
 mod tests {
     use std::collections::HashMap;
 
-    use hyperx_gamepad::Direction;
-    use hyperx_notifications::NotificationState;
+    use dolphin_gamepad::Direction;
+    use dolphin_notifications::NotificationState;
 
     use super::*;
 

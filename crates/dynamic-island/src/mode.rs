@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use hyperx_app_state::QueueState;
+use dolphin_app_state::QueueState;
 
 use crate::tabs::IslandMenuTab;
 
@@ -452,7 +452,7 @@ fn collect_queue_job_ids(queue: &QueueState) -> HashSet<String> {
 
 #[cfg(test)]
 mod tests {
-    use hyperx_domain::{JobProgressSample, QueueJob, QueueSnapshot};
+    use dolphin_domain::{JobProgressSample, QueueJob, QueueSnapshot};
 
     use super::*;
 

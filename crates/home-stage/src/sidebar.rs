@@ -2,8 +2,8 @@
 
 use std::collections::HashSet;
 
-use hyperx_app_state::LibraryState;
-use hyperx_domain::InstallId;
+use dolphin_app_state::LibraryState;
+use dolphin_domain::InstallId;
 
 /// Projected entry in the persistent left sidebar game dock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,8 +59,8 @@ pub fn build_sidebar_dock_entries(library: &LibraryState) -> Vec<SidebarDockEntr
 
 #[cfg(test)]
 mod tests {
-    use hyperx_app_state::pick_game_icon_path;
-    use hyperx_domain::{GameEntry, InstallCard, InstallDetails};
+    use dolphin_app_state::pick_game_icon_path;
+    use dolphin_domain::{GameEntry, InstallCard, InstallDetails};
 
     use super::*;
 
@@ -166,7 +166,7 @@ mod tests {
                     description: "Desc".into(),
                     icon_url: Some("game_icons/zzz.png".into()),
                     background_image_path: None,
-                    overview: hyperx_domain::GameOverviewMetadata::default(),
+                    overview: dolphin_domain::GameOverviewMetadata::default(),
                     latest_version: "1.0".into(),
                     installed: true,
                     download_size_bytes: 0,
@@ -178,7 +178,7 @@ mod tests {
                     description: "Desc".into(),
                     icon_url: Some("game_icons/wuwa.png".into()),
                     background_image_path: None,
-                    overview: hyperx_domain::GameOverviewMetadata::default(),
+                    overview: dolphin_domain::GameOverviewMetadata::default(),
                     latest_version: "1.0".into(),
                     installed: false,
                     download_size_bytes: 0,

@@ -7,15 +7,15 @@ use gpui::{
     App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, Render,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, svg,
 };
-use hyperx_backend_api::LauncherBackend;
-use hyperx_domain::{JobId, QueueCommand, QueueJob, TelemetrySample};
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, SpeedChartCanvas, ThemeExt};
+use dolphin_backend_api::LauncherBackend;
+use dolphin_domain::{JobId, QueueCommand, QueueJob, TelemetrySample};
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens, SpeedChartCanvas, ThemeExt};
 
-use hyperx_app_state::{
+use dolphin_app_state::{
     LibraryState, format_bytes, format_eta, format_speed, format_speed_bps, move_job_down,
     move_job_up,
 };
-use hyperx_gamepad::GamepadCommand;
+use dolphin_gamepad::GamepadCommand;
 
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
@@ -995,7 +995,7 @@ fn resolve_queue_job_icon_path(library: &LibraryState, job: &QueueJob) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hyperx_gamepad::Direction;
+    use dolphin_gamepad::Direction;
     use std::collections::HashMap;
 
     #[test]
@@ -1068,7 +1068,7 @@ mod tests {
 
     #[test]
     fn resolve_queue_job_icon_path_handles_install_id_and_game_prefix_fallback() {
-        use hyperx_domain::{InstallCard, InstallDetails};
+        use dolphin_domain::{InstallCard, InstallDetails};
 
         let mut library = LibraryState::default();
         library.installs.push(InstallCard {

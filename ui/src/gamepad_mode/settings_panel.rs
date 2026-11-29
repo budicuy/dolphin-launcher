@@ -8,16 +8,16 @@ use gpui::{
     ParentElement, PathPromptOptions, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Window, div, relative, svg,
 };
-use hyperx_app_state::format_bytes_compact;
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt, ToggleSwitch};
-use hyperx_domain::{
+use dolphin_app_state::format_bytes_compact;
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::{Button, ButtonSize, ButtonTone, DesignTokens, ThemeExt, ToggleSwitch};
+use dolphin_domain::{
     AfterLaunchAction, AppUpdateOperationState, AppUpdateStatus, GlobalSettings,
     GlobalSettingsPatch, NativeProtonStatus, ProtonHealth, ProtonOperationState, RunningState,
     UpdateChannel,
 };
-use hyperx_gamepad::{Direction, GamepadCommand};
-use hyperx_launcher_settings::{
+use dolphin_gamepad::{Direction, GamepadCommand};
+use dolphin_launcher_settings::{
     LauncherSettingsState, after_launch_options, delete_game_in_prefix_warning_message,
     delete_prefix_warning_message, format_speed_limit_label, step_download_workers,
     step_speed_limit_kbps,
@@ -750,7 +750,7 @@ impl GamepadSettingsPanel {
             }
             GamepadSettingsRow::SpeedLimit => {
                 let current = self.session.read(cx).global_settings.max_download_speed_kbps;
-                let max_preset = *hyperx_launcher_settings::SPEED_LIMIT_PRESETS_KBPS
+                let max_preset = *dolphin_launcher_settings::SPEED_LIMIT_PRESETS_KBPS
                     .last()
                     .unwrap_or(&102_400);
                 let next = if current >= max_preset {
@@ -3096,15 +3096,15 @@ mod tests {
     use std::sync::Mutex;
 
     use gpui::{AppContext, WindowOptions};
-    use hyperx_backend_api::BackendFuture;
-    use hyperx_domain::{
+    use dolphin_backend_api::BackendFuture;
+    use dolphin_domain::{
         AppUpdateOperationState, AppUpdateStatus, BackendError, BackendEvent, BootstrapSnapshot,
         CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo, InstallCard,
         InstallDetails, InstallId, InstallSettingPatch, OptionalPackAction, PrefixEntryInfo,
         QueueCommand, ShaderCacheInfo, UninstallOptions, UpdateChannel, VerifyScope,
     };
 
-    use crate::assets::HyperxAssets;
+    use crate::assets::DolphinAssets;
 
     struct MockSettingsBackend {
         patches: Mutex<Vec<GlobalSettingsPatch>>,
@@ -3331,14 +3331,14 @@ mod tests {
     ) -> (gpui::WindowHandle<GamepadSettingsPanel>, Entity<SessionEntity>) {
         cx.set_global(DesignTokens::default());
         let library = cx.new(|_| {
-            LibraryEntity(hyperx_app_state::LibraryState {
+            LibraryEntity(dolphin_app_state::LibraryState {
                 installs,
                 details: HashMap::new(),
                 ..Default::default()
             })
         });
         let session = cx.new(|_| {
-            SessionEntity(hyperx_app_state::SessionState {
+            SessionEntity(dolphin_app_state::SessionState {
                 prefixes,
                 ..Default::default()
             })
@@ -3663,7 +3663,7 @@ mod tests {
         }
 
         for path in required_icons {
-            let asset = HyperxAssets::get(path)
+            let asset = DolphinAssets::get(path)
                 .unwrap_or_else(|| panic!("missing embedded SVG asset: {path}"));
             let content = std::str::from_utf8(&asset.data)
                 .unwrap_or_else(|_| panic!("invalid UTF-8 in SVG asset: {path}"));

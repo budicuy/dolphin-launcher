@@ -1,8 +1,8 @@
 use std::fmt;
 use std::time::Duration;
 
-pub const HXVID_MAGIC: [u8; 8] = *b"HXVID001";
-pub const HXVID_HEADER_LEN: usize = 44;
+pub const DLVID_MAGIC: [u8; 8] = *b"DLVID001";
+pub const DLVID_HEADER_LEN: usize = 44;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VideoError {
@@ -19,12 +19,12 @@ pub enum VideoError {
 impl fmt::Display for VideoError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TruncatedHeader => write!(f, "hxvid header is truncated"),
-            Self::InvalidMagic => write!(f, "invalid hxvid magic"),
+            Self::TruncatedHeader => write!(f, "dlvid header is truncated"),
+            Self::InvalidMagic => write!(f, "invalid dlvid magic"),
             Self::InvalidDimensions => write!(f, "invalid video dimensions"),
             Self::InvalidFps => write!(f, "invalid video fps"),
-            Self::EmptyVideo => write!(f, "hxvid archive contains zero frames"),
-            Self::OutOfBounds(ctx) => write!(f, "hxvid slice out of bounds: {ctx}"),
+            Self::EmptyVideo => write!(f, "dlvid archive contains zero frames"),
+            Self::OutOfBounds(ctx) => write!(f, "dlvid slice out of bounds: {ctx}"),
             Self::JpegDecode(err) => write!(f, "jpeg decode error: {err}"),
             Self::AudioDecode(err) => write!(f, "audio decode error: {err}"),
         }
@@ -34,7 +34,7 @@ impl fmt::Display for VideoError {
 impl std::error::Error for VideoError {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HxvidHeader {
+pub struct DlvidHeader {
     pub width: u32,
     pub height: u32,
     pub fps_num: u32,
@@ -53,9 +53,9 @@ struct FrameEntry {
 }
 
 #[derive(Debug, Clone)]
-pub struct HxvidArchive<'a> {
+pub struct DlvidArchive<'a> {
     bytes: &'a [u8],
-    header: HxvidHeader,
+    header: DlvidHeader,
     frames: Vec<FrameEntry>,
 }
 
@@ -73,12 +73,12 @@ fn read_u16_le(bytes: &[u8], offset: usize) -> Result<u16, VideoError> {
     Ok(u16::from_le_bytes([slice[0], slice[1]]))
 }
 
-impl<'a> HxvidArchive<'a> {
+impl<'a> DlvidArchive<'a> {
     pub fn from_bytes(bytes: &'a [u8]) -> Result<Self, VideoError> {
-        if bytes.len() < HXVID_HEADER_LEN {
+        if bytes.len() < DLVID_HEADER_LEN {
             return Err(VideoError::TruncatedHeader);
         }
-        if bytes[0..8] != HXVID_MAGIC {
+        if bytes[0..8] != DLVID_MAGIC {
             return Err(VideoError::InvalidMagic);
         }
 
@@ -113,7 +113,7 @@ impl<'a> HxvidArchive<'a> {
         let table_bytes = (frame_count as usize)
             .checked_mul(8)
             .ok_or(VideoError::OutOfBounds("frame table size overflow"))?;
-        let table_end = HXVID_HEADER_LEN
+        let table_end = DLVID_HEADER_LEN
             .checked_add(table_bytes)
             .ok_or(VideoError::OutOfBounds("frame table end overflow"))?;
         if table_end > bytes.len() {
@@ -122,7 +122,7 @@ impl<'a> HxvidArchive<'a> {
 
         let mut frames = Vec::with_capacity(frame_count as usize);
         for i in 0..(frame_count as usize) {
-            let entry_off = HXVID_HEADER_LEN + i * 8;
+            let entry_off = DLVID_HEADER_LEN + i * 8;
             let offset = read_u32_le(bytes, entry_off)? as usize;
             let len = read_u32_le(bytes, entry_off + 4)? as usize;
             let end = offset
@@ -136,7 +136,7 @@ impl<'a> HxvidArchive<'a> {
 
         Ok(Self {
             bytes,
-            header: HxvidHeader {
+            header: DlvidHeader {
                 width,
                 height,
                 fps_num,
@@ -151,7 +151,7 @@ impl<'a> HxvidArchive<'a> {
         })
     }
 
-    pub fn header(&self) -> &HxvidHeader {
+    pub fn header(&self) -> &DlvidHeader {
         &self.header
     }
 
@@ -188,7 +188,7 @@ impl<'a> HxvidArchive<'a> {
 mod tests {
     use super::*;
 
-    fn build_test_hxvid(
+    fn build_test_dlvid(
         width: u32,
         height: u32,
         fps_num: u32,
@@ -198,11 +198,11 @@ mod tests {
     ) -> Vec<u8> {
         let frame_count = frames.len() as u32;
         let table_len = frames.len() * 8;
-        let audio_offset = (HXVID_HEADER_LEN + table_len) as u32;
+        let audio_offset = (DLVID_HEADER_LEN + table_len) as u32;
         let audio_len = audio_zstd.len() as u32;
 
         let mut out = Vec::new();
-        out.extend_from_slice(&HXVID_MAGIC);
+        out.extend_from_slice(&DLVID_MAGIC);
         out.extend_from_slice(&width.to_le_bytes());
         out.extend_from_slice(&height.to_le_bytes());
         out.extend_from_slice(&fps_num.to_le_bytes());
@@ -228,8 +228,8 @@ mod tests {
     }
 
     #[test]
-    fn parses_valid_hxvid_roundtrip_and_frame_index_at() {
-        let bytes = build_test_hxvid(
+    fn parses_valid_dlvid_roundtrip_and_frame_index_at() {
+        let bytes = build_test_dlvid(
             1920,
             1080,
             60,
@@ -237,7 +237,7 @@ mod tests {
             &[b"frame0", b"frame1", b"frame2"],
             b"zstd_audio",
         );
-        let archive = HxvidArchive::from_bytes(&bytes).expect("valid hxvid");
+        let archive = DlvidArchive::from_bytes(&bytes).expect("valid dlvid");
         assert_eq!(archive.header().width, 1920);
         assert_eq!(archive.header().height, 1080);
         assert_eq!(archive.header().frame_count, 3);
@@ -253,21 +253,21 @@ mod tests {
 
     #[test]
     fn rejects_bad_magic_truncated_header_zero_fps_and_oob_offsets() {
-        assert!(HxvidArchive::from_bytes(b"SHORT").is_err());
+        assert!(DlvidArchive::from_bytes(b"SHORT").is_err());
 
-        let mut bad_magic = build_test_hxvid(16, 16, 60, 1, &[b"a"], b"b");
+        let mut bad_magic = build_test_dlvid(16, 16, 60, 1, &[b"a"], b"b");
         bad_magic[0] = b'X';
-        assert!(HxvidArchive::from_bytes(&bad_magic).is_err());
+        assert!(DlvidArchive::from_bytes(&bad_magic).is_err());
 
-        let zero_fps = build_test_hxvid(16, 16, 60, 0, &[b"a"], b"b");
-        assert!(HxvidArchive::from_bytes(&zero_fps).is_err());
+        let zero_fps = build_test_dlvid(16, 16, 60, 0, &[b"a"], b"b");
+        assert!(DlvidArchive::from_bytes(&zero_fps).is_err());
 
-        let zero_frames = build_test_hxvid(16, 16, 60, 1, &[], b"b");
-        assert!(HxvidArchive::from_bytes(&zero_frames).is_err());
+        let zero_frames = build_test_dlvid(16, 16, 60, 1, &[], b"b");
+        assert!(DlvidArchive::from_bytes(&zero_frames).is_err());
 
-        let mut oob = build_test_hxvid(16, 16, 60, 1, &[b"a"], b"b");
-        oob[HXVID_HEADER_LEN..HXVID_HEADER_LEN + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        oob[HXVID_HEADER_LEN + 4..HXVID_HEADER_LEN + 8].copy_from_slice(&16u32.to_le_bytes());
-        assert!(HxvidArchive::from_bytes(&oob).is_err());
+        let mut oob = build_test_dlvid(16, 16, 60, 1, &[b"a"], b"b");
+        oob[DLVID_HEADER_LEN..DLVID_HEADER_LEN + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        oob[DLVID_HEADER_LEN + 4..DLVID_HEADER_LEN + 8].copy_from_slice(&16u32.to_le_bytes());
+        assert!(DlvidArchive::from_bytes(&oob).is_err());
     }
 }

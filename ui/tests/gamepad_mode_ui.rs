@@ -4,17 +4,17 @@ use std::sync::Arc;
 
 use common::StubBackend;
 use gpui::{AnyWindowHandle, App, AppContext, Focusable, Keystroke, WindowOptions};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::RunningState;
-use hyperx_gamepad::{Direction, GamepadCommand, InputMode};
-use hyperx_gamepad_ui_ctrl::{GamepadDetailTab, GamepadSurface};
-use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use hyperx_ui::gamepad_mode::detail_morph::DetailFocusZone;
-use hyperx_ui::gamepad_mode::guide_bar::{GuideIcon, GuidePrompt, guide_prompts};
-use hyperx_ui::gamepad_mode::GamepadShell;
-use hyperx_ui::root_shell::RootShell;
-use hyperx_ui_sfx::UiSfxEngine;
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::RunningState;
+use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
+use dolphin_gamepad_ui_ctrl::{GamepadDetailTab, GamepadSurface};
+use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+use dolphin_ui::gamepad_mode::detail_morph::DetailFocusZone;
+use dolphin_ui::gamepad_mode::guide_bar::{GuideIcon, GuidePrompt, guide_prompts};
+use dolphin_ui::gamepad_mode::GamepadShell;
+use dolphin_ui::root_shell::RootShell;
+use dolphin_ui_sfx::UiSfxEngine;
 
 #[test]
 fn root_shell_defaults_to_classic_and_switches_live_to_gamepad_mode() {
@@ -850,7 +850,7 @@ fn gamepad_shell_detail_dpad_2d_navigation_and_confirm_safety() {
                             shell.detail_focus(),
                             DetailFocusZone::Tab(GamepadDetailTab::Overview)
                         );
-                        assert_eq!(navigation.read(app).popup, hyperx_domain::ActivePopup::None);
+                        assert_eq!(navigation.read(app).popup, dolphin_domain::ActivePopup::None);
 
                         // Up moves to ActionPrimary
                         assert!(shell.handle_gamepad_command(
@@ -1008,7 +1008,7 @@ fn gamepad_shell_shader_dropdown_dpad_menu_flow() {
                         assert!(
                             !rows.iter().flatten().any(|t| matches!(
                                 t,
-                                hyperx_ui::popups::game_settings::SettingsFocusTarget::Save
+                                dolphin_ui::popups::game_settings::SettingsFocusTarget::Save
                             )),
                             "embedded Shader tab must not include phantom Save target"
                         );
@@ -1090,7 +1090,7 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                     })
                     .expect("dispatch arrow key succeeds");
                 }
-                assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
+                assert!(dolphin_ui::gamepad::should_show_focus_ring(cx));
                 assert_eq!(
                     gamepad_shell.read(cx).active_detail_tab(),
                     GamepadDetailTab::Shader
@@ -1110,7 +1110,7 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                         .read(cx)
                         .is_open()
                 );
-                assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
+                assert!(dolphin_ui::gamepad::should_show_focus_ring(cx));
 
                 // Pressing 'd', 'n', or 'tab' while dropdown is open must NOT open drawers
                 for key in ["d", "n", "tab"] {
@@ -1138,7 +1138,7 @@ fn keyboard_nav_preserves_focus_ring_on_enter_and_esc_and_blocks_d_over_open_dro
                         .read(cx)
                         .is_open()
                 );
-                assert!(hyperx_ui::gamepad::should_show_focus_ring(cx));
+                assert!(dolphin_ui::gamepad::should_show_focus_ring(cx));
 
                 cx.quit();
             });
@@ -1287,7 +1287,7 @@ fn gamepad_shell_open_settings_x_and_n_toggle_notifications_drawer_from_home_and
 
 #[test]
 fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
-    use hyperx_ui::popups::game_settings::SettingsFocusTarget;
+    use dolphin_ui::popups::game_settings::SettingsFocusTarget;
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 
@@ -1380,7 +1380,7 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                                 wuwa_id = Some(first_id);
                             }
                             if let Some(id) = wuwa_id {
-                                modal.sync_for_install(&id, hyperx_domain::GameSettingTab::Launch, cx);
+                                modal.sync_for_install(&id, dolphin_domain::GameSettingTab::Launch, cx);
                             }
                         });
                         let wuwa_rows = shell
@@ -1429,7 +1429,7 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
 
 #[test]
 fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
-    use hyperx_ui::gamepad_mode::settings_panel::{SettingsCategory, SettingsFocusZone};
+    use dolphin_ui::gamepad_mode::settings_panel::{SettingsCategory, SettingsFocusZone};
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 
@@ -1582,8 +1582,8 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
 
 #[test]
 fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks_shortcuts_on_confirm() {
-    use hyperx_domain::PrefixEntryInfo;
-    use hyperx_ui::gamepad_mode::settings_panel::{
+    use dolphin_domain::PrefixEntryInfo;
+    use dolphin_ui::gamepad_mode::settings_panel::{
         GamepadSettingsRow, SettingsCategory, SettingsFocusZone,
     };
 
@@ -1608,7 +1608,7 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                     sess.global_settings.gamepad_mode_ui = true;
                     sess.prefixes = vec![PrefixEntryInfo {
                         name: "SHARED".to_string(),
-                        path: "/tmp/hyperx-prefixes/SHARED".to_string(),
+                        path: "/tmp/dolphin-prefixes/SHARED".to_string(),
                         size_bytes: 1_073_741_824,
                         is_shared: true,
                         used_by_install_ids: vec!["genshin".to_string()],
@@ -1732,8 +1732,8 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
 
 #[test]
 fn pending_download_count_includes_paused_queued_and_running_jobs() {
-    use hyperx_domain::{QueueJob, QueueSnapshot};
-    use hyperx_ui::gamepad_mode::pending_download_count;
+    use dolphin_domain::{QueueJob, QueueSnapshot};
+    use dolphin_ui::gamepad_mode::pending_download_count;
 
     let make_job = |id: &str| QueueJob {
         id: id.to_string(),
@@ -1765,7 +1765,7 @@ fn pending_download_count_includes_paused_queued_and_running_jobs() {
 
 #[test]
 fn hero_crossfade_alpha_starts_at_zero_and_ends_at_one() {
-    use hyperx_ui::gamepad_mode::detail_morph::hero_crossfade_alpha;
+    use dolphin_ui::gamepad_mode::detail_morph::hero_crossfade_alpha;
 
     assert_eq!(hero_crossfade_alpha(0.0), 0.0);
     assert_eq!(hero_crossfade_alpha(0.12), 0.0);
@@ -1777,7 +1777,7 @@ fn hero_crossfade_alpha_starts_at_zero_and_ends_at_one() {
 
 #[test]
 fn gamepad_shell_detail_action_bar_navigates_primary_check_update_and_secondary() {
-    use hyperx_domain::AfterLaunchAction;
+    use dolphin_domain::AfterLaunchAction;
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 

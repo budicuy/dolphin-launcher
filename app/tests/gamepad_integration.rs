@@ -2,16 +2,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{AppContext, Point, px};
-use hyperx_backend_api::LauncherBackend;
-use hyperx_components::tokens::DesignTokens;
-use hyperx_domain::RunningState;
-use hyperx_gamepad::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::RunningState;
+use dolphin_gamepad::{
     Direction, GamepadButton, GamepadCommand, GamepadConfig, GamepadFocusGate, GamepadStateMachine,
     InputMode,
 };
-use hyperx_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use hyperx_ui::gamepad::{GamepadHintContext, build_gamepad_hints, should_switch_to_pointer};
-use hyperx_ui::root_shell::RootShell;
+use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+use dolphin_ui::gamepad::{GamepadHintContext, build_gamepad_hints, should_switch_to_pointer};
+use dolphin_ui::root_shell::RootShell;
 
 #[test]
 fn focus_gate_blocks_dispatch_when_game_running_and_allows_when_idle() {
@@ -110,16 +110,16 @@ fn root_shell_syncs_replaced_focus_gate_and_dispatches_z_stack() {
     gpui_platform::headless()
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx| {
-            hyperx_components::tokens::init_design_system(cx);
-            hyperx_ui::gamepad::init_gamepad_input_mode(cx);
+            dolphin_components::tokens::init_design_system(cx);
+            dolphin_ui::gamepad::init_gamepad_input_mode(cx);
 
             let backend: Arc<dyn LauncherBackend> =
-                Arc::new(hyperx_backend_linux::LinuxBackend::new().expect("linux backend"));
+                Arc::new(dolphin_backend_linux::LinuxBackend::new().expect("linux backend"));
             let nav = cx.new(|_| NavigationEntity::new());
             let lib = cx.new(|_| LibraryEntity::new());
             let queue = cx.new(|_| QueueUiEntity::new());
             let session = cx.new(|_| {
-                let mut s = hyperx_app_state::SessionState::default();
+                let mut s = dolphin_app_state::SessionState::default();
                 s.global_settings.setup_completed = true;
                 SessionEntity(s)
             });

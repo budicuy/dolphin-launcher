@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hyperx_backend_api::BackendFuture;
-use hyperx_domain::{
+use dolphin_backend_api::BackendFuture;
+use dolphin_domain::{
     BackendError, BackendEvent, ExternalTarget, GameAction, RunningState,
 };
 
@@ -178,7 +178,7 @@ impl LinuxBackend {
                 if let Some(details) = selected_details {
                     inner.emit(BackendEvent::InstallSelected(details));
                 }
-                if !hyperx_domain::is_update_available(&inst.installed_version, &live_ver) {
+                if !dolphin_domain::is_update_available(&inst.installed_version, &live_ver) {
                     inner.emit(BackendEvent::info_toast(format!(
                         "{} is up to date ({}).",
                         inst.display_name, inst.installed_version
@@ -270,7 +270,7 @@ impl LinuxBackend {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
                 lv.get(&inst.game_id).is_some_and(|cached_ver| {
-                    hyperx_domain::is_update_available(&inst.installed_version, cached_ver)
+                    dolphin_domain::is_update_available(&inst.installed_version, cached_ver)
                 })
             };
             if cached_newer {
@@ -289,7 +289,7 @@ impl LinuxBackend {
             }
 
             // Resolve native HyperX-Proton installation
-            let (proton_path, _) = hyperx_game_launcher::resolve_hyperx_proton_root_for_settings(
+            let (proton_path, _) = dolphin_game_launcher::resolve_hyperx_proton_root_for_settings(
                 &inner.config.dirs,
                 &default_prefix_dir,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
@@ -348,7 +348,7 @@ impl LinuxBackend {
                 } else {
                     PathBuf::from(guard.global.default_prefix_dir.trim())
                 };
-                hyperx_wine_prefix::shared_prefix_path(&base)
+                dolphin_wine_prefix::shared_prefix_path(&base)
             };
             let wineprefix = resolve_effective_wineprefix(&prefix_dir);
 
@@ -385,7 +385,7 @@ impl LinuxBackend {
             let exited_install_id = inst.id.clone();
             let session_file = inner.config.dirs.active_session_file();
             let game_log_file = inner.config.dirs.cache_dir.join("game-session.log");
-            let handle = hyperx_game_launcher::spawn_and_track_game_to_log(
+            let handle = dolphin_game_launcher::spawn_and_track_game_to_log(
                 inst.id.clone(),
                 session_file,
                 game_log_file,
@@ -428,7 +428,7 @@ impl LinuxBackend {
     pub(crate) fn open_external_impl(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
         self.bridge(move |_inner| async move {
             let target_str = match &target {
-                ExternalTarget::Discord => "https://discord.gg/hyperx".to_string(),
+                ExternalTarget::Discord => "https://discord.gg/dolphin".to_string(),
                 ExternalTarget::Support => {
                     "https://github.com/Open-Wine-Components".to_string()
                 }
@@ -496,7 +496,7 @@ fn apply_dynamic_game_launch_args(
             .any(|pkg| pkg.eq_ignore_ascii_case(target))
     };
 
-    if let Some(active_tier) = hyperx_domain::WuwaQualityTier::from_str_lossy(wuwa_quality)
+    if let Some(active_tier) = dolphin_domain::WuwaQualityTier::from_str_lossy(wuwa_quality)
         && (selected_optional_packages.is_empty() || has_pkg(active_tier.as_str()))
     {
         args.push(format!("-krqlv={}", active_tier.as_str()));
@@ -519,8 +519,8 @@ pub fn apply_shader_cache_env_vars(
     shader_dir: &Path,
     size_gb: u8,
 ) {
-    let normalized_gb = hyperx_domain::normalize_shader_cache_size_gb(size_gb);
-    let size_bytes = hyperx_domain::shader_cache_size_bytes(normalized_gb);
+    let normalized_gb = dolphin_domain::normalize_shader_cache_size_gb(size_gb);
+    let size_bytes = dolphin_domain::shader_cache_size_bytes(normalized_gb);
     let root_str = shader_dir.display().to_string();
 
     env_map.insert("STEAM_COMPAT_SHADER_PATH".to_string(), root_str);

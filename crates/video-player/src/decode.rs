@@ -3,7 +3,7 @@ use zune_core::colorspace::ColorSpace;
 use zune_core::options::DecoderOptions;
 use zune_jpeg::JpegDecoder;
 
-use crate::archive::{HxvidArchive, VideoError};
+use crate::archive::{DlvidArchive, VideoError};
 
 #[derive(Debug, Clone)]
 pub struct DecodedBgraFrame {
@@ -31,7 +31,7 @@ pub fn decode_frame_bgra(index: usize, jpeg_bytes: &[u8]) -> Result<DecodedBgraF
     })
 }
 
-pub fn decode_audio_f32(archive: &HxvidArchive<'_>) -> Result<(u32, u16, Vec<f32>), VideoError> {
+pub fn decode_audio_f32(archive: &DlvidArchive<'_>) -> Result<(u32, u16, Vec<f32>), VideoError> {
     let compressed = archive.audio_zstd();
     let header = archive.header();
     if compressed.is_empty() {
@@ -59,7 +59,7 @@ pub fn decode_audio_f32(archive: &HxvidArchive<'_>) -> Result<(u32, u16, Vec<f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::{HXVID_HEADER_LEN, HXVID_MAGIC, HxvidArchive};
+    use crate::archive::{DLVID_HEADER_LEN, DLVID_MAGIC, DlvidArchive};
 
     #[test]
     fn decodes_minimal_jpeg_to_bgra8_and_zstd_pcm_to_f32() {
@@ -94,29 +94,29 @@ mod tests {
         let compressed_audio = zstd::encode_all(raw_pcm.as_slice(), 3).expect("zstd encode");
 
         let table_len = 8u32;
-        let audio_offset = (HXVID_HEADER_LEN as u32) + table_len;
+        let audio_offset = (DLVID_HEADER_LEN as u32) + table_len;
         let audio_len = compressed_audio.len() as u32;
         let frame_offset = audio_offset + audio_len;
         let frame_len = jpeg_buf.len() as u32;
 
-        let mut hxvid = Vec::new();
-        hxvid.extend_from_slice(&HXVID_MAGIC);
-        hxvid.extend_from_slice(&4u32.to_le_bytes());
-        hxvid.extend_from_slice(&2u32.to_le_bytes());
-        hxvid.extend_from_slice(&60u32.to_le_bytes());
-        hxvid.extend_from_slice(&1u32.to_le_bytes());
-        hxvid.extend_from_slice(&1u32.to_le_bytes());
-        hxvid.extend_from_slice(&48_000u32.to_le_bytes());
-        hxvid.extend_from_slice(&2u16.to_le_bytes());
-        hxvid.extend_from_slice(&0u16.to_le_bytes());
-        hxvid.extend_from_slice(&audio_offset.to_le_bytes());
-        hxvid.extend_from_slice(&audio_len.to_le_bytes());
-        hxvid.extend_from_slice(&frame_offset.to_le_bytes());
-        hxvid.extend_from_slice(&frame_len.to_le_bytes());
-        hxvid.extend_from_slice(&compressed_audio);
-        hxvid.extend_from_slice(&jpeg_buf);
+        let mut dlvid = Vec::new();
+        dlvid.extend_from_slice(&DLVID_MAGIC);
+        dlvid.extend_from_slice(&4u32.to_le_bytes());
+        dlvid.extend_from_slice(&2u32.to_le_bytes());
+        dlvid.extend_from_slice(&60u32.to_le_bytes());
+        dlvid.extend_from_slice(&1u32.to_le_bytes());
+        dlvid.extend_from_slice(&1u32.to_le_bytes());
+        dlvid.extend_from_slice(&48_000u32.to_le_bytes());
+        dlvid.extend_from_slice(&2u16.to_le_bytes());
+        dlvid.extend_from_slice(&0u16.to_le_bytes());
+        dlvid.extend_from_slice(&audio_offset.to_le_bytes());
+        dlvid.extend_from_slice(&audio_len.to_le_bytes());
+        dlvid.extend_from_slice(&frame_offset.to_le_bytes());
+        dlvid.extend_from_slice(&frame_len.to_le_bytes());
+        dlvid.extend_from_slice(&compressed_audio);
+        dlvid.extend_from_slice(&jpeg_buf);
 
-        let archive = HxvidArchive::from_bytes(&hxvid).expect("valid archive");
+        let archive = DlvidArchive::from_bytes(&dlvid).expect("valid archive");
         let (rate, channels, samples) = decode_audio_f32(&archive).expect("decode audio");
         assert_eq!(rate, 48_000);
         assert_eq!(channels, 2);

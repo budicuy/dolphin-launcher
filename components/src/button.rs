@@ -5,7 +5,7 @@ use gpui::{
 
 use crate::tokens::ThemeExt;
 
-pub use hyperx_domain::ButtonTone;
+pub use dolphin_domain::ButtonTone;
 
 /// Sizing scale for buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

@@ -5,8 +5,8 @@ use std::io::Read;
 use std::path::Path;
 
 use flate2::read::GzDecoder;
-use hyperx_domain::{BackendError, GameManifestSpec, MediaAssetInfo, OptionalPackageInfo};
-use hyperx_storage::validate_safe_relative_path;
+use dolphin_domain::{BackendError, GameManifestSpec, MediaAssetInfo, OptionalPackageInfo};
+use dolphin_storage::validate_safe_relative_path;
 use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -752,14 +752,14 @@ pub async fn fetch_kuro_media(
     })
 }
 
-/// Detects local Wuthering Waves version from `.hyperx-manifest.json` or `launcherDownloadConfig.json`.
+/// Detects local Wuthering Waves version from `.dolphin-manifest.json` or `launcherDownloadConfig.json`.
 pub fn detect_kuro_local_version(install_dir: &Path) -> Option<String> {
     #[derive(Deserialize)]
     struct LocalManifest {
         #[serde(default)]
         version: String,
     }
-    if let Ok(raw) = std::fs::read_to_string(install_dir.join(".hyperx-manifest.json"))
+    if let Ok(raw) = std::fs::read_to_string(install_dir.join(".dolphin-manifest.json"))
         && let Ok(parsed) = serde_json::from_str::<LocalManifest>(&raw)
         && !parsed.version.trim().is_empty()
     {

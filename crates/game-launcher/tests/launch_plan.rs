@@ -3,15 +3,15 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
-use hyperx_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
-use hyperx_game_launcher::{
+use dolphin_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
+use dolphin_game_launcher::{
     collect_descendants, environ_matches_session, find_primary_session_pid,
     is_pid_alive_non_zombie, is_session_alive, parse_env_vars, parse_launch_args,
     prepare_launch_plan, probe_hyperx_proton, resolve_hyperx_proton_root_with_candidates,
     spawn_and_track_game, spawn_and_track_game_to_log, spawn_and_track_game_with_options,
     terminate_session_processes, LaunchPlan, PersistedSessionInfo,
 };
-use hyperx_storage::LinuxDirs;
+use dolphin_storage::LinuxDirs;
 
 fn make_executable(path: &std::path::Path) {
     let mut perms = fs::metadata(path).expect("metadata").permissions();
@@ -606,7 +606,7 @@ fn test_collect_descendants_and_environ_matching() {
     };
 
     assert!(environ_matches_session(
-        b"PATH=/usr/bin\0HYPERX_SESSION_ID=hx-999-123\0",
+        b"PATH=/usr/bin\0DOLPHIN_SESSION_ID=hx-999-123\0",
         &info
     ));
     assert!(environ_matches_session(
@@ -614,7 +614,7 @@ fn test_collect_descendants_and_environ_matching() {
         &info
     ));
     assert!(!environ_matches_session(
-        b"WINEPREFIX=/tmp/pfx/other\0HYPERX_SESSION_ID=other\0",
+        b"WINEPREFIX=/tmp/pfx/other\0DOLPHIN_SESSION_ID=other\0",
         &info
     ));
 }

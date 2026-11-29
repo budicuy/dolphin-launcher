@@ -123,12 +123,12 @@ jobs:
       - name: Build release binary
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-        run: cargo build --release --bin hyperx-launcher
+        run: cargo build --release --bin dolphin-launcher
 
       - name: Verify GLIBC <= 2.35 compatibility
         run: |
           set -eu
-          BIN="target/release/hyperx-launcher"
+          BIN="target/release/dolphin-launcher"
           MAX_GLIBC=$(readelf -V "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -V | tail -n 1 || true)
           echo "Detected max GLIBC symbol version: ${MAX_GLIBC:-none}"
           if [ -n "$MAX_GLIBC" ]; then
@@ -142,7 +142,7 @@ jobs:
       - name: Package release archive and manifest
         run: |
           sh scripts/package-release.sh \
-            --binary target/release/hyperx-launcher \
+            --binary target/release/dolphin-launcher \
             --channel "${{ steps.meta.outputs.channel }}" \
             --version "${{ steps.meta.outputs.version }}" \
             --tag "${{ steps.meta.outputs.tag }}" \
