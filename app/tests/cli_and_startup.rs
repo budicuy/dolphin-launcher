@@ -419,7 +419,9 @@ fn cli_uninstall_purge_data_removes_launcher_and_preserves_games_and_prefixes() 
     assert!(stdout.contains("Dolphin Launcher uninstalled"));
     assert!(stdout.contains("Preserved games directory:"));
     assert!(stdout.contains("Preserved prefixes directory:"));
-    assert!(!data_home.join("dolphin-launcher").exists());
+    assert!(!data_home.join("dolphin-launcher/bin").exists());
+    assert!(!data_home.join("dolphin-launcher/meta.json").exists());
+    assert!(data_home.join("dolphin-launcher").exists());
     assert!(!cfg_dir.exists());
     assert!(games_dir.join("keep.txt").exists());
     assert!(prefixes_dir.join("keep.txt").exists());
