@@ -21,6 +21,7 @@ md-5 = { workspace = true }
 hex = { workspace = true }
 zstd = { workspace = true }
 libc = { workspace = true }
+zip = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
