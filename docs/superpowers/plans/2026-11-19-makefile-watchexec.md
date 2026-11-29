@@ -4,9 +4,9 @@
 
 **Goal:** Menginstal `watchexec-cli`, menambahkan `Makefile` independen untuk `dev`, `fresh`, `test`, `clippy`, `build`, dan `build-production`, serta menghapus kode lama `watch.rs`, `fresh.rs`, flag `--fresh`/`--no-watch`, alias `cargo fresh`, dan dependensi `notify`.
 
-**Architecture:** Orkestrasi *hot-reload* dan *fresh XDG reset* dipindahkan keluar dari binary Rust ke `Makefile` root workspace menggunakan `watchexec -r` dan shell reset sekali jalan pada target `fresh`. Binary `hyperx-launcher` hanya menyisakan parsing `--install <ID>` dan `-h/--help`.
+**Architecture:** Orkestrasi *hot-reload* dan *fresh XDG reset* dipindahkan keluar dari binary Rust ke `Makefile` root workspace menggunakan `watchexec -r` dan shell reset sekali jalan pada target `fresh`. Binary `dolphin-launcher` hanya menyisakan parsing `--install <ID>` dan `-h/--help`.
 
-**Tech Stack:** GNU Make, `watchexec-cli`, Rust / Cargo Workspace (`hyperx-launcher`).
+**Tech Stack:** GNU Make, `watchexec-cli`, Rust / Cargo Workspace (`dolphin-launcher`).
 
 **Spec:** `docs/superpowers/specs/2026-11-19-makefile-watchexec-design.md`
 
@@ -22,7 +22,7 @@
 - `make fresh` memakai path fallback `$HOME/.config`, `$HOME/.local/share`, `$HOME/.cache`, `$HOME/.local/state` bila `XDG_*_HOME` kosong atau tidak diset, dan tidak menghapus folder game di luar state launcher.
 - `make dev` memantau `frontend`, `backend`, `shared`, `assets`, dan `Cargo.toml` dengan ekstensi `rs,toml,svg,webp,ttf,png,jpg` serta mengirim sinyal restart bersih (`-r`).
 - Penghapusan `watch.rs` dan `fresh.rs` tidak meninggalkan dead import, dead test, atau dependensi tak terpakai (`notify`, `libc` di `frontend/app`).
-- `hyperx-launcher --fresh` dan `--no-watch` ditolak sebagai `Unknown flag` setelah dihapus dari `cli.rs`, sementara `--install <ID>` dan `--help` tetap berfungsi normal.
+- `dolphin-launcher --fresh` dan `--no-watch` ditolak sebagai `Unknown flag` setelah dihapus dari `cli.rs`, sementara `--install <ID>` dan `--help` tetap berfungsi normal.
 - `.cargo/config.toml` tetap mempertahankan konfigurasi linker `lld` (`rustflags = ["-C", "link-arg=-fuse-ld=lld"]`).
 
 ---
@@ -75,7 +75,7 @@
   - Hapus `pub mod fresh;` dan `pub mod watch;` di `frontend/app/src/lib.rs`.
   - Hapus `frontend/app/src/fresh.rs` dan `frontend/app/src/watch.rs`.
   - Bersihkan `fresh` dan `no_watch` dari `frontend/app/src/cli.rs`.
-  - Hapus blok `cli.fresh` dan `!cli.no_watch` / `HYPERX_NO_WATCH` di `frontend/app/src/main.rs`.
+  - Hapus blok `cli.fresh` dan `!cli.no_watch` / `DOLPHIN_NO_WATCH` di `frontend/app/src/main.rs`.
 
 - [ ] **Step 3: Bersihkan `Cargo.toml`**
   - Hapus `notify` (dan `libc` jika tidak dipakai di `frontend/app`) dari `frontend/app/Cargo.toml`.

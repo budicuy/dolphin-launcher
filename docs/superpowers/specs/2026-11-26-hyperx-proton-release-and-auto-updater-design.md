@@ -1,20 +1,20 @@
-# Desain GitHub Actions Release `hyperx-proton` & Auto-Download / Update / Repair di `hyperx-launcher`
+# Desain GitHub Actions Release `hyperx-proton` & Auto-Download / Update / Repair di `dolphin-launcher`
 
 **Tanggal:** 2026-11-26  
 **Repositori Terkait:**
 - `/home/budicuy/Dokumen/PROJEK/hyperx-proton` (GitHub target default: `budicuy/hyperx-proton`)
-- `/home/budicuy/Dokumen/PROJEK/hyperx-launcher` (`budicuy/hyperx-launcher`)  
+- `/home/budicuy/Dokumen/PROJEK/dolphin-launcher` (`budicuy/dolphin-launcher`)  
 **Status:** Disetujui
 
 ---
 
 ## 1. Tujuan & Alasan (Intent & Why)
 
-Pengguna `hyperx-launcher` di Linux (Debian 13+, Ubuntu 24.04+, Arch Linux, Fedora 39+) seharusnya tidak perlu mem-build atau mengekstrak `HyperX-Proton` secara manual. Ketika launcher dibuka:
+Pengguna `dolphin-launcher` di Linux (Debian 13+, Ubuntu 24.04+, Arch Linux, Fedora 39+) seharusnya tidak perlu mem-build atau mengekstrak `HyperX-Proton` secara manual. Ketika launcher dibuka:
 1. Jika `HyperX-Proton` belum terpasang, launcher **otomatis mengunduh dan memasangnya** dari GitHub Releases `hyperx-proton` secara aman (verifikasi SHA256 + ekstraksi atomik).
 2. Jika terjadi kendala saat unduh atau file Proton lokal rusak/hilang, launcher **menjelaskan penyebab spesifiknya** dan menyediakan tombol **Repair** di Settings.
 3. Jika ada rilis `HyperX-Proton` baru di GitHub Releases, pengguna **langsung tahu** (via notifikasi toast + indikator/badge di Dynamic Island & panel Settings) dan dapat menekan tombol **Update** di Settings.
-4. Lokasi penyimpanan `HyperX-Proton` diletakkan **di folder yang sama dengan `hyperx-launcher`** bila direktori binary writable (mode portable), dan jika tidak writable (mis. `/usr/local/bin` atau `/usr/bin`) otomatis jatuh **di sebelah `default_prefix_dir`** (`<parent_default_prefix_dir>/runners/HyperX-Proton/`, yang secara default XDG adalah `~/.local/share/hyperx-launcher/runners/HyperX-Proton/`).
+4. Lokasi penyimpanan `HyperX-Proton` diletakkan **di folder yang sama dengan `dolphin-launcher`** bila direktori binary writable (mode portable), dan jika tidak writable (mis. `/usr/local/bin` atau `/usr/bin`) otomatis jatuh **di sebelah `default_prefix_dir`** (`<parent_default_prefix_dir>/runners/HyperX-Proton/`, yang secara default XDG adalah `~/.local/share/dolphin-launcher/runners/HyperX-Proton/`).
 
 ---
 
@@ -28,33 +28,33 @@ Pengguna `hyperx-launcher` di Linux (Debian 13+, Ubuntu 24.04+, Arch Linux, Fedo
     1. `<HYPERX_PROTON_VERSION>.tar.zst`
     2. `<HYPERX_PROTON_VERSION>.tar.zst.sha256`
     3. `latest.json` (manifest ringan bebas rate-limit GitHub REST API).
-- **Resolusi Lokasi Proton Fleksibel di `hyperx-launcher`:**
+- **Resolusi Lokasi Proton Fleksibel di `dolphin-launcher`:**
   - Urutan resolusi & target install terpadu:
     1. `HYPERX_PROTON_PATH` (env override, read-only untuk auto-update kecuali diarahkan ke target writable).
-    2. `<exe_dir>/HyperX-Proton/` jika direktori binary `hyperx-launcher` writable (mode portable — satu folder dengan binary).
+    2. `<exe_dir>/HyperX-Proton/` jika direktori binary `dolphin-launcher` writable (mode portable — satu folder dengan binary).
     3. **Sebelah `default_prefix_dir`:**
-       - Jika `global.default_prefix_dir` diisi user (mis. `/games/HyperX/prefixes`), gunakan `<parent_dir>/runners/HyperX-Proton/` (atau `<dir>/runners/HyperX-Proton/` bila tidak punya parent).
-       - Jika `global.default_prefix_dir` kosong (default), gunakan `<dirs.data_dir>/runners/HyperX-Proton/` (`~/.local/share/hyperx-launcher/runners/HyperX-Proton/`, tepat bersebelahan dengan `prefixes/`).
+       - Jika `global.default_prefix_dir` diisi user (mis. `/games/Dolphin/prefixes`), gunakan `<parent_dir>/runners/HyperX-Proton/` (atau `<dir>/runners/HyperX-Proton/` bila tidak punya parent).
+       - Jika `global.default_prefix_dir` kosong (default), gunakan `<dirs.data_dir>/runners/HyperX-Proton/` (`~/.local/share/dolphin-launcher/runners/HyperX-Proton/`, tepat bersebelahan dengan `prefixes/`).
     4. `/usr/share/hyperx-proton` (fallback read-only sistem bila ketiga lokasi di atas belum terpasang).
-- **Deep Health Check & Auto-Download / Update / Repair di `hyperx-launcher`:**
+- **Deep Health Check & Auto-Download / Update / Repair di `dolphin-launcher`:**
   - Pemeriksaan integritas mendalam: selain `proton` (+x) dan `hyperx-native.json` (v1 native, `requires_steamrt: false`), verifikasi keberadaan seluruh file kritis (`files/bin/wine`, `files/bin/wineserver`, `files/lib/dxvk/x86_64-windows/d3d11.dll`, `files/lib/dxvk/x86_64-windows/dxgi.dll`, `files/lib/vkd3d-proton/x86_64-windows/d3d12.dll`, `files/lib/vkd3d-proton/x86_64-windows/d3d12core.dll`, `files/lib/wine/icu/x86_64-windows/icuuc68.dll`).
   - Startup check non-blocking (di deferred task `bootstrap()`, tidak menghambat startup < 50 ms): cek integritas lokal + fetch `latest.json`.
   - Auto-download bila belum terpasang (opt-out env `HYPERX_PROTON_NO_AUTO_DOWNLOAD=1` untuk isolasi test/offline), dengan HTTP Range resume (`.part`), retry terbatas, progress live (bytes/total/%/kecepatan), verifikasi **SHA256**, dan **ekstraksi atomik** ke `.staging-<ver>` sebelum swap symlink `current` + pembersihan versi lama (menyisakan versi aktif).
   - Klasifikasi error yang jelas & actionable (Bahasa Indonesia): offline/DNS, timeout, HTTP status error, SHA256 mismatch, disk penuh (`ENOSPC`), izin tulis ditolak (`EACCES`), arsip korup, atau file lokal hilang/rusak.
-- **Notifikasi Update & Kartu Manajemen di Settings UI (`hyperx-launcher`):**
+- **Notifikasi Update & Kartu Manajemen di Settings UI (`dolphin-launcher`):**
   - Toast notifikasi saat update tersedia (`"Update HyperX-Proton tersedia: <lama> → <baru>"`), saat auto-download selesai, atau saat gagal dengan log detail.
   - Badge/indikator update di Dynamic Island menu/tab Settings + kartu **HyperX-Proton** di `settings_panel/sections.rs` menampilkan: status badge, versi terpasang, versi terbaru, path instalasi, progress bar saat mengunduh/mengekstrak, box error jika gagal/rusak, serta tombol **Cek Update**, **Install / Update**, dan **Repair**.
   - Operasi Install / Update / Repair **diblokir aman** bila `RunningState != Idle` (sedang main game) dan menggunakan guard concurrency agar tidak terjadi dua download Proton bersamaan.
 
 ### Non-Goals
-- **Tidak** menempelkan tarball `141 MB` via `include_bytes!` ke dalam binary `hyperx-launcher`.
+- **Tidak** menempelkan tarball `141 MB` via `include_bytes!` ke dalam binary `dolphin-launcher`.
 - **Tidak** menghapus atau menyentuh prefix/save game (`prefixes/`, `SHARED/pfx`) saat melakukan Update maupun Repair.
 - **Tidak** mem-push otomatis ke remote GitHub tanpa izin pengguna (repo `hyperx-proton` belum punya remote; workflow dibuat dan siap dipush saat pengguna mengonfirmasi).
 
 ### Anti-Goals
 - Meninggalkan folder `HyperX-Proton/current` dalam kondisi rusak/setengah terekstrak ketika koneksi internet terputus di tengah download atau ekstraksi.
-- Memblokir render awal UI `hyperx-launcher` karena menunggu request HTTP ke GitHub.
-- Menabrak test existing di `hyperx-launcher` (`linux_backend_e2e`, `startup_profile`, `domain_models`, `reactive_gpui`) maupun `hyperx-proton` (32 test + `packaging_smoke.sh`).
+- Memblokir render awal UI `dolphin-launcher` karena menunggu request HTTP ke GitHub.
+- Menabrak test existing di `dolphin-launcher` (`linux_backend_e2e`, `startup_profile`, `domain_models`, `reactive_gpui`) maupun `hyperx-proton` (32 test + `packaging_smoke.sh`).
 
 ---
 
@@ -62,11 +62,11 @@ Pengguna `hyperx-launcher` di Linux (Debian 13+, Ubuntu 24.04+, Arch Linux, Fedo
 
 1. **Pendekatan A — GitHub Releases + Manifest Statis `latest.json` + Native Rust Proton Manager *(Dipilih)***
    - `hyperx-proton` CI mem-publish `.tar.zst`, `.sha256`, dan `latest.json` ke GitHub Releases (`releases/latest/download/latest.json`).
-   - `hyperx-launcher` membaca `latest.json` (bebas rate-limit 60 req/jam GitHub REST API), mengunduh dengan `reqwest` streaming + HTTP Range resume, memverifikasi `sha2`, mengekstrak atomik dengan `zstd` + `tar`, dan menampilkan status + tombol Update/Repair di Settings UI.
+   - `dolphin-launcher` membaca `latest.json` (bebas rate-limit 60 req/jam GitHub REST API), mengunduh dengan `reqwest` streaming + HTTP Range resume, memverifikasi `sha2`, mengekstrak atomik dengan `zstd` + `tar`, dan menampilkan status + tombol Update/Repair di Settings UI.
 2. **Pendekatan B — Query GitHub REST API `/releases/latest` Langsung**
    - *Ditolak:* Terkena batas 60 request/jam per IP tanpa token (sering gagal `403` di jaringan NAT bersama) dan memerlukan 2 request terpisah untuk mendapatkan SHA256.
 3. **Pendekatan C — Memanggil Shell `curl` + `tar`**
-   - *Ditolak:* Tidak ada progress terstruktur, tidak mendukung resume yang rapi, bergantung pada binary CLI eksternal, padahal `hyperx-launcher` sudah membundle `reqwest`, `zstd`, `tar`, dan `sha2`.
+   - *Ditolak:* Tidak ada progress terstruktur, tidak mendukung resume yang rapi, bergantung pada binary CLI eksternal, padahal `dolphin-launcher` sudah membundle `reqwest`, `zstd`, `tar`, dan `sha2`.
 
 ---
 
@@ -101,7 +101,7 @@ Pengguna `hyperx-launcher` di Linux (Debian 13+, Ubuntu 24.04+, Arch Linux, Fedo
 
 ---
 
-### 4.2. Model Domain & API Backend di `hyperx-launcher`
+### 4.2. Model Domain & API Backend di `dolphin-launcher`
 
 #### Perluasan `NativeProtonStatus` (`crates/domain/src/settings.rs`)
 Pertahankan 3 field existing (`installed`, `version`, `path`) dan tambahkan field opsional/default agar kode & test existing tetap bersih:
@@ -159,12 +159,12 @@ Semua perubahan progres dan hasil tetap dipancarkan secara reaktif lewat `Backen
 
 #### Resolusi Lokasi (`resolve_proton_install_base` & `resolve_hyperx_proton_root` — keputusan desain)
 1. **Mode Portable Aman (`is_portable_exe_dir(exe_dir)`):**
-   - Aktif **hanya** bila `exe_dir` dapat ditulis **dan bukan** direktori sistem/bin/build (`/usr/bin`, `/usr/local/bin`, `/bin`, `/sbin`, `$HOME/.local/bin`, `$HOME/.cargo/bin`, atau di dalam `*/target/debug*` / `*/target/release*`) **serta** memiliki marker `.portable` atau folder `<exe_dir>/HyperX-Proton` yang sudah ada (atau env `HYPERX_PORTABLE=1`). Ini mencegah `cargo run`, `cargo test`, dan `~/.local/bin` ketumpahan folder Proton ratusan MB.
+   - Aktif **hanya** bila `exe_dir` dapat ditulis **dan bukan** direktori sistem/bin/build (`/usr/bin`, `/usr/local/bin`, `/bin`, `/sbin`, `$HOME/.local/bin`, `$HOME/.cargo/bin`, atau di dalam `*/target/debug*` / `*/target/release*`) **serta** memiliki marker `.portable` atau folder `<exe_dir>/HyperX-Proton` yang sudah ada (atau env `DOLPHIN_PORTABLE=1`). Ini mencegah `cargo run`, `cargo test`, dan `~/.local/bin` ketumpahan folder Proton ratusan MB.
 2. **Writable Install Target (`resolve_proton_install_base(dirs, default_prefix_dir, exe_dir)`):**
    - Jika `is_portable_exe_dir(exe_dir)` → `<exe_dir>/HyperX-Proton`.
    - Selain itu → **di sebelah `default_prefix_dir`**:
      - Jika `default_prefix_dir` non-kosong: ambil `parent()`-nya lalu `.join("runners").join("HyperX-Proton")` (fallback `<default_prefix_dir>/runners/HyperX-Proton` bila tidak punya parent).
-     - Jika `default_prefix_dir` kosong: `dirs.runners_dir().join("HyperX-Proton")` (`~/.local/share/hyperx-launcher/runners/HyperX-Proton`).
+     - Jika `default_prefix_dir` kosong: `dirs.runners_dir().join("HyperX-Proton")` (`~/.local/share/dolphin-launcher/runners/HyperX-Proton`).
    - Saat user mengubah `default_prefix_dir` di Settings (`update_global_settings`), backend otomatis melakukan re-probe `NativeProtonStatus` dan memancarkan `NativeProtonUpdated`.
 3. **Urutan Resolusi & Status `externally_managed`:**
    - `HYPERX_PROTON_PATH` env override → **strictly read-only (`externally_managed = true`)**; tombol Install/Update/Repair di UI dinonaktifkan dengan keterangan *"Dikelola manual via HYPERX_PROTON_PATH"*.
@@ -244,7 +244,7 @@ Memeriksa:
 ## 5. Batasan & Hal yang Diserahkan ke Builder
 
 ### Batasan Wajib
-- Tidak menambah crate besar baru di `hyperx-launcher` (gunakan `reqwest`, `zstd`, `tar`, `sha2`, `tokio` yang sudah ada di workspace).
+- Tidak menambah crate besar baru di `dolphin-launcher` (gunakan `reqwest`, `zstd`, `tar`, `sha2`, `tokio` yang sudah ada di workspace).
 - Tidak merusak `SHARED/pfx` atau prefix game apa pun selama Install, Update, maupun Repair.
 - Seluruh alur download/resume/SHA256-fail/atomic-swap/update-check wajib diuji dengan mock HTTP server lokal (`tokio::net::TcpListener`) agar test 100% deterministik dan berjalan offline.
 - `hyperx-proton` CI workflow & `generate-release-manifest.sh` wajib lolos validasi sintaks (`bash -n`, YAML valid, dan smoke test lokal).

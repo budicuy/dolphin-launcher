@@ -12,7 +12,7 @@
 2. **Menambahkan satu tombol untuk kembali ke System Tray (Opsi 1):**
    - Menambahkan **hanya satu tombol** `Hide to Tray` di sebelah tombol `End Session` pada HUD action bar kanan bawah (`#action_bar_buttons_row`), **tidak** di Notification Island.
    - Tombol hanya tampil ketika `running_state == RunningState::Running` **dan** `after_launch == AfterLaunchAction::SystemTray` (atau `uses_system_tray()`).
-   - Klik `Hide to Tray` memicu sinyal pada `SessionState` (`manual_tray_hide_nonce` / `request_hide_to_tray()`), lalu `AfterLaunchController::request_manual_hide_to_tray` meneruskan efek `AfterLaunchEffect::HideToTray` ke supervisor melalui `EXIT_HIDE_TO_TRAY` (`42`) meskipun `HYPERX_SKIP_TRAY_SESSION_TOKEN` sedang aktif — sehingga bisa keluar-masuk tray berulang kali tanpa mematikan game maupun kehilangan `0 MiB` VRAM.
+   - Klik `Hide to Tray` memicu sinyal pada `SessionState` (`manual_tray_hide_nonce` / `request_hide_to_tray()`), lalu `AfterLaunchController::request_manual_hide_to_tray` meneruskan efek `AfterLaunchEffect::HideToTray` ke supervisor melalui `EXIT_HIDE_TO_TRAY` (`42`) meskipun `DOLPHIN_SKIP_TRAY_SESSION_TOKEN` sedang aktif — sehingga bisa keluar-masuk tray berulang kali tanpa mematikan game maupun kehilangan `0 MiB` VRAM.
 3. **Menurunkan CPU tray standby dari ~1–2% ke ~0.0%:**
    - Mempercepat `is_session_alive` di `backend/linux` agar tidak memindai `/proc/<pid>/environ` seluruh proses OS ketika turunan `pgid` masih hidup, serta membuat `wait_in_tray_until_restore` mengecek satu PID hidup yang di-cache (interval `1000ms`) dan hanya memanggil `find_session_pids` ulang saat PID tersebut berakhir.
 
@@ -50,4 +50,4 @@
 3. **`frontend/app/src/after_launch.rs` & `backend/linux/src/launcher.rs`:**
    - Tambahkan `request_manual_hide_to_tray(&mut self, running_state, action)` pada `AfterLaunchController` dan pantau perubahan `sess.manual_tray_hide_nonce` di `init_after_launch_coordinator` untuk langsung menutup jendela dan `std::process::exit(EXIT_HIDE_TO_TRAY)`.
    - Tambahkan fungsi helper ringan `find_primary_alive_pid` / optimasi `is_session_alive` di `backend/linux/src/launcher.rs` dan gunakan cache PID + interval `1000ms` di `wait_in_tray_until_restore`.
-4. **Pengujian:** Unit test untuk `BackgroundStage` paused single-frame poster fetch, test visibilitas/aksi `Hide to Tray` & `AfterLaunchController::request_manual_hide_to_tray`, dan test O(1) `is_session_alive` / `find_session_pids`, lalu `make clippy && make test && make build` serta update biner production `~/.local/bin/hyperx-launcher` bila diminta setelah implementasi.
+4. **Pengujian:** Unit test untuk `BackgroundStage` paused single-frame poster fetch, test visibilitas/aksi `Hide to Tray` & `AfterLaunchController::request_manual_hide_to_tray`, dan test O(1) `is_session_alive` / `find_session_pids`, lalu `make clippy && make test && make build` serta update biner production `~/.local/bin/dolphin-launcher` bila diminta setelah implementasi.

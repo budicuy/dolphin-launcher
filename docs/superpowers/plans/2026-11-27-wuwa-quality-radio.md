@@ -2,13 +2,13 @@
 
 > **For agentic workers:** Mode eksekusi default sesuai aturan global adalah **Swarm-driven (`gemini-4-hydrogen-low` paralel per wave + verifier akhir `gemini-4-neon-high`)**. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Menambahkan komponen reusable `RadioItem` di `hyperx-components`, mengizinkan multi-install quality packs (`SD`, `HD`, `UHD`) untuk Wuthering Waves dengan membersihkan kode warisan eksklusivitas 1-tier, menambahkan kontrol radio **Graphics Quality (`-krqlv`)** khusus Wuthering Waves di tab **Launch** dengan badge hijau `Installed` / merah `Not Installed` + dialog konfirmasi download, serta menyuntikkan `-krqlv=<wuwa_quality>` secara akurat di backend.
+**Goal:** Menambahkan komponen reusable `RadioItem` di `dolphin-components`, mengizinkan multi-install quality packs (`SD`, `HD`, `UHD`) untuk Wuthering Waves dengan membersihkan kode warisan eksklusivitas 1-tier, menambahkan kontrol radio **Graphics Quality (`-krqlv`)** khusus Wuthering Waves di tab **Launch** dengan badge hijau `Installed` / merah `Not Installed` + dialog konfirmasi download, serta menyuntikkan `-krqlv=<wuwa_quality>` secara akurat di backend.
 
 **Architecture:** Memisahkan daftar pack yang terinstall di disk (`selected_optional_packages`) dari quality aktif saat launch (`settings.wuwa_quality`). Seluruh logika warisan eksklusivitas 1-tier WuWa dihapus dari `download-wizard`, `game-settings-ctrl`, dan `backend-linux`, sementara `cdn-kuro` men-dedup file lintas pack berdasarkan `dest`. Komponen `RadioItem` baru dibangun murni di atas `DesignTokens` agar lolos `static_token_audit`.
 
-**Tech Stack:** Rust workspace (`hyperx-components`, `hyperx-domain`, `hyperx-storage`, `hyperx-cdn-kuro`, `hyperx-download-wizard`, `hyperx-game-settings-ctrl`, `hyperx-backend-linux`, `hyperx-ui`), GPUI, Tokio.
+**Tech Stack:** Rust workspace (`dolphin-components`, `dolphin-domain`, `dolphin-storage`, `dolphin-cdn-kuro`, `dolphin-download-wizard`, `dolphin-game-settings-ctrl`, `dolphin-backend-linux`, `dolphin-ui`), GPUI, Tokio.
 
-**Spec:** [2026-11-27-wuwa-quality-radio-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-27-wuwa-quality-radio-design.md)
+**Spec:** [2026-11-27-wuwa-quality-radio-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-27-wuwa-quality-radio-design.md)
 
 ## Global Constraints
 
@@ -45,7 +45,7 @@
 - Consumes: `DesignTokens`, `ThemeExt`, `Hsla`, `Pixels`, `SharedString`, `ElementId`.
 - Produces:
   - `ScaleTokens::{radio_size(&self) -> Pixels, radio_dot_size(&self) -> Pixels}`
-  - `pub struct hyperx_components::RadioItem` (`new(id, label)`, `.selected(bool)`, `.status_badge(label, color)`, `.trailing_text(text)`, `.disabled(bool)`, `.on_click(handler)`).
+  - `pub struct dolphin_components::RadioItem` (`new(id, label)`, `.selected(bool)`, `.status_badge(label, color)`, `.trailing_text(text)`, `.disabled(bool)`, `.on_click(handler)`).
 
 - [ ] **Step 1: Write failing unit tests in `components/tests/interactive_primitives.rs`**
 
@@ -53,7 +53,7 @@ Tambahkan test yang memverifikasi `tokens.scale.radio_size()` / `radio_dot_size(
 
 - [ ] **Step 2: Run component tests to verify failure**
 
-Run: `cargo test -p hyperx-components`
+Run: `cargo test -p dolphin-components`
 Expected: FAIL karena `RadioItem` & token radio belum ada.
 
 - [ ] **Step 3: Add radio tokens to `components/src/tokens.rs` and implement `components/src/radio.rs`**
@@ -65,9 +65,9 @@ Expected: FAIL karena `RadioItem` & token radio belum ada.
   - Kanan: opsional `trailing_text` (`t.colors.text_muted`, `t.typography.xs()`).
 - Export `pub mod radio; pub use radio::RadioItem;` di `components/src/lib.rs`.
 
-- [ ] **Step 4: Run tests & clippy for `hyperx-components`**
+- [ ] **Step 4: Run tests & clippy for `dolphin-components`**
 
-Run: `cargo test -p hyperx-components && cargo clippy -p hyperx-components --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-components && cargo clippy -p dolphin-components --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -102,7 +102,7 @@ Expected: PASS, 0 warnings.
 
 - [ ] **Step 3: Run tests & clippy for Task 2 crates**
 
-Run: `cargo test -p hyperx-domain -p hyperx-storage -p hyperx-cdn-kuro && cargo clippy -p hyperx-domain -p hyperx-storage -p hyperx-cdn-kuro --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-domain -p dolphin-storage -p dolphin-cdn-kuro && cargo clippy -p dolphin-domain -p dolphin-storage -p dolphin-cdn-kuro --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -116,9 +116,9 @@ Expected: PASS, 0 warnings.
 **Interfaces:**
 - Consumes: `InstallSettings`, `InstallSettingPatch` (Task 2 — note: `game-settings-ctrl` references `InstallSettings.wuwa_quality` & `InstallSettingPatch.wuwa_quality`, so Task 3 can run in Wave 2 OR right after Task 2! Let's place Task 3 in Wave 2 alongside Task 4? No — Task 5 (`ui`) depends on Task 3 (`game-settings-ctrl`), so: Wave 1 = Task 1 (`components`) + Task 2 (`domain`/`storage`/`cdn-kuro`); Wave 2 = Task 3 (`download-wizard`/`game-settings-ctrl`) + Task 4 (`backend-linux`); Wave 3 = Task 5 (`ui`); Wave 4 = Verifier! Even cleaner and ZERO compile contention!).
 - Produces:
-  - `hyperx_download_wizard::toggle_optional_package_in_set` as pure multi-select (no WuWa 1-tier deletion).
-  - `pub fn hyperx_game_settings_ctrl::normalize_wuwa_quality(raw: &str) -> Option<&'static str>`
-  - `pub fn hyperx_game_settings_ctrl::resolve_active_wuwa_quality(wuwa_quality: &str, installed_packages: &HashSet<String>) -> Option<&'static str>`
+  - `dolphin_download_wizard::toggle_optional_package_in_set` as pure multi-select (no WuWa 1-tier deletion).
+  - `pub fn dolphin_game_settings_ctrl::normalize_wuwa_quality(raw: &str) -> Option<&'static str>`
+  - `pub fn dolphin_game_settings_ctrl::resolve_active_wuwa_quality(wuwa_quality: &str, installed_packages: &HashSet<String>) -> Option<&'static str>`
   - `GameSettingsController::{active_wuwa_quality: String, pending_quality_download: Option<String>}`
   - Updated `build_install_setting_patch(..., wuwa_quality: &str)` (11 params) and `apply_install_setting_patch`.
 
@@ -135,7 +135,7 @@ Expected: PASS, 0 warnings.
 
 - [ ] **Step 3: Run tests & clippy for Task 3 crates**
 
-Run: `cargo test -p hyperx-download-wizard -p hyperx-game-settings-ctrl && cargo clippy -p hyperx-download-wizard -p hyperx-game-settings-ctrl --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-download-wizard -p dolphin-game-settings-ctrl && cargo clippy -p dolphin-download-wizard -p dolphin-game-settings-ctrl --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -182,9 +182,9 @@ Expected: PASS, 0 warnings.
 - Perbarui test lama `test_e2e_add_install_normalizes_wuwa_exclusive_quality_tiers` menjadi `test_e2e_add_install_preserves_multi_wuwa_quality_tiers_and_sets_default_quality` (verifikasi `sd`, `hd`, `uhd` semuanya tersimpan canonical lowercase & terunduh, dan `wuwa_quality` awal ter-set ke `"uhd"`).
 - Tambah E2E test `test_e2e_wuwa_quality_switch_and_fallback_when_pack_removed`: install `hd` + `uhd`, ubah `wuwa_quality` ke `"hd"` via `update_install_setting`, verifikasi tersimpan di settings; lalu hapus `"hd"` via `update_optional_packages(&id, vec!["uhd"])` dan verifikasi `wuwa_quality` otomatis fallback ke `"uhd"`.
 
-- [ ] **Step 5: Run tests & clippy for `hyperx-backend-linux`**
+- [ ] **Step 5: Run tests & clippy for `dolphin-backend-linux`**
 
-Run: `cargo test -p hyperx-backend-linux && cargo clippy -p hyperx-backend-linux --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-backend-linux && cargo clippy -p dolphin-backend-linux --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -199,9 +199,9 @@ Expected: PASS, 0 warnings.
 
 **Interfaces:**
 - Consumes:
-  - `hyperx_components::RadioItem` (Task 1)
-  - `hyperx_domain::{InstallSettings.wuwa_quality, InstallSettingPatch.wuwa_quality}` (Task 2)
-  - `hyperx_game_settings_ctrl::{normalize_wuwa_quality, resolve_active_wuwa_quality, build_install_setting_patch(..., wuwa_quality)}` (Task 3)
+  - `dolphin_components::RadioItem` (Task 1)
+  - `dolphin_domain::{InstallSettings.wuwa_quality, InstallSettingPatch.wuwa_quality}` (Task 2)
+  - `dolphin_game_settings_ctrl::{normalize_wuwa_quality, resolve_active_wuwa_quality, build_install_setting_patch(..., wuwa_quality)}` (Task 3)
   - Backend multi-install & `wuwa_quality` persistence (Task 4)
 - Produces:
   - Kartu **`Graphics Quality (-krqlv)`** khusus `wuwa` di tab **Launch** menggunakan 3 `RadioItem` (`SD`, `HD`, `UHD`) dengan badge hijau `Installed` / merah `Not Installed` + ukuran file bila tersedia.
@@ -232,9 +232,9 @@ Expected: PASS, 0 warnings.
 - `apply_optional_packages`: setelah `mark_optional_packages_applied(applied_set)`, perbarui `this.ctrl.active_wuwa_quality` memakai `resolve_active_wuwa_quality(&this.ctrl.active_wuwa_quality, &this.ctrl.installed_optional_packages).unwrap_or("").to_string()` agar UI langsung sinkron jika pack aktif dihapus dari tab Manage.
 - `ui/tests/common/mod.rs`: tambahkan penerapan `if let Some(v) = patch.wuwa_quality { settings.wuwa_quality = v; }` di mock `update_install_setting`.
 
-- [ ] **Step 4: Run tests & clippy for `hyperx-ui`**
+- [ ] **Step 4: Run tests & clippy for `dolphin-ui`**
 
-Run: `cargo test -p hyperx-ui && cargo clippy -p hyperx-ui --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-ui && cargo clippy -p dolphin-ui --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -251,6 +251,6 @@ Expected: PASS, 0 warnings.
   - Run: `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
   - Expected: 0 warnings, 0 failures.
 - [ ] **Step 3: Release Build, Commit, & Install**
-  - Run: `cargo build --release -p hyperx-launcher`
+  - Run: `cargo build --release -p dolphin-launcher`
   - Commit bersih di `main` (termasuk spec & plan, **JANGAN `git push`**).
-  - Install ke `/usr/local/bin/hyperx-launcher` dan verifikasi `sha256sum` identik.
+  - Install ke `/usr/local/bin/dolphin-launcher` dan verifikasi `sha256sum` identik.

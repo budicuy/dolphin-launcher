@@ -19,7 +19,7 @@
 
 ## Review Focus
 
-- Pengguna menunjuk subfolder bertingkat (`.../Client/Binaries/Win64` atau `.../Client`) saat mengimpor *Wuthering Waves*: `normalize_game_root` wajib naik ke root `.../` yang berisi `Client/Content` & `.hyperx-manifest.json` (bukan menyimpan subfolder dan mengunduh ulang 82 GB).
+- Pengguna menunjuk subfolder bertingkat (`.../Client/Binaries/Win64` atau `.../Client`) saat mengimpor *Wuthering Waves*: `normalize_game_root` wajib naik ke root `.../` yang berisi `Client/Content` & `.dolphin-manifest.json` (bukan menyimpan subfolder dan mengunduh ulang 82 GB).
 - Kegagalan hash MD5 pada file berukuran identik saat verifikasi eksisting (`VerifyRepair` / `Update`): byte tentatif untuk file tersebut wajib di-rollback dari `total_done` agar progres tidak melampaui `total_bytes` atau terkunci di 100% sebelum diunduh ulang.
 - Resume file `.hxpart` besar (~37 GB): `bytes_downloaded` melonjak ke offset awal agar persentase akurat, sedangkan `net_bps`, `disk_bps`, dan `speed_bps` tetap mencerminkan delta aktif ~2 detik terakhir tanpa lonjakan `GB/s` palsu maupun `ETA` beberapa detik yang menyesatkan.
 - Verifikasi file lokal murni (*Verify & Sync* saat file sudah lengkap di disk): `TelemetrySample.net_bps` harus tetap `0 B/s`, `TelemetrySample.disk_bps > 0`, `JobProgressSample.speed_bps > 0` untuk ETA, dan progres tetap memancar bertahap selama hashing file besar.
@@ -52,7 +52,7 @@ Tambahkan `record_progress_records_separate_net_and_disk_telemetry_without_halvi
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi status gagal (RED)**
 
-Run: `cargo test -p hyperx-ui-shell --test store_and_assets record_progress_records_separate_net_and_disk_telemetry`
+Run: `cargo test -p dolphin-ui-shell --test store_and_assets record_progress_records_separate_net_and_disk_telemetry`
 Expected: FAIL (`no field named net_bps on JobProgressSample`).
 
 - [ ] **Step 3: Perbarui `JobProgressSample`, `QueueState::record_progress`, dan seluruh pemanggil eksisting**
@@ -63,7 +63,7 @@ Expected: FAIL (`no field named net_bps on JobProgressSample`).
 
 - [ ] **Step 4: Verifikasi seluruh workspace mengompilasi & test baru lulus (GREEN)**
 
-Run: `cargo test -p hyperx-ui-shell --test store_and_assets && cargo check --workspace --all-targets`
+Run: `cargo test -p dolphin-ui-shell --test store_and_assets && cargo check --workspace --all-targets`
 Expected: `record_progress_records_separate_net_and_disk_telemetry_without_halving ... ok` dan `cargo check` exit code `0`.
 
 - [ ] **Step 5: Commit Task 1**
@@ -105,26 +105,26 @@ git commit -m "feat(domain): separate net_bps and disk_bps from speed_bps on Job
 - [ ] **Step 1: Tulis failing tests di `backend/linux/tests/linux_backend_e2e.rs`**
 
 Tambahkan `test_e2e_import_existing_normalizes_wuwa_subfolders_and_non_catalog_heuristics`:
-1. Buat struktur palsu WuWa dengan root `wuwa_root`: `Wuthering Waves.exe`, `Client/Binaries/Win64/Client-Win64-Shipping.exe`, `Client/Binaries/Win64/ClearThirdParty.exe`, `Client/Content/Paks/pak0.pak`, dan `.hyperx-manifest.json` (`version: "3.8.0"`).
+1. Buat struktur palsu WuWa dengan root `wuwa_root`: `Wuthering Waves.exe`, `Client/Binaries/Win64/Client-Win64-Shipping.exe`, `Client/Binaries/Win64/ClearThirdParty.exe`, `Client/Content/Paks/pak0.pak`, dan `.dolphin-manifest.json` (`version: "3.8.0"`).
 2. Panggil `backend.add_install` untuk game `"wuwa"` dengan `install_dir = ".../Client/Binaries/Win64"`, `executable_path = ""`, `existing_install = true` → verifikasi `details.install_path == wuwa_root`, `details.executable_path == ".../Client/Binaries/Win64/Client-Win64-Shipping.exe"`, `details.version == "3.8.0"`.
 3. Panggil `resolve_existing_install` langsung untuk kasus: (a) `selected_dir = ".../Client"` naik ke `wuwa_root`; (b) root yang hanya memiliki `Wuthering Waves.exe` (tanpa `Client-Win64-Shipping.exe`) jatuh ke `Wuthering Waves.exe`; (c) folder non-katalog dengan 1 biner utama + `ClearThirdParty.exe` + `CrashSight64.exe` memilih biner utama; (d) folder non-katalog dengan 2 game `.exe` sejajar dan `explicit_executable = None` mengembalikan `Err(BackendError::Validation(...))` yang menyebut perlu pilih executable manual; (e) `selected_dir` tidak ada atau `explicit_executable` mengarah di luar `root_dir`/tidak ada ditolak.
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi status gagal (RED)**
 
-Run: `cargo test -p hyperx-backend-linux --test linux_backend_e2e test_e2e_import_existing_normalizes`
-Expected: FAIL (`unresolved import hyperx_backend_linux::game_import` / `Executable path cannot be empty`).
+Run: `cargo test -p dolphin-backend-linux --test linux_backend_e2e test_e2e_import_existing_normalizes`
+Expected: FAIL (`unresolved import dolphin_backend_linux::game_import` / `Executable path cannot be empty`).
 
 - [ ] **Step 3: Implementasikan `backend/linux/src/game_import.rs` dan hubungkan ke `ops/library_ops.rs`**
 
 - Di `backend/linux/src/game_import.rs`:
-  - `normalize_game_root`: cek dulu apakah `selected_dir` langsung punya `<selected_dir>/<spec.executable_rel_path>`, `.hyperx-manifest.json`, `launcherDownloadConfig.json`, atau `config.ini`. Jika belum, ekstrak komponen direktori induk dari `spec.executable_rel_path` (contoh `["Client", "Binaries", "Win64"]`); periksa akhiran path `selected_dir` (mulai prefix ke penuh: `Client`, `Client/Binaries`, `Client/Binaries/Win64`, plus cek jika `.hyperx-manifest.json` ada 1–3 level di atasnya) dan bila kandidat root valid memiliki penanda/biner game, kembalikan root tersebut.
+  - `normalize_game_root`: cek dulu apakah `selected_dir` langsung punya `<selected_dir>/<spec.executable_rel_path>`, `.dolphin-manifest.json`, `launcherDownloadConfig.json`, atau `config.ini`. Jika belum, ekstrak komponen direktori induk dari `spec.executable_rel_path` (contoh `["Client", "Binaries", "Win64"]`); periksa akhiran path `selected_dir` (mulai prefix ke penuh: `Client`, `Client/Binaries`, `Client/Binaries/Win64`, plus cek jika `.dolphin-manifest.json` ada 1–3 level di atasnya) dan bila kandidat root valid memiliki penanda/biner game, kembalikan root tersebut.
   - `resolve_existing_install`: validasi `selected_dir.is_dir()`, jalankan `normalize_game_root`, tentukan `executable_path` (explicit yang sudah dinormalisasi dalam root > `spec.executable_rel_path` > fallback `"Wuthering Waves.exe"` khusus `wuwa` saat shipping exe belum ada > pemindai `.exe` dangkal depth `<= 3` yang menyaring biner utilitas `ClearThirdParty`, `CrashSight`, `KRWebView`, `ACE-`, `UnityCrashHandler`, `vc_redist`, `unins`), lalu deteksi versi memakai helper versi lokal (`ops::detect_local_game_version` atau helper bersama di `game_import` + `ops/library_ops.rs`).
 - Ekspor `pub mod game_import;` di `backend/linux/src/lib.rs`.
 - Di `backend/linux/src/ops/library_ops.rs`: ganti blok inline `if req.existing_install` (baris ~394–427) dengan memanggil `game_import::resolve_existing_install(&install_dir_path, explicit_exe, spec_opt.as_ref())?` dan memakai `resolved.root_dir` sebagai `install_dir_path` sebelum menghitung `installed_size_bytes`.
 
 - [ ] **Step 4: Verifikasi test e2e import lulus (GREEN)**
 
-Run: `cargo test -p hyperx-backend-linux --test linux_backend_e2e`
+Run: `cargo test -p dolphin-backend-linux --test linux_backend_e2e`
 Expected: Seluruh test `linux_backend_e2e` lulus (`0 failed`).
 
 - [ ] **Step 5: Commit Task 2**
@@ -161,7 +161,7 @@ Tambahkan & perbarui test di `popups_validation.rs`:
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi status gagal (RED)**
 
-Run: `cargo test -p hyperx-ui-shell --test popups_validation`
+Run: `cargo test -p dolphin-ui-shell --test popups_validation`
 Expected: FAIL (`import_rules` belum ada & `set_executable_path` masih menimpa `install_dir`).
 
 - [ ] **Step 3: Implementasikan `import_rules.rs` dan perbarui `DownloadGameModal`**
@@ -178,7 +178,7 @@ Expected: FAIL (`import_rules` belum ada & `set_executable_path` masih menimpa `
 
 - [ ] **Step 4: Verifikasi seluruh test `popups_validation` lulus (GREEN)**
 
-Run: `cargo test -p hyperx-ui-shell --test popups_validation`
+Run: `cargo test -p dolphin-ui-shell --test popups_validation`
 Expected: Seluruh test `popups_validation` lulus (`0 failed`).
 
 - [ ] **Step 5: Commit Task 3**
@@ -216,7 +216,7 @@ Tambahkan 3 test deterministik:
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi status gagal (RED)**
 
-Run: `cargo test -p hyperx-backend-linux --test game_downloader`
+Run: `cargo test -p dolphin-backend-linux --test game_downloader`
 Expected: FAIL (hanya 1 event selesai per file, `speed_bps` melonjak oleh `bytes_done` resume, `net_bps == speed_bps`).
 
 - [ ] **Step 3: Implementasikan `ProgressTracker` (sliding window ~2s) dan wiring di worker + hash**

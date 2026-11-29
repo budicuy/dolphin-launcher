@@ -2,13 +2,13 @@
 
 **Tanggal:** 2026-11-15  
 **Status:** Ready for Approval (Lolos Builder Check & Revisi User)  
-**Target Crate:** `backend/linux` (`hyperx-backend-linux`), ekstensi terfokus pada `shared/domain`, `frontend/ui_shell`, dan `frontend/app`  
+**Target Crate:** `backend/linux` (`dolphin-backend-linux`), ekstensi terfokus pada `shared/domain`, `frontend/ui_shell`, dan `frontend/app`  
 
 ---
 
 ## 1. Konteks & Tujuan (*Intent and Why*)
 
-UI desktop `hyperx-launcher` (berbasis GPUI) beserta sistem token dan dokumentasi proyek sudah selesai di cabang `main`, namun seluruh operasi aplikasi saat ini masih dijalankan oleh `hyperx-backend-mock`. Untuk menjadikan launcher ini benar-benar fungsional bagi pengguna Linux sehari-hari, backend nyata harus menggantikan perilaku mock pada alur inti: meng-import game Windows yang sudah ada di disk, mengelola runner Proton terkini langsung dari sumber resmi, mengurus Wine/Proton prefix dengan aman, dan meluncurkan `.exe` dengan argumen serta environment variable yang dikonfigurasi user.
+UI desktop `dolphin-launcher` (berbasis GPUI) beserta sistem token dan dokumentasi proyek sudah selesai di cabang `main`, namun seluruh operasi aplikasi saat ini masih dijalankan oleh `dolphin-backend-mock`. Untuk menjadikan launcher ini benar-benar fungsional bagi pengguna Linux sehari-hari, backend nyata harus menggantikan perilaku mock pada alur inti: meng-import game Windows yang sudah ada di disk, mengelola runner Proton terkini langsung dari sumber resmi, mengurus Wine/Proton prefix dengan aman, dan meluncurkan `.exe` dengan argumen serta environment variable yang dikonfigurasi user.
 
 Prioritas utama Fase 1 adalah **agar game benar-benar bisa di-import dan berjalan stabil dengan Proton secara mandiri (self-contained)** tanpa memaksa pengguna memasang paket tambahan (seperti `umu-launcher` atau tool Wine) lewat package manager distro Linux mereka.
 
@@ -29,7 +29,7 @@ Prioritas utama Fase 1 adalah **agar game benar-benar bisa di-import dan berjala
    - Mode opt-in **Shared Prefix** (`use_shared_prefix`): memakai satu folder bersama (`<default_prefix_dir>/SHARED`) untuk menghemat penyimpanan, disertai informasi risiko/trade-off di Global Settings serta pengaman ganda (UI disabled + hard guard backend) agar uninstall satu game tidak bisa menghapus prefix bersama.
    - Mendukung pemakaian ulang prefix existing (termasuk struktur `pfx/drive_c` dari Steam `compatdata`), pembukaan folder prefix ke file manager, dan kontrol `delete_prefix` pada mode terisolasi.
 5. **Proton Execution Engine:** Menjalankan `.exe` via `umu-run` dengan `WINEPREFIX`, `PROTONPATH`, `GAMEID=umu-default`, parsing `env_vars` dan `launch_args`, pembaruan siklus `RunningState` (`Idle` → `Preparing` → `Launching` → `Running` → `Idle`), dan dukungan `exit_after_launch`.
-6. **Persistensi Satu File `config.json` (Open-Source Friendly):** Menyimpan seluruh pengaturan global dan konfigurasi tiap game ter-install dalam satu file JSON tunggal di `$XDG_CONFIG_HOME/hyperx-launcher/config.json` dengan *atomic write*, `schema_version`, dan file cadangan `.bak` agar mudah dibagikan user pada laporan GitHub Issue.
+6. **Persistensi Satu File `config.json` (Open-Source Friendly):** Menyimpan seluruh pengaturan global dan konfigurasi tiap game ter-install dalam satu file JSON tunggal di `$XDG_CONFIG_HOME/dolphin-launcher/config.json` dengan *atomic write*, `schema_version`, dan file cadangan `.bak` agar mudah dibagikan user pada laporan GitHub Issue.
 
 ### Non-Goals (Ditunda ke Fase Berikutnya)
 - **Integrasi wrapper performa & overlay Linux:** `gamemode`, `mangohud`, dan `gamescope` belum dieksekusi maupun dihubungkan di Fase 1 (biarkan nilai konfigurasinya tersimpan tanpa dijalankan).
@@ -55,7 +55,7 @@ Prioritas utama Fase 1 adalah **agar game benar-benar bisa di-import dan berjala
    - Backend memeriksa keberadaan `python3` di `PATH` saat bootstrap; bila tidak ditemukan, backend memancarkan event error informatif tanpa menyebabkan panic.
 3. **Batas Rate Limit API GitHub (60 request/jam unauthenticated):**
    - Permintaan API `releases` ke `api.github.com` (untuk `umu-launcher`, `umu-proton`, `proton-ge-custom`, `proton-cachyos`) tanpa token dibatasi 60 request/jam per IP.
-   - Backend wajib mengirim `User-Agent`, menyimpan HTTP `ETag` per sumber di cache `$XDG_CACHE_HOME/hyperx-launcher/proton_releases.json` untuk request kondisional (`If-None-Match` → `304 Not Modified`), serta menerapkan TTL cache (mis. 30 menit) kecuali user memicu penyegaran paksa atau cache belum ada.
+   - Backend wajib mengirim `User-Agent`, menyimpan HTTP `ETag` per sumber di cache `$XDG_CACHE_HOME/dolphin-launcher/proton_releases.json` untuk request kondisional (`If-None-Match` → `304 Not Modified`), serta menerapkan TTL cache (mis. 30 menit) kecuali user memicu penyegaran paksa atau cache belum ada.
 4. **Target Arsitektur CPU & Linux Desktop:**
    - Target utama adalah Linux `x86_64` desktop (Wayland/X11), tempat biner GPUI dan `umu-run` berjalan.
 5. **Stabilitas Kontrak UI:**
@@ -69,7 +69,7 @@ Prioritas utama Fase 1 adalah **agar game benar-benar bisa di-import dan berjala
 |---|---|---|---|
 | **A. Runner CLI Wine/Proton Langsung** | Memanggil biner `proton run` / `wine` langsung dengan set env Wine manual. | Tanpa layer wrapper tambahan. | **Ditolak.** Rentan pecah antar distro Linux karena perbedaan versi glibc/library sistem, tidak punya manajemen Steam Runtime container terpadu, dan perilaku prefix berbeda antara Proton-GE, CachyOS, dan UMU-Proton. |
 | **B. Mengandalkan Paket `umu-launcher` Sistem** | Memerlukan user meng-install `umu-launcher` via `pacman`/`apt`/`dnf` sebelum memakai launcher. | Ukuran data aplikasi lebih kecil. | **Ditolak.** Melanggar syarat utama pengguna agar launcher zero-dependency dan otomatis menyiapkan runtime saat pertama dibuka. |
-| **C. `hyperx-backend-linux` dengan Self-Contained `umu-run` Zipapp + 4 API Proton + Satu File `config.json`** *(Terpilih)* | Launcher mengunduh otomatis `umu-launcher` zipapp + `steamrt3` & `steamrt4` ke data XDG, mengelola 4 keluarga Proton via API/ETag, menyimpan konfigurasi di satu `config.json`, dan menjalankan game via `umu-run`. | Konsisten lintas distro (container `steamrt3` & `steamrt4`), nol install paket distro untuk `umu-launcher`, satu `config.json` mudah ditempel ke GitHub Issue, dan mendukung dual prefix mode secara aman. | Butuh bootstrap awal untuk `umu-run` + `steamrt3` & `steamrt4` saat pertama kali aplikasi disiapkan, serta memerlukan interpreter `python3` di host. |
+| **C. `dolphin-backend-linux` dengan Self-Contained `umu-run` Zipapp + 4 API Proton + Satu File `config.json`** *(Terpilih)* | Launcher mengunduh otomatis `umu-launcher` zipapp + `steamrt3` & `steamrt4` ke data XDG, mengelola 4 keluarga Proton via API/ETag, menyimpan konfigurasi di satu `config.json`, dan menjalankan game via `umu-run`. | Konsisten lintas distro (container `steamrt3` & `steamrt4`), nol install paket distro untuk `umu-launcher`, satu `config.json` mudah ditempel ke GitHub Issue, dan mendukung dual prefix mode secara aman. | Butuh bootstrap awal untuk `umu-run` + `steamrt3` & `steamrt4` saat pertama kali aplikasi disiapkan, serta memerlukan interpreter `python3` di host. |
 
 ---
 
@@ -78,20 +78,20 @@ Prioritas utama Fase 1 adalah **agar game benar-benar bisa di-import dan berjala
 ### 5.1 Struktur Crate & Pemilihan Backend (`backend/linux` & `frontend/app`)
 
 1. **Crate baru `backend/linux`:**
-   - Didaftarkan sebagai workspace member baru di `Cargo.toml` dengan nama paket `hyperx-backend-linux` (`lib` `hyperx_backend_linux`).
+   - Didaftarkan sebagai workspace member baru di `Cargo.toml` dengan nama paket `dolphin-backend-linux` (`lib` `dolphin_backend_linux`).
    - Mengimplementasikan trait `LauncherBackend` (`backend/api/src/lib.rs`) pada struct publik `LinuxBackend`.
-   - Dependensi yang tidak diperlukan `shared/domain` atau `hyperx-backend-api` (seperti `serde`, `serde_json`, `tokio`, `reqwest`, `tar`, `flate2`, `xz2`, `sha2`, `hex`, `walkdir`, `rand`, `shell-words`) hanya diletakkan di `backend/linux` (atau `serde` minimal pada `shared/domain` hanya jika diperlukan — alternatifnya *Keputusan Arsitek:* buat tipe DTO `serde` internal di `backend/linux::store::schema` yang memetakan 1:1 ke struct domain `hyperx-domain` sehingga `shared/domain` tetap nol dependensi eksternal sebagaimana rancangan awal workspace).
+   - Dependensi yang tidak diperlukan `shared/domain` atau `dolphin-backend-api` (seperti `serde`, `serde_json`, `tokio`, `reqwest`, `tar`, `flate2`, `xz2`, `sha2`, `hex`, `walkdir`, `rand`, `shell-words`) hanya diletakkan di `backend/linux` (atau `serde` minimal pada `shared/domain` hanya jika diperlukan — alternatifnya *Keputusan Arsitek:* buat tipe DTO `serde` internal di `backend/linux::store::schema` yang memetakan 1:1 ke struct domain `dolphin-domain` sehingga `shared/domain` tetap nol dependensi eksternal sebagaimana rancangan awal workspace).
    - Mendukung injeksi path & base URL API melalui `LinuxBackendConfig` (dengan constructor default `LinuxBackend::new()` memakai XDG standar + URL produksi GitHub/Forgejo, serta `LinuxBackend::with_config(...)` untuk pengujian terisolasi memakai `TempDir` dan mock HTTP server).
 
 2. **Switch Backend di `frontend/app` & `dev.sh`:**
    - Pada `frontend/app/Cargo.toml`:
-     - Jadikan `hyperx-backend-linux` dependensi utama backend produksi.
-     - Ubah fitur `dev-mock` menjadi opt-in (`default = []`, `dev-mock = ["dep:hyperx-backend-mock"]`, dengan `hyperx-backend-mock = { workspace = true, optional = true }`).
-     - Dengan begitu, `cargo run -p hyperx-launcher` maupun `cargo build --release -p hyperx-launcher` menghasilkan aplikasi **backend Linux nyata**.
+     - Jadikan `dolphin-backend-linux` dependensi utama backend produksi.
+     - Ubah fitur `dev-mock` menjadi opt-in (`default = []`, `dev-mock = ["dep:dolphin-backend-mock"]`, dengan `dolphin-backend-mock = { workspace = true, optional = true }`).
+     - Dengan begitu, `cargo run -p dolphin-launcher` maupun `cargo build --release -p dolphin-launcher` menghasilkan aplikasi **backend Linux nyata**.
    - Pada `frontend/app/src/main.rs`:
      - Bila dijalankan tanpa `--mock-preset`, konstruksi `LinuxBackend::new()`.
      - Bila dijalankan dengan fitur `dev-mock` dan argumen `--mock-preset` hadir, konstruksi `MockBackend`; bila `--mock-preset` dipakai pada binary tanpa `dev-mock`, tampilkan pesan error CLI yang jelas bahwa fitur `dev-mock` tidak diaktifkan.
-   - Perbarui `dev.sh` agar saat dipanggil tanpa argumen (mode dev UI cepat) tetap menjalankan `cargo run -p hyperx-launcher --features dev-mock -- "${APP_ARGS[@]}"`, atau bila user melewatkan `--real`, menjalankan tanpa `--features dev-mock`.
+   - Perbarui `dev.sh` agar saat dipanggil tanpa argumen (mode dev UI cepat) tetap menjalankan `cargo run -p dolphin-launcher --features dev-mock -- "${APP_ARGS[@]}"`, atau bila user melewatkan `--real`, menjalankan tanpa `--features dev-mock`.
 
 ---
 
@@ -99,15 +99,15 @@ Prioritas utama Fase 1 adalah **agar game benar-benar bisa di-import dan berjala
 
 #### Tata Letak Direktori XDG
 Menghormati override environment agar mudah diuji dan diisolasi:
-- **Config (`config_dir`):** `HYPERX_CONFIG_DIR` (atau `HYPERX_PROFILE_DIR` yang sudah ada untuk profil) → `$XDG_CONFIG_HOME/hyperx-launcher` → `$HOME/.config/hyperx-launcher`
+- **Config (`config_dir`):** `DOLPHIN_CONFIG_DIR` (atau `DOLPHIN_PROFILE_DIR` yang sudah ada untuk profil) → `$XDG_CONFIG_HOME/dolphin-launcher` → `$HOME/.config/dolphin-launcher`
   - `config.json` — **satu-satunya file konfigurasi & library user** (aman dikirim ke GitHub Issue).
   - `config.json.bak` — salinan versi tersimpan sebelumnya.
-- **Data (`data_dir`):** `HYPERX_DATA_DIR` → `$XDG_DATA_HOME/hyperx-launcher` → `$HOME/.local/share/hyperx-launcher`
+- **Data (`data_dir`):** `DOLPHIN_DATA_DIR` → `$XDG_DATA_HOME/dolphin-launcher` → `$HOME/.local/share/dolphin-launcher`
   - `runtime/umu/umu-run` — skrip/zipapp `umu-run` hasil ekstrak dari `Open-Wine-Components/umu-launcher`.
   - `runners/<GroupName>/<VersionDir>/` — instalasi Proton yang diekstrak (`UMU-Proton`, `Proton-GE`, `Proton-CachyOS`, `DW-Proton`).
   - `prefixes/` — nilai default untuk `GlobalSettings::default_prefix_dir`.
   - `games/` — nilai default untuk `GlobalSettings::default_install_dir`.
-- **Cache (`cache_dir`):** `HYPERX_CACHE_DIR` → `$XDG_CACHE_HOME/hyperx-launcher` → `$HOME/.cache/hyperx-launcher`
+- **Cache (`cache_dir`):** `DOLPHIN_CACHE_DIR` → `$XDG_CACHE_HOME/dolphin-launcher` → `$HOME/.cache/dolphin-launcher`
   - `proton_releases.json` — cache metadata rilis 4 sumber Proton + `ETag` + timestamp fetch terakhir.
   - `tmp/` — direktori sementara download arsip sebelum ekstraksi atomik (dibersihkan setelah selesai atau saat startup dari sisa crash sebelumnya).
 - **Steam Runtime (`UMU` internal):**
@@ -118,8 +118,8 @@ Menghormati override environment agar mudah diuji dan diisolasi:
 {
   "schema_version": 1,
   "global": {
-    "default_install_dir": "/home/<user>/.local/share/hyperx-launcher/games",
-    "default_prefix_dir": "/home/<user>/.local/share/hyperx-launcher/prefixes",
+    "default_install_dir": "/home/<user>/.local/share/dolphin-launcher/games",
+    "default_prefix_dir": "/home/<user>/.local/share/dolphin-launcher/prefixes",
     "default_runner": "GE-Proton10-20",
     "use_shared_prefix": false,
     "exit_after_launch": false,
@@ -150,7 +150,7 @@ Menghormati override environment agar mudah diuji dan diisolasi:
         "gamescope": false,
         "xxmi_enabled": false,
         "runner_version": "GE-Proton10-20",
-        "prefix_path": "/home/<user>/.local/share/hyperx-launcher/prefixes/HSR4829103847",
+        "prefix_path": "/home/<user>/.local/share/dolphin-launcher/prefixes/HSR4829103847",
         "resolution": ""
       }
     }
@@ -254,7 +254,7 @@ Saat `bootstrap()` mengembalikan `BootstrapSnapshot` awal (langsung tampil cepat
    - Di `GameSettingsModal` tab **Launch**: tambah `executable_path_input: Entity<PathInput>` (`PathInput::new(false, cx)`) agar lokasi `.exe` bisa diganti sewaktu-waktu.
    - Di `GameSettingsModal` tab **Uninstall**: jika `session.global_settings.use_shared_prefix == true` (atau prefix game menumpang folder bersama), paksa `delete_prefix_toggle` menjadi `checked = false` dan `disabled = true`, disertai label penjelasan bahwa opsi hapus prefix dinonaktifkan untuk melindungi data game lain.
    - *(Keputusan Arsitek — Penyelarasan Tombol Play pada Game Import):* Pada game hasil import, `LinuxBackend` menyetel `InstallCard.installed_version = "Imported"`, `InstallCard.latest_version = "Imported"`, dan `InstallDetails.latest_version = Some("Imported".into())`. Dengan demikian `determine_button_type` dan `HomeOverlaysView` (`home_overlays.rs`) otomatis menandai status up-to-date dan merender tombol utama **`Play`** (`GameAction::Launch`), bukan `Update` ke versi katalog dummy. Di `home_overlays.rs`, badge versi menampilkan `"Imported"` apa adanya (tanpa prefiks `"vImported"`).
-   - *(Keputusan Arsitek — `Open Folder` Panel Runners):* Di `IslandRunnersPanel` (`views/island_panels/runners_panel.rs`) & `state/runners.rs` (+ penyesuaian unit test terkait di `frontend/ui_shell/tests/pages_state.rs`), bila `global_settings.runners_dir` terisi (non-empty), tombol **Open Folder** membuka `<runners_dir>/<GroupName>` (`~/.local/share/hyperx-launcher/runners/<GroupName>`); hanya bila `runners_dir` kosong (mode mock/test lama), barulah memakai fallback turunan `default_install_dir`.
+   - *(Keputusan Arsitek — `Open Folder` Panel Runners):* Di `IslandRunnersPanel` (`views/island_panels/runners_panel.rs`) & `state/runners.rs` (+ penyesuaian unit test terkait di `frontend/ui_shell/tests/pages_state.rs`), bila `global_settings.runners_dir` terisi (non-empty), tombol **Open Folder** membuka `<runners_dir>/<GroupName>` (`~/.local/share/dolphin-launcher/runners/<GroupName>`); hanya bila `runners_dir` kosong (mode mock/test lama), barulah memakai fallback turunan `default_install_dir`.
    - `ManifestsDrawer` (`views/manifests_drawer.rs`) tidak diubah di Fase 1 (tetap menampilkan `Installed` + `Select` ketika game sudah ada di `config.json`).
    - `LauncherBackend::copy_authkey` pada `LinuxBackend` mengembalikan `Err(BackendError::Validation("Fitur ekstrak & salin Authkey belum didukung di Fase 1.".into()))`.
 4. **Dispatcher (`state/dispatcher.rs`):**
@@ -274,7 +274,7 @@ Saat `bootstrap()` mengembalikan `BootstrapSnapshot` awal (langsung tampil cepat
 ### 5.6 Siklus Wine/Proton Prefix & Keamanan Hapus
 
 1. **Penentuan Nama & Path Default:**
-   - Isolated (`use_shared_prefix == false`): `<default_prefix_dir>/<UPPERCASE_GAME_ALNUM><10_RANDOM_DIGITS>`, misalnya `~/.local/share/hyperx-launcher/prefixes/HSR4829103847`. Backend memeriksa `exists()` sebelum mengunci nama dan melakukan regenerasi angka acak bila terjadi tabrakan.
+   - Isolated (`use_shared_prefix == false`): `<default_prefix_dir>/<UPPERCASE_GAME_ALNUM><10_RANDOM_DIGITS>`, misalnya `~/.local/share/dolphin-launcher/prefixes/HSR4829103847`. Backend memeriksa `exists()` sebelum mengunci nama dan melakukan regenerasi angka acak bila terjadi tabrakan.
    - Shared (`use_shared_prefix == true`): `<default_prefix_dir>/SHARED`.
    - Perubahan toggle global `use_shared_prefix` **hanya berlaku untuk import/install baru**; install yang sudah terdaftar tetap mempertahankan `prefix_path` masing-masing agar save data dan registry lama tidak hilang mendadak.
 2. **Inisialisasi & Pemakaian Ulang:**
@@ -330,15 +330,15 @@ Hal-hal berikut ditetapkan sebagai keputusan arsitek dalam dokumen ini untuk men
 - **Penyelarasan Versi `"Imported"` -> Tombol `Play`:** Menyamakan `InstallCard.latest_version` & `InstallDetails.latest_version` ke `"Imported"` pada game hasil import (dan menampilkan badge `"Imported"` tanpa awalan `"v"` di `HomeOverlaysView`) sehingga game langsung bisa di-launch lewat tombol **`Play`** tanpa terjebak status `Update`.
 - **Sumber Path Folder Runner via `GlobalSettings::runners_dir`:** Menyimpan runner di `<data_dir>/runners` secara terisolasi dari perpindahan `default_install_dir`, dan meneruskannya ke `IslandRunnersPanel` agar tombol **Open Folder** selalu membuka lokasi folder Proton yang sebenarnya.
 - **Pemilihan `slr-x86_64.tar.xz` pada `Proton-CachyOS`:** Dipilih varian generik `*-slr-x86_64.tar.xz` agar kompatibel dengan seluruh CPU x86_64 tanpa crash instruksi ilegal (`SIGILL` di CPU lama tanpa AVX2). Builder boleh nanti menambahkan dukungan deteksi `x86-64-v3` opsional tanpa mengubah skema API.
-- **DTO Internal `serde` di `backend/linux`:** Tipe serialisasi JSON ditaruh di `backend/linux` (bukan menambah dependency `serde` ke `shared/domain`) agar dependency graph `hyperx-domain` tetap bersih.
-- **Katalog Awal 5 Game:** Menyediakan helper katalog bawaan di `shared/domain` agar daftar 5 game (`genshin`, `hsr`, `zzz`, `wuwa`, `endfield`) beserta path asset embedded konsisten antara `hyperx-backend-mock` dan `hyperx-backend-linux`.
+- **DTO Internal `serde` di `backend/linux`:** Tipe serialisasi JSON ditaruh di `backend/linux` (bukan menambah dependency `serde` ke `shared/domain`) agar dependency graph `dolphin-domain` tetap bersih.
+- **Katalog Awal 5 Game:** Menyediakan helper katalog bawaan di `shared/domain` agar daftar 5 game (`genshin`, `hsr`, `zzz`, `wuwa`, `endfield`) beserta path asset embedded konsisten antara `dolphin-backend-mock` dan `dolphin-backend-linux`.
 - **Wewenang Builder:** Struktur internal submodul `backend/linux/src/` (`store.rs`, `runtime.rs`, `runners.rs`, `launcher.rs`, `prefix.rs`, `fs_ops.rs`), pilihan klien HTTP standar berbasis Tokio (`reqwest` dengan `rustls-tls` agar tidak butuh OpenSSL sistem distro!), serta implementasi parser `env_vars` yang rapi menjadi keleluasaan builder. *(Catatan pemilihan `rustls` penting agar target binary tetap bebas dependensi OpenSSL host).*
 
 ---
 
 ## 7. Rencana Pengujian & Verifikasi (Tanpa Ketergantungan Jaringan Luar / GUI)
 
-Seluruh logika kritis `hyperx-backend-linux` harus dapat diverifikasi otomatis lewat `cargo test -p hyperx-backend-linux` (plus `cargo test --workspace`) dalam lingkungan terisolasi `TempDir`:
+Seluruh logika kritis `dolphin-backend-linux` harus dapat diverifikasi otomatis lewat `cargo test -p dolphin-backend-linux` (plus `cargo test --workspace`) dalam lingkungan terisolasi `TempDir`:
 
 1. **Store (`config.json`):** Uji round-trip baca/tulis atomik `schema_version = 1`, pembuatan `.bak`, recovery saat `config.json` korup, serta persistensi perubahan `GlobalSettings` & `InstallSettings` termasuk `use_shared_prefix` dan `executable_path`.
 2. **Prefix Lifecycle & Proteksi Uninstall:** Uji helper penamaan `<UPPERCASE><10DIGITS>` & anti-kolisi; uji pengalihan otomatis `WINEPREFIX` ke `<dir>/pfx` bila struktur `compatdata` terdeteksi; uji hard guard `remove_install` menolak penghapusan folder ketika `use_shared_prefix == true` atau ketika 2 install memakai path prefix sama.

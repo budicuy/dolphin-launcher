@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Mode eksekusi default untuk rencana ini adalah **Swarm-driven (`gemini-4-hydrogen-low` implementers + verifier `gemini-4-neon-high`)** mengikuti `superpowers:test-driven-development`, `superpowers:requesting-code-review`, dan `superpowers:verification-before-completion`. Setiap step menggunakan format checkbox (`- [ ]`).
 
-**Goal:** Membangun **Gamepad Mode UI** bergaya konsol (PS5 × SteamOS Big Picture) untuk HyperX Gaming Launcher dengan toggle manual di Settings, transisi Shared-Element Card-Expand Morph, Top Slide-Down Downloads Drawer, Left Slide-In Settings Sidebar Overlay, 100% ikon SVG vektor asli, metadata Overview lengkap, serta audio PS5 native (`A: PS5` + Cinematic `Play`).
+**Goal:** Membangun **Gamepad Mode UI** bergaya konsol (PS5 × SteamOS Big Picture) untuk Dolphin Launcher dengan toggle manual di Settings, transisi Shared-Element Card-Expand Morph, Top Slide-Down Downloads Drawer, Left Slide-In Settings Sidebar Overlay, 100% ikon SVG vektor asli, metadata Overview lengkap, serta audio PS5 native (`A: PS5` + Cinematic `Play`).
 
 **Architecture:** Menggunakan Pendekatan 1 (Dedicated `GamepadShell` + Reuse Total): `RootShell` beralih secara reaktif antara jalur Classic Desktop eksisting dan `GamepadShell` (`ui/src/gamepad_mode/`) berdasarkan `global_settings.gamepad_mode_ui`, sambil berbagi `BackgroundStage`, `DialogOverlay`, `DownloadGameModal`, `IslandDownloadsPanel`, `IslandSettingsPanel`, dan `GameSettingsModal` (mode embedded). State machine navigasi dipisah ke crate headless `crates/gamepad-ui-ctrl`, dan audio PS5 PCM pre-rendered dipisah ke `crates/ui-sfx`.
 
@@ -73,7 +73,7 @@
   - `GlobalSettings { ..., pub gamepad_mode_ui: bool, pub ui_sound_effects: bool }` (default: `false`, `true`)
   - `GlobalSettingsPatch { ..., pub gamepad_mode_ui: Option<bool>, pub ui_sound_effects: Option<bool> }`
   - `GameOfficialLinks { pub website: Option<String>, pub youtube: Option<String>, pub discord: Option<String>, pub instagram: Option<String> }`
-  - `GameOverviewMetadata { pub publisher: Option<String>, pub release_date: Option<String>, pub latest_update: Option<String>, pub text_languages: Vec<String>, pub audio_languages: Vec<String>, pub links: GameOfficialLinks }` (re-exported di `hyperx_domain`)
+  - `GameOverviewMetadata { pub publisher: Option<String>, pub release_date: Option<String>, pub latest_update: Option<String>, pub text_languages: Vec<String>, pub audio_languages: Vec<String>, pub links: GameOfficialLinks }` (re-exported di `dolphin_domain`)
   - `GameManifestSpec { ..., pub overview: GameOverviewMetadata }`
   - `GameEntry { ..., pub poster_image_path: Option<String>, pub overview: GameOverviewMetadata }`
   - `InstallCard { ..., pub poster_image_path: Option<String> }`
@@ -90,7 +90,7 @@ Tambahkan test:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-storage -p hyperx-game-manifest -p hyperx-launcher-settings`
+Run: `cargo test -p dolphin-storage -p dolphin-game-manifest -p dolphin-launcher-settings`
 Expected: FAIL (compile error karena field/method belum didefinisikan).
 
 - [ ] **Step 3: Implementasikan perubahan pada `domain`, `storage`, `game-manifest`, `manifests/*.json`, dan `launcher-settings`**
@@ -101,7 +101,7 @@ Expected: FAIL (compile error karena field/method belum didefinisikan).
 
 - [ ] **Step 4: Jalankan test dan clippy untuk crate milik Task 1**
 
-Run: `cargo test -p hyperx-domain -p hyperx-storage -p hyperx-game-manifest -p hyperx-launcher-settings && cargo clippy -p hyperx-domain -p hyperx-storage -p hyperx-game-manifest -p hyperx-launcher-settings --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-domain -p dolphin-storage -p dolphin-game-manifest -p dolphin-launcher-settings && cargo clippy -p dolphin-domain -p dolphin-storage -p dolphin-game-manifest -p dolphin-launcher-settings --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -152,16 +152,16 @@ Tambahkan `#[cfg(test)]` test `gamepad_mode_tokens_expose_expected_geometry_and_
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-components gamepad_mode_tokens`
+Run: `cargo test -p dolphin-components gamepad_mode_tokens`
 Expected: FAIL karena field/method token baru belum ada.
 
 - [ ] **Step 3: Tambahkan token di `components/src/tokens.rs` dan buat 13 file SVG di `assets/icons/`**
 
 Pastikan seluruh nilai berasal dari `RootPalette` dan skala responsif mengikuti pola `ScaleTokens` eksisting. Pastikan 13 file SVG valid XML, menggunakan `viewBox="0 0 24 24"`, dan ringan (<1 KB tiap file).
 
-- [ ] **Step 4: Jalankan test & clippy untuk `hyperx-components`**
+- [ ] **Step 4: Jalankan test & clippy untuk `dolphin-components`**
 
-Run: `cargo test -p hyperx-components && cargo clippy -p hyperx-components --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-components && cargo clippy -p dolphin-components --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -186,16 +186,16 @@ Tambahkan test:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-media-cache`
+Run: `cargo test -p dolphin-media-cache`
 Expected: FAIL karena `CachedGameMedia.image_path` belum ada.
 
 - [ ] **Step 3: Implementasikan `image_path` di `CachedGameMedia`, `read_cached`, dan `sync_media_staged`**
 
 Pastikan saat `asset_info.image_url` tersedia bersamaan dengan `asset_info.video_url`, keduanya diunduh & disimpan ke `media.json` (`video_url`/`video_file` dan `image_url`/`image_file`) tanpa menghapus video saat video juga ada.
 
-- [ ] **Step 4: Jalankan test & clippy untuk `hyperx-media-cache`**
+- [ ] **Step 4: Jalankan test & clippy untuk `dolphin-media-cache`**
 
-Run: `cargo test -p hyperx-media-cache && cargo clippy -p hyperx-media-cache --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-media-cache && cargo clippy -p dolphin-media-cache --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -224,7 +224,7 @@ Tambahkan test:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-backend-linux`
+Run: `cargo test -p dolphin-backend-linux`
 Expected: FAIL (compile error atau assertion failure karena field baru belum disambungkan).
 
 - [ ] **Step 3: Sambungkan wiring di `crates/backend-linux`**
@@ -233,9 +233,9 @@ Expected: FAIL (compile error atau assertion failure karena field baru belum dis
 - Isi `overview` & `poster_image_path` pada `build_catalog_for_cards` dan seluruh konstruktor `InstallCard`/`GameEntry` di `backend-linux`.
 - Perbarui handler `sync_media_staged` di `download_ops.rs` agar meneruskan `cached.image_path` ke `poster_image_path`.
 
-- [ ] **Step 4: Jalankan test & clippy untuk `hyperx-backend-linux` (dan pastikan `crates/app-state` & `crates/home-stage` tetap hijau)**
+- [ ] **Step 4: Jalankan test & clippy untuk `dolphin-backend-linux` (dan pastikan `crates/app-state` & `crates/home-stage` tetap hijau)**
 
-Run: `cargo test -p hyperx-backend-linux -p hyperx-app-state -p hyperx-home-stage && cargo clippy -p hyperx-backend-linux -p hyperx-app-state -p hyperx-home-stage --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-backend-linux -p dolphin-app-state -p dolphin-home-stage && cargo clippy -p dolphin-backend-linux -p dolphin-app-state -p dolphin-home-stage --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -243,14 +243,14 @@ Expected: PASS dengan 0 warnings.
 ### Task 5: Native PS5 Console Audio SFX Engine (`crates/ui-sfx`)
 
 **Files:**
-- Modify: `Cargo.toml` (tambahkan member `"crates/ui-sfx"`, workspace dependency `hyperx-ui-sfx`, dan `rodio = { version = "0.20", default-features = false }`)
+- Modify: `Cargo.toml` (tambahkan member `"crates/ui-sfx"`, workspace dependency `dolphin-ui-sfx`, dan `rodio = { version = "0.20", default-features = false }`)
 - Create: `crates/ui-sfx/Cargo.toml`
 - Create: `crates/ui-sfx/src/lib.rs`
 - Create: `crates/ui-sfx/src/synth.rs`
 
 **Interfaces:**
 - Consumes: `rodio` (PCM `SamplesBuffer`, `OutputStream`, `Sink`).
-- Produces (`hyperx_ui_sfx`):
+- Produces (`dolphin_ui_sfx`):
   - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum UiSfxKind { Move, Confirm, Back, Play }`
   - `pub struct UiSfxEngine` (`Send + Sync`, thread-safe):
     - `pub fn new(enabled: bool) -> Self` (membuka thread audio background non-blocking; otomatis silent no-op jika tidak ada audio device)
@@ -269,7 +269,7 @@ Tambahkan unit tests:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-sfx`
+Run: `cargo test -p dolphin-ui-sfx`
 Expected: FAIL (belum diimplementasikan).
 
 - [ ] **Step 3: Implementasikan DSP profil `A: PS5` + Cinematic `Play` di `synth.rs` dan playback non-blocking di `lib.rs`**
@@ -283,9 +283,9 @@ Porting parameter DSP v20 ke pure Rust 48 kHz stereo:
 - `Play` (Cinematic ~1.45s): weighted impulse + chest drop `118→46 Hz` + sub sustain `44/88 Hz` + stereo detuned Sus2 pad (`D3/A3/D4/E4/A4/D5`) dengan sweeping LP filter + rising stereo air whoosh `160→1120 Hz`.
 - Pre-render semua 6 buffer sekali di background audio thread agar startup UI tetap instan (0 ms blocking pada main thread!).
 
-- [ ] **Step 4: Jalankan test & clippy untuk `hyperx-ui-sfx`**
+- [ ] **Step 4: Jalankan test & clippy untuk `dolphin-ui-sfx`**
 
-Run: `cargo test -p hyperx-ui-sfx && cargo clippy -p hyperx-ui-sfx --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-ui-sfx && cargo clippy -p dolphin-ui-sfx --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -293,13 +293,13 @@ Expected: PASS dengan 0 warnings.
 ### Task 6: Headless Gamepad UI State Machine (`crates/gamepad-ui-ctrl`)
 
 **Files:**
-- Modify: `Cargo.toml` (tambahkan member `"crates/gamepad-ui-ctrl"` dan workspace dependency `hyperx-gamepad-ui-ctrl`)
+- Modify: `Cargo.toml` (tambahkan member `"crates/gamepad-ui-ctrl"` dan workspace dependency `dolphin-gamepad-ui-ctrl`)
 - Create: `crates/gamepad-ui-ctrl/Cargo.toml`
 - Create: `crates/gamepad-ui-ctrl/src/lib.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_domain::ButtonType`, `hyperx_gamepad::{Direction, GamepadCommand}`, `hyperx_ui_sfx::UiSfxKind`.
-- Produces (`hyperx_gamepad_ui_ctrl`):
+- Consumes: `dolphin_domain::ButtonType`, `dolphin_gamepad::{Direction, GamepadCommand}`, `dolphin_ui_sfx::UiSfxKind`.
+- Produces (`dolphin_gamepad_ui_ctrl`):
   - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub enum GamepadSurface { #[default] Home, Detail, DownloadsDrawer, SettingsDrawer }`
   - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub enum CardMorphPhase { #[default] Closed, Expanding, Open, Collapsing }`
   - `#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)] pub enum GamepadDetailTab { #[default] Overview, Launch, Compatibility, Shader, Manage, Uninstall }` (`ALL: [Self; 6]`, `label(self) -> &'static str`, `next(self)`, `prev(self)`)
@@ -336,16 +336,16 @@ Tambahkan unit tests yang mencakup seluruh alur & Review Focus:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-gamepad-ui-ctrl`
+Run: `cargo test -p dolphin-gamepad-ui-ctrl`
 Expected: FAIL (belum diimplementasikan).
 
 - [ ] **Step 3: Implementasikan `GamepadUiController` di `crates/gamepad-ui-ctrl/src/lib.rs`**
 
 Tulis reducer yang bersih, deterministik, tanpa panic/overflow.
 
-- [ ] **Step 4: Jalankan test & clippy untuk `hyperx-gamepad-ui-ctrl`**
+- [ ] **Step 4: Jalankan test & clippy untuk `dolphin-gamepad-ui-ctrl`**
 
-Run: `cargo test -p hyperx-gamepad-ui-ctrl && cargo clippy -p hyperx-gamepad-ui-ctrl --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-gamepad-ui-ctrl && cargo clippy -p dolphin-gamepad-ui-ctrl --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -384,16 +384,16 @@ Tambahkan unit tests:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui settings_focus_targets_include_gamepad_mode_and_ui_sfx`
+Run: `cargo test -p dolphin-ui settings_focus_targets_include_gamepad_mode_and_ui_sfx`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementasikan 2 toggle di `IslandSettingsPanel`, pembaruan copy `IslandDownloadsPanel`, dan `embedded_mode` di `GameSettingsModal`**
 
 Patuhi 100% aturan token: ZERO raw `hsla(`/`rgb(`/`rgba(`/`px(`.
 
-- [ ] **Step 4: Jalankan test & clippy untuk `hyperx-ui`**
+- [ ] **Step 4: Jalankan test & clippy untuk `dolphin-ui`**
 
-Run: `cargo test -p hyperx-ui && cargo clippy -p hyperx-ui --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-ui && cargo clippy -p dolphin-ui --all-targets -- -D warnings`
 Expected: PASS dengan 0 warnings.
 
 ---
@@ -401,7 +401,7 @@ Expected: PASS dengan 0 warnings.
 ### Task 8: Implementasi `GamepadShell` & Seluruh Komponen Gamepad Mode UI (`ui/src/gamepad_mode/`)
 
 **Files:**
-- Modify: `ui/Cargo.toml` (tambahkan `hyperx-ui-sfx = { workspace = true }`, `hyperx-gamepad-ui-ctrl = { workspace = true }`)
+- Modify: `ui/Cargo.toml` (tambahkan `dolphin-ui-sfx = { workspace = true }`, `dolphin-gamepad-ui-ctrl = { workspace = true }`)
 - Modify: `ui/src/lib.rs` (ekspor `pub mod gamepad_mode;`)
 - Create: `ui/src/gamepad_mode/mod.rs` (`GamepadShell` orchestrator, state sync, `handle_gamepad_command`, keyboard handler, `UiSfxEngine` wiring, auto-collapse saat install dihapus)
 - Create: `ui/src/gamepad_mode/top_bar.rs` (Top-right ONLY cluster: `Downloads` chip + badge, `Settings` chip, live `HH:MM` clock; top-left 100% kosong)
@@ -413,7 +413,7 @@ Expected: PASS dengan 0 warnings.
 
 **Interfaces:**
 - Consumes: Task 1, Task 2 (`DesignTokens` + 13 SVG icons baru), Task 5 (`UiSfxEngine`, `UiSfxKind`), Task 6 (`GamepadUiController`, `GamepadSurface`, `GamepadDetailTab`, `CardMorphPhase`), Task 7 (`IslandDownloadsPanel`, `IslandSettingsPanel`, `GameSettingsModal` embedded mode).
-- Produces (`hyperx_ui::gamepad_mode`):
+- Produces (`dolphin_ui::gamepad_mode`):
   - `pub struct GamepadShell`:
     - `pub fn new(backend, navigation, library, queue, session, sfx: Arc<UiSfxEngine>, cx: &mut Context<Self>) -> Self`
     - `pub fn handle_gamepad_command(&mut self, cmd: GamepadCommand, window: &mut Window, cx: &mut Context<Self>) -> bool`
@@ -431,7 +431,7 @@ Tambahkan unit tests:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui validate_official_link_url`
+Run: `cargo test -p dolphin-ui validate_official_link_url`
 Expected: FAIL.
 
 - [ ] **Step 3: Implementasikan seluruh modul `ui/src/gamepad_mode/` sesuai Spec & Mockup v20**
@@ -446,7 +446,7 @@ Ketentuan wajib implementasi:
 
 - [ ] **Step 4: Jalankan test, clippy, dan audit raw token pada `ui/src/gamepad_mode/`**
 
-Run: `cargo test -p hyperx-ui && cargo clippy -p hyperx-ui --all-targets -- -D warnings && ! grep -rnE "\b(hsla|rgba?|px)\s*\(" ui/src/gamepad_mode/`
+Run: `cargo test -p dolphin-ui && cargo clippy -p dolphin-ui --all-targets -- -D warnings && ! grep -rnE "\b(hsla|rgba?|px)\s*\(" ui/src/gamepad_mode/`
 Expected: PASS dengan 0 warnings dan 0 raw tokens.
 
 ---
@@ -477,7 +477,7 @@ Tambahkan headless GPUI / state integration tests:
 
 - [ ] **Step 2: Jalankan test untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui --test gamepad_mode_ui`
+Run: `cargo test -p dolphin-ui --test gamepad_mode_ui`
 Expected: FAIL.
 
 - [ ] **Step 3: Integrasikan `GamepadShell` dan `UiSfxEngine` di `ui/src/root_shell/mod.rs`**

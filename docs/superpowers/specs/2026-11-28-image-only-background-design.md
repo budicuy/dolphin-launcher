@@ -1,7 +1,7 @@
 # Desain Arsitektur: Background Image-Only (Opsi A Sinematik PS5) & Pembersihan Total Kode Warisan Video
 
 **Tanggal:** 2026-11-28  
-**Repositori:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher` (`main`)  
+**Repositori:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher` (`main`)  
 **Status:** Draft — Menunggu Builder Check & Persetujuan Pengguna (`<HARD-GATE>`)
 
 ---
@@ -49,7 +49,7 @@ Perombakan ini bertujuan:
 2. **GPUI-CE 0.3.0 Native Animation:** GPUI tidak menyediakan CSS `transform: scale()`. Oleh karena itu, efek *zoom-settle* (`104% → 100%`) dan Hero Banner *parallax zoom-out* (`108% → 100%`) diimplementasikan secara native menggunakan kontainer `overflow_hidden()` + child `img(...).object_fit(ObjectFit::Cover)` yang `inset` negatifnya (atau `left`/`top`/`w`/`h` relatif) dianimasikan menuju `0` dengan `with_animation(..., ease_out_quint())` — 100% GPU-accelerated, 60 FPS, dan berhenti otomatis setelah durasi selesai.
 3. **Backward Compatibility Disk:** `MediaCacheMetadata` di `media.json` dan struct deserialisasi manifest (`RawManifestMedia`) tidak boleh memakai `#[serde(deny_unknown_fields)]` agar field lama (`video_url`, `video_file`, `media.video`) dari file cache lama di disk tetap terlewati mulus tanpa error.
 4. **Manajemen VRAM GPUI:** Setiap `CachedImageHandle` (`Arc<RenderImage>`) yang sudah pernah di-upload ke `WgpuAtlas` dan keluar dari `BackgroundStage` (karena tergeser LRU atau selesai crossfade) wajib didaftarkan untuk `window.drop_image(...)` pada render berikutnya agar tidak membocorkan VRAM.
-5. **Dependensi Workspace:** `libc`, `sha2`, dan `zstd` tetap dipertahankan di root `Cargo.toml` karena masih digunakan crate lain (`backend-linux`, `cdn-sophon`, `game-downloader`, `system-tray`), hanya crate `hyperx-video-decoder` yang dihapus dari workspace.
+5. **Dependensi Workspace:** `libc`, `sha2`, dan `zstd` tetap dipertahankan di root `Cargo.toml` karena masih digunakan crate lain (`backend-linux`, `cdn-sophon`, `game-downloader`, `system-tray`), hanya crate `dolphin-video-decoder` yang dihapus dari workspace.
 
 ---
 
@@ -65,7 +65,7 @@ Perombakan ini bertujuan:
 ## 5. Desain Detail per Layer
 
 ### 5.1 Penghapusan Total Crate, Aset, & Skrip Warisan Video
-- Hapus direktori `crates/video-decoder/` dan keluarkan `"crates/video-decoder"` serta `hyperx-video-decoder` dari root `Cargo.toml` dan `ui/Cargo.toml`.
+- Hapus direktori `crates/video-decoder/` dan keluarkan `"crates/video-decoder"` serta `dolphin-video-decoder` dari root `Cargo.toml` dan `ui/Cargo.toml`.
 - Hapus `assets/bin/ffmpeg-linux-x86_64.zst` (beserta direktori kosong `assets/bin/`).
 - Hapus `scripts/build-minimal-ffmpeg.sh` dan `scripts/build_minimal_ffmpeg.sh`.
 - Hapus entri `ffmpeg-linux-x86_64.zst` dari `assets/ATTRIBUTION.md`.

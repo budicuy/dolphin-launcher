@@ -15,21 +15,21 @@ Untuk mencapai **0.0% CPU**, **0% GPU load**, **0 MiB GPU VRAM**, serta **RAM mi
 1. **Sinkronisasi State Game & Anti-SIGPIPE (`backend/linux/src/launcher.rs` & `lib.rs`)**
    - Pastikan game proses yang berjalan dengan `Stdio::piped()` tidak mati oleh `SIGPIPE` saat UI child keluar: untuk sesi yang berpotensi *handoff* (`SystemTray`), stdout/stderr game dialihkan ke file log sesi `<cache_dir>/game-session.log` (atau tetap mencatat tail log error bila gagal) alih-alih pipe yang terputus saat UI exit.
    - `LinuxBackend::new()` sudah otomatis memulihkan `active-session.json` ke `RunningState::Running` + `attach_persisted_session(...)` saat UI child dibuka kembali di tengah sesi game.
-   - Menambahkan helper `hyperx_backend_linux::launcher::is_session_alive` / `PersistedSessionInfo` yang dikonsumsi supervisor untuk memantau berakhirnya sesi game tanpa menyentuh GPUI.
+   - Menambahkan helper `dolphin_backend_linux::launcher::is_session_alive` / `PersistedSessionInfo` yang dikonsumsi supervisor untuk memantau berakhirnya sesi game tanpa menyentuh GPUI.
 
 2. **Koordinator Two-Process di `frontend/app/src/after_launch.rs` & `main.rs`**
-   - **Konstanta & Env Internal:** `HYPERX_UI_CHILD=1`, `HYPERX_RESUME_SESSION_TOKEN` (agar UI yang dibuka manual lewat tray *Show Launcher* tidak langsung menutup dirinya lagi untuk token sesi yang sama), dan exit code `42` (`EXIT_HIDE_TO_TRAY`).
+   - **Konstanta & Env Internal:** `DOLPHIN_UI_CHILD=1`, `DOLPHIN_RESUME_SESSION_TOKEN` (agar UI yang dibuka manual lewat tray *Show Launcher* tidak langsung menutup dirinya lagi untuk token sesi yang sama), dan exit code `42` (`EXIT_HIDE_TO_TRAY`).
    - **Supervisor (parent process, nol GPUI, nol GPU/Vulkan):**
-     - Me-spawn child binary yang sama dengan `HYPERX_UI_CHILD=1` (dengan `PR_SET_PDEATHSIG` = `SIGTERM` agar tidak meninggalkan orphan process saat `watchexec` restart).
+     - Me-spawn child binary yang sama dengan `DOLPHIN_UI_CHILD=1` (dengan `PR_SET_PDEATHSIG` = `SIGTERM` agar tidak meninggalkan orphan process saat `watchexec` restart).
      - Saat child exit dengan kode != `42` (mis. user klik `X` atau mode `ExitLauncher`), supervisor ikut keluar dengan kode exit yang sama.
      - Saat child exit dengan kode `42` (*Hide to Tray*):
        - Memulai layanan tray `ksni` (`Show Launcher`, `Stop Game`, `Quit`).
        - Memantau `active-session.json` + `is_session_alive(&info)` secara ringan (`0.0%` CPU, `0 MiB` VRAM, RAM ~15–25 MiB).
-       - Ketika game selesai (`!is_session_alive` atau session file hilang): matikan tray dan respawn UI child (`HYPERX_UI_CHILD=1`).
-       - Ketika user klik `Show Launcher` di tray saat game berjalan: matikan tray dan respawn UI child dengan `HYPERX_SKIP_TRAY_SESSION_TOKEN=<token>` agar jendela terbuka menampilkan status `Running`.
+       - Ketika game selesai (`!is_session_alive` atau session file hilang): matikan tray dan respawn UI child (`DOLPHIN_UI_CHILD=1`).
+       - Ketika user klik `Show Launcher` di tray saat game berjalan: matikan tray dan respawn UI child dengan `DOLPHIN_SKIP_TRAY_SESSION_TOKEN=<token>` agar jendela terbuka menampilkan status `Running`.
        - Ketika user klik `Stop Game` di tray: panggil `terminate_session_processes(&info)`, hapus `active-session.json`, matikan tray, dan respawn UI child.
        - Ketika user klik `Quit` di tray: matikan proses game terlampir (`terminate_session_processes`), hapus `active-session.json`, matikan tray, dan keluar.
-   - **UI Child (`HYPERX_UI_CHILD=1`):**
-     - `AfterLaunchController` memicu `AfterLaunchEffect::HideToTray` saat memasuki `RunningState::Running` dengan `AfterLaunchAction::SystemTray` (kecuali `session_token` cocok dengan `HYPERX_SKIP_TRAY_SESSION_TOKEN`).
+   - **UI Child (`DOLPHIN_UI_CHILD=1`):**
+     - `AfterLaunchController` memicu `AfterLaunchEffect::HideToTray` saat memasuki `RunningState::Running` dengan `AfterLaunchAction::SystemTray` (kecuali `session_token` cocok dengan `DOLPHIN_SKIP_TRAY_SESSION_TOKEN`).
      - Saat `HideToTray`, keluar dengan `std::process::exit(42)` agar kernel langsung melepas seluruh memori Vulkan/`wgpu`/GPUI (`0 MiB VRAM`).
      - Saat tombol `X` diklik manual, memanggil `cx.quit()` (exit normal -> supervisor ikut keluar).

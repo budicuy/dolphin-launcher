@@ -4,11 +4,11 @@
 
 **Goal:** Mengimplementasikan sistem notifikasi **Dynamic Island** di tengah atas jendela pada Z-layer paling depan (posisi Idle: **Avatar User Lingkaran • Jam Lokal 24-jam • Notifikasi**, mode **ActiveToasts** maks. 3 tajam + ke-4 dst kabur, panel **HistoryExpanded** dengan audit log disk `.log` & **Open Log Dir**, serta popover **ProfileExpanded** yang tersimpan lokal), sekaligus menghapus `BackgroundControls`.
 
-**Architecture:** Menggunakan arsitektur *Frontend-Driven Dynamic Island State & UI + File Logger XDG & Profile Persistence*. `shared/domain` memperluas `BackendEvent::Toast` dengan `detail_log: Option<String>` tanpa menambah dependensi eksternal di `hyperx-domain`; `frontend/ui_kit` menyediakan `GrabScrollContainer` (wheel + grab-drag tanpa scrollbar) serta seluruh token ukuran & blur; `frontend/ui_shell` menampung `SessionFileLogger`, `UserProfileStore`, `SessionState` terpisah (`active_toasts` vs `notification_history`), dan view `NotificationIsland` di Layer 7 `RootShell`.
+**Architecture:** Menggunakan arsitektur *Frontend-Driven Dynamic Island State & UI + File Logger XDG & Profile Persistence*. `shared/domain` memperluas `BackendEvent::Toast` dengan `detail_log: Option<String>` tanpa menambah dependensi eksternal di `dolphin-domain`; `frontend/ui_kit` menyediakan `GrabScrollContainer` (wheel + grab-drag tanpa scrollbar) serta seluruh token ukuran & blur; `frontend/ui_shell` menampung `SessionFileLogger`, `UserProfileStore`, `SessionState` terpisah (`active_toasts` vs `notification_history`), dan view `NotificationIsland` di Layer 7 `RootShell`.
 
 **Tech Stack:** Rust (Edition 2024 Workspace), GPUI (`gpui-ce = 0.3.0`), `chrono = 0.4` (`features = ["clock"]`, offline di `Cargo.lock`), `image`, `rust-embed`, `std::sync::mpsc`.
 
-**Spec:** [2026-11-15-dynamic-island-notifications-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-15-dynamic-island-notifications-design.md)
+**Spec:** [2026-11-15-dynamic-island-notifications-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-15-dynamic-island-notifications-design.md)
 
 ## Global Constraints
 
@@ -17,7 +17,7 @@
 - **Kapasitas Visual Toast:** Maksimal `3` toast terbaru tampil tajam (`opacity = 1.0`, `blur = 0`); indeks `>= 3` (terlama) bertumpuk di bawah kartu ke-3 menggunakan `Styled::blur(t.scale.toast_stack_blur())` (`6.0px`).
 - **Scroll Tanpa Scrollbar:** Area toast panjang (`toast_card_max_height_px = 96.0`) dan daftar history (`island_history_max_height_px = 420.0`) memakai `GrabScrollContainer` (mouse wheel + grab-drag threshold `4.0px`) tanpa *scrollbar*.
 - **Anti-Loop Rekursif:** Gagal menulis `.log` atau klik `Copy` **dilarang** memicu `push_toast` baru; kegagalan disk cukup dicatat ke stderr sekali, sedangkan tombol `Copy` memberi feedback inline `"Copied ✓"` selama `1.5` detik.
-- **Standar Waktu & File:** UI Clock menampilkan waktu lokal perangkat 24-jam `HH:MM` via `chrono::Local` (`cx.notify()` hanya saat menit berubah); audit file `.log` memakai UTC ISO-8601 (`%Y-%m-%dT%H:%M:%SZ`) di `hyperx-YYYY-MM-DD.log` dengan rotasi `5 MiB` (`.prev.log`) dan retensi maksimal `7` file; custom avatar di-resize proporsional maksimal `256x256` PNG (`avatar-<ms>.png`) di folder profil XDG.
+- **Standar Waktu & File:** UI Clock menampilkan waktu lokal perangkat 24-jam `HH:MM` via `chrono::Local` (`cx.notify()` hanya saat menit berubah); audit file `.log` memakai UTC ISO-8601 (`%Y-%m-%dT%H:%M:%SZ`) di `dolphin-YYYY-MM-DD.log` dengan rotasi `5 MiB` (`.prev.log`) dan retensi maksimal `7` file; custom avatar di-resize proporsional maksimal `256x256` PNG (`avatar-<ms>.png`) di folder profil XDG.
 - **Pass-Through Layer 7:** Wrapper luar Layer 7 di `RootShell` memakai `HitboxBehavior::Normal` agar klik di luar kapsul/panel Island tembus ke layer bawahnya.
 - **Kualitas Kompilasi:** `cargo test --workspace` dan `cargo clippy --workspace --all-targets -- -D warnings` harus bersih 0 warning.
 
@@ -49,7 +49,7 @@
   - `BackendEvent::Toast { message: String, is_error: bool, detail_log: Option<String> }`
   - `BackendEvent::info_toast(message: impl Into<String>) -> Self`
   - `BackendEvent::error_toast(message: impl Into<String>, detail_log: impl Into<String>) -> Self`
-  - `chrono` tersedia sebagai workspace dependency untuk `hyperx-ui-shell` (`hyperx-domain` tetap 0 external dependencies).
+  - `chrono` tersedia sebagai workspace dependency untuk `dolphin-ui-shell` (`dolphin-domain` tetap 0 external dependencies).
 
 - [ ] **Step 1: Tulis unit test gagal pada `shared/domain/tests/domain_models.rs`**
 
@@ -77,7 +77,7 @@ assert_eq!(
 
 - [ ] **Step 2: Jalankan test domain untuk memverifikasi kegagalan kompilasi**
 
-Run: `cargo test -p hyperx-domain`
+Run: `cargo test -p dolphin-domain`
 Expected: FAIL karena `BackendEvent::info_toast`, `error_toast`, dan field `detail_log` belum ada.
 
 - [ ] **Step 3: Tambah `chrono` di root `Cargo.toml` & `frontend/ui_shell/Cargo.toml` serta perluas `BackendEvent::Toast` di `shared/domain/src/events.rs`**
@@ -94,7 +94,7 @@ Expected: FAIL karena `BackendEvent::info_toast`, `error_toast`, dan field `deta
 
 - [ ] **Step 5: Jalankan seluruh test domain, mock, dan UI shell untuk memverifikasi kelulusan**
 
-Run: `cargo test -p hyperx-domain -p hyperx-backend-mock -p hyperx-ui-shell`
+Run: `cargo test -p dolphin-domain -p dolphin-backend-mock -p dolphin-ui-shell`
 Expected: PASS pada semua test yang sudah ada + test baru `BackendEvent::{info_toast, error_toast}`.
 
 - [ ] **Step 6: Commit**
@@ -139,9 +139,9 @@ assert_eq!(t.scale.avatar_preset_px, 36.0);
 assert_eq!(t.scale.avatar_lg_px, 64.0);
 ```
 
-- [ ] **Step 2: Jalankan test `hyperx-ui-kit` untuk memastikan gagal**
+- [ ] **Step 2: Jalankan test `dolphin-ui-kit` untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-kit tokens`
+Run: `cargo test -p dolphin-ui-kit tokens`
 Expected: FAIL karena field-field token Dynamic Island belum didefinisikan.
 
 - [ ] **Step 3: Buat 3 file SVG (`bell.svg`, `copy.svg`, `user.svg`) di `assets/icons/`**
@@ -156,7 +156,7 @@ Samakan struktur header SVG dengan `assets/icons/folder.svg` (`width="24" height
 
 - [ ] **Step 5: Jalankan test `ui_kit`, `ui_shell`, dan audit statis token di `cli_and_startup.rs`**
 
-Run: `cargo test -p hyperx-ui-kit && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
+Run: `cargo test -p dolphin-ui-kit && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
 Expected: PASS.
 
 - [ ] **Step 6: Commit**
@@ -168,7 +168,7 @@ git commit -m "feat(ui_kit): add Dynamic Island scale tokens, bell/copy/user ico
 
 ---
 
-### Task 3: Komponen `GrabScrollContainer` di `hyperx-ui-kit` (Wheel + Grab-Drag Tanpa Scrollbar)
+### Task 3: Komponen `GrabScrollContainer` di `dolphin-ui-kit` (Wheel + Grab-Drag Tanpa Scrollbar)
 
 **Files:**
 - Modify: `frontend/ui_kit/Cargo.toml`
@@ -192,7 +192,7 @@ Tulis test yang memverifikasi:
 
 - [ ] **Step 2: Jalankan test `grab_scroll` untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-kit --test grab_scroll`
+Run: `cargo test -p dolphin-ui-kit --test grab_scroll`
 Expected: FAIL karena modul `grab_scroll` (dan dev-dep `gpui_platform`) belum ada.
 
 - [ ] **Step 3: Tambah `gpui_platform = { workspace = true }` ke `[dev-dependencies]` `frontend/ui_kit/Cargo.toml`, implementasikan `GrabScrollContainer`, dan ekspor di `frontend/ui_kit/src/lib.rs`**
@@ -205,7 +205,7 @@ Expected: FAIL karena modul `grab_scroll` (dan dev-dep `gpui_platform`) belum ad
 
 - [ ] **Step 4: Jalankan test `grab_scroll` dan audit token statis**
 
-Run: `cargo test -p hyperx-ui-kit && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
+Run: `cargo test -p dolphin-ui-kit && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -246,7 +246,7 @@ git commit -m "feat(ui_kit): add GrabScrollContainer with wheel and thresholded 
 - [ ] **Step 1: Tulis test gagal di `frontend/ui_shell/tests/logger_and_profile.rs` dan perbarui asersi `store_and_assets.rs`**
 
 Di `logger_and_profile.rs`, tulis test mencakup seluruh Review Focus 1–3:
-1. `session_file_logger_writes_header_records_and_flushes_to_disk`: init ke temp dir, catat record INFO + ERROR dengan `detail_log`, panggil `flush()`, verifikasi file `hyperx-YYYY-MM-DD.log` memuat Session Header (`Version`, `OS`, `Arch`, `Backend`) + baris `[ERROR]` + `Detail:`.
+1. `session_file_logger_writes_header_records_and_flushes_to_disk`: init ke temp dir, catat record INFO + ERROR dengan `detail_log`, panggil `flush()`, verifikasi file `dolphin-YYYY-MM-DD.log` memuat Session Header (`Version`, `OS`, `Arch`, `Backend`) + baris `[ERROR]` + `Detail:`.
 2. `session_file_logger_rotates_on_size_and_enforces_max_7_files`: uji rotasi ke `.prev.log` ketika batas ukuran tercapai (parameter/helper internal testable untuk threshold rotasi) dan pemangkasan jumlah file log harian `<= 7`.
 3. `session_file_logger_handles_unwritable_dir_without_panic_or_loop`: arahkan ke path yang menunjuk sebuah file biasa (gagal `create_dir_all`), kirim record, `flush()`, pastikan tidak panic dan tidak mendorong toast ke `SessionState`.
 4. `user_profile_store_roundtrip_import_downscale_reset_and_missing_fallback`:
@@ -264,16 +264,16 @@ Di `logger_and_profile.rs`, tulis test mencakup seluruh Review Focus 1–3:
 
 - [ ] **Step 2: Jalankan test untuk verifikasi kegagalan awal**
 
-Run: `cargo test -p hyperx-ui-shell --test logger_and_profile --test store_and_assets`
+Run: `cargo test -p dolphin-ui-shell --test logger_and_profile --test store_and_assets`
 Expected: FAIL karena `logger.rs`, `profile.rs`, dan field baru `SessionState` belum ada.
 
 - [ ] **Step 3: Implementasikan `state/logger.rs` & `state/profile.rs`**
 
 - `state/logger.rs`:
-  - `resolve_log_dir`: `HYPERX_LOG_DIR` -> `$XDG_STATE_HOME/hyperx-launcher/logs` -> `$HOME/.local/state/hyperx-launcher/logs` -> `std::env::temp_dir().join("hyperx-launcher/logs")`.
+  - `resolve_log_dir`: `DOLPHIN_LOG_DIR` -> `$XDG_STATE_HOME/dolphin-launcher/logs` -> `$HOME/.local/state/dolphin-launcher/logs` -> `std::env::temp_dir().join("dolphin-launcher/logs")`.
   - Background thread (`std::sync::mpsc`) dengan kapasitas buffer/rotasi `MAX_LOG_FILE_BYTES = 5 * 1024 * 1024`, `MAX_LOG_FILES = 7`, helper `write_record` yang memakai `chrono::DateTime::from_timestamp(...)` -> `%Y-%m-%dT%H:%M:%SZ`, plus `format_copyable_log`.
 - `state/profile.rs`:
-  - `resolve_profile_dir`: `HYPERX_PROFILE_DIR` -> `$XDG_CONFIG_HOME/hyperx-launcher` -> `$HOME/.config/hyperx-launcher` -> `std::env::temp_dir().join("hyperx-launcher/profile")`.
+  - `resolve_profile_dir`: `DOLPHIN_PROFILE_DIR` -> `$XDG_CONFIG_HOME/dolphin-launcher` -> `$HOME/.config/dolphin-launcher` -> `std::env::temp_dir().join("dolphin-launcher/profile")`.
   - Parser & penulis key-value UTF-8 aman (`profile.conf`), downscale via crate `image` (`thumbnail(256, 256)` + `save_with_format(..., ImageFormat::Png)`), sanitasi ekstensi/baca, cleanup file `avatar-*.png` lama saat ganti/reset.
 
 - [ ] **Step 4: Perbarui `state/session.rs`, `state/dispatcher.rs`, dan `state/mod.rs`**
@@ -281,9 +281,9 @@ Expected: FAIL karena `logger.rs`, `profile.rs`, dan field baru `SessionState` b
 - Terapkan struktur `ToastNotification` dan `SessionState` baru, hubungkan `SessionFileLogger` ke `push_notification`, teruskan `detail_log` di `dispatcher.rs` dengan `source = "backend"`.
 - Perbarui panggilan `dismiss_toast` bila masih ada di test/kode menjadi `dismiss_active_toast`.
 
-- [ ] **Step 5: Jalankan test unit & clippy crate `hyperx-ui-shell`**
+- [ ] **Step 5: Jalankan test unit & clippy crate `dolphin-ui-shell`**
 
-Run: `cargo test -p hyperx-ui-shell && cargo clippy -p hyperx-ui-shell --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-ui-shell && cargo clippy -p dolphin-ui-shell --all-targets -- -D warnings`
 Expected: PASS dengan 0 warning.
 
 - [ ] **Step 6: Commit**
@@ -347,7 +347,7 @@ Cakup seluruh skenario kritis:
 
 - [ ] **Step 2: Jalankan test `notification_island` untuk memastikan gagal**
 
-Run: `cargo test -p hyperx-ui-shell --test notification_island`
+Run: `cargo test -p dolphin-ui-shell --test notification_island`
 Expected: FAIL karena `views/notification_island.rs` belum ada.
 
 - [ ] **Step 3: Implementasikan `NotificationIsland` di `frontend/ui_shell/src/views/notification_island.rs` & ekspor di `views/mod.rs`**
@@ -367,7 +367,7 @@ Expected: FAIL karena `views/notification_island.rs` belum ada.
 
 - [ ] **Step 4: Jalankan test `notification_island`, seluruh `ui_shell`, dan audit statis token**
 
-Run: `cargo test -p hyperx-ui-shell && cargo test -p hyperx-launcher --test cli_and_startup static_token_audit`
+Run: `cargo test -p dolphin-ui-shell && cargo test -p dolphin-launcher --test cli_and_startup static_token_audit`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -394,7 +394,7 @@ git commit -m "feat(ui_shell): implement NotificationIsland with clock, profile 
 - Produces:
   - `RootShell::notification_island(&self) -> &Entity<NotificationIsland>`
   - `RootShell::new_with_profile_store(backend: Arc<dyn LauncherBackend>, navigation: Entity<NavigationEntity>, library: Entity<LibraryEntity>, queue: Entity<QueueUiEntity>, runners: Entity<RunnersEntity>, session: Entity<SessionEntity>, background_cache: Arc<Mutex<BackgroundCache>>, profile_store: UserProfileStore, cx: &mut Context<Self>) -> Self` *(sementara `RootShell::new(...)` tetap mempertahankan tanda tangan eksisting dan mendelegasikan ke `UserProfileStore::new(resolve_profile_dir())`)*
-  - `hyperx_app::create_configured_session_state(log_dir: PathBuf, profile_dir: PathBuf, backend_label: &str) -> SessionState` di `frontend/app/src/lib.rs`
+  - `dolphin_app::create_configured_session_state(log_dir: PathBuf, profile_dir: PathBuf, backend_label: &str) -> SessionState` di `frontend/app/src/lib.rs`
 
 - [ ] **Step 1: Tulis test integrasi gagal di `frontend/ui_shell/tests/reactive_gpui.rs` & `frontend/app/tests/cli_and_startup.rs`**
 
@@ -402,11 +402,11 @@ git commit -m "feat(ui_shell): implement NotificationIsland with clock, profile 
   - Tambahkan verifikasi bahwa `RootShell` memiliki `notification_island()`, menerima event `BackendEvent::Toast { message, is_error: true, detail_log: Some(...) }`, dan menampilkannya di Island.
   - Uji **Review Focus 5 (Prioritas `Esc`)**: buka `ActivePopup::Settings` (`PopupModalHost`) DAN expand `NotificationIsland` (`open_history`), kirim `escape` keystroke pada `RootShell` -> Island menutup panel history kembali normal, SEMENTARA `navigation.read(cx).popup` **tetap** `ActivePopup::Settings` (tidak ikut tertutup!). Kirim `escape` kedua kali -> barulah `ActivePopup::Settings` tertutup, dan toast aktif tetap ada (persisten).
 - Di `cli_and_startup.rs`:
-  - Tambahkan test verifikasi fungsi helper inisialisasi sesi startup di `hyperx_app` membuat `SessionState` dengan `log_dir_path` sesuai `HYPERX_LOG_DIR` / argumen path dan menulis header file `.log` ke disk, serta memuat `UserProfileStore` dari direktori profil target.
+  - Tambahkan test verifikasi fungsi helper inisialisasi sesi startup di `dolphin_app` membuat `SessionState` dengan `log_dir_path` sesuai `DOLPHIN_LOG_DIR` / argumen path dan menulis header file `.log` ke disk, serta memuat `UserProfileStore` dari direktori profil target.
 
 - [ ] **Step 2: Jalankan test target untuk memastikan gagal sebelum modifikasi `RootShell`/`app`**
 
-Run: `cargo test -p hyperx-ui-shell --test reactive_gpui && cargo test -p hyperx-launcher --test cli_and_startup`
+Run: `cargo test -p dolphin-ui-shell --test reactive_gpui && cargo test -p dolphin-launcher --test cli_and_startup`
 Expected: FAIL karena `RootShell::notification_island` dan helper startup baru belum ada.
 
 - [ ] **Step 3: Hapus `BackgroundControls` & pasang `NotificationIsland` di Layer 7 `RootShell`**
@@ -424,9 +424,9 @@ Expected: FAIL karena `RootShell::notification_island` dan helper startup baru b
 - Gunakan helper tersebut dari `frontend/app/src/main.rs` dengan `resolve_log_dir()` & `resolve_profile_dir()`.
 - Pastikan pesan error bootstrap/select di `frontend/app/src/lib.rs` (baris ~161, ~203, ~212) meneruskan `detail_log` lengkap lewat `push_notification("app::bootstrap", ..., Some(err.to_string()), true)`.
 
-- [ ] **Step 5: Jalankan seluruh test `ui_shell` & `hyperx-launcher`**
+- [ ] **Step 5: Jalankan seluruh test `ui_shell` & `dolphin-launcher`**
 
-Run: `cargo test -p hyperx-ui-shell && cargo test -p hyperx-launcher`
+Run: `cargo test -p dolphin-ui-shell && cargo test -p dolphin-launcher`
 Expected: PASS pada semua test.
 
 - [ ] **Step 6: Commit**
@@ -441,12 +441,12 @@ git commit -m "feat(app,shell): mount NotificationIsland at Layer 7, remove Back
 ### Task 7: Verifikasi Menyeluruh, Audit Kebersihan Kode, & Clippy Gate
 
 **Files:**
-- Verify: Seluruh workspace (`/home/budicuy/Dokumen/PROJEK/hyperx-launcher`)
+- Verify: Seluruh workspace (`/home/budicuy/Dokumen/PROJEK/dolphin-launcher`)
 
 - [ ] **Step 1: Jalankan seluruh test suite workspace tanpa filter atau skip**
 
 Run: `cargo test --workspace`
-Expected: `0 failed, 0 ignored` di semua crate (`hyperx-domain`, `hyperx-backend-mock`, `hyperx-ui-kit`, `hyperx-ui-shell`, `hyperx-launcher`).
+Expected: `0 failed, 0 ignored` di semua crate (`dolphin-domain`, `dolphin-backend-mock`, `dolphin-ui-kit`, `dolphin-ui-shell`, `dolphin-launcher`).
 
 - [ ] **Step 2: Jalankan Clippy ketat & cek format di seluruh workspace**
 
@@ -455,7 +455,7 @@ Expected: 0 error & 0 warning (jika `cargo fmt` melaporkan selisih minor, jalank
 
 - [ ] **Step 3: Audit manual kebersihan kode & sisa simbol mati**
 
-Run: `rg -n "BackgroundControls|background_controls|hud_top_clearance|hud_toast_bottom_offset|dismiss_toast\b" /home/budicuy/Dokumen/PROJEK/hyperx-launcher/shared /home/budicuy/Dokumen/PROJEK/hyperx-launcher/backend /home/budicuy/Dokumen/PROJEK/hyperx-launcher/frontend`
+Run: `rg -n "BackgroundControls|background_controls|hud_top_clearance|hud_toast_bottom_offset|dismiss_toast\b" /home/budicuy/Dokumen/PROJEK/dolphin-launcher/shared /home/budicuy/Dokumen/PROJEK/dolphin-launcher/backend /home/budicuy/Dokumen/PROJEK/dolphin-launcher/frontend`
 Expected: Tidak ada output tersisa di seluruh kode sumber & test.
 
 - [ ] **Step 4: Commit perbaikan akhir bila ada pembersihan formatting**

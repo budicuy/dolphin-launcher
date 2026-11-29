@@ -8,7 +8,7 @@
 
 ## 1. Latar Belakang & Tujuan
 
-Saat ini navigasi manajemen aplikasi pada `HyperX Gaming Launcher` masih terbagi ke dua pola:
+Saat ini navigasi manajemen aplikasi pada `Dolphin Launcher` masih terbagi ke dua pola:
 1. **Top-center Dynamic Island** (`NotificationIsland` di `frontend/ui_shell/src/views/notification_island.rs`) dengan tata letak idle `[ PROFILE | JAM | BELL ]`.
 2. **Sidebar navigasi bawah** (`#sidebar_bottom_nav` di `frontend/ui_shell/src/views/sidebar.rs`) yang memicu perpindahan halaman penuh (`DownloadsPage`, `RunnersPage`, `SettingsPage`) lewat `Route::{Home, Downloads, Runners, Settings}`.
 
@@ -154,7 +154,7 @@ Menggantikan `RunnersPage` dalam tata letak kompak `620px`:
    - Setiap item `RunnerVersion` menampilkan nama versi, badge status (`Installed` / persentase unduhan), progress bar saat `rv.downloading == true`, dan tombol aksi kontekstual: `Install` (`backend.install_runner`), indikator `Downloading...`, `Open Folder`, dan `Remove` (`backend.remove_runner`).
 
 ### 4.3 `IslandSettingsPanel` (Settingan Minimalis)
-Menggantikan `SettingsPage` tanpa sidebar kategori `220px` dan tanpa tab `About HyperX`. Disajikan dalam satu daftar kartu minimalis (`GrabScrollContainer` + `DesignTokens`):
+Menggantikan `SettingsPage` tanpa sidebar kategori `220px` dan tanpa tab `About Dolphin`. Disajikan dalam satu daftar kartu minimalis (`GrabScrollContainer` + `DesignTokens`):
 1. **Appearance & Lifecycle:**
    - 5 color swatch `DesignTokens::PRESET_ACCENTS` (langsung memanggil `cx.set_global(cx.tokens().with_accent(accent))`).
    - **Segmented Pill 2-pilihan (`Keep Open` | `Exit Launcher`)** untuk aksi setelah game diluncurkan — satu klik langsung mengirim `GlobalSettingsPatch { exit_after_launch: Some(val), .. }` tanpa perlu dropdown terpisah.
@@ -222,7 +222,7 @@ Menggantikan `SettingsPage` tanpa sidebar kategori `220px` dan tanpa tab `About 
    - Uji `MenuExpanded` panel (`Unduhan` dengan `SpeedChartCanvas` + reorder/pause/`RemoveCompleted`, `Proton` filter/install/remove, `Settingan` ubah aksen + Segmented Lifecycle + validasi/simpan + `Default Runner` `SelectDropdown` klik opsi di luar bounds & `Esc` bertingkat + `Manage Proton →`).
 3. **`frontend/ui_shell/tests/reactive_gpui.rs`:**
    - Update pemanggilan `Sidebar::new` tanpa `queue`; verifikasi sidebar tidak lagi merender `#sidebar_bottom_nav`.
-   - Update import `runner_*_directory` ke `hyperx_ui_shell::state`; arahkan tes observasi `DesignTokens`, `QueueUiEntity`, `RunnersEntity`, dan `LibraryEntity` ke `NotificationIsland` + `downloads_panel()` / `runners_panel()` / `settings_panel()`.
+   - Update import `runner_*_directory` ke `dolphin_ui_shell::state`; arahkan tes observasi `DesignTokens`, `QueueUiEntity`, `RunnersEntity`, dan `LibraryEntity` ke `NotificationIsland` + `downloads_panel()` / `runners_panel()` / `settings_panel()`.
 4. **`frontend/ui_shell/tests/pages_state.rs` & `tests/navigation_and_lru.rs`:**
-   - Arahkan import helper ke `hyperx_ui_shell::formatting` dan `hyperx_ui_shell::state`; ganti cek token lama dengan token baru (`island_menu_width_px`, `island_chart_height_px`, dll.) dan hapus `SettingsCategory`; perbarui struct literal & test `NavigationState::dismiss_top_layer` tanpa `Route`.
+   - Arahkan import helper ke `dolphin_ui_shell::formatting` dan `dolphin_ui_shell::state`; ganti cek token lama dengan token baru (`island_menu_width_px`, `island_chart_height_px`, dll.) dan hapus `SettingsCategory`; perbarui struct literal & test `NavigationState::dismiss_top_layer` tanpa `Route`.
 5. **Verifikasi akhir:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, dan `static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens` wajib lulus bersih.

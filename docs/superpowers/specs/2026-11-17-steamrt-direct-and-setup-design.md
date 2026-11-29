@@ -6,7 +6,7 @@ Mengganti mekanisme eksekusi game berbasis `umu-run` menjadi eksekusi langsung *
 ## Arsitektur & Komponen
 
 ### 1. Backend Domain & API (`backend/core`, `backend/api`)
-- Tambah tipe domain di `hyperx_domain`:
+- Tambah tipe domain di `dolphin_domain`:
   - `SteamRuntimeId` (`SteamRt3`, `SteamRt4`) & `SteamRuntimeInfo { id, name, installed, entry_point_ok, size_bytes, version }`.
   - `PrefixEntryInfo { name, path, size_bytes, is_shared, used_by_install_ids: Vec<String> }`.
   - Tambah `steam_runtimes: Vec<SteamRuntimeInfo>` dan `prefixes: Vec<PrefixEntryInfo>` ke `BootstrapSnapshot` + event `BackendEvent::SteamRuntimesUpdated(Vec<SteamRuntimeInfo>)` & `BackendEvent::PrefixesUpdated(Vec<PrefixEntryInfo>)`.
@@ -25,7 +25,7 @@ Mengganti mekanisme eksekusi game berbasis `umu-run` menjadi eksekusi langsung *
   - **Validasi Pra-Launch:** `trigger_game_action(GameAction::Launch)` memvalidasi keberadaan & permission eksekusi `_v2-entry-point` sebelum menjalankan game; jika hilang/rusak, kembalikan `BackendError::NotFound` / `Validation` yang jelas.
   - Perintah eksekusi:
     `"<_v2-entry-point>" --verb=waitforexitandrun -- "<proton>" waitforexitandrun "<executable>" <args>`
-    dengan env kompatibilitas Proton lengkap (`WINEPREFIX`, `STEAM_COMPAT_DATA_PATH`, `STEAM_COMPAT_INSTALL_PATH`, `STEAM_COMPAT_TOOL_PATHS`, `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_SHADER_PATH`, `STEAM_COMPAT_MOUNTS`, `WINEARCH=win64`, `HYPERX_SESSION_ID`).
+    dengan env kompatibilitas Proton lengkap (`WINEPREFIX`, `STEAM_COMPAT_DATA_PATH`, `STEAM_COMPAT_INSTALL_PATH`, `STEAM_COMPAT_TOOL_PATHS`, `STEAM_COMPAT_CLIENT_INSTALL_PATH`, `STEAM_COMPAT_SHADER_PATH`, `STEAM_COMPAT_MOUNTS`, `WINEARCH=win64`, `DOLPHIN_SESSION_ID`).
 - **`delete_prefix`:** Tolak jika `running_state != RunningState::Idle`, validasi `is_safe_user_subdir_for_removal` di dalam `prefixes_dir()`, hapus direktori (baik per-game, yatim, maupun `shared`), dan emit `PrefixesUpdated`.
 
 ### 3. Frontend (`frontend/ui_shell`)

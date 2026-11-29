@@ -6,7 +6,7 @@
 
 **Architecture:** Enum `AfterLaunchAction { SystemTray, KeepOpen, ExitLauncher }` di `shared/domain` dipersistenkan dengan migrasi kompatibel di `backend/linux`. Pengaturan UI/state dipusatkan di `frontend/ui_shell/src/views/island_panels/settings_panel/after_launch.rs`, sementara lifecycle jendela GPUI (`QuitMode::Explicit`) + System Tray (`ksni` StatusNotifierItem) diorkestrasi di `frontend/app/src/after_launch.rs`.
 
-**Tech Stack:** Rust, GPUI (`QuitMode::Explicit`, `remove_window`, `on_window_should_close`), `ksni` (StatusNotifierItem D-Bus / `zbus`), `hyperx-domain`, `hyperx-backend-linux`, `hyperx-ui-shell`, `hyperx-app`.
+**Tech Stack:** Rust, GPUI (`QuitMode::Explicit`, `remove_window`, `on_window_should_close`), `ksni` (StatusNotifierItem D-Bus / `zbus`), `dolphin-domain`, `dolphin-backend-linux`, `dolphin-ui-shell`, `dolphin-app`.
 
 **Spec:** `docs/superpowers/specs/2026-11-20-after-launch-tray-design.md`
 
@@ -44,7 +44,7 @@
 - [ ] **Step 2: Implementasikan persistensi & migrasi legacy `exit_after_launch` di `backend/linux/src/store.rs`, `runner_prefix_ops.rs`, dan `launch_ops.rs`**
   Pastikan jika `PersistedGlobalSettings.after_launch` bernilai `None` di `config.json` lama, maka `exit_after_launch: true` dimigrasikan menjadi `AfterLaunchAction::ExitLauncher` dan `false` menjadi `AfterLaunchAction::SystemTray`.
 
-- [ ] **Step 3: Perbarui & tambah unit test domain dan store migrasi (`cargo test -p hyperx-domain -p hyperx-backend-linux`)**
+- [ ] **Step 3: Perbarui & tambah unit test domain dan store migrasi (`cargo test -p dolphin-domain -p dolphin-backend-linux`)**
 
 ---
 
@@ -62,7 +62,7 @@
 - [ ] **Step 1: Perbarui `settings_helpers.rs` untuk `after_launch: Option<AfterLaunchAction>`**
 - [ ] **Step 2: Buat `frontend/ui_shell/src/views/island_panels/settings_panel/after_launch.rs` berisi helper state (`after_launch`, `set_after_launch`, `sync_after_launch_from_diff`) dan komponen render `"After Launch"` (3 opsi: `System Tray`, `Keep Open`, `Exit Launcher`)**
 - [ ] **Step 3: Bersihkan logika & render `exit_after_launch` dari `settings_panel/mod.rs` dan `sections.rs` agar memanggil modul `after_launch`**
-- [ ] **Step 4: Perbarui & tambah test UI state/panel (`cargo test -p hyperx-ui-shell`)**
+- [ ] **Step 4: Perbarui & tambah test UI state/panel (`cargo test -p dolphin-ui-shell`)**
 
 ---
 
@@ -70,7 +70,7 @@
 
 **Files:**
 - Modify: `Cargo.toml` (tambah `ksni = "0.3"`)
-- Modify: `frontend/app/Cargo.toml` (tambah `ksni`, `hyperx-domain`, `image` / akses logo aset jika dibutuhkan untuk pixmap tray)
+- Modify: `frontend/app/Cargo.toml` (tambah `ksni`, `dolphin-domain`, `image` / akses logo aset jika dibutuhkan untuk pixmap tray)
 - Create: `frontend/app/src/after_launch.rs`
 - Modify: `frontend/app/src/lib.rs` (ekspor `pub mod after_launch;`)
 - Modify: `frontend/app/src/main.rs` (ubah ke `QuitMode::Explicit` & delegasikan lifecycle ke `after_launch.rs`)
@@ -79,5 +79,5 @@
 - [ ] **Step 1: Tambahkan dependensi `ksni = "0.3"` di `Cargo.toml` dan `frontend/app/Cargo.toml`**
 - [ ] **Step 2: Tulis state machine murni & test transisi di `frontend/app/src/after_launch.rs` + `tests/cli_and_startup.rs` (RED → GREEN):**
   - Verifikasi transisi `should_hide_to_tray`, `should_restore_from_tray`, edge-trigger agar satu sesi game hanya auto-hide sekali saat baru dimulai (jika user klik `Show Launcher` saat game masih jalan, jendela tetap terbuka), dan penutupan manual (`X`) selalu menandakan exit aplikasi.
-- [ ] **Step 3: Implementasikan `HyperxTray` (`ksni::Tray`) dengan menu `Show Launcher`, `Stop Game`, `Quit` dan hubungkan ke GPUI `QuitMode::Explicit` + `on_window_should_close` + observer `SessionEntity` di `frontend/app/src/main.rs` & `after_launch.rs`**
+- [ ] **Step 3: Implementasikan `DolphinTray` (`ksni::Tray`) dengan menu `Show Launcher`, `Stop Game`, `Quit` dan hubungkan ke GPUI `QuitMode::Explicit` + `on_window_should_close` + observer `SessionEntity` di `frontend/app/src/main.rs` & `after_launch.rs`**
 - [ ] **Step 4: Verifikasi penuh `make clippy && make test && make build` dan commit di `feat/after-launch-tray`**

@@ -2,7 +2,7 @@
 
 **Tanggal:** 2026-11-29  
 **Status:** Menunggu Persetujuan Pengguna (Sudah Lolos Builder Check)  
-**Target Repo:** `budicuy/hyperx-launcher` (Brand publik: **Dolphin Launcher**)
+**Target Repo:** `budicuy/dolphin-launcher` (Brand publik: **Dolphin Launcher**)
 
 ---
 
@@ -14,7 +14,7 @@ Pengguna ingin merilis **Dolphin Launcher** ke publik di seluruh distro Linux ta
 2. **Integrasi menu desktop otomatis:** setelah instalasi, aplikasi otomatis terdaftar beserta ikonnya di app launcher & menu sistem pada **GNOME, KDE Plasma, Hyprland (rofi/wofi/walker/fuzzel), Niri, Sway, XFCE**, dan DE/WM lain yang mengikuti standar FreeDesktop (XDG).
 3. **Rolling self-update langsung dari dalam aplikasi:** pengguna dapat memilih jalur `stable` atau `rolling` dan memperbarui aplikasi cukup 1 klik dari dalam UI, dengan proses build & publikasi rilis sepenuhnya otomatis lewat GitHub Actions.
 
-Tahap ini dirancang untuk **ujicoba rilis end-to-end** menggunakan brand publik **Dolphin Launcher**, tanpa melakukan migrasi/rename penuh terhadap path data internal lama (`~/.config/hyperx-launcher`, `~/.local/share/hyperx-launcher`) agar data game/prefix pengguna yang sudah ada tetap aman.
+Tahap ini dirancang untuk **ujicoba rilis end-to-end** menggunakan brand publik **Dolphin Launcher**, tanpa melakukan migrasi/rename penuh terhadap path data internal lama (`~/.config/dolphin-launcher`, `~/.local/share/dolphin-launcher`) agar data game/prefix pengguna yang sudah ada tetap aman.
 
 ---
 
@@ -31,7 +31,7 @@ Tahap ini dirancang untuk **ujicoba rilis end-to-end** menggunakan brand publik 
 
 ### Non-Goals
 - Pembuatan paket AUR, `.deb`, `.rpm`, AppImage, atau manifest Flatpak/Flathub pada tahap ini (namun deteksi `FLATPAK_ID` sudah dibangun sejak awal agar nanti bisa hidup berdampingan dengan Flathub).
-- Migrasi/rename direktori XDG data/config/cache/state dari `hyperx-launcher` ke `dolphin-launcher` (dikerjakan pada proyek terpisah setelah tahap ujicoba rilis selesai).
+- Migrasi/rename direktori XDG data/config/cache/state dari `dolphin-launcher` ke `dolphin-launcher` (dikerjakan pada proyek terpisah setelah tahap ujicoba rilis selesai).
 - Dukungan arsitektur `aarch64` / macOS / Windows.
 - Penandatanganan kriptografi Ed25519/GPG (skema manifest disiapkan extensible, tetapi tahap ini memakai HTTPS + verifikasi `SHA-256` yang konsisten dengan `hyperx-proton`).
 
@@ -96,7 +96,7 @@ StartupWMClass=dolphin-launcher
 - **`Exec=` dan `Icon=` memakai path absolut** (mengadopsi praktik terbaik dari installer resmi Zed): `Exec=` menunjuk langsung ke `$XDG_DATA_HOME/dolphin-launcher/bin/dolphin-launcher` sehingga shortcut jalan meski `~/.local/bin` belum masuk `$PATH` sesi desktop, sementara `Icon=` menunjuk langsung ke `$XDG_DATA_HOME/icons/hicolor/512x512/apps/dolphin-launcher.png` sehingga ikon langsung tampil instan di launcher minimal Hyprland/Niri (`wofi`, `rofi`, `fuzzel`, `walker`) tanpa harus relogin atau menunggu icon theme cache (seluruh 8 ukuran `16..512px` tetap dipasang ke `hicolor` untuk kompatibilitas DE GNOME/KDE).
 - **Wayland `app_id` & judul jendela (`app/src/window_lifecycle.rs`):** ubah `WindowOptions.app_id` menjadi `Some("dolphin-launcher".to_string())` dan `TitlebarOptions.title` menjadi `Some("Dolphin Launcher".into())` agar dock, taskbar, dan window rules di GNOME, KDE, Hyprland, dan Niri langsung mencocokkan jendela dengan `dolphin-launcher.desktop` dan ikon `dolphin-launcher`.
 - **Refresh cache desktop (best-effort):** `install.sh` dan self-updater menjalankan `update-desktop-database "$XDG_DATA_HOME/applications"` serta `gtk-update-icon-cache -f -t "$XDG_DATA_HOME/icons/hicolor"` jika binary tersebut tersedia di sistem, tanpa gagal bila tidak tersedia.
-- **Preservasi data lama:** seluruh path runtime (`~/.config/hyperx-launcher`, `~/.local/share/hyperx-launcher`, `~/.cache/hyperx-launcher`, `~/.local/state/hyperx-launcher`) **tidak berubah**.
+- **Preservasi data lama:** seluruh path runtime (`~/.config/dolphin-launcher`, `~/.local/share/dolphin-launcher`, `~/.cache/dolphin-launcher`, `~/.local/state/dolphin-launcher`) **tidak berubah**.
 
 ---
 
@@ -149,7 +149,7 @@ dolphin-launcher/
   "tag": "v0.2.0",
   "commit_sha": "e5bdc6b1a2c3",
   "asset_name": "dolphin-launcher-linux-x86_64.tar.gz",
-  "download_url": "https://github.com/budicuy/hyperx-launcher/releases/download/v0.2.0/dolphin-launcher-linux-x86_64.tar.gz",
+  "download_url": "https://github.com/budicuy/dolphin-launcher/releases/download/v0.2.0/dolphin-launcher-linux-x86_64.tar.gz",
   "sha256": "<64-char lowercase hex>",
   "size_bytes": 34567890,
   "min_glibc": "2.35",
@@ -159,7 +159,7 @@ dolphin-launcher/
 ```
 
 **Konfigurasi URL terpusat (di `crates/self-updater`):**
-- `pub const DEFAULT_RELEASE_REPO: &str = "budicuy/hyperx-launcher";`
+- `pub const DEFAULT_RELEASE_REPO: &str = "budicuy/dolphin-launcher";`
 - Override environment (opsional, untuk migrasi repo/testing):
   - `DOLPHIN_UPDATE_REPO`: mengganti `owner/repo` default.
   - `DOLPHIN_UPDATE_MANIFEST_URL`: mengganti URL manifest penuh secara langsung (mengizinkan `http://127.0.0.1` / `http://localhost` hanya saat override ini diset, demi pengujian lokal end-to-end).
@@ -178,7 +178,7 @@ dolphin-launcher/
 
 #### `scripts/install.sh` (POSIX `sh`, `#!/usr/bin/env sh`, `set -eu`)
 - Contoh penggunaan publik:
-  - Stable: `curl -fsSL https://raw.githubusercontent.com/budicuy/hyperx-launcher/main/scripts/install.sh | sh`
+  - Stable: `curl -fsSL https://raw.githubusercontent.com/budicuy/dolphin-launcher/main/scripts/install.sh | sh`
   - Rolling (CLI flag atau env var gaya Zed): `curl -fsSL ... | sh -s -- --channel rolling` atau `DOLPHIN_CHANNEL=rolling curl -fsSL ... | sh`
   - Uninstall: `curl -fsSL ... | sh -s -- --uninstall`
 - Opsi & env var yang didukung:
@@ -200,8 +200,8 @@ dolphin-launcher/
   - Menghapus `$XDG_DATA_HOME/dolphin-launcher`, symlink `~/.local/bin/dolphin-launcher` (hanya jika mengarah ke install dir Dolphin Launcher), `$XDG_DATA_HOME/applications/dolphin-launcher.desktop`, serta seluruh file `dolphin-launcher.png` di `$XDG_DATA_HOME/icons/hicolor/*/apps/`.
   - Jalankan `update-desktop-database` & `gtk-update-icon-cache` (best-effort).
   - **Cakupan aman `--purge-data` (berlaku identik di `scripts/install.sh --uninstall --purge-data` dan `dolphin-launcher --uninstall --purge-data`, non-interaktif karena `curl | sh` mem-pipe stdin):**
-    - Tanpa `--purge-data`: tidak menyentuh data/config `hyperx-launcher` sama sekali.
-    - Dengan `--purge-data`: hanya menghapus konfigurasi & cache/runtime launcher (`$XDG_CONFIG_HOME/hyperx-launcher`, `$XDG_CACHE_HOME/hyperx-launcher`, `$XDG_STATE_HOME/hyperx-launcher`, serta subdirektori `runners/`, `runtime/`, `downloads/`, `active-session.json` di `$XDG_DATA_HOME/hyperx-launcher`), **TIDAK PERNAH menghapus `games/` maupun `prefixes/`** (yang berisi instalasi game puluhan GB dan save data Wine/Proton), lalu mencetak lokasi kedua folder tersebut di stdout jika masih ada agar pengguna dapat menghapusnya manual bila benar-benar diinginkan.
+    - Tanpa `--purge-data`: tidak menyentuh data/config `dolphin-launcher` sama sekali.
+    - Dengan `--purge-data`: hanya menghapus konfigurasi & cache/runtime launcher (`$XDG_CONFIG_HOME/dolphin-launcher`, `$XDG_CACHE_HOME/dolphin-launcher`, `$XDG_STATE_HOME/dolphin-launcher`, serta subdirektori `runners/`, `runtime/`, `downloads/`, `active-session.json` di `$XDG_DATA_HOME/dolphin-launcher`), **TIDAK PERNAH menghapus `games/` maupun `prefixes/`** (yang berisi instalasi game puluhan GB dan save data Wine/Proton), lalu mencetak lokasi kedua folder tersebut di stdout jika masih ada agar pengguna dapat menghapusnya manual bila benar-benar diinginkan.
 
 ---
 
@@ -221,7 +221,7 @@ dolphin-launcher/
   3. Tentukan metadata build:
      - `stable`: `DOLPHIN_BUILD_CHANNEL=stable`, `DOLPHIN_BUILD_VERSION=<tag tanpa awalan v>`.
      - `rolling`: `DOLPHIN_BUILD_CHANNEL=rolling`, `DOLPHIN_BUILD_VERSION=<CARGO_PKG_VERSION>-rolling.<short_sha>`, `tag=rolling`.
-  4. Build binary dengan `DOLPHIN_BUILD_CHANNEL`, `DOLPHIN_BUILD_VERSION`, `DOLPHIN_BUILD_COMMIT`, `DOLPHIN_BUILD_TIMESTAMP` memakai `cargo build --release --bin hyperx-launcher`.
+  4. Build binary dengan `DOLPHIN_BUILD_CHANNEL`, `DOLPHIN_BUILD_VERSION`, `DOLPHIN_BUILD_COMMIT`, `DOLPHIN_BUILD_TIMESTAMP` memakai `cargo build --release --bin dolphin-launcher`.
   5. Verifikasi otomatis batas simbol glibc pada binary hasil build (`readelf -V` memastikan max `GLIBC <= 2.35` — gagal cepat jika ada regresi).
   6. Jalankan `scripts/package-release.sh` untuk menghasilkan `.tar.gz`, `SHA256SUMS`, dan `latest.json` / `rolling.json`.
   7. Publish ke GitHub Releases (`permissions: contents: write`):
@@ -233,7 +233,7 @@ dolphin-launcher/
 ### 4.6 Arsitektur In-App Self-Updater & Handoff Supervisor
 
 #### A. Crate Baru: `crates/self-updater`
-Dependensi: hanya memakai workspace dependencies yang sudah ada (`reqwest`, `serde`, `serde_json`, `sha2`, `hex`, `tar`, `flate2`, `tempfile`, `tokio`, `hyperx-domain`).
+Dependensi: hanya memakai workspace dependencies yang sudah ada (`reqwest`, `serde`, `serde_json`, `sha2`, `hex`, `tar`, `flate2`, `tempfile`, `tokio`, `dolphin-domain`).
 
 Tanggung jawab inti:
 1. **`BuildInfo::current()`:** ekspos `version`, `commit`, `channel`, `built_at` dari `build.rs`.
@@ -319,14 +319,14 @@ Tanggung jawab inti:
   - Verifikasi konstanta `EXIT_RESTART_FOR_UPDATE == 43` dan sanitasi path executable.
 - **Script & Packaging tests:**
   - `sh -n scripts/install.sh` dan `sh -n scripts/package-release.sh`.
-  - Uji sandbox `scripts/install.sh` menggunakan `HOME=<tmpdir>` + mock local HTTP server untuk memastikan file binary, symlink, `.desktop` (path absolut), 8 ukuran icon `hicolor`, `meta.json`, dan `--uninstall` (termasuk preservasi `~/.config/hyperx-launcher`) bekerja sesuai spesifikasi.
+  - Uji sandbox `scripts/install.sh` menggunakan `HOME=<tmpdir>` + mock local HTTP server untuk memastikan file binary, symlink, `.desktop` (path absolut), 8 ukuran icon `hicolor`, `meta.json`, dan `--uninstall` (termasuk preservasi `~/.config/dolphin-launcher`) bekerja sesuai spesifikasi.
 - **Verifikasi workspace penuh:** `cargo clippy --workspace --all-targets -- -D warnings` dan `cargo test --workspace`.
 
 ---
 
 ## 6. Hal yang Diserahkan ke Implementer (*Left to the Builder*)
 
-- Detail visual minor (spacing, warna pill, penempatan persis kartu di dalam scroll list Settings Classic & urutan tab di Gamepad Settings) selama konsisten dengan design tokens GPUI (`hyperx-components`) dan kartu HyperX-Proton eksisting.
+- Detail visual minor (spacing, warna pill, penempatan persis kartu di dalam scroll list Settings Classic & urutan tab di Gamepad Settings) selama konsisten dengan design tokens GPUI (`dolphin-components`) dan kartu HyperX-Proton eksisting.
 - Detil pembungkusan HTTP retry/timeout standar (`reqwest` timeout & user-agent).
 - Struktur internal helper parsing JSON di `scripts/install.sh` selama murni POSIX `sh` tanpa dependency eksternal (`jq`/`python`).
 - Opsi caching Cargo yang paling cepat di `.github/workflows/release.yml`.

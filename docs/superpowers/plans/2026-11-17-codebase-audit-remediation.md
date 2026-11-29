@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Menyelesaikan seluruh temuan audit codebase HyperX Launcher yang mencakup race condition concurrency/queue/launch, bug resume & verifikasi download, kebocoran proses/temp-file/memori, pemblokiran I/O di async/UI thread, serta bug fokus, validasi, dan dead UI di frontend.
+**Goal:** Menyelesaikan seluruh temuan audit codebase Dolphin Launcher yang mencakup race condition concurrency/queue/launch, bug resume & verifikasi download, kebocoran proses/temp-file/memori, pemblokiran I/O di async/UI thread, serta bug fokus, validasi, dan dead UI di frontend.
 
 **Architecture:** Perbaikan dibagi menjadi 5 task terisolasi berdasarkan batas krate dan tanggung jawab modul: (1) Concurrency, Queue, & Launch Guards di `backend/linux`, (2) Download Engine, Retry, Checksum, & Resume di `backend/linux`, (3) Process Group Cleanup, Temp File Guards, & Non-Blocking Disk I/O di `backend/linux`, (4) Memory Bounds & Off-Thread Video Decoder di `frontend/ui_shell`, serta (5) Input UTF-16 Offset, Focus, Validation Guards, & Dead UI Cleanup di `frontend/ui_kit` dan `frontend/ui_shell`.
 
@@ -49,7 +49,7 @@ Tambahkan test `test_fair_worker_pool_no_lost_wakeup_under_contention` di `backe
 ```rust
 #[tokio::test]
 async fn test_fair_worker_pool_no_lost_wakeup_under_contention() {
-    let pool = Arc::new(hyperx_backend_linux::game_downloader::FairWorkerPool::new(1));
+    let pool = Arc::new(dolphin_backend_linux::game_downloader::FairWorkerPool::new(1));
     let _g1 = pool.register_job("job-a");
     let _g2 = pool.register_job("job-b");
 
@@ -77,7 +77,7 @@ async fn test_fair_worker_pool_no_lost_wakeup_under_contention() {
 
 - [ ] **Step 2: Run test to verify compilation or behavior**
 
-Run: `timeout 120s cargo test -p hyperx-backend-linux --test game_downloader test_fair_worker_pool_no_lost_wakeup_under_contention`
+Run: `timeout 120s cargo test -p dolphin-backend-linux --test game_downloader test_fair_worker_pool_no_lost_wakeup_under_contention`
 Expected: Compiles and runs against current `FairWorkerPool`.
 
 - [ ] **Step 3: Implement pinned `Notified` in `FairWorkerPool::acquire_permit` and `spawn_game_download_task`, atomic `register_control_if_inactive`, and atomic `Idle -> Preparing` launch transition**
@@ -89,7 +89,7 @@ Expected: Compiles and runs against current `FairWorkerPool`.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `timeout 120s cargo test -p hyperx-backend-linux --test game_downloader && timeout 120s cargo test -p hyperx-backend-linux --test linux_backend_e2e`
+Run: `timeout 120s cargo test -p dolphin-backend-linux --test game_downloader && timeout 120s cargo test -p dolphin-backend-linux --test linux_backend_e2e`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -131,7 +131,7 @@ async fn test_checksum_file_ignores_sig_substring_and_mismatched_multiline() {
 
 - [ ] **Step 2: Run tests to verify they fail**
 
-Run: `timeout 120s cargo test -p hyperx-backend-linux --test game_downloader test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rejected`
+Run: `timeout 120s cargo test -p dolphin-backend-linux --test game_downloader test_kuro_resume_completed_part_file_skips_redownload_and_empty_md5_rejected`
 Expected: FAIL
 
 - [ ] **Step 3: Implement HTTP timeouts, chunk retry, MD5/checksum hardening, Kuro resume fix, and Proton rate-limiter resume fix**
@@ -152,7 +152,7 @@ Expected: FAIL
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `timeout 120s cargo test -p hyperx-backend-linux --test game_downloader && timeout 120s cargo test -p hyperx-backend-linux --test proton_installer`
+Run: `timeout 120s cargo test -p dolphin-backend-linux --test game_downloader && timeout 120s cargo test -p dolphin-backend-linux --test proton_installer`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -184,7 +184,7 @@ Di `backend/linux/tests/launch_engine.rs`, tambahkan test `test_drop_running_ses
 
 - [ ] **Step 2: Run test to verify behavior**
 
-Run: `timeout 120s cargo test -p hyperx-backend-linux --test launch_engine test_drop_running_session_terminates_process_group`
+Run: `timeout 120s cargo test -p dolphin-backend-linux --test launch_engine test_drop_running_session_terminates_process_group`
 Expected: Runs and verifies process group termination.
 
 - [ ] **Step 3: Implement PGID termination on `kill_rx`, `LinuxBackend::drop` cleanup, temp file guards, non-blocking disk I/O, and unified card/details builder**
@@ -199,8 +199,8 @@ Expected: Runs and verifies process group termination.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
-Run: `timeout 180s cargo test -p hyperx-backend-linux`
-Expected: PASS across all `hyperx-backend-linux` test suites.
+Run: `timeout 180s cargo test -p dolphin-backend-linux`
+Expected: PASS across all `dolphin-backend-linux` test suites.
 
 - [ ] **Step 5: Commit**
 
@@ -272,7 +272,7 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `timeout 120s cargo test -p hyperx-ui-shell --test store_and_assets queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded`
+Run: `timeout 120s cargo test -p dolphin-ui-shell --test store_and_assets queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded`
 Expected: FAIL (`progress_by_job_id` still contains `"job-finished"`).
 
 - [ ] **Step 3: Implement `progress_by_job_id` pruning, `MAX_ACTIVE_TOASTS`, off-thread `FfmpegSidecarDecoder::drop`, and bounded `video_poster_cache`**
@@ -286,7 +286,7 @@ Expected: FAIL (`progress_by_job_id` still contains `"job-finished"`).
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `timeout 120s cargo test -p hyperx-ui-shell --test store_and_assets`
+Run: `timeout 120s cargo test -p dolphin-ui-shell --test store_and_assets`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -322,7 +322,7 @@ Di `frontend/ui_kit/src/text_input.rs` (modul `#[cfg(test)]` atau `frontend/ui_k
 
 - [ ] **Step 2: Run tests to verify behavior**
 
-Run: `timeout 120s cargo test -p hyperx-ui-kit && timeout 120s cargo test -p hyperx-ui-shell --test popups_validation`
+Run: `timeout 120s cargo test -p dolphin-ui-kit && timeout 120s cargo test -p dolphin-ui-shell --test popups_validation`
 Expected: Runs existing and new unit tests.
 
 - [ ] **Step 3: Implement UTF-16 offset fix, popup validation/focus fixes, settings focus handle, and empty-library catalog action**

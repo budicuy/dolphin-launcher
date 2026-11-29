@@ -2,7 +2,7 @@
 
 **Tanggal:** 2026-11-28
 **Status:** Draft (menunggu persetujuan pengguna)
-**Target Workspace:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+**Target Workspace:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 
 ---
 

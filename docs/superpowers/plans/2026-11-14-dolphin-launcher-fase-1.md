@@ -1,24 +1,24 @@
-# HyperX Gaming Launcher (Fase 1: UI-First Linux) Implementation Plan
+# Dolphin Launcher (Fase 1: UI-First Linux) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Membangun aplikasi desktop Linux **HyperX Gaming Launcher** dari nol (100% *clean-room* UI-First) berbasis **Rust + GPUI** dengan 6 crate terdekopel (`domain`, `backend_api`, `backend_mock`, `ui_kit`, `ui_shell`, `app`), sistem variabel desain satu file (`tokens.rs` + hook `cx.tokens()`), dan navigasi lengkap di atas `MockBackend`.
+**Goal:** Membangun aplikasi desktop Linux **Dolphin Launcher** dari nol (100% *clean-room* UI-First) berbasis **Rust + GPUI** dengan 6 crate terdekopel (`domain`, `backend_api`, `backend_mock`, `ui_kit`, `ui_shell`, `app`), sistem variabel desain satu file (`tokens.rs` + hook `cx.tokens()`), dan navigasi lengkap di atas `MockBackend`.
 
 **Architecture:** Workspace Cargo memisahkan model data UI generik (`crates/domain`), trait kontrak backend bebas-runtime (`crates/backend_api`), simulator 5 skenario interaktif (`crates/backend_mock`), primitif widget murni GPUI (`crates/ui_kit`), shell navigasi + state store modular (`crates/ui_shell`), dan entrypoint aplikasi single-window (`crates/app`). Seluruh styling di `ui_kit` dan `ui_shell` di-hook secara eksklusif lewat satu file variabel desain `crates/ui_kit/src/tokens.rs` tanpa hardcode warna atau radius di komponen.
 
 **Tech Stack:** Rust (`rustc 1.100.0`), `gpui-ce = "0.3.0"` & `gpui_ce_platform = "0.3.0"` (fitur Linux `wayland`, `x11`), `async-channel = "2.5.0"`, `rust-embed = "8.14.0"`, `image = "0.25.10"` (`png`, `jpeg`, `webp`), ikon SVG *open-source* (Lucide/Tabler MIT/ISC), font Latin UI & Monospace tertanam, tanpa WebView dan tanpa `tokio`.
 
-**Spec:** [2026-11-14-hyperx-gaming-launcher-architecture-design.md](file:///home/budicuy/.gemini/antigravity/brain/9d79e7a4-fbc5-4e51-b73f-a4677c3bdd4a/2026-11-14-hyperx-gaming-launcher-architecture-design.md)
+**Spec:** [2026-11-14-dolphin-gaming-launcher-architecture-design.md](file:///home/budicuy/.gemini/antigravity/brain/9d79e7a4-fbc5-4e51-b73f-a4677c3bdd4a/2026-11-14-dolphin-gaming-launcher-architecture-design.md)
 
 ## Global Constraints
 
 - **Target Platform Tunggal Desktop Linux:** Seluruh komponen dibangun khusus untuk desktop Linux (Wayland/X11 + Vulkan/OpenGL); dilarang menambah `PlatformCapabilities`, simulasi Windows, atau percabangan `cfg!(target_os = "windows")` di `ui_shell`.
 - **Clean-Room 100% dari Nol:** Tidak memakai `tokio`, WebView, `fischl`, `sqlx`, `git2`, maupun crate widget UI eksternal (`gpui-component`, dll.).
-- **Aset Bersih & Pratinjau Statis:** Memakai logo **HyperX Gaming Launcher**, ikon SVG *open-source* (MIT/ISC) di `assets/icons/`, font Latin & Monospace di `assets/fonts/`, serta gambar background statis pratinjau sementara di `assets/dev_bg/` (zero playback video FFmpeg/GStreamer).
+- **Aset Bersih & Pratinjau Statis:** Memakai logo **Dolphin Launcher**, ikon SVG *open-source* (MIT/ISC) di `assets/icons/`, font Latin & Monospace di `assets/fonts/`, serta gambar background statis pratinjau sementara di `assets/dev_bg/` (zero playback video FFmpeg/GStreamer).
 - **Variabel Desain Satu File (`tokens.rs`):** Dilarang menulis nilai warna literal (`rgb()`, `hsla()`), radius sudut, atau ukuran font mentah di luar `crates/ui_kit/src/tokens.rs`; seluruh view memanggil hook `cx.tokens()`.
 - **Fokus Fase 1 UI-First:** Tidak merancang SQLite (`storage`), parser JSON manifest nyata, downloader HTTP game, maupun eksekutor proses game.
 - **Bahasa & Siklus Hidup:** Teks antarmuka UI memakai Bahasa Inggris default (`en_US`) tanpa sistem `i18n` dinamis; jendela berukuran awal & minimum `1280×720` dengan `QuitMode::LastWindowClosed` (0 MB RAM saat tutup, tanpa system tray / `hide_app_to_tray`), mendukung argumen CLI `--install <ID>`.
-- **Data Terpisah (*Clean Slate*):** Direktori data aplikasi memakai identitas `hyperx-launcher` tanpa menyentuh/memigrasikan `storage.db` milik launcher lain; game lama dimasukkan lewat toggle *Import Existing Installation*.
+- **Data Terpisah (*Clean Slate*):** Direktori data aplikasi memakai identitas `dolphin-launcher` tanpa menyentuh/memigrasikan `storage.db` milik launcher lain; game lama dimasukkan lewat toggle *Import Existing Installation*.
 
 ## Review Focus
 
@@ -37,21 +37,21 @@
 - Create: `crates/ui_kit/Cargo.toml`
 - Create: `crates/ui_kit/src/lib.rs`
 - Create: `crates/ui_kit/src/tokens.rs`
-- Create: `assets/icons/hyperx-logo.svg` + ikon SVG *open-source* dasar (`plus.svg`, `download.svg`, `cpu.svg`, `settings.svg`, `play.svg`, `pause.svg`, `folder.svg`, `trash.svg`, `refresh.svg`, `check.svg`, `chevron-down.svg`, `x.svg`, `external-link.svg`)
+- Create: `assets/icons/dolphin-logo.svg` + ikon SVG *open-source* dasar (`plus.svg`, `download.svg`, `cpu.svg`, `settings.svg`, `play.svg`, `pause.svg`, `folder.svg`, `trash.svg`, `refresh.svg`, `check.svg`, `chevron-down.svg`, `x.svg`, `external-link.svg`)
 - Create: `assets/fonts/` (font Latin sans & monospace bebas lisensi SIL OFL / Apache-2.0)
 - Create: `assets/dev_bg/` (gambar statis `.jpg`/`.webp` pratinjau sementara diunduh saat bootstrap)
 - Test: `crates/ui_kit/src/tokens.rs` (`mod tests`)
 
 **Interfaces:**
-- Produces (`hyperx_ui_kit::tokens`):
+- Produces (`dolphin_ui_kit::tokens`):
   - `pub struct DesignTokens` (`Copy + Clone`, implement `gpui::Global`): field `colors: ColorTokens`, `scale: ScaleTokens`, `radius: RadiusTokens`, `typography: TypographyTokens`, `motion: MotionTokens`
   - `pub struct ThemeEntity { pub active: DesignTokens }` + `ThemeEntity::set_tokens(&mut self, tokens: DesignTokens, cx: &mut Context<Self>)`
   - `pub trait ThemeExt { fn tokens(&self) -> &DesignTokens; }` (diimplementasikan untuk `gpui::App`)
   - `pub fn init_design_system(cx: &mut gpui::App)`
 
-- [ ] **Step 1: Siapkan struktur direktori proyek `hyperx-launcher`, unduh font/ikon/background preview, dan buat `Cargo.toml` workspace + `crates/ui_kit/Cargo.toml`**
+- [ ] **Step 1: Siapkan struktur direktori proyek `dolphin-launcher`, unduh font/ikon/background preview, dan buat `Cargo.toml` workspace + `crates/ui_kit/Cargo.toml`**
 
-Buat direktori `/home/budicuy/Dokumen/PROJEK/hyperx-launcher` dengan `git init`, tambahkan workspace `Cargo.toml` (`resolver = "2"`, profil `release` `lto = "thin"`, `strip = true`, `codegen-units = 1`), dependensi workspace (`gpui = { package = "gpui-ce", version = "0.3.0" }`, `gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["wayland", "x11"] }`, `async-channel = "2.5.0"`, `rust-embed = "8.14.0"`, `image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }`), buat ikon SVG orisinal `assets/icons/hyperx-logo.svg` + ikon Lucide/Tabler MIT/ISC di `assets/icons/`, pasang font Latin sans & monospace bebas lisensi di `assets/fonts/`, dan unduh 3–5 gambar statis background game pratinjau dari daftar manifest publik `public game-manifests` (atau simpan ke `assets/dev_bg/*.webp` / `*.jpg` sebagai dev preview lokal, disertai fallback warna gradient jika file belum terunduh).
+Buat direktori `/home/budicuy/Dokumen/PROJEK/dolphin-launcher` dengan `git init`, tambahkan workspace `Cargo.toml` (`resolver = "2"`, profil `release` `lto = "thin"`, `strip = true`, `codegen-units = 1`), dependensi workspace (`gpui = { package = "gpui-ce", version = "0.3.0" }`, `gpui_platform = { package = "gpui_ce_platform", version = "0.3.0", features = ["wayland", "x11"] }`, `async-channel = "2.5.0"`, `rust-embed = "8.14.0"`, `image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }`), buat ikon SVG orisinal `assets/icons/dolphin-logo.svg` + ikon Lucide/Tabler MIT/ISC di `assets/icons/`, pasang font Latin sans & monospace bebas lisensi di `assets/fonts/`, dan unduh 3–5 gambar statis background game pratinjau dari daftar manifest publik `public game-manifests` (atau simpan ke `assets/dev_bg/*.webp` / `*.jpg` sebagai dev preview lokal, disertai fallback warna gradient jika file belum terunduh).
 
 - [ ] **Step 2: Tulis unit test gagal pada `crates/ui_kit/src/tokens.rs`**
 
@@ -84,7 +84,7 @@ mod tests {
 
 - [ ] **Step 3: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-kit tokens::tests`
+Run: `cargo test -p dolphin-ui-kit tokens::tests`
 Expected: FAIL karena struct `RootPalette`, `DesignTokens`, dan method belum ada.
 
 - [ ] **Step 4: Implementasikan `crates/ui_kit/src/tokens.rs` & `crates/ui_kit/src/lib.rs`**
@@ -93,14 +93,14 @@ Implementasikan dua lapis CSS-like variabel di satu file `tokens.rs`: `RootPalet
 
 - [ ] **Step 5: Verifikasi kompilasi workspace & lulus test**
 
-Run: `cargo test -p hyperx-ui-kit tokens::tests`
+Run: `cargo test -p dolphin-ui-kit tokens::tests`
 Expected: PASS (`2 passed; 0 failed`)
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add Cargo.toml crates/ui_kit assets
-git commit -m "chore: bootstrap hyperx-launcher workspace and single-file design tokens"
+git commit -m "chore: bootstrap dolphin-launcher workspace and single-file design tokens"
 ```
 
 ---
@@ -119,7 +119,7 @@ git commit -m "chore: bootstrap hyperx-launcher workspace and single-file design
 - Test: `crates/domain/tests/button_state_machine.rs`
 
 **Interfaces:**
-- Produces (`hyperx_domain`):
+- Produces (`dolphin_domain`):
   - `pub type GameId = String; pub type InstallId = String; pub type JobId = String;`
   - `pub enum Route { Home, Downloads, Runners, Settings }`
   - `pub enum ActivePopup { None, RepoManager, AddRepo, DownloadGame { game_id: GameId }, GameSettings { install_id: InstallId, initial_tab: GameSettingTab } }`
@@ -136,7 +136,7 @@ git commit -m "chore: bootstrap hyperx-launcher workspace and single-file design
 - [ ] **Step 1: Tulis unit test gagal di `crates/domain/tests/button_state_machine.rs`**
 
 ```rust
-use hyperx_domain::{determine_button_type, ButtonDetermineInput, ButtonType};
+use dolphin_domain::{determine_button_type, ButtonDetermineInput, ButtonType};
 
 #[test]
 fn button_priority_respects_pause_queued_update_resume_and_launch() {
@@ -180,7 +180,7 @@ fn ignored_updates_falls_back_to_resume_or_launch() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-domain`
+Run: `cargo test -p dolphin-domain`
 Expected: FAIL karena crate `crates/domain` belum dibuat.
 
 - [ ] **Step 3: Implementasikan crate `crates/domain` (pure std + zero OS/UI dependencies)**
@@ -189,7 +189,7 @@ Buat seluruh tipe data UI generik Linux (tanpa `PlatformCapabilities`, tanpa fie
 
 - [ ] **Step 4: Jalankan test domain & pastikan semua lulus**
 
-Run: `cargo test -p hyperx-domain`
+Run: `cargo test -p dolphin-domain`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -213,11 +213,11 @@ git commit -m "feat(domain): add Linux UI-first models and action button state m
 - Test: `crates/backend_mock/tests/mock_scenarios.rs`
 
 **Interfaces:**
-- Consumes: semua tipe `hyperx_domain::*` dari Task 2 + `async_channel::Receiver<BackendEvent>`
-- Produces (`hyperx_backend_api`):
+- Consumes: semua tipe `dolphin_domain::*` dari Task 2 + `async_channel::Receiver<BackendEvent>`
+- Produces (`dolphin_backend_api`):
   - `pub type BackendFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'static>>;`
   - `pub trait LauncherBackend: Send + Sync` dengan method persis seperti Bagian 9 Spec (tanpa `capabilities()`): `bootstrap`, `select_install`, `add_install`, `reorder_installs`, `update_install_setting`, `remove_install`, `trigger_game_action`, `queue_command`, `install_runner`, `remove_runner`, `add_repository`, `toggle_manifest`, `update_global_settings`, `copy_authkey`, `open_external`, `subscribe_events`.
-- Produces (`hyperx_backend_mock`):
+- Produces (`dolphin_backend_mock`):
   - `pub struct MockBackend` (mengimplementasikan `LauncherBackend` + `pub fn new(initial: MockScenarioPreset) -> Self`, `pub fn switch_preset(&self, preset: MockScenarioPreset)`, `pub fn current_queue_snapshot(&self) -> QueueSnapshot`)
   - `[dev-dependencies]` pada `crates/backend_mock/Cargo.toml`: `futures-lite = "2"`
 
@@ -225,9 +225,9 @@ git commit -m "feat(domain): add Linux UI-first models and action button state m
 
 ```rust
 use futures_lite::future::block_on;
-use hyperx_backend_api::LauncherBackend;
-use hyperx_backend_mock::MockBackend;
-use hyperx_domain::{
+use dolphin_backend_api::LauncherBackend;
+use dolphin_backend_mock::MockBackend;
+use dolphin_domain::{
     AddRepoRequest, BackendError, BackendEvent, ConnectivityStatus, MockScenarioPreset, QueueCommand,
 };
 
@@ -271,7 +271,7 @@ fn mock_presets_validate_repos_and_isolate_job_cancellation() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-backend-mock`
+Run: `cargo test -p dolphin-backend-mock`
 Expected: FAIL karena crate `backend_api` dan `backend_mock` belum ada.
 
 - [ ] **Step 3: Implementasikan `crates/backend_api` & `crates/backend_mock`**
@@ -280,7 +280,7 @@ Pastikan `backend_api` murni bebas `gpui` dan `tokio`. Di `MockBackend`, jalanka
 
 - [ ] **Step 4: Jalankan test backend mock & pastikan lulus tanpa leak**
 
-Run: `cargo test -p hyperx-backend-api -p hyperx-backend-mock`
+Run: `cargo test -p dolphin-backend-api -p dolphin-backend-mock`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -307,8 +307,8 @@ git commit -m "feat(backend): add runtime-free LauncherBackend trait and 5-prese
 - Test: `crates/ui_kit/tests/text_buffer_utf8.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_ui_kit::tokens::{DesignTokens, ThemeExt}`
-- Produces (`hyperx_ui_kit`):
+- Consumes: `dolphin_ui_kit::tokens::{DesignTokens, ThemeExt}`
+- Produces (`dolphin_ui_kit`):
   - `Button`, `ButtonTone` (`Primary`, `Secondary`, `Blue`, `Green`, `Amber`, `Yellow`, `Muted`, `Danger`, `Ghost`)
   - `TextBuffer` (metode `insert_str`, `backspace`, `delete`, `move_left`, `move_right`, `select_all`, `selected_text`, `set_single_line`)
   - `TextInput`, `NumberInput`, `PathInput` (`Render`, `Focusable`, `EntityInputHandler`, memanggil `cx.prompt_for_paths` di `PathInput`)
@@ -320,7 +320,7 @@ git commit -m "feat(backend): add runtime-free LauncherBackend trait and 5-prese
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_kit/tests/text_buffer_utf8.rs` (termasuk kasus UTF-8 & newline Review Focus)**
 
 ```rust
-use hyperx_ui_kit::text_buffer::TextBuffer;
+use dolphin_ui_kit::text_buffer::TextBuffer;
 
 #[test]
 fn utf8_multibyte_cursor_and_single_line_paste_never_split_codepoints() {
@@ -339,16 +339,16 @@ fn utf8_multibyte_cursor_and_single_line_paste_never_split_codepoints() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-kit --test text_buffer_utf8`
+Run: `cargo test -p dolphin-ui-kit --test text_buffer_utf8`
 Expected: FAIL (`text_buffer` module missing)
 
 - [ ] **Step 3: Implementasikan `text_buffer.rs` + semua primitif widget di `ui_kit`**
 
 Pastikan timer kursor berkedip di `TextInput` hanya berjalan ketika `focus_handle.is_focused(window)` agar 0 CPU saat idle. Pastikan TIDAK ADA literal warna/radius/font di file mana pun selain `tokens.rs` — semuanya menggunakan `cx.tokens()`.
 
-- [ ] **Step 4: Jalankan test UTF-8 & kompilasi `hyperx-ui-kit`**
+- [ ] **Step 4: Jalankan test UTF-8 & kompilasi `dolphin-ui-kit`**
 
-Run: `cargo test -p hyperx-ui-kit`
+Run: `cargo test -p dolphin-ui-kit`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -368,8 +368,8 @@ git commit -m "feat(ui_kit): add pure-GPUI interactive primitives wired to Desig
 - Test: `crates/ui_kit/tests/chart_geometry.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_domain::TelemetrySample`, `hyperx_ui_kit::tokens::ThemeExt`
-- Produces (`hyperx_ui_kit::charts`):
+- Consumes: `dolphin_domain::TelemetrySample`, `dolphin_ui_kit::tokens::ThemeExt`
+- Produces (`dolphin_ui_kit::charts`):
   - `pub struct ChartGeometry { pub net_points: Vec<(f32, f32)>, pub disk_points: Vec<(f32, f32)>, pub max_bytes_per_sec: u64 }`
   - `ChartGeometry::from_samples(samples: &[TelemetrySample], width: f32, height: f32) -> Self`
   - `pub fn clamp_ring_fraction(fraction: f32) -> f32`
@@ -379,8 +379,8 @@ git commit -m "feat(ui_kit): add pure-GPUI interactive primitives wired to Desig
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_kit/tests/chart_geometry.rs` (kasus 0, 1, all-zero, NaN clamp)**
 
 ```rust
-use hyperx_domain::TelemetrySample;
-use hyperx_ui_kit::charts::{clamp_ring_fraction, ChartGeometry};
+use dolphin_domain::TelemetrySample;
+use dolphin_ui_kit::charts::{clamp_ring_fraction, ChartGeometry};
 
 #[test]
 fn empty_single_and_zero_speed_samples_produce_finite_coordinates() {
@@ -403,7 +403,7 @@ fn empty_single_and_zero_speed_samples_produce_finite_coordinates() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-kit --test chart_geometry`
+Run: `cargo test -p dolphin-ui-kit --test chart_geometry`
 Expected: FAIL
 
 - [ ] **Step 3: Implementasikan `crates/ui_kit/src/charts.rs` menggunakan `cx.tokens()`**
@@ -412,7 +412,7 @@ Gunakan `t.colors.action_download` untuk garis Network, `t.colors.accent_primary
 
 - [ ] **Step 4: Jalankan test geometri & pastikan lulus**
 
-Run: `cargo test -p hyperx-ui-kit`
+Run: `cargo test -p dolphin-ui-kit`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -430,7 +430,7 @@ git commit -m "feat(ui_kit): add SpeedChartCanvas and CircularProgressRing on gp
 - Modify: `Cargo.toml`
 - Create: `crates/ui_shell/Cargo.toml`
 - Create: `crates/ui_shell/src/lib.rs`
-- Create: `crates/ui_shell/src/assets/mod.rs` (`HyperxAssetSource` via `rust-embed` + `BackgroundCache`)
+- Create: `crates/ui_shell/src/assets/mod.rs` (`DolphinAssetSource` via `rust-embed` + `BackgroundCache`)
 - Create: `crates/ui_shell/src/state/mod.rs`
 - Create: `crates/ui_shell/src/state/navigation.rs` (`NavigationEntity`: logika `dismiss_top_layer`, modal stack, context menu, dialog queue)
 - Create: `crates/ui_shell/src/state/library.rs` (`LibraryEntity`)
@@ -441,19 +441,19 @@ git commit -m "feat(ui_kit): add SpeedChartCanvas and CircularProgressRing on gp
 - Test: `crates/ui_shell/tests/navigation_and_lru.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_domain::*`, `hyperx_backend_api::LauncherBackend`, `hyperx_ui_kit::*`
-- Produces (`hyperx_ui_shell`):
+- Consumes: `dolphin_domain::*`, `dolphin_backend_api::LauncherBackend`, `dolphin_ui_kit::*`
+- Produces (`dolphin_ui_shell`):
   - `pub struct NavigationState` + `NavigationEntity(pub NavigationState)` dengan `dismiss_top_layer(&mut self) -> bool` (urutan: `dialog_queue` -> `context_menu` -> `AddRepo` balik ke `RepoManager` atau tutup `popup` -> `manifests_drawer_open` -> non-`Home` `route`)
   - `pub struct QueueState` + `QueueUiEntity(pub QueueState)` dengan `push_telemetry(&mut self, sample: TelemetrySample)` (memangkas ring buffer pada `MAX_TELEMETRY_SAMPLES = 120`)
   - `BackgroundCache::new(capacity: usize)` (default `4` entri LRU, method `insert_or_decode_bytes(&mut self, key: &str, bytes: &[u8]) -> Result<CachedImageHandle, String>`)
-  - `HyperxAssetSource` (implement `gpui::AssetSource`)
+  - `DolphinAssetSource` (implement `gpui::AssetSource`)
 
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_shell/tests/navigation_and_lru.rs`**
 
 ```rust
-use hyperx_domain::{ActivePopup, DialogRequest, Route, TelemetrySample};
-use hyperx_ui_shell::assets::BackgroundCache;
-use hyperx_ui_shell::state::{NavigationState, QueueState};
+use dolphin_domain::{ActivePopup, DialogRequest, Route, TelemetrySample};
+use dolphin_ui_shell::assets::BackgroundCache;
+use dolphin_ui_shell::state::{NavigationState, QueueState};
 
 #[test]
 fn dismiss_top_layer_closes_one_layer_in_exact_priority_order() {
@@ -510,16 +510,16 @@ fn telemetry_caps_at_120_and_lru_evicts_and_rejects_corrupt_bytes() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-shell --test navigation_and_lru`
+Run: `cargo test -p dolphin-ui-shell --test navigation_and_lru`
 Expected: FAIL
 
-- [ ] **Step 3: Implementasikan state stores, `dispatcher.rs`, `HyperxAssetSource`, dan `BackgroundCache`**
+- [ ] **Step 3: Implementasikan state stores, `dispatcher.rs`, `DolphinAssetSource`, dan `BackgroundCache`**
 
 Pastikan semua `cx.notify()` dipanggil HANYA pada entity yang benar-benar berubah dan progress tick di-throttle pada interval `~80ms` agar render tetap ringan.
 
 - [ ] **Step 4: Jalankan test state & LRU hingga lulus**
 
-Run: `cargo test -p hyperx-ui-shell`
+Run: `cargo test -p dolphin-ui-shell`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -545,15 +545,15 @@ git commit -m "feat(ui_shell): add modular entities, event dispatcher, AssetSour
 - Test: `crates/ui_shell/tests/sidebar_reorder_state.rs`
 
 **Interfaces:**
-- Consumes: `NavigationEntity`, `LibraryEntity`, `QueueUiEntity`, `BackgroundCache`, `hyperx_ui_kit::{CircularProgressRing, TooltipWrapper, ThemeExt}`
-- Produces (`hyperx_ui_shell::views`):
+- Consumes: `NavigationEntity`, `LibraryEntity`, `QueueUiEntity`, `BackgroundCache`, `dolphin_ui_kit::{CircularProgressRing, TooltipWrapper, ThemeExt}`
+- Produces (`dolphin_ui_shell::views`):
   - `pub struct RootShell` (root `Render` view menerima `Arc<dyn LauncherBackend>` + semua `Entity` + `BackgroundCache`)
   - `pub fn compute_reordered_ids(ids: &[InstallId], from_idx: usize, to_idx: usize) -> Vec<InstallId>`
 
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_shell/tests/sidebar_reorder_state.rs`**
 
 ```rust
-use hyperx_ui_shell::views::compute_reordered_ids;
+use dolphin_ui_shell::views::compute_reordered_ids;
 
 #[test]
 fn compute_reordered_ids_moves_forward_backward_and_ignores_invalid_bounds() {
@@ -566,7 +566,7 @@ fn compute_reordered_ids_moves_forward_backward_and_ignores_invalid_bounds() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-shell --test sidebar_reorder_state`
+Run: `cargo test -p dolphin-ui-shell --test sidebar_reorder_state`
 Expected: FAIL
 
 - [ ] **Step 3: Implementasikan Z-Layer `RootShell`, `BackgroundStage` + `BackgroundControls`, `Sidebar` (`64px`), `InstallContextMenu`, dan `ManifestsDrawer`**
@@ -575,7 +575,7 @@ Pastikan: (a) `BackgroundStage` memakai crossfade statis `with_animation` (`t.mo
 
 - [ ] **Step 4: Jalankan test & cargo check**
 
-Run: `cargo test -p hyperx-ui-shell`
+Run: `cargo test -p dolphin-ui-shell`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -596,8 +596,8 @@ git commit -m "feat(ui_shell): implement RootShell, BackgroundStage, Sidebar, an
 - Test: `crates/ui_shell/tests/play_stats_format.rs`
 
 **Interfaces:**
-- Consumes: `determine_button_type`, `LibraryEntity`, `QueueUiEntity`, `SessionEntity`, `hyperx_ui_kit::{Button, ThemeExt}`
-- Produces (`hyperx_ui_shell::views::home_overlays`):
+- Consumes: `determine_button_type`, `LibraryEntity`, `QueueUiEntity`, `SessionEntity`, `dolphin_ui_kit::{Button, ThemeExt}`
+- Produces (`dolphin_ui_shell::views::home_overlays`):
   - `pub fn format_playtime(total_seconds: u64) -> String`
   - `pub fn format_last_played(unix_ts: Option<i64>, now_unix_ts: i64) -> String` (`Never`, `Today`, `Yesterday`, `Mon DD, YYYY`)
   - `HomeOverlaysView` merender `GameInfoOverlay`, `PlayStatsOverlay`, `ActionBar` (tombol preload jika tersedia + tombol gear `GameSettings` + tombol aksi primer berwarna sesuai `ButtonType`), serta `LimitedBanner`.
@@ -605,7 +605,7 @@ git commit -m "feat(ui_shell): implement RootShell, BackgroundStage, Sidebar, an
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_shell/tests/play_stats_format.rs`**
 
 ```rust
-use hyperx_ui_shell::views::home_overlays::{format_last_played, format_playtime};
+use dolphin_ui_shell::views::home_overlays::{format_last_played, format_playtime};
 
 #[test]
 fn play_stats_formatting_handles_zero_plural_today_yesterday_and_never() {
@@ -623,7 +623,7 @@ fn play_stats_formatting_handles_zero_plural_today_yesterday_and_never() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-shell --test play_stats_format`
+Run: `cargo test -p dolphin-ui-shell --test play_stats_format`
 Expected: FAIL
 
 - [ ] **Step 3: Implementasikan `home_overlays.rs` dan hubungkan ke `RootShell`**
@@ -632,7 +632,7 @@ Gunakan `t.colors.action_download`, `action_update`, `action_play`, `action_resu
 
 - [ ] **Step 4: Jalankan seluruh test `ui_shell`**
 
-Run: `cargo test -p hyperx-ui-shell`
+Run: `cargo test -p dolphin-ui-shell`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -655,15 +655,15 @@ git commit -m "feat(ui_shell): add HomeStage HUD overlays and PrimaryButton stat
 - Test: `crates/ui_shell/tests/pages_state.rs`
 
 **Interfaces:**
-- Consumes: `QueueUiEntity`, `RunnersEntity`, `LibraryEntity`, `LauncherBackend`, `hyperx_ui_kit::{SpeedChartCanvas, Button, ToggleSwitch, TextInput, PathInput, SelectDropdown, ThemeExt}`
-- Produces (`hyperx_ui_shell::pages`):
+- Consumes: `QueueUiEntity`, `RunnersEntity`, `LibraryEntity`, `LauncherBackend`, `dolphin_ui_kit::{SpeedChartCanvas, Button, ToggleSwitch, TextInput, PathInput, SelectDropdown, ThemeExt}`
+- Produces (`dolphin_ui_shell::pages`):
   - `DownloadsPage`, `RunnersPage`, `SettingsPage` + enum lokal kategori tab (`SettingsCategory { General, Downloads, Files, Compatibility, About }`)
 
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_shell/tests/pages_state.rs`**
 
 ```rust
-use hyperx_ui_shell::pages::{SettingsCategory, runner_filter_matches};
-use hyperx_domain::RunnerVersion;
+use dolphin_ui_shell::pages::{SettingsCategory, runner_filter_matches};
+use dolphin_domain::RunnerVersion;
 
 #[test]
 fn settings_categories_match_linux_ui_without_tray_and_runner_filter_works() {
@@ -687,16 +687,16 @@ fn settings_categories_match_linux_ui_without_tray_and_runner_filter_works() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-shell --test pages_state`
+Run: `cargo test -p dolphin-ui-shell --test pages_state`
 Expected: FAIL
 
 - [ ] **Step 3: Implementasikan `DownloadsPage`, `RunnersPage`, `SettingsPage` dan wiring ke `RootShell`**
 
-Pastikan semua daftar panjang memakai `gpui::uniform_list`, `SpeedChartCanvas` menampilkan hover tooltip nilai net/disk, `SettingsPage -> General` memakai Bahasa Inggris statis & `Keep Open`/`Exit Launcher`, `SettingsPage -> Files` menampilkan direktori bersih `hyperx-launcher`, dan `SettingsPage -> About` menampilkan informasi **HyperX Gaming Launcher**.
+Pastikan semua daftar panjang memakai `gpui::uniform_list`, `SpeedChartCanvas` menampilkan hover tooltip nilai net/disk, `SettingsPage -> General` memakai Bahasa Inggris statis & `Keep Open`/`Exit Launcher`, `SettingsPage -> Files` menampilkan direktori bersih `dolphin-launcher`, dan `SettingsPage -> About` menampilkan informasi **Dolphin Launcher**.
 
 - [ ] **Step 4: Jalankan test pages & compile check**
 
-Run: `cargo test -p hyperx-ui-shell`
+Run: `cargo test -p dolphin-ui-shell`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -721,8 +721,8 @@ git commit -m "feat(ui_shell): add Linux DownloadsPage, RunnersPage, and Setting
 - Test: `crates/ui_shell/tests/popups_validation.rs`
 
 **Interfaces:**
-- Consumes: `NavigationEntity`, `LibraryEntity`, `RunnersEntity`, `LauncherBackend`, `hyperx_ui_kit::{ModalBackdrop, PopupFrame, TextInput, NumberInput, PathInput, SelectDropdown, ToggleSwitch, Button, ThemeExt}`
-- Produces (`hyperx_ui_shell::popups`):
+- Consumes: `NavigationEntity`, `LibraryEntity`, `RunnersEntity`, `LauncherBackend`, `dolphin_ui_kit::{ModalBackdrop, PopupFrame, TextInput, NumberInput, PathInput, SelectDropdown, ToggleSwitch, Button, ThemeExt}`
+- Produces (`dolphin_ui_shell::popups`):
   - `validate_repo_form(url: &str, branch: &str, name: &str) -> Result<AddRepoRequest, String>`
   - `build_download_request(game_id: &str, install_dir: &str, prefix_dir: &str, existing_install: bool, skip_hash: bool, ignore_updates: bool) -> CreateInstallRequest`
   - `can_confirm_uninstall(ack_checked: bool) -> bool`
@@ -731,7 +731,7 @@ git commit -m "feat(ui_shell): add Linux DownloadsPage, RunnersPage, and Setting
 - [ ] **Step 1: Tulis unit test gagal di `crates/ui_shell/tests/popups_validation.rs`**
 
 ```rust
-use hyperx_ui_shell::popups::{build_download_request, can_confirm_uninstall, validate_repo_form};
+use dolphin_ui_shell::popups::{build_download_request, can_confirm_uninstall, validate_repo_form};
 
 #[test]
 fn repo_form_uninstall_ack_and_import_existing_validation() {
@@ -751,7 +751,7 @@ fn repo_form_uninstall_ack_and_import_existing_validation() {
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-ui-shell --test popups_validation`
+Run: `cargo test -p dolphin-ui-shell --test popups_validation`
 Expected: FAIL
 
 - [ ] **Step 3: Implementasikan ke-4 modal popups + `DialogOverlay` + focus scoping `Tab`/`Shift+Tab`**
@@ -760,7 +760,7 @@ Pastikan semua tab di `GameSettings` (`General`, `Launch`, `XXMI`, `FPS`, `Compa
 
 - [ ] **Step 4: Jalankan test popups & pastikan lulus**
 
-Run: `cargo test -p hyperx-ui-shell`
+Run: `cargo test -p dolphin-ui-shell`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
@@ -776,15 +776,15 @@ git commit -m "feat(ui_shell): implement RepoManager/AddRepo, DownloadGame, Game
 
 **Files:**
 - Modify: `Cargo.toml`
-- Create: `crates/app/Cargo.toml` (mendefinisikan `[lib] path = "src/lib.rs"` dan `[[bin]] name = "hyperx-launcher" path = "src/main.rs"`)
+- Create: `crates/app/Cargo.toml` (mendefinisikan `[lib] path = "src/lib.rs"` dan `[[bin]] name = "dolphin-launcher" path = "src/main.rs"`)
 - Create: `crates/app/src/lib.rs`
 - Create: `crates/app/src/cli.rs`
 - Create: `crates/app/src/main.rs`
 - Test: `crates/app/tests/cli_and_startup.rs`
 
 **Interfaces:**
-- Consumes: `hyperx_domain::*`, `hyperx_backend_api::LauncherBackend`, `hyperx_backend_mock::MockBackend`, `hyperx_ui_kit::tokens::init_design_system`, `hyperx_ui_shell::{assets::HyperxAssetSource, state::*, views::RootShell}`
-- Produces (`hyperx_app` / `hyperx-launcher`):
+- Consumes: `dolphin_domain::*`, `dolphin_backend_api::LauncherBackend`, `dolphin_backend_mock::MockBackend`, `dolphin_ui_kit::tokens::init_design_system`, `dolphin_ui_shell::{assets::DolphinAssetSource, state::*, views::RootShell}`
+- Produces (`dolphin_app` / `dolphin-launcher`):
   - `pub struct CliArgs { pub install_id: Option<String>, pub mock_preset: MockScenarioPreset }`
   - `pub fn parse_cli_args<I: IntoIterator<Item = String>>(args: I) -> Result<CliArgs, String>`
   - `pub fn resolve_initial_install_focus(args: &CliArgs, installs: &[InstallCard]) -> Result<Option<InstallId>, String>`
@@ -792,19 +792,19 @@ git commit -m "feat(ui_shell): implement RepoManager/AddRepo, DownloadGame, Game
 - [ ] **Step 1: Tulis unit test gagal di `crates/app/tests/cli_and_startup.rs`**
 
 ```rust
-use hyperx_app::cli::{parse_cli_args, resolve_initial_install_focus};
-use hyperx_domain::{InstallCard, MockScenarioPreset};
+use dolphin_app::cli::{parse_cli_args, resolve_initial_install_focus};
+use dolphin_domain::{InstallCard, MockScenarioPreset};
 
 #[test]
 fn cli_install_handles_known_unknown_ids_and_token_audit_has_no_literal_colors() {
-    let args = parse_cli_args(["hyperx-launcher".into(), "--install".into(), "game_1".into(), "--mock-preset".into(), "downloading".into()]).unwrap();
+    let args = parse_cli_args(["dolphin-launcher".into(), "--install".into(), "game_1".into(), "--mock-preset".into(), "downloading".into()]).unwrap();
     assert_eq!(args.install_id.as_deref(), Some("game_1"));
     assert_eq!(args.mock_preset, MockScenarioPreset::DownloadingAndQueued);
 
     let installs = vec![InstallCard::test_stub("game_1", "Starfall Chronicles")]; // definisikan `#[cfg(any(test, feature = "test-helpers"))] pub fn test_stub(...)` atau struct literal di domain
     assert_eq!(resolve_initial_install_focus(&args, &installs).unwrap().as_deref(), Some("game_1"));
 
-    let bad = parse_cli_args(["hyperx-launcher".into(), "--install".into(), "missing_id".into()]).unwrap();
+    let bad = parse_cli_args(["dolphin-launcher".into(), "--install".into(), "missing_id".into()]).unwrap();
     assert!(resolve_initial_install_focus(&bad, &installs).is_err());
 
     // Audit statis (pakai helper `walk_rs_files` rekursif lokal di file test ini):
@@ -822,12 +822,12 @@ fn cli_install_handles_known_unknown_ids_and_token_audit_has_no_literal_colors()
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi kegagalan**
 
-Run: `cargo test -p hyperx-launcher --test cli_and_startup`
+Run: `cargo test -p dolphin-launcher --test cli_and_startup`
 Expected: FAIL
 
 - [ ] **Step 3: Implementasikan `crates/app/src/cli.rs` & `crates/app/src/main.rs`**
 
-Inisialisasi `gpui_platform::application().with_assets(HyperxAssetSource).with_quit_mode(QuitMode::LastWindowClosed)`, daftarkan font bundled ke `cx.text_system()`, panggil `init_design_system(cx)`, buka window `1280×720` (`window_min_size: Some(size(px(1280.), px(720.)))`, title `"HyperX Gaming Launcher"`), pasang global keybindings (`Esc` untuk `dismiss_top_layer`, dan `Ctrl+Shift+B` saat fitur `dev-mock` aktif untuk mengganti 5 skenario preset secara langsung), jalankan `MockBackend::bootstrap()` di `background_executor()`, serta tangani `--install <ID>` secara non-blocking.
+Inisialisasi `gpui_platform::application().with_assets(DolphinAssetSource).with_quit_mode(QuitMode::LastWindowClosed)`, daftarkan font bundled ke `cx.text_system()`, panggil `init_design_system(cx)`, buka window `1280×720` (`window_min_size: Some(size(px(1280.), px(720.)))`, title `"Dolphin Launcher"`), pasang global keybindings (`Esc` untuk `dismiss_top_layer`, dan `Ctrl+Shift+B` saat fitur `dev-mock` aktif untuk mengganti 5 skenario preset secara langsung), jalankan `MockBackend::bootstrap()` di `background_executor()`, serta tangani `--install <ID>` secara non-blocking.
 
 - [ ] **Step 4: Jalankan seluruh suite test workspace, clippy, dan audit single-file tokens**
 
@@ -835,21 +835,21 @@ Run:
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-cargo build --release -p hyperx-launcher
+cargo build --release -p dolphin-launcher
 ```
-Expected: Seluruh unit & integration test PASS (0 failed, 0 skipped), `clippy` bersih tanpa warning, binary rilis `target/release/hyperx-launcher` berhasil dibuat.
+Expected: Seluruh unit & integration test PASS (0 failed, 0 skipped), `clippy` bersih tanpa warning, binary rilis `target/release/dolphin-launcher` berhasil dibuat.
 
 - [ ] **Step 5: Verifikasi runtime aplikasi Linux secara nyata**
 
 Run (pada sesi desktop Wayland/X11 Linux):
-`timeout 5s ./target/release/hyperx-launcher --mock-preset populated || test $? -eq 124`
+`timeout 5s ./target/release/dolphin-launcher --mock-preset populated || test $? -eq 124`
 Expected: Aplikasi terbuka instan tanpa panic atau crash, jendela tampil, dan keluar bersih saat dihentikan. Catat hasil aktual & screenshot/log startup jika dijalankan pada environment dengan display aktif.
 
 - [ ] **Step 6: Commit**
 
 ```bash
 git add Cargo.toml crates/app
-git commit -m "feat(app): wire hyperx-launcher Linux entrypoint, CLI --install, and full Phase 1 verification"
+git commit -m "feat(app): wire dolphin-launcher Linux entrypoint, CLI --install, and full Phase 1 verification"
 ```
 
 ---

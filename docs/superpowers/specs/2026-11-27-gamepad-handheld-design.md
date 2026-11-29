@@ -2,22 +2,22 @@
 
 **Tanggal:** 2026-11-27  
 **Status:** Siap Persetujuan Desain (Lolos Builder Check)  
-**Target Workspace:** `hyperx-launcher` (Arch Linux / Wayland / Hyprland / SteamOS / Bazzite / CachyOS)
+**Target Workspace:** `dolphin-launcher` (Arch Linux / Wayland / Hyprland / SteamOS / Bazzite / CachyOS)
 
 ---
 
 ## 1. Maksud & Alasan (*Intent & Why*)
 
-HyperX Gaming Launcher saat ini optimal digunakan dengan mouse dan keyboard, namun pengguna perangkat gaming handheld Linux (Lenovo Legion Go, ASUS ROG Ally, Steam Deck, serta pengguna PC dengan controller Xbox/XPad) membutuhkan navigasi penuh tanpa harus menyentuh layar sentuh atau menghubungkan mouse/keyboard eksternal.
+Dolphin Launcher saat ini optimal digunakan dengan mouse dan keyboard, namun pengguna perangkat gaming handheld Linux (Lenovo Legion Go, ASUS ROG Ally, Steam Deck, serta pengguna PC dengan controller Xbox/XPad) membutuhkan navigasi penuh tanpa harus menyentuh layar sentuh atau menghubungkan mouse/keyboard eksternal.
 
-Fitur ini menambahkan crate baru **`crates/gamepad`** (`hyperx-gamepad`) beserta integrasi UI menyeluruh pada seluruh permukaan launcher, menggunakan standar **layout ABXY dalam mode XPad** sebagai bahasa interaksi utama, sehingga seluruh alur dari onboarding pertama kali, berpindah game, mengunduh/mengimpor, mengatur kompatibilitas, membuka Dynamic Island, hingga meluncurkan game dapat dioperasikan 100% dengan gamepad secara responsif, aman, dan bebas input bocor (*input leak*).
+Fitur ini menambahkan crate baru **`crates/gamepad`** (`dolphin-gamepad`) beserta integrasi UI menyeluruh pada seluruh permukaan launcher, menggunakan standar **layout ABXY dalam mode XPad** sebagai bahasa interaksi utama, sehingga seluruh alur dari onboarding pertama kali, berpindah game, mengunduh/mengimpor, mengatur kompatibilitas, membuka Dynamic Island, hingga meluncurkan game dapat dioperasikan 100% dengan gamepad secara responsif, aman, dan bebas input bocor (*input leak*).
 
 ---
 
 ## 2. Tujuan, Non-Tujuan, dan Anti-Tujuan
 
 ### Tujuan (*Goals*)
-1. **Crate baru headless `crates/gamepad` (`hyperx-gamepad`):**
+1. **Crate baru headless `crates/gamepad` (`dolphin-gamepad`):**
    - Menangani pembacaan input controller Linux secara real-time + hotplug (cabut/colok controller, wake from sleep handheld, switch mode controller).
    - Menyediakan state machine *pure Rust* yang deterministik untuk mapping ABXY XPad, axial deadzone dengan hysteresis, key-repeat, dan scroll-repeat.
    - Menyediakan *Focus Gate* berbasis atomic agar input berhenti total saat game aktif berjalan atau jendela launcher tidak fokus.
@@ -51,7 +51,7 @@ Fitur ini menambahkan crate baru **`crates/gamepad`** (`hyperx-gamepad`) beserta
 
 ### Batasan Workspace
 - Rust edition `2024`; seluruh dependency eksternal dideklarasikan di root `Cargo.toml` (`[workspace.dependencies]`).
-- `crates/gamepad` wajib 100% **headless** (tidak bergantung pada `gpui`, `hyperx-components`, atau `hyperx-ui`).
+- `crates/gamepad` wajib 100% **headless** (tidak bergantung pada `gpui`, `dolphin-components`, atau `dolphin-ui`).
 - Seluruh teks UI (termasuk label pada `GamepadHintBar`) wajib menggunakan Bahasa Inggris yang ringkas dan profesional.
 - Pengujian wajib lulus `cargo clippy --workspace --all-targets -- -D warnings` dan `cargo test --workspace` (termasuk `static_token_audit_has_no_literal_colors_or_standalone_px_outside_tokens`).
 
@@ -78,7 +78,7 @@ Karena Pendekatan A memakai `gilrs` (yang di Linux memanggil `libudev` & `libc` 
 
 ---
 
-## 5. Desain Arsitektur `crates/gamepad` (`hyperx-gamepad`)
+## 5. Desain Arsitektur `crates/gamepad` (`dolphin-gamepad`)
 
 ### Struktur Modul
 ```text

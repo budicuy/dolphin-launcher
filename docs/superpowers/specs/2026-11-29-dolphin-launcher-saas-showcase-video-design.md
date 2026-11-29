@@ -15,7 +15,7 @@ Membangun video promosi *product demo* bergaya SaaS modern (seperti video pelunc
 - **Nuansa (*Tone*):** Menyenangkan, hidup, tajam, dan modern — memakai **teks kinetik Bahasa Inggris** (menjangkau gamer Linux global) + **musik instrumental elektronik/synth-pop upbeat** + efek gerak SaaS halus (tanpa *voiceover* sehingga tetap komunikatif bahkan saat *autoplay muted* di halaman web).
 - **Nama Brand & Istilah Konsisten:**
   - Nama aplikasi di seluruh video, intro, teks kinetik, dan endcard adalah **`Dolphin Launcher`** (dengan huruf `h`, menggunakan emblem Twin Dolphin asli + tipografi vektor tajam `Dolphin Launcher` beserta hati pink di atas huruf `i`).
-  - Sisa tulisan `"HyperX Gaming Launcher"` pada area screenshot (mis. titlebar) dipotong atau disamarkan rapi menjadi **`Dolphin Launcher`**.
+  - Sisa tulisan `"Dolphin Launcher"` pada area screenshot (mis. titlebar) dipotong atau disamarkan rapi menjadi **`Dolphin Launcher`**.
   - Nama runner di seluruh teks promosi ditulis **`Proton`** (bukan `"HyperX-Proton"`).
 - **Tema Panggung (*Stage Polarity*):** **Dark SaaS Stage** bergaya Linear / Raycast (`#070911` obsidian gelap + pendaran gradien `#F33CE9` magenta / `#7C3AED` violet / `#60EFFF` cyan + tipografi putih bersih + badge resmi Flathub varian gelap), sehingga transisi dari intro, UI gelap launcher, dan video mode switch menyatu 100% mulus.
 
@@ -24,7 +24,7 @@ Membangun video promosi *product demo* bergaya SaaS modern (seperti video pelunc
 ## 2. Target, Batasan, & Anti-Target
 
 ### Goals
-1. **Mempertahankan desain UI asli 100%:** Menggunakan screenshot resolusi tinggi asli dari `/usr/local/bin/hyperx-launcher`, dipotong (*cropped*) rapi menjadi layer-layer UI yang dapat digerakkan secara independen (window, sidebar, Dynamic Island, modal, kartu game, settings split-pane) dan dianimasikan di atas panggung 2.5D di `motlab` — **tanpa menggambar ulang atau mengubah bentuk desain UI asli aplikasi**.
+1. **Mempertahankan desain UI asli 100%:** Menggunakan screenshot resolusi tinggi asli dari `/usr/local/bin/dolphin-launcher`, dipotong (*cropped*) rapi menjadi layer-layer UI yang dapat digerakkan secara independen (window, sidebar, Dynamic Island, modal, kartu game, settings split-pane) dan dianimasikan di atas panggung 2.5D di `motlab` — **tanpa menggambar ulang atau mengubah bentuk desain UI asli aplikasi**.
 2. **Pembukaan memakai animasi startup kita dengan ejaan `Dolphin Launcher`:** Scene pertama menjalankan koreografi animasi startup 60fps kita (busur orbital → emblem Twin Dolphin lock + shockwave → luncur ke kiri → *reveal* wordmark + hati pink + kilau diagonal) yang telah disesuaikan ejaannya menjadi **`Dolphin Launcher`** agar 100% konsisten dengan seluruh video; dan video transisi mode `dolpin-transition-1080p60.mp4` (bebas teks) dipakai langsung saat berpindah ke Gamepad Mode.
 3. **Audio baru non-PS5:** Tidak menggunakan audio PS5 yang kemarin kita buat; seluruh video 2 menit diiringi **soundtrack instrumental SaaS upbeat baru (~118 BPM)** yang sinkron dengan potongan babak + aksen *pop/swish* SaaS ringan.
 4. **Penutup Flathub Resmi:** Endcard menampilkan logo **Dolphin Launcher**, tagline *"Linux Gaming. Instant."*, serta badge **"Available on Flathub"** lengkap dengan **logo resmi Flathub** (SVG vektor resmi).
@@ -32,7 +32,7 @@ Membangun video promosi *product demo* bergaya SaaS modern (seperti video pelunc
 ### Non-Goals
 - *Voiceover* / narasi suara manusia atau AI TTS.
 - Perekaman layar live mentah panjang (*raw screen recording walkthrough*).
-- Mengubah atau mendesain ulang komponen UI asli `hyperx-launcher` di dalam video.
+- Mengubah atau mendesain ulang komponen UI asli `dolphin-launcher` di dalam video.
 - Memakai ulang SFX/chime PS5 dark-heroic dari proyek startup/launcher.
 
 ### Anti-Goals
@@ -47,14 +47,14 @@ Membangun video promosi *product demo* bergaya SaaS modern (seperti video pelunc
 
 1. **Pendekatan A — Hybrid Cinematic (Screenshot + Live Screen Recording 60fps):** Memakai rekaman layar live `gpu-screen-recorder` digabung stage 2.5D. *Trade-off:* Risiko artefak kompresi layar & kurang presisi di 4K. Tidak dipilih.
 2. **Pendekatan B (DIPILIH PENGGUNA) — 100% Motion Graphics dari Screenshot Tajam Terpotong + Video Startup/Transisi Asli di `motlab`:**
-   - **Alasan dipilih:** Menjaga 100% keaslian desain UI `hyperx-launcher` sambil memberi ketajaman maksimal (crisp di 1080p hingga 4K), kontrol animasi kamera/layer milidetik-presisi, nol artefak rekam layar, dan tetap memasukkan video startup & transisi 60fps asli via `/__motlab/footage.js`.
+   - **Alasan dipilih:** Menjaga 100% keaslian desain UI `dolphin-launcher` sambil memberi ketajaman maksimal (crisp di 1080p hingga 4K), kontrol animasi kamera/layer milidetik-presisi, nol artefak rekam layar, dan tetap memasukkan video startup & transisi 60fps asli via `/__motlab/footage.js`.
 3. **Pendekatan C — Live Screen-Recording Edit Cepat:** *Trade-off:* Terlihat seperti tutorial biasa, kurang *wow-factor* untuk landing page SaaS. Tidak dipilih.
 
 ---
 
 ## 4. Pengumpulan Bahan & Struktur Aset
 
-Seluruh proyek disimpan terpisah di `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` (tidak memindahkan atau mengubah file asli di repo `hyperx-launcher` atau proyek `motlab` sebelumnya):
+Seluruh proyek disimpan terpisah di `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` (tidak memindahkan atau mengubah file asli di repo `dolphin-launcher` atau proyek `motlab` sebelumnya):
 
 ```text
 dolphin-showcase-video/
@@ -69,7 +69,7 @@ dolphin-showcase-video/
       flathub-badge-en.svg        # referensi badge resmi "Available on Flathub" (varian gelap)
     fonts/
       Inter-Bold.ttf, Inter-SemiBold.ttf, Inter-Medium.ttf, JetBrainsMono-SemiBold.ttf
-    screenshots/                  # capture bersih 16:9 window hyperx-launcher (via grim + hyprctl)
+    screenshots/                  # capture bersih 16:9 window dolphin-launcher (via grim + hyprctl)
       classic-home-genshin.png    # Classic Mode Home (Genshin Impact)
       classic-home-wuwa.png       # Classic Mode Home (Wuthering Waves)
       classic-home-hsr.png        # Classic Mode Home (Honkai: Star Rail)
@@ -91,8 +91,8 @@ dolphin-showcase-video/
 ```
 
 ### Prosedur Capture Screenshot Bersih (Otomatis & Aman)
-- Mem-backup `~/.config/hyperx-launcher/config.json` terlebih dahulu sebelum sesi capture dan mengembalikannya utuh setelah selesai.
-- Meluncurkan `/usr/local/bin/hyperx-launcher` di Hyprland (sekali pada mode Classic, sekali pada mode Gamepad), membaca geometri window lewat `hyprctl clients -j`, lalu memotret tepat area isi window aplikasi (memotong titlebar OS / Waybar / teks `"HyperX Gaming Launcher"`) memakai `grim -g`.
+- Mem-backup `~/.config/dolphin-launcher/config.json` terlebih dahulu sebelum sesi capture dan mengembalikannya utuh setelah selesai.
+- Meluncurkan `/usr/local/bin/dolphin-launcher` di Hyprland (sekali pada mode Classic, sekali pada mode Gamepad), membaca geometri window lewat `hyprctl clients -j`, lalu memotret tepat area isi window aplikasi (memotong titlebar OS / Waybar / teks `"Dolphin Launcher"`) memakai `grim -g`.
 - Untuk **Scene 5 (Downloads)** (karena game sudah terinstall lokal): memotret UI Download Wizard / Queue panel asli tanpa mengunduh file game beneran, lalu menganimasikan progress bar & kecepatan unduh halus di atas potongan panel asli tanpa mengubah bentuk desainnya.
 - Untuk **Scene 8 (Under the Hood)**: memotret **Global Settings** (`classic-global-settings.png`) secara terpisah untuk kartu **Proton** asli (nama teks disesuaikan ke `Proton`) dan **Game Settings** (`classic-game-settings.png`) untuk kartu Prefix & Shader Cache.
 - Seluruh path lokal/profil sensitif yang sempat terlihat pada screenshot dinetralkan rapi (`Player` / `~/Games`).
@@ -133,7 +133,7 @@ Setiap scene mengikuti kontrak `motlab` (`canvas #c`, `window.renderAt(t)`, `win
 Hal-hal berikut diputuskan dengan default terbaik untuk video promo web SaaS (pengguna dapat mengubahnya sebelum menyetujui desain):
 1. **Framerate & Resolusi (Disetujui Pengguna):** `1920×1080 @ 60 fps` untuk gerak super halus di halaman web.
 2. **Musik di 5 Detik Pertama (Startup Intro):** Musik SaaS upbeat mulai mengalun lembut sejak `0:00` mengiringi intro startup (tanpa audio PS5 lama agar keseluruhan video 2 menit punya satu identitas audio yang ceria & konsisten).
-3. **Capture Screenshot Otomatis:** Mengambil screenshot langsung dari `/usr/local/bin/hyperx-launcher` via `grim` + `hyprctl` dengan backup/restore otomatis `config.json`, memotong titlebar OS / `"HyperX Gaming Launcher"`, dan menetralkan info pribadi (`Player` / `~/Games`).
+3. **Capture Screenshot Otomatis:** Mengambil screenshot langsung dari `/usr/local/bin/dolphin-launcher` via `grim` + `hyprctl` dengan backup/restore otomatis `config.json`, memotong titlebar OS / `"Dolphin Launcher"`, dan menetralkan info pribadi (`Player` / `~/Games`).
 4. **Badge Penutup:** Menggunakan teks resmi **"Available on Flathub"** bersama **logo vektor resmi Flathub** varian gelap di bawah logo **Dolphin Launcher**.
 
 ---

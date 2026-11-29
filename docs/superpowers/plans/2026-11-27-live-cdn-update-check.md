@@ -4,17 +4,17 @@
 
 **Goal:** Menghapus seluruh manifest lokal di disk & cache versi lokal, memindahkan pengecekan versi otomatis ke saat user klik **Play** (Opsi 1 + *fail-open* 5 detik), dan menambahkan tombol ikon kecil `Check Update` dengan `TooltipWrapper` (`TooltipPlacement::Top`) di antara tombol Settings dan tombol Play.
 
-**Architecture:** Spesifikasi endpoint CDN 4 game resmi dimuat sekali secara *pure built-in* di `LinuxBackendInner.manifest_registry` (`GameManifestRegistry::from_builtin()`, dengan `LinuxBackend::with_config_and_registry` khusus untuk injeksi mock test in-memory). Seluruh pembandingan versi disatukan di `hyperx_domain::is_update_available` (semver-aware), dan satu fungsi live CDN check (timeout 5 detik, tanpa cache disk) dipakai bersama oleh `GameAction::Launch` (Opsi 1 + fail-open) dan `GameAction::CheckUpdate` (tombol ikon `icons/refresh.svg` dengan `TooltipWrapper` + `TooltipPlacement::Top`).
+**Architecture:** Spesifikasi endpoint CDN 4 game resmi dimuat sekali secara *pure built-in* di `LinuxBackendInner.manifest_registry` (`GameManifestRegistry::from_builtin()`, dengan `LinuxBackend::with_config_and_registry` khusus untuk injeksi mock test in-memory). Seluruh pembandingan versi disatukan di `dolphin_domain::is_update_available` (semver-aware), dan satu fungsi live CDN check (timeout 5 detik, tanpa cache disk) dipakai bersama oleh `GameAction::Launch` (Opsi 1 + fail-open) dan `GameAction::CheckUpdate` (tombol ikon `icons/refresh.svg` dengan `TooltipWrapper` + `TooltipPlacement::Top`).
 
-**Tech Stack:** Rust workspace (`hyperx-domain`, `hyperx-game-manifest`, `hyperx-storage`, `hyperx-components`, `hyperx-backend-linux`, `hyperx-ui`), GPUI, Tokio, Reqwest.
+**Tech Stack:** Rust workspace (`dolphin-domain`, `dolphin-game-manifest`, `dolphin-storage`, `dolphin-components`, `dolphin-backend-linux`, `dolphin-ui`), GPUI, Tokio, Reqwest.
 
-**Spec:** [2026-11-27-live-cdn-update-check-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-27-live-cdn-update-check-design.md)
+**Spec:** [2026-11-27-live-cdn-update-check-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-27-live-cdn-update-check-design.md)
 
 ## Global Constraints
 
-- Nol file manifest lokal di disk (`~/.local/share/hyperx-launcher/manifests/` tidak lagi dibuat/di-seed/dibaca, `sync_manifests_from_github` dihapus total).
+- Nol file manifest lokal di disk (`~/.local/share/dolphin-launcher/manifests/` tidak lagi dibuat/di-seed/dibaca, `sync_manifests_from_github` dihapus total).
 - Nol cache versi game lokal (`latest_version_sync_epoch_s` di `startup-cache-state.json` dan `latest_versions` di `config.json` dihapus; `config.json` dan `startup-cache-state.json` lama yang masih mengandung field tersebut tetap harus ter-deserialize tanpa error).
-- `<folder-game>/.hyperx-manifest.json` (`HyperxManagedManifest`) **TIDAK** dihapus karena digunakan oleh `game-downloader` untuk delta update & perlindungan file mod/user.
+- `<folder-game>/.dolphin-manifest.json` (`DolphinManagedManifest`) **TIDAK** dihapus karena digunakan oleh `game-downloader` untuk delta update & perlindungan file mod/user.
 - `StartupSyncCache` tetap mempertahankan cache media (`media_sync_epoch_s`) dan cache update HyperX-Proton.
 - Timeout live CDN version check persis `5` detik (`Duration::from_secs(5)`).
 - Saat klik **Play**: jika CDN melaporkan update (`is_update_available == true`), batalkan launch (`RunningState::Idle`), perbarui `inner.latest_versions` in-memory, emit `LibrarySynced` + `InstallSelected`; jika up-to-date atau timeout/offline (*fail-open*), lanjutkan launch Proton.
@@ -45,10 +45,10 @@
 **Interfaces:**
 - Consumes: `GameManifestSpec`, `ManifestProviderKind`, `ButtonDetermineInput`, `ButtonType`, `GameAction`.
 - Produces:
-  - `hyperx_domain::GameAction::CheckUpdate`
-  - `pub fn hyperx_domain::is_update_available(installed_version: &str, latest_version: &str) -> bool`
-  - `hyperx_game_manifest::GameManifestRegistry::from_builtin() -> Self`
-  - `hyperx_game_manifest::GameManifestRegistry::from_specs(specs: Vec<GameManifestSpec>) -> Self`
+  - `dolphin_domain::GameAction::CheckUpdate`
+  - `pub fn dolphin_domain::is_update_available(installed_version: &str, latest_version: &str) -> bool`
+  - `dolphin_game_manifest::GameManifestRegistry::from_builtin() -> Self`
+  - `dolphin_game_manifest::GameManifestRegistry::from_specs(specs: Vec<GameManifestSpec>) -> Self`
   - Menghapus `ensure_local_manifests_seeded`, `load_manifests_from_dir`, `sync_manifests_from_github`, `ManifestIndexFile`.
 
 - [ ] **Step 1: Write failing unit tests for `is_update_available` & `determine_button_type` in `crates/domain/src/library.rs`**
@@ -64,7 +64,7 @@ Tambahkan test yang memverifikasi:
 
 - [ ] **Step 2: Run domain tests to verify failure**
 
-Run: `cargo test -p hyperx-domain`
+Run: `cargo test -p dolphin-domain`
 Expected: FAIL karena `is_update_available` belum didefinisikan.
 
 - [ ] **Step 3: Implement `GameAction::CheckUpdate` & `is_update_available` in `crates/domain/src/library.rs` and re-export in `crates/domain/src/lib.rs`**
@@ -82,12 +82,12 @@ Implementasi `is_update_available(installed_version: &str, latest_version: &str)
   - Tambahkan `pub fn from_specs(specs: Vec<GameManifestSpec>) -> Self` pada `GameManifestRegistry`.
   - Jadikan `LocalManifestFile` & `LocalManifestMedia` private (`struct`) bila hanya dipakai internal untuk mem-parse `EMBEDDED_GAME_FILES` via `include_str!`.
 - Hapus file `manifests/index.json` (yang berisi `<YOUR_GITHUB_USER>`).
-- Periksa `crates/game-manifest/Cargo.toml`: hapus dependency yang tidak lagi dipakai (`reqwest`, `hyperx-storage`, `tokio` dev-dep jika tidak dipakai) agar tidak ada unused deps.
+- Periksa `crates/game-manifest/Cargo.toml`: hapus dependency yang tidak lagi dipakai (`reqwest`, `dolphin-storage`, `tokio` dev-dep jika tidak dipakai) agar tidak ada unused deps.
 - Perbarui `crates/game-manifest/tests/game_manifest.rs` untuk menguji `GameManifestRegistry::from_builtin()` (4 game resmi) dan `GameManifestRegistry::from_specs(...)`.
 
 - [ ] **Step 5: Run tests & clippy for Task 1 crates**
 
-Run: `cargo test -p hyperx-domain -p hyperx-game-manifest && cargo clippy -p hyperx-domain -p hyperx-game-manifest --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-domain -p dolphin-game-manifest && cargo clippy -p dolphin-domain -p dolphin-game-manifest --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -118,9 +118,9 @@ Expected: PASS, 0 warnings.
 - `crates/storage/src/store.rs`: hapus `pub latest_versions: std::collections::HashMap<String, String>` dari `BackendSchema` dan inisialisasinya.
 - `crates/storage/src/fast_startup.rs`: hapus `last_manifests_sync_epoch_s`, `latest_version_sync_epoch_s`, `should_sync_manifests`, `mark_manifests_synced`, `should_sync_latest_version`, `mark_latest_version_synced`; perbarui komentar modul & unit test.
 
-- [ ] **Step 3: Run tests & clippy for `hyperx-storage`**
+- [ ] **Step 3: Run tests & clippy for `dolphin-storage`**
 
-Run: `cargo test -p hyperx-storage && cargo clippy -p hyperx-storage --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-storage && cargo clippy -p dolphin-storage --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -133,7 +133,7 @@ Expected: PASS, 0 warnings.
 
 **Interfaces:**
 - Consumes: `TooltipWrapper`, `TooltipPlacement`, `DesignTokens`.
-- Produces: `hyperx_components::TooltipPlacement::Top` untuk menampilkan floating tooltip di atas target element.
+- Produces: `dolphin_components::TooltipPlacement::Top` untuk menampilkan floating tooltip di atas target element.
 
 - [ ] **Step 1: Write failing test for `TooltipPlacement::Top` in `components/tests/interactive_primitives.rs`**
 
@@ -141,7 +141,7 @@ Tambahkan assertion `TooltipWrapper::new(|_, _| gpui::div(), "Check Update").pla
 
 - [ ] **Step 2: Run component test to verify failure**
 
-Run: `cargo test -p hyperx-components`
+Run: `cargo test -p dolphin-components`
 Expected: FAIL karena `TooltipPlacement::Top` belum ada.
 
 - [ ] **Step 3: Implement `TooltipPlacement::Top` in `components/src/tooltip.rs`**
@@ -150,9 +150,9 @@ Tambahkan varian `Top` pada `TooltipPlacement` dan match arm-nya di `TooltipWrap
 - Jika `self.target_bounds.get()` ada `Some(bounds)`: gunakan `anchored().anchor(Anchor::BottomLeft).position(point(bounds.left(), bounds.top() - t.scale.tooltip_offset())).snap_to_window().child(bubble)`.
 - Fallback jika `None`: `anchored().anchor(Anchor::BottomLeft).position_mode(AnchoredPositionMode::Local).offset(point(px(0.0), -t.scale.tooltip_offset())).snap_to_window().child(bubble)`.
 
-- [ ] **Step 4: Run tests & clippy for `hyperx-components`**
+- [ ] **Step 4: Run tests & clippy for `dolphin-components`**
 
-Run: `cargo test -p hyperx-components && cargo clippy -p hyperx-components --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-components && cargo clippy -p dolphin-components --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -170,8 +170,8 @@ Expected: PASS, 0 warnings.
 
 **Interfaces:**
 - Consumes:
-  - `hyperx_domain::{GameAction::CheckUpdate, is_update_available}` (Task 1)
-  - `hyperx_game_manifest::GameManifestRegistry::{from_builtin, from_specs}` (Task 1)
+  - `dolphin_domain::{GameAction::CheckUpdate, is_update_available}` (Task 1)
+  - `dolphin_game_manifest::GameManifestRegistry::{from_builtin, from_specs}` (Task 1)
   - Updated `LinuxDirs`, `BackendSchema`, `StartupSyncCache` (Task 2)
 - Produces:
   - `LinuxBackend::with_config_and_registry(config: LinuxBackendConfig, manifest_registry: game_manifest::GameManifestRegistry) -> Result<Self, BackendError>`
@@ -188,7 +188,7 @@ Expected: PASS, 0 warnings.
 
 - [ ] **Step 2: Implement live CDN check in `GameAction::Launch`, `GameAction::CheckUpdate`, and fix `GameAction::Update` optional-pack fallback in `crates/backend-linux/src/ops/launch_ops.rs`**
 
-- Pada `GameAction::Update`: ubah fallback `selected` saat `.hyperx-manifest.json` belum ada dari `.unwrap_or_default()` menjadi `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)`.
+- Pada `GameAction::Update`: ubah fallback `selected` saat `.dolphin-manifest.json` belum ada dari `.unwrap_or_default()` menjadi `normalize_optional_packages(&inst.game_id, &inst.selected_optional_packages)`.
 - Tambahkan handler `GameAction::CheckUpdate`:
   - Cari `inst` dan `spec` di `inner.manifest_registry`; jika game non-katalog, kembalikan `BackendError::Validation("Update check is not supported for this game.".into())`.
   - Panggil `resolve_live_version_with_timeout(&inner.http, &spec, LIVE_VERSION_CHECK_TIMEOUT).await`.
@@ -213,9 +213,9 @@ Expected: PASS, 0 warnings.
     2. `test_e2e_launch_fails_open_when_live_cdn_is_unreachable`
     3. `test_e2e_check_update_action_fetches_live_cdn_without_local_cache`
 
-- [ ] **Step 4: Run tests & clippy for `hyperx-backend-linux`**
+- [ ] **Step 4: Run tests & clippy for `dolphin-backend-linux`**
 
-Run: `cargo test -p hyperx-backend-linux && cargo clippy -p hyperx-backend-linux --all-targets -- -D warnings`
+Run: `cargo test -p dolphin-backend-linux && cargo clippy -p dolphin-backend-linux --all-targets -- -D warnings`
 Expected: PASS, 0 warnings.
 
 ---
@@ -228,15 +228,15 @@ Expected: PASS, 0 warnings.
 
 **Interfaces:**
 - Consumes:
-  - `hyperx_domain::{GameAction::CheckUpdate, is_update_available}` (Task 1)
-  - `hyperx_components::{TooltipPlacement::Top, TooltipWrapper}` (Task 3)
+  - `dolphin_domain::{GameAction::CheckUpdate, is_update_available}` (Task 1)
+  - `dolphin_components::{TooltipPlacement::Top, TooltipWrapper}` (Task 3)
 - Produces:
   - Tombol ikon kecil `Check Update` (`icons/refresh.svg`) di antara `[Settings Gear]` dan `[Primary Action Button]` dengan tooltip `"Check Update"` (`TooltipPlacement::Top`) dan guard anti double-click.
   - Badge `"Update v{latest_ver} ready"` di hero overlay memakai `is_update_available` agar 100% sinkron dengan tombol `Update`.
 
 - [ ] **Step 1: Update `HomeOverlaysView` in `ui/src/home_stage/home_overlays.rs`**
 
-- Ganti baris 177 `let has_update = installed_ver != latest_ver && installed_ver != "0.0.0";` menjadi `let has_update = hyperx_domain::is_update_available(&installed_ver, &latest_ver);`.
+- Ganti baris 177 `let has_update = installed_ver != latest_ver && installed_ver != "0.0.0";` menjadi `let has_update = dolphin_domain::is_update_available(&installed_ver, &latest_ver);`.
 - Tambahkan state di `HomeOverlaysView`:
   - `check_update_tooltip: Entity<TooltipWrapper>` (diinisialisasi di `HomeOverlaysView::new` dengan `TooltipPlacement::Top` dan teks `"Check Update"`).
   - `is_checking_update: bool` (in-flight guard supaya tidak bisa double-click saat request CDN masih berjalan).
@@ -250,7 +250,7 @@ Expected: PASS, 0 warnings.
 
 - [ ] **Step 2: Run UI clippy & tests**
 
-Run: `cargo clippy -p hyperx-ui --all-targets -- -D warnings && cargo test -p hyperx-ui`
+Run: `cargo clippy -p dolphin-ui --all-targets -- -D warnings && cargo test -p dolphin-ui`
 Expected: PASS, 0 warnings.
 
 ---
@@ -267,6 +267,6 @@ Expected: PASS, 0 warnings.
   - Run: `cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
   - Expected: 0 warnings, 0 failures.
 - [ ] **Step 3: Release Build, Commit, & Install**
-  - Run: `cargo build --release -p hyperx-launcher`
+  - Run: `cargo build --release -p dolphin-launcher`
   - Commit bersih di `main` (termasuk spec & plan, **JANGAN `git push`**).
-  - Install ke `/usr/local/bin/hyperx-launcher` dan verifikasi `sha256sum` identik.
+  - Install ke `/usr/local/bin/dolphin-launcher` dan verifikasi `sha256sum` identik.

@@ -31,7 +31,7 @@
    - Memisahkan logika lifecycle window & System Tray ke **`frontend/app/src/after_launch.rs`**:
      - `frontend/app/src/main.rs` memakai `QuitMode::Explicit` dan mendelegasikan registrasi close handler (`X` -> `cx.quit()`), pemantauan `SessionEntity`, serta tray event loop ke `after_launch.rs`.
      - **System Tray native Linux (`ksni` StatusNotifierItem over D-Bus, via `zbus`):**
-       - Menggunakan ikon launcher (ARGB32 pixmap hasil decode aset ikon HyperX) tanpa dependensi GTK.
+       - Menggunakan ikon launcher (ARGB32 pixmap hasil decode aset ikon Dolphin) tanpa dependensi GTK.
        - Menu tray:
          - **Show Launcher** (buka ulang jendela GPUI & fokuskan)
          - **Stop Game** *(aktif saat `RunningState != Idle`, memanggil `backend.terminate_running_game()`)*

@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Eksekusi dengan Swarm-driven (`gemini-4-hydrogen-medium` / `gemini-4-hydrogen-low` sesuai pilihan user + verifier `gemini-4-neon-high`). Langkah menggunakan sintaks checkbox (`- [ ]`).
 
-**Goal:** Memigrasikan seluruh nama proyek, 31 workspace crates, binary, simbol kode, env vars, path XDG, format video `.dlvid`, aset, skrip, CI, dokumentasi `docs/superpowers/`, data XDG lokal user, repo GitHub (`budicuy/dolphin-launcher`), dan folder proyek lokal dari **HyperX Gaming Launcher** ke **Dolphin Launcher**, dengan pengecualian tegas untuk **HyperX-Proton**.
+**Goal:** Memigrasikan seluruh nama proyek, 31 workspace crates, binary, simbol kode, env vars, path XDG, format video `.dlvid`, aset, skrip, CI, dokumentasi `docs/superpowers/`, data XDG lokal user, repo GitHub (`budicuy/dolphin-launcher`), dan folder proyek lokal dari **brand lama launcher** ke **Dolphin Launcher**, dengan pengecualian tegas untuk **HyperX-Proton**.
 
 **Architecture:** Eksekusi 3 worker paralel non-overlapping pada Wave 1 (Core/App/Components, 19 Backend/Game Crates, UI/Assets/Scripts/CI), dilanjutkan Wave 2 sapuan selektif 63 file `docs/superpowers/`, lalu audit ketat zero-leak & full verification oleh `gemini-4-neon-high`, dan ditutup migrasi data XDG lokal + rename GitHub repo & folder lokal.
 
@@ -12,8 +12,8 @@
 
 ## Global Constraints
 
-- **Strict Proton Allowlist:** Segala kecocokan regex `hyperx[-_]?proton` (case-insensitive) dan `hyperx-native\.json` **TIDAK BOLEH diubah** (termasuk `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `runners/HyperX-Proton`, `probe_hyperx_proton*`, `validate_hyperx_proton*`, label UI Proton, serta nama file `docs/superpowers/*/2026-11-26-hyperx-proton-*`).
-- **Strict Zero-Leak Audit Gate:** Di luar Allowlist Proton di atas, `rg -in --hidden --glob '!.git/**' --glob '!target/**' --glob '!Cargo.lock' 'hyperx|hxvid' .` dan `find . -not -path './.git/*' -not -path './target/*' \( -iname '*hyperx*' -o -iname '*hxvid*' \)` wajib mengembalikan **0 baris**.
+- **Strict Proton Allowlist:** Segala kecocokan pola `hyperx-proton` / `hyperx_proton` (case-insensitive) dan `hyperx-native.json` **TIDAK BOLEH diubah** (termasuk `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `runners/HyperX-Proton`, `probe_hyperx_proton*`, `validate_hyperx_proton*`, label UI Proton, serta nama file `docs/superpowers/*/2026-11-26-hyperx-proton-*`).
+- **Strict Zero-Leak Audit Gate:** Di luar Allowlist Proton di atas, audit `rg` dan `find` untuk nama brand lama dan format video lama wajib mengembalikan **0 baris**.
 - **Safe `--uninstall` Invariant:** Karena `$XDG_DATA_HOME/dolphin-launcher` kini menampung `bin/`/`meta.json` sekaligus `games/`/`prefixes/`, `--uninstall` standar **dilarang** `rm -rf $XDG_DATA_HOME/dolphin-launcher` — hanya menghapus `bin/`, `meta.json`, `.staging-*`, symlink `~/.local/bin/dolphin-launcher`, `.desktop`, dan 8 icon `hicolor`; `--purge-data` juga tetap menjaga `games/` & `prefixes/`.
 - **Zero new external Cargo dependencies.**
 - **Quality gate:** `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, dan `sh scripts/test_install_sandbox.sh` semua lulus 100%.
@@ -23,7 +23,7 @@
 1. **`--uninstall` standar pada `$XDG_DATA_HOME/dolphin-launcher` yang berisi `games/` & `prefixes/`:** Wajib hanya menghapus `bin/`, `meta.json`, `.staging-*` dan menjaga `games/` serta `prefixes/` 100% utuh (diuji di Task 1 & Task 3).
 2. **Validitas biner `.dlvid` (`DLVID001`) setelah konversi:** `startup.dlvid` & `mode_transition.dlvid` wajib lolos decode header + frame + audio pada `cargo test -p dolphin-video-player --test bundled_assets` (diuji di Task 1 & Task 3).
 3. **Kontrak Proton tetap utuh 100%:** `budicuy/hyperx-proton`, `HYPERX_PROTON_*`, `runners/HyperX-Proton`, dan `hyperx-native.json` tidak boleh ikut ter-replace; seluruh test `proton_updater_e2e` dan `proton_locator_and_integrity` wajib lulus (diuji di Task 2).
-4. **Zero-leak `rg` & `find` lintas seluruh repo (termasuk `docs/superpowers/`):** Memastikan tidak ada satu pun kata `hyperx` atau `hxvid` non-Proton tersisa di kode, komentar, aset, skrip, CI, maupun dokumen (diuji di Task 4 & Verifier).
+4. **Zero-leak `rg` & `find` lintas seluruh repo (termasuk `docs/superpowers/`):** Memastikan tidak ada satu pun referensi brand launcher lama atau format video lama non-Proton tersisa di kode, komentar, aset, skrip, CI, maupun dokumen (diuji di Task 4 & Verifier).
 5. **Migrasi data XDG lokal `7.1 GB` & rewrite `config.json`:** Tidak boleh menimpa `bin/`/`meta.json` yang sudah ada di `~/.local/share/dolphin-launcher` maupun memutus path `default_prefix_dir` / `prefix_path` (diverifikasi di Task 5).
 
 ---
@@ -31,7 +31,7 @@
 ### Task 1: Root Cargo, App, Components, & 10 Core Crates Migration
 
 **Files:**
-- Modify: `Cargo.toml` (rename 31 `hyperx-*` workspace deps → `dolphin-*`)
+- Modify: `Cargo.toml` (rename 31 workspace deps lama → `dolphin-*`)
 - Modify: `app/**` (`Cargo.toml` package/bin `dolphin-launcher`, lib `dolphin_app`, `src/**`, `tests/**`)
 - Modify: `components/**` (`Cargo.toml` `dolphin-components`, `"Dolphin Purple"` di `tokens.rs`, `tests/**`)
 - Modify: `crates/domain/**`, `crates/backend-api/**`, `crates/storage/**`, `crates/app-state/**`, `crates/self-updater/**`, `crates/system-tray/**`, `crates/notifications/**`, `crates/user-profile/**`, `crates/video-player/**`, `crates/launcher-settings/**`
@@ -61,8 +61,8 @@
 - Consumes: `dolphin-domain`, `dolphin-backend-api`, `dolphin-storage`, `dolphin-self-updater`, `dolphin-system-tray`, `dolphin-notifications`, `dolphin-user-profile`, `dolphin-launcher-settings` (Task 1).
 - Produces: 19 crates `dolphin-*` dengan 100% import `dolphin_*`, fixture path `dolphin-launcher`, dan 100% Allowlist Proton (`HyperX-Proton`, `HYPERX_PROTON_*`, `budicuy/hyperx-proton`, `hyperx-native.json`) utuh.
 
-- [ ] **Step 1: Rename paket & dependency di 19 `Cargo.toml` dari `hyperx-*` → `dolphin-*`**
-- [ ] **Step 2: Migrasi seluruh `use hyperx_*`, komentar/docstring launcher, dan hardcoded test paths (`~/.config/dolphin-launcher`, `~/.local/share/dolphin-launcher`, `DolphinManagedManifest`) sambil menjaga ketat seluruh simbol/string/URL Proton**
+- [ ] **Step 1: Rename paket & dependency di 19 `Cargo.toml` dari prefix lama → `dolphin-*`**
+- [ ] **Step 2: Migrasi seluruh import `use` prefix lama, komentar/docstring launcher, dan hardcoded test paths (`~/.config/dolphin-launcher`, `~/.local/share/dolphin-launcher`, `DolphinManagedManifest`) sambil menjaga ketat seluruh simbol/string/URL Proton**
 - [ ] **Step 3: Verifikasi zero-leak `rg` pada 19 crate scope Task 2**
 
 ---
@@ -71,10 +71,10 @@
 
 **Files:**
 - Modify: `ui/**` (`Cargo.toml`, `src/**`, `tests/**`)
-- Rename: `assets/icons/hyperx-logo.png` → `assets/icons/dolphin-logo.png`
-- Rename & Convert: `assets/videos/startup.hxvid` → `assets/videos/startup.dlvid`, `assets/videos/mode_transition.hxvid` → `assets/videos/mode_transition.dlvid` (magic `DLVID001`)
+- Rename: logo PNG lama → `assets/icons/dolphin-logo.png`
+- Rename & Convert: video `startup` & `mode_transition` format lama → `assets/videos/startup.dlvid`, `assets/videos/mode_transition.dlvid` (magic `DLVID001`)
 - Modify: `assets/ATTRIBUTION.md`
-- Rename & Modify: `scripts/pack_hxvid.py` → `scripts/pack_dlvid.py` (`MAGIC = b"DLVID001"`)
+- Rename & Modify: skrip packer video lama → `scripts/pack_dlvid.py` (`MAGIC = b"DLVID001"`)
 - Modify: `scripts/install.sh`, `scripts/package-release.sh`, `scripts/test_install_sandbox.sh`
 - Modify: `.github/workflows/release.yml` (`--bin dolphin-launcher`, `target/release/dolphin-launcher`)
 - Modify: `Makefile`, `README.md`, `AGENTS.md`
@@ -100,9 +100,9 @@
 
 **Interfaces:**
 - Consumes: konvensi final dari Tasks 1–3 (`dolphin-launcher`, `dolphin-*`, `Dolphin Launcher`, `budicuy/dolphin-launcher`, `.dlvid`/`DLVID001`).
-- Produces: 0 hit `hyperx|hxvid` non-Proton di seluruh repo.
+- Produces: 0 hit brand lama / format video lama non-Proton di seluruh repo.
 
-- [ ] **Step 1: Sapuan selektif seluruh 63 file di `docs/superpowers/` mengganti referensi Launcher lama ke Dolphin Launcher / `dolphin-*` / `budicuy/dolphin-launcher` / `.dlvid` sambil menjaga 100% Allowlist Proton (`hyperx[-_]?proton` & `hyperx-native.json`)**
+- [ ] **Step 1: Sapuan selektif seluruh 63 file di `docs/superpowers/` mengganti referensi Launcher lama ke Dolphin Launcher / `dolphin-*` / `budicuy/dolphin-launcher` / `.dlvid` sambil menjaga 100% Allowlist Proton (`hyperx-proton` / `hyperx_proton` & `hyperx-native.json`)**
 - [ ] **Step 2: Jalankan kedua perintah audit zero-leak repo-wide (`rg` dan `find`) — wajib 0 baris!**
 
 ---
@@ -112,13 +112,13 @@
 *(Dijalankan oleh Coordinator HANYA setelah Final Verifier `gemini-4-neon-high` mengeluarkan `VERDICT: PASS`!)*
 
 - [ ] **Step 1: Migrasi data XDG lokal user (tanpa kehilangan data):**
-  - Pindahkan subdirektori `~/.local/share/hyperx-launcher/{downloads,games,manifests,prefixes,runners,runtime,tools}` → `~/.local/share/dolphin-launcher/` (menjaga `bin/` & `meta.json`).
-  - Pindahkan `~/.config/hyperx-launcher` → `~/.config/dolphin-launcher`, `~/.cache/hyperx-launcher` → `~/.cache/dolphin-launcher`, `~/.local/state/hyperx-launcher` → `~/.local/state/dolphin-launcher`.
-  - Update `/hyperx-launcher/` → `/dolphin-launcher/` di `~/.config/dolphin-launcher/config.json` & `config.json.bak`.
+  - Pindahkan subdirektori `{downloads,games,manifests,prefixes,runners,runtime,tools}` dari direktori share lama → `~/.local/share/dolphin-launcher/` (menjaga `bin/` & `meta.json`).
+  - Pindahkan direktori config, cache, dan state lama → `~/.config/dolphin-launcher`, `~/.cache/dolphin-launcher`, `~/.local/state/dolphin-launcher`.
+  - Update path direktori lama → `/dolphin-launcher/` di `~/.config/dolphin-launcher/config.json` & `config.json.bak`.
 - [ ] **Step 2: Rename repo GitHub & update remote:**
   - `gh repo rename dolphin-launcher --yes`
   - `git remote set-url origin https://github.com/budicuy/dolphin-launcher.git`
   - `git push origin main` (memicu CI `release.yml` di `budicuy/dolphin-launcher` untuk memperbarui rilis `rolling` & `rolling.json`!)
 - [ ] **Step 3: Rename folder lokal:**
-  - `mv /home/budicuy/Dokumen/PROJEK/hyperx-launcher /home/budicuy/Dokumen/PROJEK/dolphin-launcher`
+  - Rename folder proyek lokal ke `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 - [ ] **Step 4: Verifikasi akhir:** cek `git remote -v`, `gh repo view`, keberadaan `~/.local/share/dolphin-launcher/{runners,prefixes,runtime}`, validitas JSON `~/.config/dolphin-launcher/config.json`, dan link run GitHub Actions baru.

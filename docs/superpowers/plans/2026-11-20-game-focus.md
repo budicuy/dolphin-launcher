@@ -6,7 +6,7 @@
 
 **Architecture:** `RunningState != Idle` memicu `GameFocus` di frontend (`BackgroundStage` berhenti decode & drop `ffmpeg`, `NotificationIsland` pause tick jam) dan mem-pause job antrean di backend saat `launch_game` apabila `allow_downloads_while_playing == false`.
 
-**Tech Stack:** Rust, GPUI, `hyperx-domain`, `hyperx-backend-linux`, `hyperx-ui-shell`.
+**Tech Stack:** Rust, GPUI, `dolphin-domain`, `dolphin-backend-linux`, `dolphin-ui-shell`.
 
 **Spec:** `docs/superpowers/specs/2026-11-20-game-focus-design.md`
 
@@ -42,7 +42,7 @@
 - [ ] **Step 1: Tambahkan `allow_downloads_while_playing: bool` (default `false`) di `GlobalSettings` & `GlobalSettingsPatch` (`shared/domain`)**
 - [ ] **Step 2: Persistenkan `allow_downloads_while_playing` di `backend/linux/src/store.rs` & `runner_prefix_ops.rs`**
 - [ ] **Step 3: Implementasikan `DownloadQueue::pause_all_active_and_queued` di `queue.rs` & panggil di `launch_ops.rs` ketika `!allow_downloads_while_playing`**
-- [ ] **Step 4: Tambahkan test domain & backend E2E (memastikan default `false` mem-pause job aktif/queued saat launch, dan `true` membiarkannya tetap berjalan), lalu jalankan `cargo test -p hyperx-domain -p hyperx-backend-linux`**
+- [ ] **Step 4: Tambahkan test domain & backend E2E (memastikan default `false` mem-pause job aktif/queued saat launch, dan `true` membiarkannya tetap berjalan), lalu jalankan `cargo test -p dolphin-domain -p dolphin-backend-linux`**
 
 ---
 

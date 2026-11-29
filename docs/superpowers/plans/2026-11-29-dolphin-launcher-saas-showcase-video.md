@@ -2,9 +2,9 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Gunakan workflow **Swarm-driven (`gemini-4-hydrogen-low` / model worker pilihan pengguna + verifier `gemini-4-neon-high`)** atau `superpowers:subagent-driven-development`. Langkah memakai syntax checkbox (`- [ ]`).
 
-**Goal:** Membangun proyek `motlab` video showcase demo SaaS berdurasi tepat **2 menit (`120.0s`, `1920×1080 @ 60fps`)** untuk **Dolphin Launcher** di `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` menggunakan screenshot asli `hyperx-launcher` yang dipotong rapi menjadi layer-layer UI (mempertahankan desain UI asli 100%), dibuka dengan intro startup `Dolphin Launcher`, diiringi soundtrack SaaS upbeat baru (tanpa audio PS5), dan ditutup badge resmi **"Available on Flathub"** beserta logo **Dolphin Launcher** & **Flathub**.
+**Goal:** Membangun proyek `motlab` video showcase demo SaaS berdurasi tepat **2 menit (`120.0s`, `1920×1080 @ 60fps`)** untuk **Dolphin Launcher** di `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` menggunakan screenshot asli `dolphin-launcher` yang dipotong rapi menjadi layer-layer UI (mempertahankan desain UI asli 100%), dibuka dengan intro startup `Dolphin Launcher`, diiringi soundtrack SaaS upbeat baru (tanpa audio PS5), dan ditutup badge resmi **"Available on Flathub"** beserta logo **Dolphin Launcher** & **Flathub**.
 
-**Architecture:** Proyek `motlab` multi-scene (`9` halaman HTML independen berjumlah total `120.0s`) yang berbagi modul panggung Dark SaaS (`assets/common.js`) untuk konsistensi warna, tipografi kinetik, bingkai kaca 2.5D, dan kursor animasi. Aset UI asli dikumpulkan otomatis dari `/usr/local/bin/hyperx-launcher` memakai `hyprctl` + `grim` (dengan backup & restore aman `config.json`) lalu dipotong menjadi layer PNG lossless ber-manifest (`assets/crops/manifest.json`). Audio 2 menit dirender lewat Chrome `OfflineAudioContext` menjadi `audio/soundtrack.wav` (musik upbeat 118 BPM) dan `audio/ui-accents.wav` (aksen SaaS sinkron `window.EVENTS`).
+**Architecture:** Proyek `motlab` multi-scene (`9` halaman HTML independen berjumlah total `120.0s`) yang berbagi modul panggung Dark SaaS (`assets/common.js`) untuk konsistensi warna, tipografi kinetik, bingkai kaca 2.5D, dan kursor animasi. Aset UI asli dikumpulkan otomatis dari `/usr/local/bin/dolphin-launcher` memakai `hyprctl` + `grim` (dengan backup & restore aman `config.json`) lalu dipotong menjadi layer PNG lossless ber-manifest (`assets/crops/manifest.json`). Audio 2 menit dirender lewat Chrome `OfflineAudioContext` menjadi `audio/soundtrack.wav` (musik upbeat 118 BPM) dan `audio/ui-accents.wav` (aksen SaaS sinkron `window.EVENTS`).
 
 **Tech Stack:** `motlab` v0.4.1 (`CHROME=/usr/bin/google-chrome-stable`), HTML5 Canvas 2D + `/__motlab/footage.js`, Node.js + Chrome `OfflineAudioContext` (audio synthesis), Python 3 + Pillow (crop & contact sheets), `grim` + `hyprctl` (Wayland capture), `ffmpeg`/`ffprobe`.
 
@@ -12,26 +12,26 @@
 
 ## Global Constraints
 
-- Lokasi proyek terpisah: `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` — **dilarang** memindahkan atau mengubah file asli di repo `hyperx-launcher` maupun proyek `dolpin-startup-video` / `dolpin-transition-enter-gamepad`.
+- Lokasi proyek terpisah: `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/` — **dilarang** memindahkan atau mengubah file asli di repo `dolphin-launcher` maupun proyek `dolpin-startup-video` / `dolpin-transition-enter-gamepad`.
 - Resolusi & framerate: `1920×1080` (`16:9`), `fps: 60`, `qp: 20`, total durasi persis **`120.0s`** (`5+10+17+14+15+6+21+19+13 = 120.0s`).
-- Nama brand konsisten di seluruh video: **`Dolphin Launcher`** (dengan huruf `h`), nama runner **`Proton`** (bukan `HyperX-Proton`), dan tidak boleh ada teks `"HyperX Gaming Launcher"` yang tersisa terlihat di frame mana pun.
-- **Pertahankan 100% desain UI asli:** Seluruh layar produk memakai screenshot asli `/usr/local/bin/hyperx-launcher` dan potongan layer PNG lossless (`assets/crops/`) — jangan menggambar ulang UI dari nol.
+- Nama brand konsisten di seluruh video: **`Dolphin Launcher`** (dengan huruf `h`), nama runner **`Proton`** (bukan `HyperX-Proton`), dan tidak boleh ada teks `"Dolphin Launcher"` yang tersisa terlihat di frame mana pun.
+- **Pertahankan 100% desain UI asli:** Seluruh layar produk memakai screenshot asli `/usr/local/bin/dolphin-launcher` dan potongan layer PNG lossless (`assets/crops/`) — jangan menggambar ulang UI dari nol.
 - **Tema Panggung:** Dark SaaS Stage (`#070911` obsidian gelap + pendaran `#F33CE9` magenta, `#7C3AED` violet, `#60EFFF` cyan + tipografi putih `#F8FAFC`, font lokal `Inter` & `JetBrains Mono`).
 - **Nol Audio PS5:** `footage/mode-transition.mp4` hanya dipakai trek videonya; seluruh audio berasal dari `audio/soundtrack.wav` (upbeat SaaS 118 BPM) + `audio/ui-accents.wav` (aksen SaaS halus).
 - **Aturan `motlab`:** Seluruh perintah Chrome (`stills`, `events`, `edit`) wajib memakai `CHROME=/usr/bin/google-chrome-stable`; **JANGAN jalankan `motlab render` atau `motlab video`** — biarkan pengguna me-review di viewer dan klik Export sendiri.
-- **Backup aman `config.json`:** Jika sesi capture mengubah `~/.config/hyperx-launcher/config.json`, wajib dibackup sebelum capture dan dikembalikan identik (terverifikasi SHA-256) di blok `finally`.
+- **Backup aman `config.json`:** Jika sesi capture mengubah `~/.config/dolphin-launcher/config.json`, wajib dibackup sebelum capture dan dikembalikan identik (terverifikasi SHA-256) di blok `finally`.
 
 ## Review Focus
 
-1. **Sisa teks `"HyperX"` / `"Dolpin"` (tanpa `h`) atau data pribadi di screenshot/scene** → diverifikasi dengan pemeriksaan visual *contact sheet* dan skrip masking di Task 1 & audit akhir Verifier (nol kemunculan `"HyperX"` / `"Dolpin"` di layar akhir!).
+1. **Sisa teks `"Dolphin"` / `"Dolpin"` (tanpa `h`) atau data pribadi di screenshot/scene** → diverifikasi dengan pemeriksaan visual *contact sheet* dan skrip masking di Task 1 & audit akhir Verifier (nol kemunculan `"Dolphin"` / `"Dolpin"` di layar akhir!).
 2. **Kebocoran audio PS5 dari `footage/mode-transition.mp4`** → `project.json` hanya memuat `audio/soundtrack.wav` dan `audio/ui-accents.wav` (bukan `footage/*.mp4`), diverifikasi di Task 2 & Task 6.
 3. **Kegagalan `window.ready` atau blank frame saat `motlab stills` pada scene ber-footage / ber-font / ber-SVG** → setiap scene wajib men-set `window.ready` sebelum `await`, menunggu semua `Image` & `FontFace` selesai load, dan dibuktikan dengan contact sheet non-blank di Task 3, 4, 5.
 4. **Ketidakcocokan durasi total atau audio clipping/desync** → jumlah `window.TOTAL` seluruh 9 scene harus tepat `120.0s` sama dengan durasi `soundtrack.wav` & `ui-accents.wav` (`ffprobe`), `max_volume <= -1.0 dB` (nol clipping), dan seluruh timestamp `ui-accents.wav` diambil langsung dari `motlab events` (Task 6).
-5. **Kegagalan restore `~/.config/hyperx-launcher/config.json` atau proses `hyperx-launcher` tertinggal hidup setelah capture** → skrip capture wajib menggunakan `try/finally` untuk mengembalikan `config.json` persis SHA-256 awal dan menghentikan proses capture sementara (Task 1).
+5. **Kegagalan restore `~/.config/dolphin-launcher/config.json` atau proses `dolphin-launcher` tertinggal hidup setelah capture** → skrip capture wajib menggunakan `try/finally` untuk mengembalikan `config.json` persis SHA-256 awal dan menghentikan proses capture sementara (Task 1).
 
 ---
 
-### Task 1: Capture Screenshot Asli `hyperx-launcher`, Crop Layer UI, & Aset Brand/Flathub
+### Task 1: Capture Screenshot Asli `dolphin-launcher`, Crop Layer UI, & Aset Brand/Flathub
 
 **Files:**
 - Create: `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/scripts/capture_launcher.py`
@@ -43,9 +43,9 @@
 - Create: `/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/footage/mode-transition.mp4`
 
 **Interfaces:**
-- Consumes: `/usr/local/bin/hyperx-launcher`, `~/.config/hyperx-launcher/config.json` (read/temp-backup/restore), `/home/budicuy/Dokumen/PROJEK/dolpin-transition-enter-gamepad/out/dolpin-transition-1080p60.mp4`, `/home/budicuy/Dokumen/PROJEK/dolpin-startup-video/assets/layers/{emblem,heart}.png`, `/home/budicuy/Dokumen/PROJEK/hyperx-launcher/assets/fonts/*.ttf`.
+- Consumes: `/usr/local/bin/dolphin-launcher`, `~/.config/dolphin-launcher/config.json` (read/temp-backup/restore), `/home/budicuy/Dokumen/PROJEK/dolpin-transition-enter-gamepad/out/dolpin-transition-1080p60.mp4`, `/home/budicuy/Dokumen/PROJEK/dolpin-startup-video/assets/layers/{emblem,heart}.png`, `/home/budicuy/Dokumen/PROJEK/dolphin-launcher/assets/fonts/*.ttf`.
 - Produces:
-  - 11 screenshot bersih 16:9 di `assets/screenshots/`: `classic-home-genshin.png`, `classic-home-wuwa.png`, `classic-home-hsr.png`, `classic-home-zzz.png`, `classic-island-menu.png`, `classic-global-settings.png`, `classic-download-wizard.png`, `classic-game-settings.png`, `gamepad-home.png`, `gamepad-detail.png`, `gamepad-settings.png` (semua bebas OS bar, titlebar `"HyperX Gaming Launcher"`, dan teks `"HyperX-Proton"` sudah dibersihkan rapi jadi `"Proton"` / `"Dolphin Launcher"` di area teks terkait tanpa mengubah desain UI!).
+  - 11 screenshot bersih 16:9 di `assets/screenshots/`: `classic-home-genshin.png`, `classic-home-wuwa.png`, `classic-home-hsr.png`, `classic-home-zzz.png`, `classic-island-menu.png`, `classic-global-settings.png`, `classic-download-wizard.png`, `classic-game-settings.png`, `gamepad-home.png`, `gamepad-detail.png`, `gamepad-settings.png` (semua bebas OS bar, titlebar `"Dolphin Launcher"`, dan teks `"HyperX-Proton"` sudah dibersihkan rapi jadi `"Proton"` / `"Dolphin Launcher"` di area teks terkait tanpa mengubah desain UI!).
   - Layer crop lossless di `assets/crops/` + `assets/crops/manifest.json` berisi `{ "<name>": { "file": "...", "source": "...", "x": int, "y": int, "w": int, "h": int, "src_w": int, "src_h": int } }` (minimal: `sidebar.png`, `island-pill.png`, `island-panel.png`, `download-panel.png`, `proton-card.png`, `prefix-card.png`, `gamepad-carousel.png`, `gamepad-settings-pane.png`).
   - `assets/brand/flathub-logo.svg` & `assets/brand/flathub-badge-en.svg` (SVG resmi valid), `assets/brand/emblem.png`, `assets/brand/heart.png`, `assets/fonts/*.ttf`, `footage/mode-transition.mp4`.
 
@@ -53,21 +53,21 @@
 
 Salin (jangan pindahkan!) `emblem.png`, `heart.png`, `Inter-*.ttf`, `JetBrainsMono-SemiBold.ttf`, dan `dolpin-transition-1080p60.mp4` → `footage/mode-transition.mp4`. Unduh badge resmi Flathub (`https://flathub.org/assets/badges/flathub-badge-en.svg` atau mirror resmi Flathub) dan ekstrak/simpan juga ikon 4-bentuk resmi Flathub (`flathub-logo.svg`) yang bersih untuk tema gelap (`#FFFFFF`). Verifikasi ukuran > 0 dan valid XML/SVG.
 
-- [ ] **Step 2: Buat `scripts/capture_launcher.py` untuk mengambil 11 screenshot bersih dari `/usr/local/bin/hyperx-launcher`**
+- [ ] **Step 2: Buat `scripts/capture_launcher.py` untuk mengambil 11 screenshot bersih dari `/usr/local/bin/dolphin-launcher`**
 
-- Catat SHA-256 `~/.config/hyperx-launcher/config.json` & backup ke temporary file; wajib kembalikan di `finally` dan verifikasi SHA-256 kembali identik (Review Focus #5).
+- Catat SHA-256 `~/.config/dolphin-launcher/config.json` & backup ke temporary file; wajib kembalikan di `finally` dan verifikasi SHA-256 kembali identik (Review Focus #5).
 - Set `startup_video_enabled: false` sementara di config backup selama sesi capture agar launcher langsung masuk ke UI (tanpa nunggu 4.5s startup tiap kali), matikan saat selesai!
-- Jalankan `/usr/local/bin/hyperx-launcher` dengan `HYPERX_UI_CHILD=1` (menghindari tray supervisor tertinggal), temukan geometri window lewat `hyprctl clients -j` (kelas/title `hyperx-launcher`), pastikan ukuran 16:9 bersih (resize/focus via `hyprctl dispatch` jika perlu), navigasi antar game & layar (via keyboard/click automation `ydotool`/`wtype`/Hyprland atau `hyprctl` / `python` uinput — cek tool yang tersedia dulu; jika perlu fallback bersih, potret Classic Mode & Gamepad Mode dan navigasi pakai keystroke standar `Tab`/`Arrow`/`Enter`/`Escape`!), dan ambil screenshot lewat `grim -g`.
+- Jalankan `/usr/local/bin/dolphin-launcher` dengan `DOLPHIN_UI_CHILD=1` (menghindari tray supervisor tertinggal), temukan geometri window lewat `hyprctl clients -j` (kelas/title `dolphin-launcher`), pastikan ukuran 16:9 bersih (resize/focus via `hyprctl dispatch` jika perlu), navigasi antar game & layar (via keyboard/click automation `ydotool`/`wtype`/Hyprland atau `hyprctl` / `python` uinput — cek tool yang tersedia dulu; jika perlu fallback bersih, potret Classic Mode & Gamepad Mode dan navigasi pakai keystroke standar `Tab`/`Arrow`/`Enter`/`Escape`!), dan ambil screenshot lewat `grim -g`.
 - Inspeksi visual semua screenshot dengan membangun contact sheet `/tmp/raw-screenshots-sheet.jpg` dan membacanya via `read_file` untuk memastikan 100% tajam, tidak hitam/kosong, dan tidak memotong UI!
 
 - [ ] **Step 3: Buat `scripts/crop_ui_layers.py` untuk masking teks lama & memotong layer UI presisi**
 
-- Bersihkan/samarkan rapi (pakai sampling warna latar lokal + font `Inter` lokal) jika ada teks `"HyperX Gaming Launcher"`, `"HyperX-Proton"` → `"Proton"`, atau username `/home/budicuy` → `~/Games` pada screenshot terkait (Review Focus #1).
+- Bersihkan/samarkan rapi (pakai sampling warna latar lokal + font `Inter` lokal) jika ada teks `"Dolphin Launcher"`, `"HyperX-Proton"` → `"Proton"`, atau username `/home/budicuy` → `~/Games` pada screenshot terkait (Review Focus #1).
 - Potong layer-layer kunci ke `assets/crops/*.png` dan tulis `assets/crops/manifest.json` lengkap dengan koordinat sumber `(x, y, w, h, src_w, src_h)`.
 
 - [ ] **Step 4: Verifikasi seluruh aset Task 1**
 
-Run: `python3 -c "import json, pathlib; m=json.load(open('/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/assets/crops/manifest.json')); print('crops:', len(m)); assert len(m)>=6"` + cek ukuran & dimensi semua file di `assets/screenshots/`, `assets/crops/`, `assets/brand/`, `footage/mode-transition.mp4`, dan pastikan `~/.config/hyperx-launcher/config.json` kembali ke SHA-256 semula.
+Run: `python3 -c "import json, pathlib; m=json.load(open('/home/budicuy/Dokumen/PROJEK/dolphin-showcase-video/assets/crops/manifest.json')); print('crops:', len(m)); assert len(m)>=6"` + cek ukuran & dimensi semua file di `assets/screenshots/`, `assets/crops/`, `assets/brand/`, `footage/mode-transition.mp4`, dan pastikan `~/.config/dolphin-launcher/config.json` kembali ke SHA-256 semula.
 
 ---
 
@@ -138,7 +138,7 @@ Menampilkan screenshot asli `classic-home-genshin.png` dalam panggung 2.5D (`dra
 
 - [ ] **Step 4: Verifikasi stills & contact sheet untuk Scenes 1–3**
 
-Jalankan `CHROME=/usr/bin/google-chrome-stable motlab stills` untuk ketiga scene (minimal 6 timestamp per scene, termasuk transisi & akhir) + `contact_sheet.py`, baca gambarnya via `read_file` untuk memastikan nol overlap, nol `"HyperX"`/`"Dolpin"`, teks tajam, dan UI asli utuh 100%.
+Jalankan `CHROME=/usr/bin/google-chrome-stable motlab stills` untuk ketiga scene (minimal 6 timestamp per scene, termasuk transisi & akhir) + `contact_sheet.py`, baca gambarnya via `read_file` untuk memastikan nol overlap, nol `"Dolphin"`/`"Dolpin"`, teks tajam, dan UI asli utuh 100%.
 
 ---
 
@@ -206,7 +206,7 @@ Jalankan `CHROME=/usr/bin/google-chrome-stable motlab stills` + `contact_sheet.p
 
 - [ ] **Step 4: Verifikasi stills & contact sheet untuk Scenes 7–9**
 
-Jalankan `CHROME=/usr/bin/google-chrome-stable motlab stills` + `contact_sheet.py` pada ketiga scene dan inspeksi visual via `read_file` (pastikan logo resmi Flathub & badge *"Available on Flathub"* tajam & simetris, teks `Proton` bersih tanpa `HyperX`, dan 3 detik terakhir mantap terpusat!).
+Jalankan `CHROME=/usr/bin/google-chrome-stable motlab stills` + `contact_sheet.py` pada ketiga scene dan inspeksi visual via `read_file` (pastikan logo resmi Flathub & badge *"Available on Flathub"* tajam & simetris, teks `Proton` bersih tanpa `Dolphin`, dan 3 detik terakhir mantap terpusat!).
 
 ---
 

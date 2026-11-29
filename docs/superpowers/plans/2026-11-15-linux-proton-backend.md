@@ -2,20 +2,20 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Membangun backend Linux nyata (`hyperx-backend-linux`) beserta ekstensi domain/UI terfokus agar HyperX Gaming Launcher dapat meng-import game `.exe` dari disk, mengunduh otomatis runtime `umu-run` (`steamrt3` & `steamrt4`), mengelola 4 sumber Proton terkini, mengatur isolated & shared prefix secara aman, dan menjalankan game via Proton dengan konfigurasi satu file `config.json`.
+**Goal:** Membangun backend Linux nyata (`dolphin-backend-linux`) beserta ekstensi domain/UI terfokus agar Dolphin Launcher dapat meng-import game `.exe` dari disk, mengunduh otomatis runtime `umu-run` (`steamrt3` & `steamrt4`), mengelola 4 sumber Proton terkini, mengatur isolated & shared prefix secara aman, dan menjalankan game via Proton dengan konfigurasi satu file `config.json`.
 
-**Architecture:** `LinuxBackend` menjalankan runtime Tokio multi-thread internal dan menjembatani panggilan `LauncherBackend` melalui `async_channel` agar selalu kompatibel dengan eksekutor async GPUI. Konfigurasi user dan daftar instalasi disimpan atomik dalam satu file JSON XDG (`config.json` + `.bak`), sementara cache API rilis Proton + `ETag` dipisah di `$XDG_CACHE_HOME/hyperx-launcher/proton_releases.json`.
+**Architecture:** `LinuxBackend` menjalankan runtime Tokio multi-thread internal dan menjembatani panggilan `LauncherBackend` melalui `async_channel` agar selalu kompatibel dengan eksekutor async GPUI. Konfigurasi user dan daftar instalasi disimpan atomik dalam satu file JSON XDG (`config.json` + `.bak`), sementara cache API rilis Proton + `ETag` dipisah di `$XDG_CACHE_HOME/dolphin-launcher/proton_releases.json`.
 
-**Tech Stack:** Rust 2024 workspace, `hyperx-domain` (pure std), `hyperx-backend-api`, `tokio`, `reqwest` (`rustls-tls`, `stream`, `json`), `serde`/`serde_json`, `tar`, `flate2`, `xz2`, `sha2`, `hex`, `walkdir`, `rand`, `shell-words`, GPUI (`gpui-ce`).
+**Tech Stack:** Rust 2024 workspace, `dolphin-domain` (pure std), `dolphin-backend-api`, `tokio`, `reqwest` (`rustls-tls`, `stream`, `json`), `serde`/`serde_json`, `tar`, `flate2`, `xz2`, `sha2`, `hex`, `walkdir`, `rand`, `shell-words`, GPUI (`gpui-ce`).
 
-**Spec:** [docs/superpowers/specs/2026-11-15-linux-proton-backend-design.md](file:///home/budicuy/Dokumen/PROJEK/hyperx-launcher/docs/superpowers/specs/2026-11-15-linux-proton-backend-design.md)
+**Spec:** [docs/superpowers/specs/2026-11-15-linux-proton-backend-design.md](file:///home/budicuy/Dokumen/PROJEK/dolphin-launcher/docs/superpowers/specs/2026-11-15-linux-proton-backend-design.md)
 
 ## Global Constraints
-- `shared/domain` dan `hyperx-backend-api` harus tetap nol dependensi eksternal (`std` only di domain; `async-channel` saja di `backend/api`).
+- `shared/domain` dan `dolphin-backend-api` harus tetap nol dependensi eksternal (`std` only di domain; `async-channel` saja di `backend/api`).
 - Tidak memakai `Proton Official` maupun `Proton-ThirdParty`; 4 grup runner wajib: `UMU-Proton`, `Proton-GE`, `Proton-CachyOS`, `DW-Proton` (primer `dawn.wine` + fallback mirror GitHub `dawn-winery/dwproton-mirror`).
 - Pemilihan `.exe` saat import murni manual via native file manager (`PathInput::new(false, cx)` / `cx.prompt_for_paths`), tanpa pemindaian heuristik otomatis.
 - Penamaan folder isolated prefix wajib `<NAMA_GAME_KAPITAL><10_DIGIT_ACAK>` (contoh `HSR4829103847`); mode shared prefix memakai `<default_prefix_dir>/SHARED` dan mengunci mati penghapusan prefix di UI & backend.
-- Seluruh setinggan user & instalasi disimpan dalam 1 file JSON utama `$XDG_CONFIG_HOME/hyperx-launcher/config.json` (`schema_version = 1`), terpisah dari cache API `~/.cache/hyperx-launcher/proton_releases.json`.
+- Seluruh setinggan user & instalasi disimpan dalam 1 file JSON utama `$XDG_CONFIG_HOME/dolphin-launcher/config.json` (`schema_version = 1`), terpisah dari cache API `~/.cache/dolphin-launcher/proton_releases.json`.
 - HTTP client wajib `reqwest` dengan `rustls-tls` (tanpa bergantung `libssl` sistem), selalu mengirim `User-Agent`, serta memakai `ETag` (`If-None-Match`).
 - Ditunda dari Fase 1: `gamemode`, `mangohud`, `gamescope`, `fps_unlock`, `xxmi_enabled`, full game archive downloader, `copy_authkey` (kembalikan `BackendError::Validation`), dan tombol `Import Another` pada `ManifestsDrawer`.
 - Seluruh task wajib lolos `cargo test` terisolasi (`TempDir` + mock HTTP lokal `127.0.0.1:0`, tanpa koneksi internet nyata) dan `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
@@ -44,8 +44,8 @@
   - `GlobalSettings { ..., pub use_shared_prefix: bool, pub runners_dir: String }`, `GlobalSettingsPatch::use_shared_prefix: Option<bool>`
   - `BackendError::{Io(String), Network(String), Runtime(String)}`
   - `BackendEvent::{RunnersSynced(Vec<RunnerGroup>), GlobalSettingsUpdated(GlobalSettings), ExitRequested}`
-  - `hyperx_domain::catalog::{CatalogSeed, BUILTIN_CATALOG_SEEDS, builtin_catalog_entries() -> Vec<GameEntry>}`
-  - `hyperx_domain::settings::format_prefix_folder_name(game_id_or_name: &str, random_10_digits: u64) -> String`
+  - `dolphin_domain::catalog::{CatalogSeed, BUILTIN_CATALOG_SEEDS, builtin_catalog_entries() -> Vec<GameEntry>}`
+  - `dolphin_domain::settings::format_prefix_folder_name(game_id_or_name: &str, random_10_digits: u64) -> String`
 
 - [ ] **Step 1: Tulis unit test gagal di `shared/domain/tests/domain_models.rs`**
   Tambahkan test `prefix_folder_naming_and_imported_button_type()` dan `builtin_catalog_and_new_events_work()`:
@@ -57,7 +57,7 @@
   - Assert `builtin_catalog_entries()` mengembalikan 5 game (`genshin`, `hsr`, `zzz`, `wuwa`, `endfield`) dan varian `BackendError::Io`, `Network`, `Runtime` serta `BackendEvent::{RunnersSynced, GlobalSettingsUpdated, ExitRequested}` dapat dibentuk dan dibandingkan.
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-domain --test domain_models`
+  Run: `cargo test -p dolphin-domain --test domain_models`
   Expected: FAIL dengan error kompilasi fungsi/field belum ada.
 
 - [ ] **Step 3: Implementasikan perluasan domain & katalog bersama di `shared/domain`**
@@ -67,12 +67,12 @@
   - Perbarui `shared/domain/src/events.rs`: tambah `BackendError::{Io(String), Network(String), Runtime(String)}` dengan `Display` rapi, serta 3 varian `BackendEvent` baru.
 
 - [ ] **Step 4: Perbarui `backend/mock` memakai `BUILTIN_CATALOG_SEEDS` & struct fields baru**
-  - Refaktor `backend/mock/src/fixtures.rs` agar memakai `BUILTIN_CATALOG_SEEDS` dari `hyperx-domain` (hilangkan duplikasi seed), isi field baru `executable_path`, `use_shared_prefix`, `runners_dir`.
+  - Refaktor `backend/mock/src/fixtures.rs` agar memakai `BUILTIN_CATALOG_SEEDS` dari `dolphin-domain` (hilangkan duplikasi seed), isi field baru `executable_path`, `use_shared_prefix`, `runners_dir`.
   - Di `backend/mock/src/lib.rs`: simpan `executable_path` saat `add_install`/`update_install_setting`, emit `BackendEvent::GlobalSettingsUpdated(state.global_settings.clone())` di `update_global_settings`.
   - Perbarui struct literals di `backend/mock/tests/mock_scenarios.rs`.
 
 - [ ] **Step 5: Jalankan test domain & mock**
-  Run: `cargo test -p hyperx-domain -p hyperx-backend-mock`
+  Run: `cargo test -p dolphin-domain -p dolphin-backend-mock`
   Expected: PASS seluruh test tanpa warning.
 
 - [ ] **Step 6: Commit**
@@ -102,12 +102,12 @@
   - `DownloadGameModal::set_game(..., use_shared_prefix: bool, cx: &mut Context<Self>)`
 
 - [ ] **Step 1: Tulis unit test gagal di `frontend/ui_shell/tests/`**
-  - Di `pages_state.rs`: tambah `resolve_runner_family_directory_prefers_runners_dir_over_install_dir()` (memastikan saat `runners_dir` diisi `"/home/user/.local/share/hyperx-launcher/runners"` dan `default_install_dir` diset ke `"/mnt/nvme/Games"`, hasilnya `"/home/user/.local/share/hyperx-launcher/runners/Proton-GE"`, serta fallback ke `runner_family_directory` saat `runners_dir` kosong); perbarui `SettingsSyncDiff` test untuk `use_shared_prefix`.
+  - Di `pages_state.rs`: tambah `resolve_runner_family_directory_prefers_runners_dir_over_install_dir()` (memastikan saat `runners_dir` diisi `"/home/user/.local/share/dolphin-launcher/runners"` dan `default_install_dir` diset ke `"/mnt/nvme/Games"`, hasilnya `"/home/user/.local/share/dolphin-launcher/runners/Proton-GE"`, serta fallback ke `runner_family_directory` saat `runners_dir` kosong); perbarui `SettingsSyncDiff` test untuk `use_shared_prefix`.
   - Di `store_and_assets.rs`: tambah test `dispatch_backend_event_sync` untuk `RunnersSynced`, `GlobalSettingsUpdated`, dan `ExitRequested -> DispatchTarget::Exit`.
   - Di `home_overlays_format.rs`: tambah helper formatter versi `format_install_version_badge(ver: &str) -> String` dan uji `"Imported"` -> `"Imported"` (tanpa awalan `"v"`), `"7.2.0"` -> `"v7.2.0"`.
 
 - [ ] **Step 2: Jalankan test UI shell untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-ui-shell --tests`
+  Run: `cargo test -p dolphin-ui-shell --tests`
   Expected: FAIL dengan missing functions/fields.
 
 - [ ] **Step 3: Perbarui state helpers & dispatcher di `frontend/ui_shell`**
@@ -125,7 +125,7 @@
   - `home_overlays.rs`: pakai `format_install_version_badge(installed_ver)`.
 
 - [ ] **Step 5: Perbarui literal struct pada file test `ui_shell/tests/` & verifikasi semua test + clippy lolos**
-  Run: `cargo test -p hyperx-ui-shell && cargo clippy -p hyperx-ui-shell --all-targets -- -D warnings`
+  Run: `cargo test -p dolphin-ui-shell && cargo clippy -p dolphin-ui-shell --all-targets -- -D warnings`
   Expected: PASS 100%, 0 warnings.
 
 - [ ] **Step 6: Commit**
@@ -144,7 +144,7 @@
 - Test: unit tests tersemat / `backend/linux/tests/store_and_prefix.rs`
 
 **Interfaces:**
-- Consumes: `hyperx-domain`, `hyperx-backend-api`
+- Consumes: `dolphin-domain`, `dolphin-backend-api`
 - Produces:
   - `LinuxDirs { pub config_dir: PathBuf, pub data_dir: PathBuf, pub cache_dir: PathBuf, pub umu_data_dir: PathBuf }` (`resolve_from_env()`, `ensure_base_directories(&self) -> std::io::Result<()>`)
   - `LinuxBackendConfig { pub dirs: LinuxDirs, pub umu_releases_url: String, pub umu_proton_releases_url: String, pub proton_ge_releases_url: String, pub proton_cachyos_releases_url: String, pub dwproton_releases_url: String, pub dwproton_mirror_url: String, pub runner_cache_ttl: Duration }`
@@ -160,18 +160,18 @@
   - Uji **Review Focus #3 (hard guard uninstall shared prefix)**: `validate_prefix_removal` menolak (`Err`/`false`) bila `use_shared_prefix == true`, **atau** ada install lain dengan path kanonik sama (meskipun `use_shared_prefix == false`), **atau** path mengarah ke `/`, `$HOME`, atau `default_prefix_dir`; dan mengizinkan bila terisolasi unik.
 
 - [ ] **Step 2: Jalankan test crate baru untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-backend-linux --test store_and_prefix`
+  Run: `cargo test -p dolphin-backend-linux --test store_and_prefix`
   Expected: FAIL (`unresolved module` / fungsi belum diimplementasikan).
 
 - [ ] **Step 3: Implementasikan `paths.rs`, `fs_ops.rs`, `store.rs`, dan `prefix.rs`**
-  - Daftarkan `hyperx-backend-linux = { path = "backend/linux" }` pada `[workspace.dependencies]` root `Cargo.toml`.
+  - Daftarkan `dolphin-backend-linux = { path = "backend/linux" }` pada `[workspace.dependencies]` root `Cargo.toml`.
   - Di `paths.rs`, implementasikan `ensure_base_directories` untuk membuat `config_dir`, `data_dir/games`, `data_dir/prefixes`, `data_dir/runners/{UMU-Proton,Proton-GE,Proton-CachyOS,DW-Proton}`, serta `cache_dir/tmp` agar tombol **Open Folder** di panel Runners langsung bekerja meski belum ada versi terpasang.
   - Pastikan semua write memakai pola temp-file -> `sync_all()` -> backup `.bak` -> `rename` (fallback ke `create_dir_all` di parent).
   - `calculate_dir_size_bytes` menggunakan `walkdir::WalkDir::new(root).follow_links(false)` dengan mengabaikan `Err` izin akses per entry (`filter_map(Result::ok)`) agar izin error sebagian tidak menggagalkan kalkulasi seluruh folder.
   - Pastikan `serde` hanya dipakai di DTO `store.rs` (`ConfigFileSchema`), bukan di `shared/domain`.
 
 - [ ] **Step 4: Jalankan test & verifikasi pass**
-  Run: `cargo test -p hyperx-backend-linux --test store_and_prefix`
+  Run: `cargo test -p dolphin-backend-linux --test store_and_prefix`
   Expected: PASS seluruh test.
 
 - [ ] **Step 5: Commit**
@@ -203,16 +203,16 @@
   - Uji arsip `umu-launcher` tanpa binary `umu-run` atau arsip dengan entry `../escape` -> ditolak bersih tanpa file bocor keluar staging.
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-backend-linux --test runtime_bootstrap`
+  Run: `cargo test -p dolphin-backend-linux --test runtime_bootstrap`
   Expected: FAIL (`runtime` modul belum ada).
 
 - [ ] **Step 3: Implementasikan `backend/linux/src/runtime.rs`**
   - Cek `python3 --version` via `tokio::process::Command` (bisa di-skip/mock via test helper atau pakai `/usr/bin/env python3` — catatan: pada test unit stub, pastikan host test memiliki `python3` atau izinkan opsi `skip_python_check: bool` di internal config test hanya bila CI container minimalis).
-  - Fetch rilis zipapp terbaru (`User-Agent: hyperx-launcher/0.1`), pilih asset `*-zipapp.tar` (atau `.tar.gz`/`.tar.xz` yang mengandung `zipapp`), ekstrak aman ke staging temp dir (tolak `..`, absolut, symlink keluar root), temukan file `umu-run`, `chmod 0o755`, pindah atomik ke `<data_dir>/runtime/umu/umu-run`.
+  - Fetch rilis zipapp terbaru (`User-Agent: dolphin-launcher/0.1`), pilih asset `*-zipapp.tar` (atau `.tar.gz`/`.tar.xz` yang mengandung `zipapp`), ekstrak aman ke staging temp dir (tolak `..`, absolut, symlink keluar root), temukan file `umu-run`, `chmod 0o755`, pindah atomik ke `<data_dir>/runtime/umu/umu-run`.
   - Pre-warm `steamrt3` (`UMU_NO_PROTON=1`, `PROTONPATH=umu-sniper`, `XDG_DATA_HOME=<umu_parent>`) jika `<umu_data_dir>/steamrt3` kosong/belum ada, diikuti `steamrt4` (`UMU_NO_PROTON=1`, `PROTONPATH=umu-steamrt4`). Lindungi dengan `tokio::sync::OnceCell` / `Mutex` agar panggilan bootstrap & play serentak menunggu proses yang sama tanpa mengunduh dua kali.
 
 - [ ] **Step 4: Jalankan test & verifikasi pass**
-  Run: `cargo test -p hyperx-backend-linux --test runtime_bootstrap`
+  Run: `cargo test -p dolphin-backend-linux --test runtime_bootstrap`
   Expected: PASS seluruh test.
 
 - [ ] **Step 5: Commit**
@@ -246,7 +246,7 @@
   - Uji **Review Focus #5 (GitHub 403 rate-limit / offline + scan runner lokal)**: siapkan 1 runner ter-install manual di disk `<data_dir>/runners/Proton-GE/GE-Custom-Local/proton` yang tidak ada di API + endpoint GitHub mengembalikan `403` sementara cache tersedia -> `load_cached_with_disk` dan `refresh_remote` tidak panic, menandai `ConnectivityStatus::Limited`/`Offline`, dan `GE-Custom-Local` tetap muncul `installed: true`.
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-backend-linux --test proton_catalog`
+  Run: `cargo test -p dolphin-backend-linux --test proton_catalog`
   Expected: FAIL (`proton_catalog` belum ada).
 
 - [ ] **Step 3: Implementasikan `backend/linux/src/proton_catalog.rs`**
@@ -254,7 +254,7 @@
   - Pemindai disk `<data_dir>/runners/<GroupName>/<Version>/` yang memvalidasi adanya file `proton` di dalamnya, lalu men-merge hasil disk dengan cache API agar runner terpasang selalu bertanda `installed = true`.
 
 - [ ] **Step 4: Jalankan test & verifikasi pass**
-  Run: `cargo test -p hyperx-backend-linux --test proton_catalog`
+  Run: `cargo test -p dolphin-backend-linux --test proton_catalog`
   Expected: PASS seluruh test.
 
 - [ ] **Step 5: Commit**
@@ -289,7 +289,7 @@
   - Uji `remove`: menghapus `<data_dir>/runners/<GroupName>/<version>/` dengan bersih.
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-backend-linux --test proton_installer`
+  Run: `cargo test -p dolphin-backend-linux --test proton_installer`
   Expected: FAIL (`proton_installer` belum ada).
 
 - [ ] **Step 3: Implementasikan `backend/linux/src/proton_installer.rs`**
@@ -299,7 +299,7 @@
   - Ekstraksi `.tar.gz` (`flate2::read::GzDecoder`) dan `.tar.xz` (`xz2::read::XzDecoder`) di `tokio::task::spawn_blocking`: inspeksi tiap `entry.path()` dan `link_name()` dari segala komponen `Component::ParentDir` (`..`), `Component::RootDir`, maupun symlink keluar dir tujuan sebelum mengekstrak; flatten bila hanya terdapat 1 direktori induk tunggal yang berisi `proton`, lalu `rename` / move ke `<data_dir>/runners/<GroupName>/<version>/`.
 
 - [ ] **Step 4: Jalankan test & verifikasi pass**
-  Run: `cargo test -p hyperx-backend-linux --test proton_installer`
+  Run: `cargo test -p dolphin-backend-linux --test proton_installer`
   Expected: PASS seluruh test.
 
 - [ ] **Step 5: Commit**
@@ -335,7 +335,7 @@
   - Uji `exit_after_launch = true`: memancarkan `RunningState::Running` lalu segera memancarkan `BackendEvent::ExitRequested` (sebelum launcher menutup proses game yang di-detach).
 
 - [ ] **Step 2: Jalankan test untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-backend-linux --test launch_engine`
+  Run: `cargo test -p dolphin-backend-linux --test launch_engine`
   Expected: FAIL (`launcher` modul belum ada).
 
 - [ ] **Step 3: Implementasikan `backend/linux/src/launcher.rs`**
@@ -343,7 +343,7 @@
   - Spawn lewat `tokio::process::Command`, `.stdin(Stdio::null())`, tangkap stdout/stderr terbatas ke ring buffer 64 KiB / 200 baris terakhir bila `exit_after_launch == false`; saat `exit_after_launch == true`, set `.stdin/.stdout/.stderr(Stdio::null())` dan `.process_group(0)` (`std::os::unix::process::CommandExt` aman tanpa `unsafe`) agar child terisolasi dan tidak menerima sinyal keluar dari launcher.
 
 - [ ] **Step 4: Jalankan test & verifikasi pass**
-  Run: `cargo test -p hyperx-backend-linux --test launch_engine`
+  Run: `cargo test -p dolphin-backend-linux --test launch_engine`
   Expected: PASS seluruh test.
 
 - [ ] **Step 5: Commit**
@@ -363,7 +363,7 @@
 **Interfaces:**
 - Consumes: Semua modul internal Tasks 3–7 (`paths`, `fs_ops`, `store`, `prefix`, `runtime`, `proton_catalog`, `proton_installer`, `launcher`)
 - Produces:
-  - `pub struct LinuxBackend` (`new() -> Result<Self, BackendError>`, `with_config(config: LinuxBackendConfig) -> Result<Self, BackendError>`) mengimplementasikan penuh trait `LauncherBackend` (`hyperx_backend_api::LauncherBackend`).
+  - `pub struct LinuxBackend` (`new() -> Result<Self, BackendError>`, `with_config(config: LinuxBackendConfig) -> Result<Self, BackendError>`) mengimplementasikan penuh trait `LauncherBackend` (`dolphin_backend_api::LauncherBackend`).
 
 - [ ] **Step 1: Tulis failing integration tests di `backend/linux/tests/linux_backend_e2e.rs`**
   - Setup `TempDir` + mock HTTP lokal + fake `umu-run` tarball + fake `Proton-GE` tarball.
@@ -375,7 +375,7 @@
   - Uji `copy_authkey` mengembalikan `Err(BackendError::Validation(_))`.
 
 - [ ] **Step 2: Jalankan test end-to-end untuk memverifikasi gagal**
-  Run: `cargo test -p hyperx-backend-linux --test linux_backend_e2e`
+  Run: `cargo test -p dolphin-backend-linux --test linux_backend_e2e`
   Expected: FAIL (`LinuxBackend` trait methods masih stub/unimplemented).
 
 - [ ] **Step 3: Implementasikan penuh `LinuxBackend` dan `impl LauncherBackend for LinuxBackend`**
@@ -384,7 +384,7 @@
   - Implementasikan seluruh sisa method trait secara bersih: `select_install`, `reorder_installs`, `update_install_setting`, `remove_install` (validasi `acknowledged` + hard guard prefix + jaga konsistensi `selected_install_id`), `trigger_game_action` (hanya `Launch` aktif; lainnya kembalikan `BackendError::Validation` Fase 1), `install_runner`, `remove_runner` (cek tidak dipakai launch aktif), `update_global_settings` (emit `GlobalSettingsUpdated` + `Toast`), `open_external` (`xdg-open` detached pada URL/OpenDir), `copy_authkey` / `queue_command` / `add_repository` / `toggle_manifest` (Fase 1 `Validation` jelas), `subscribe_events`.
 
 - [ ] **Step 4: Jalankan seluruh test `backend/linux` & clippy**
-  Run: `cargo test -p hyperx-backend-linux && cargo clippy -p hyperx-backend-linux --all-targets -- -D warnings`
+  Run: `cargo test -p dolphin-backend-linux && cargo clippy -p dolphin-backend-linux --all-targets -- -D warnings`
   Expected: PASS seluruh test dan 0 warnings.
 
 - [ ] **Step 5: Commit**
@@ -402,8 +402,8 @@
 - Read/Update if needed: `README.md` (opsional: 1-2 baris catatan flag `--mock-preset` vs default real backend bila diperlukan — cek agar tetap akurat dengan script `dev.sh`)
 
 **Interfaces:**
-- Consumes: Task 8 (`hyperx_backend_linux::LinuxBackend`), Task 2 (`frontend/ui_shell`)
-- Produces: Binary produksi `hyperx-launcher` memakai `LinuxBackend::new()` secara default; mode development `dev-mock` tetap tersedia lewat `--features dev-mock` dan `./dev.sh`.
+- Consumes: Task 8 (`dolphin_backend_linux::LinuxBackend`), Task 2 (`frontend/ui_shell`)
+- Produces: Binary produksi `dolphin-launcher` memakai `LinuxBackend::new()` secara default; mode development `dev-mock` tetap tersedia lewat `--features dev-mock` dan `./dev.sh`.
 
 - [ ] **Step 1: Tulis/verifikasi test unit seleksi mode CLI di `frontend/app/src/main.rs`**
   Tambahkan unit test kecil untuk parser argumen CLI di `main.rs` (`parse_cli_mode`):
@@ -412,13 +412,13 @@
   - Dengan `--help` -> menampilkan bantuan pemakaian tanpa panic.
 
 - [ ] **Step 2: Jalankan test `frontend/app` sebelum perubahan untuk verifikasi baseline / failing test**
-  Run: `cargo test -p hyperx-launcher`
+  Run: `cargo test -p dolphin-launcher`
   Expected: FAIL pada fungsi `parse_cli_mode` yang baru ditambahkan di test.
 
 - [ ] **Step 3: Implementasikan switch `LinuxBackend` vs `MockBackend` di `frontend/app` dan `dev.sh`**
-  - Di `frontend/app/Cargo.toml`: tambahkan `hyperx-backend-linux = { workspace = true }`, ubah `default = []`, `dev-mock = ["dep:hyperx-backend-mock"]`, `hyperx-backend-mock = { workspace = true, optional = true }`.
+  - Di `frontend/app/Cargo.toml`: tambahkan `dolphin-backend-linux = { workspace = true }`, ubah `default = []`, `dev-mock = ["dep:dolphin-backend-mock"]`, `dolphin-backend-mock = { workspace = true, optional = true }`.
   - Di `frontend/app/src/main.rs`: konstruksi `Arc::new(LinuxBackend::new()...)` secara default; hanya konstruksi `MockBackend` saat `#[cfg(feature = "dev-mock")]` dan flag `--mock-preset` diberikan; jika `--mock-preset` dilewatkan tanpa feature `dev-mock`, cetak error CLI yang jelas dan exit non-zero.
-  - Perbarui `dev.sh`: saat berjalan default (mock mode), jalankan `cargo run -p hyperx-launcher --features dev-mock -- "${APP_ARGS[@]}"`; dukung `./dev.sh --real` untuk menjalankan backend Linux nyata tanpa `--features dev-mock`.
+  - Perbarui `dev.sh`: saat berjalan default (mock mode), jalankan `cargo run -p dolphin-launcher --features dev-mock -- "${APP_ARGS[@]}"`; dukung `./dev.sh --real` untuk menjalankan backend Linux nyata tanpa `--features dev-mock`.
 
 - [ ] **Step 4: Verifikasi seluruh workspace (debug, `--all-features`, clippy, dan release binary)**
   Run:
@@ -426,14 +426,14 @@
   2. `cargo clippy --workspace --all-targets --all-features -- -D warnings`
   3. `cargo test --workspace`
   4. `cargo test --workspace --all-features`
-  5. `cargo build --release -p hyperx-launcher`
+  5. `cargo build --release -p dolphin-launcher`
   6. `./dev.sh --help`
-  Expected: SEMUA perintah EXIT 0, nol test terlewati/gagal, nol warning clippy, binary `target/release/hyperx-launcher` terbentuk tanpa error.
+  Expected: SEMUA perintah EXIT 0, nol test terlewati/gagal, nol warning clippy, binary `target/release/dolphin-launcher` terbentuk tanpa error.
 
 - [ ] **Step 5: Commit**
   ```bash
   git add Cargo.toml frontend/app dev.sh
-  git commit -m "feat(app): hubungkan hyperx-backend-linux sebagai backend default produksi"
+  git commit -m "feat(app): hubungkan dolphin-backend-linux sebagai backend default produksi"
   ```
 
 ---
@@ -442,4 +442,4 @@
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - `cargo test --workspace --all-features`
-- `cargo build --release -p hyperx-launcher`
+- `cargo build --release -p dolphin-launcher`

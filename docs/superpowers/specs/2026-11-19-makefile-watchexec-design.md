@@ -15,11 +15,11 @@ Memindahkan orkestrasi mode pengembangan (*watching*, *fresh reset*, testing, li
    - `make dev`: menjalankan `watchexec` dengan restart otomatis (`-r`) memantau `frontend`, `backend`, `shared`, `assets`, dan `Cargo.toml` untuk ekstensi `rs,toml,svg,webp,ttf,png,jpg`, lalu menjalankan `cargo run`.
    - `make fresh`: mereset state XDG & UMU launcher **sekali** langsung lewat shell di `Makefile` (menghormati `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME` atau fallback `$HOME`), lalu langsung memanggil `make dev` sehingga reset tidak terulang setiap kali file disimpan.
      - Target direktori/file yang dihapus:
-       - `$XDG_CONFIG_HOME/hyperx-launcher` (fallback `~/.config/hyperx-launcher`)
-       - `$XDG_DATA_HOME/hyperx-launcher/{runners,prefixes,runtime,downloads,active-session.json}` (fallback `~/.local/share/...`)
+       - `$XDG_CONFIG_HOME/dolphin-launcher` (fallback `~/.config/dolphin-launcher`)
+       - `$XDG_DATA_HOME/dolphin-launcher/{runners,prefixes,runtime,downloads,active-session.json}` (fallback `~/.local/share/...`)
        - `$XDG_DATA_HOME/umu/{steamrt3,steamrt4}` (fallback `~/.local/share/...`)
-       - `$XDG_CACHE_HOME/hyperx-launcher` (fallback `~/.cache/hyperx-launcher`)
-       - `$XDG_STATE_HOME/hyperx-launcher` (fallback `~/.local/state/hyperx-launcher`)
+       - `$XDG_CACHE_HOME/dolphin-launcher` (fallback `~/.cache/dolphin-launcher`)
+       - `$XDG_STATE_HOME/dolphin-launcher` (fallback `~/.local/state/dolphin-launcher`)
    - `make test`: `cargo test --workspace`
    - `make clippy`: `cargo clippy --workspace --all-targets -- -D warnings`
    - `make build`: `cargo build --workspace`
@@ -27,7 +27,7 @@ Memindahkan orkestrasi mode pengembangan (*watching*, *fresh reset*, testing, li
 
 3. **Pembersihan Kode Lama**
    - Menghapus `frontend/app/src/watch.rs` dan `frontend/app/src/fresh.rs`, serta deklarasi `pub mod watch;` dan `pub mod fresh;` di `frontend/app/src/lib.rs`.
-   - Menghapus blok `--fresh` dan `!cli.no_watch` / `HYPERX_NO_WATCH` di `frontend/app/src/main.rs` beserta unit test terkait.
+   - Menghapus blok `--fresh` dan `!cli.no_watch` / `DOLPHIN_NO_WATCH` di `frontend/app/src/main.rs` beserta unit test terkait.
    - Menghapus `--fresh`, `--no-watch`, serta field `fresh` dan `no_watch` dari `CliArgs` dan `HELP_TEXT` di `frontend/app/src/cli.rs`, serta memperbarui test di `frontend/app/tests/cli_and_startup.rs`.
    - Menghapus `[alias] fresh` dari `.cargo/config.toml` (tetap mempertahankan `rustflags` linker `lld`).
    - Menghapus dependensi `notify` (dan `libc` dari `frontend/app/Cargo.toml` jika tidak dipakai di luar `watch.rs`; serta dari root `Cargo.toml` jika tidak dipakai crate lain).

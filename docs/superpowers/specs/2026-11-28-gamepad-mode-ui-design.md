@@ -1,15 +1,15 @@
-# Desain Gamepad Mode UI — HyperX Gaming Launcher
+# Desain Gamepad Mode UI — Dolphin Launcher
 
 - **Tanggal:** 2026-11-28
 - **Status:** Draft untuk Persetujuan Desain (`<HARD-GATE>`)
-- **Repositori Target:** `/home/budicuy/Dokumen/PROJEK/hyperx-launcher`
+- **Repositori Target:** `/home/budicuy/Dokumen/PROJEK/dolphin-launcher`
 - **Referensi Mockup Visual Final:** `.superpowers/brainstorm/gamepad-ui/content/gamepad-ui-mockup-v20.html`
 
 ---
 
 ## 1. Latar Belakang & Tujuan
 
-HyperX Gaming Launcher saat ini memiliki antarmuka **Classic Desktop Mode** (sidebar vertikal kiri + `HomeOverlaysView` + `DynamicIsland` atas + modal popup) yang sudah mendukung input controller dasar. Fitur baru ini menambahkan **Gamepad Mode UI** — antarmuka bergaya konsol/handheld (terinspirasi **PS5 × SteamOS Big Picture**) yang dapat dinyalakan atau dimatikan secara instan melalui toggle manual di **Settings** tanpa mengganggu atau mengubah **Classic Desktop Mode**.
+Dolphin Launcher saat ini memiliki antarmuka **Classic Desktop Mode** (sidebar vertikal kiri + `HomeOverlaysView` + `DynamicIsland` atas + modal popup) yang sudah mendukung input controller dasar. Fitur baru ini menambahkan **Gamepad Mode UI** — antarmuka bergaya konsol/handheld (terinspirasi **PS5 × SteamOS Big Picture**) yang dapat dinyalakan atau dimatikan secara instan melalui toggle manual di **Settings** tanpa mengganggu atau mengubah **Classic Desktop Mode**.
 
 ### Tujuan Utama
 1. Menyediakan tampilan konsol *couch/handheld-first* yang bersih, penuh karya seni (*artwork-first*), dengan navigasi 100% lancar via **Gamepad**, **Keyboard**, maupun **Mouse**.
@@ -28,7 +28,7 @@ HyperX Gaming Launcher saat ini memiliki antarmuka **Classic Desktop Mode** (sid
 ## 2. Pengalaman Pengguna & Tata Letak Visual (Terkunci dari Mockup v20)
 
 ### 2.1 Top Status Bar
-- **Kiri atas:** 100% kosong dan terbuka menampilkan video/artwork latar (tanpa logo, tanpa teks/badge `HyperX Launcher` atau `GAMEPAD MODE`).
+- **Kiri atas:** 100% kosong dan terbuka menampilkan video/artwork latar (tanpa logo, tanpa teks/badge `Dolphin Launcher` atau `GAMEPAD MODE`).
 - **Kanan atas:** Cluster status ringkas saja:
   1. Chip **Downloads** (ikon `download.svg` + badge jumlah item aktif/antre saat > 0) → membuka Top Slide-Down Downloads Drawer.
   2. Chip **Settings** (ikon `settings.svg`) → membuka Left Slide-In Settings Sidebar Overlay.
@@ -41,7 +41,7 @@ HyperX Gaming Launcher saat ini memiliki antarmuka **Classic Desktop Mode** (sid
   - Kanan: **Judul Game + Deskripsi singkat SAJA** (tanpa pill status `Ready to Play`/`Update`, tanpa versi, tanpa install size, tanpa shader size, dan tanpa teks instruksi tombol).
 - **Carousel Horizontal 1 Baris (Wide Poster Cards, Rasio 16:10):**
   - Membentang horizontal ke kanan dari kartu pertama hingga kartu terakhir **`+ Add / Import Game`** (membuka `DownloadGameModal` / alur impor).
-  - Kartu yang terfokus membesar mulus (`248×155` → `356×222`, skala via token) dengan border glow warna aksen HyperX aktif.
+  - Kartu yang terfokus membesar mulus (`248×155` → `356×222`, skala via token) dengan border glow warna aksen Dolphin aktif.
   - Isi kartu HANYA: poster artwork (thumbnail ter-cache dari media/frame pertama game, dengan fallback gradient + ikon game), gradient scrim bawah, ikon game kecil, dan judul game (tanpa badge versi dan tanpa teks CTA).
 
 ### 2.3 Transisi Shared-Element Card-Expand Morph (`Home` ↔ `Detail`)
@@ -140,7 +140,7 @@ flowchart TD
    - Perluas `CachedGameMedia` dengan `pub image_path: Option<PathBuf>` dan unduh `image_url` juga saat tersedia (terpisah dari `video_path`), serta tambahkan `pub poster_image_path: Option<String>` pada `InstallCard` & `GameEntry`. Jika game hanya punya video lokal tanpa `image_url`, fallback otomatis mengekstrak 1 frame poster ringan ke cache atau memakai gradient + ikon game.
 
 ### 3.2 Mesin Audio PS5 Native (`crates/ui-sfx`)
-- Crate workspace baru: **`crates/ui-sfx`** (`hyperx-ui-sfx`), menggunakan `rodio` (default-features dimatikan, hanya backend output PCM raw + `SamplesBuffer`, tanpa decoder MP3/FLAC/Vorbis agar kompilasi cepat dan biner tetap ramping).
+- Crate workspace baru: **`crates/ui-sfx`** (`dolphin-ui-sfx`), menggunakan `rodio` (default-features dimatikan, hanya backend output PCM raw + `SamplesBuffer`, tanpa decoder MP3/FLAC/Vorbis agar kompilasi cepat dan biner tetap ramping).
 - **Enum publik:**
   ```rust
   #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,7 +160,7 @@ flowchart TD
   - `set_enabled(bool)` terikat langsung ke `session.global_settings.ui_sound_effects`.
 
 ### 3.3 Headless State Machine (`crates/gamepad-ui-ctrl`)
-- Crate workspace baru pure-Rust tanpa dependensi GPUI: **`crates/gamepad-ui-ctrl`** (`hyperx-gamepad-ui-ctrl`).
+- Crate workspace baru pure-Rust tanpa dependensi GPUI: **`crates/gamepad-ui-ctrl`** (`dolphin-gamepad-ui-ctrl`).
 - Mengelola seluruh transisi state & navigasi sehingga 100% bisa diuji deterministik lewat unit test:
   - `GamepadSurface`: `Home` | `Detail` | `DownloadsDrawer` | `SettingsDrawer`
   - `CardMorphState`: `Closed` | `Expanding { from_rect, progress_gen }` | `Open` | `Collapsing { to_rect, progress_gen }`
@@ -179,7 +179,7 @@ flowchart TD
 - **Poster Artwork Kartu 16:10:**
   - Setiap kartu game di Home Carousel merender `poster_image_path` (dari `CachedGameMedia.image_path` yang kini selalu diunduh paralel dengan video, atau fallback frame pertama ter-cache / gradient + ikon game) sehingga kartu tajam tanpa menjalankan banyak decoder video bersamaan.
 - **Ikon SVG Baru di `assets/icons/`:**
-  - Memanfaatkan 17 SVG eksisting dan menambahkan SVG Lucide-style baru yang diperlukan (`globe.svg`, `youtube.svg`, `discord.svg`, `instagram.svg`, `shield-check.svg`, `sliders.svg`, `gamepad.svg`, `volume-2.svg`, `volume-x.svg`, `external-link.svg`, `clock.svg`, `layers.svg`, `hard-drive.svg`) — otomatis ter-embed lewat `HyperxAssets` (`rust-embed`).
+  - Memanfaatkan 17 SVG eksisting dan menambahkan SVG Lucide-style baru yang diperlukan (`globe.svg`, `youtube.svg`, `discord.svg`, `instagram.svg`, `shield-check.svg`, `sliders.svg`, `gamepad.svg`, `volume-2.svg`, `volume-x.svg`, `external-link.svg`, `clock.svg`, `layers.svg`, `hard-drive.svg`) — otomatis ter-embed lewat `DolphinAssets` (`rust-embed`).
 - **Design System Tokens (`components/src/tokens.rs`):**
   - Mengikuti pola ketat eksisting: primitif di `RootPalette`, dimensi `*_px: f32` + helper `const fn ...() -> Pixels` di `ScaleTokens`, radius kartu `16px` baru di `RadiusTokens` (`card_gamepad` / `RADIUS_CARD_GAMEPAD_PX`), warna scrim/glass di `ColorTokens`, serta `ANIM_CARD_MORPH_MS = 360` & `ANIM_DRAWER_SLIDE_MS = 300` di `MotionTokens`. Zero raw `hsla(`/`rgb(`/`rgba(`/`px(` di luar `components/src/tokens.rs`.
 
@@ -213,4 +213,4 @@ flowchart TD
    - `cargo clippy --workspace --all-targets -- -D warnings` (0 warnings).
    - `cargo test --workspace` (100% pass).
    - Audit token: zero raw `hsla(`, `rgb(`, `rgba(`, atau `px(` di luar `components/src/tokens.rs`.
-   - `cargo build --release` sukses dan biner terinstal ke `/usr/local/bin/hyperx-launcher` setelah semua verifikasi lulus.
+   - `cargo build --release` sukses dan biner terinstal ke `/usr/local/bin/dolphin-launcher` setelah semua verifikasi lulus.
