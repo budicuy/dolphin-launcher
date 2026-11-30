@@ -450,21 +450,36 @@ fn file_matches_entry(path: &Path, entry: &NteLauncherFileEntry) -> Result<bool,
     Ok(md5_hex(&bytes) == entry.md5)
 }
 
-fn extract_first_zip_entry(zip_bytes: &[u8], rel_path: &str) -> Result<Vec<u8>, BackendError> {
+const MAX_ZIP_EXTRACT_BYTES: u64 = 64 * 1024 * 1024;
+
+fn extract_first_zip_entry(
+    zip_bytes: &[u8],
+    rel_path: &str,
+    expected_size: u64,
+) -> Result<Vec<u8>, BackendError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).map_err(|e| {
         BackendError::Validation(format!("Invalid zip archive for {rel_path}: {e}"))
     })?;
+    let max_bytes = expected_size.max(MAX_ZIP_EXTRACT_BYTES);
     for idx in 0..archive.len() {
-        let mut file = archive.by_index(idx).map_err(|e| {
+        let file = archive.by_index(idx).map_err(|e| {
             BackendError::Validation(format!("Failed reading zip entry for {rel_path}: {e}"))
         })?;
-        if file.is_dir() {
+        if !file.is_file() {
             continue;
         }
-        let mut out = Vec::with_capacity(file.size() as usize);
-        file.read_to_end(&mut out).map_err(|e| {
-            BackendError::Validation(format!("Failed extracting zip entry for {rel_path}: {e}"))
-        })?;
+        let capacity_hint = file.size().min(max_bytes).min(16 * 1024 * 1024) as usize;
+        let mut out = Vec::with_capacity(capacity_hint);
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut out)
+            .map_err(|e| {
+                BackendError::Validation(format!("Failed extracting zip entry for {rel_path}: {e}"))
+            })?;
+        if out.len() as u64 > max_bytes {
+            return Err(BackendError::Validation(format!(
+                "Extracted zip entry for {rel_path} exceeds safe size limit ({max_bytes} bytes)"
+            )));
+        }
         return Ok(out);
     }
     Err(BackendError::Validation(format!(
@@ -642,8 +657,11 @@ where
                         entry_for_extract.rel_path
                     )));
                 }
-                let extracted =
-                    extract_first_zip_entry(&zip_bytes, &entry_for_extract.rel_path)?;
+                let extracted = extract_first_zip_entry(
+                    &zip_bytes,
+                    &entry_for_extract.rel_path,
+                    entry_for_extract.size,
+                )?;
                 if !entry_for_extract.md5.is_empty()
                     && md5_hex(&extracted) != entry_for_extract.md5
                 {
