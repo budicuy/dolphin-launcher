@@ -192,7 +192,7 @@ async fn bootstrap_inherits_channel_from_meta_json_when_config_unset() {
     write_install_meta(
         &layout.meta_file,
         &InstallMeta {
-            channel: UpdateChannel::Rolling,
+            channel: UpdateChannel::Beta,
             version: "0.1.0".to_string(),
             commit_sha: "abc1234".to_string(),
             managed_by: "installer".to_string(),
@@ -205,8 +205,44 @@ async fn bootstrap_inherits_channel_from_meta_json_when_config_unset() {
     let backend = LinuxBackend::with_config(cfg).unwrap();
     let snap = backend.bootstrap().await.unwrap();
 
-    assert_eq!(snap.global_settings.update_channel, UpdateChannel::Rolling);
-    assert_eq!(snap.app_update.channel, UpdateChannel::Rolling);
+    assert_eq!(snap.global_settings.update_channel, UpdateChannel::Beta);
+    assert_eq!(snap.app_update.channel, UpdateChannel::Beta);
+    assert!(snap.app_update.managed_install);
+}
+
+#[tokio::test]
+async fn legacy_rolling_meta_json_maps_to_beta_on_bootstrap() {
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let xdg_data = tmp.path().join("xdg-data");
+    let home = tmp.path().join("home");
+    let _env = EnvGuard::set(&[
+        ("XDG_DATA_HOME", Some(xdg_data.to_str().unwrap())),
+        ("HOME", Some(home.to_str().unwrap())),
+        ("FLATPAK_ID", None),
+        ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", Some("1")),
+    ]);
+
+    let layout = InstallLayout::resolve_from_env();
+    fs::create_dir_all(layout.meta_file.parent().unwrap()).unwrap();
+    fs::write(
+        &layout.meta_file,
+        r#"{
+  "channel": "rolling",
+  "version": "0.1.0-rolling.abc1234",
+  "commit_sha": "abc1234",
+  "managed_by": "installer",
+  "updated_at": "2026-11-29T00:00:00Z"
+}"#,
+    )
+    .unwrap();
+
+    let cfg = create_test_config(&tmp);
+    let backend = LinuxBackend::with_config(cfg).unwrap();
+    let snap = backend.bootstrap().await.unwrap();
+
+    assert_eq!(snap.global_settings.update_channel, UpdateChannel::Beta);
+    assert_eq!(snap.app_update.channel, UpdateChannel::Beta);
     assert!(snap.app_update.managed_install);
 }
 
@@ -401,7 +437,7 @@ async fn switching_channel_persists_and_resets_stale_update_state() {
 
     backend
         .update_global_settings(GlobalSettingsPatch {
-            update_channel: Some(UpdateChannel::Rolling),
+            update_channel: Some(UpdateChannel::Stable),
             auto_check_updates: Some(false),
             ..Default::default()
         })
@@ -409,7 +445,7 @@ async fn switching_channel_persists_and_resets_stale_update_state() {
         .unwrap();
 
     let snap = backend.bootstrap().await.unwrap();
-    assert_eq!(snap.app_update.channel, UpdateChannel::Rolling);
+    assert_eq!(snap.app_update.channel, UpdateChannel::Stable);
     assert!(!snap.app_update.update_available);
     assert!(!snap.global_settings.auto_check_updates);
 
@@ -418,7 +454,7 @@ async fn switching_channel_persists_and_resets_stale_update_state() {
     let reloaded_snap = reloaded.bootstrap().await.unwrap();
     assert_eq!(
         reloaded_snap.global_settings.update_channel,
-        UpdateChannel::Rolling
+        UpdateChannel::Stable
     );
     assert!(!reloaded_snap.global_settings.auto_check_updates);
 }
