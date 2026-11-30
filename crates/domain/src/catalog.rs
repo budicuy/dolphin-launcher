@@ -78,8 +78,8 @@ pub const BUILTIN_CATALOG_SEEDS: &[CatalogSeed] = &[
         description: "3D real-time strategy RPG set on the frontier moon of Talos-II, combining squad combat with automated industrial base building.",
         icon: "game_icons/endfield.png",
         latest_version: "1.7.2",
-        download_size_bytes: 67 * GB,
-        installed_size_bytes: 73 * GB,
+        download_size_bytes: 62 * GB,
+        installed_size_bytes: 68 * GB,
     },
     CatalogSeed {
         id: "nte",
