@@ -305,6 +305,9 @@ impl LinuxBackend {
                 if let Some(auto_check_updates) = patch.auto_check_updates {
                     guard.global.auto_check_updates = auto_check_updates;
                 }
+                if let Some(steamgriddb_api_key) = patch.steamgriddb_api_key {
+                    guard.global.steamgriddb_api_key = steamgriddb_api_key.trim().to_string();
+                }
 
                 inner.store.save_atomic(&guard)?;
                 (
