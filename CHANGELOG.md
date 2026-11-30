@@ -6,6 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-30
+
+### Fixed
+- Fixed Neverness to Everness login runtime sync failing with an MD5 mismatch on the 0-byte manifest entry `qml/QtQuick/Controls/Styles/Flat/plugins.qmltypes`. Dolphin Launcher now verifies the archive `ZipChecksum` and exact extracted file size, skips raw-content MD5 comparison on 0-byte files, and reuses existing 0-byte files during Verify & Repair.
+- Fixed Wine's floating 160x20 system tray bar appearing in the top-left corner when launching Neverness to Everness in background bridge mode. Dolphin Launcher now writes standard `NoTrayItemsDisplay` and `ShowSystray` registry policy values to the prefix's `user.reg` before launch.
+
 ## [0.1.1] - 2026-11-30
 
 ### Fixed
@@ -51,6 +57,7 @@ First public beta release of Dolphin Launcher, a native Linux desktop and gamepa
 - Vulkan-capable GPU
 - Wayland or X11 desktop session
 
-[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/budicuy/dolphin-launcher/releases/tag/v0.1.0
