@@ -180,11 +180,19 @@ impl GamepadShell {
                 let mut upgrade_install_id = None;
                 match this.opened_target.clone() {
                     Some(GamepadCardRef::Installed(id)) => {
-                        opened_exists = lib.installs.iter().any(|i| i.id == id);
+                        if let Some(install) = lib.installs.iter().find(|i| i.id == id) {
+                            opened_exists = true;
+                            this.controller.set_opened_is_installed(
+                                install.is_local_game || install.installed_version != "0.0.0",
+                            );
+                        }
                     }
                     Some(GamepadCardRef::Catalog(gid)) => {
                         if let Some(install) = lib.installs.iter().find(|i| i.game_id == gid) {
-                            upgrade_install_id = Some(install.id.clone());
+                            upgrade_install_id = Some((
+                                install.id.clone(),
+                                install.is_local_game || install.installed_version != "0.0.0",
+                            ));
                             opened_exists = true;
                         } else {
                             opened_exists = lib.catalog.iter().any(|g| g.id == gid);
@@ -194,9 +202,9 @@ impl GamepadShell {
                 }
                 (game_count, opened_exists, upgrade_install_id)
             };
-            if let Some(install_id) = upgrade_install_id {
+            if let Some((install_id, is_installed)) = upgrade_install_id {
                 this.opened_target = Some(GamepadCardRef::Installed(install_id.clone()));
-                this.controller.set_opened_is_installed(true);
+                this.controller.set_opened_is_installed(is_installed);
                 this.sync_selected_install(&install_id, cx);
                 this.game_settings_modal.update(cx, |m, cx| {
                     m.sync_for_install(&install_id, GameSettingTab::Launch, cx);
@@ -481,7 +489,16 @@ impl GamepadShell {
                         .update(cx, |m, cx| m.clear_gamepad_focus(cx));
                     match &card {
                         GamepadCardRef::Installed(install_id) => {
-                            self.controller.set_opened_is_installed(true);
+                            let is_installed = self
+                                .library
+                                .read(cx)
+                                .installs
+                                .iter()
+                                .find(|i| i.id == *install_id)
+                                .is_some_and(|i| {
+                                    i.is_local_game || i.installed_version != "0.0.0"
+                                });
+                            self.controller.set_opened_is_installed(is_installed);
                             self.opened_target = Some(card.clone());
                             self.sync_selected_card(&card, cx);
                             self.game_settings_modal.update(cx, |modal, cx| {
@@ -1472,7 +1489,8 @@ impl Render for GamepadShell {
                                 hero_image,
                                 poster_image,
                                 button_type: btn_type,
-                                is_installed: true,
+                                is_installed: install.is_local_game
+                                    || install.installed_version != "0.0.0",
                                 is_local_game: install.is_local_game,
                                 cta_presentation,
                                 is_checking_update: is_checking_this,

@@ -16,7 +16,7 @@ use dolphin_backend_linux::{
     ConfigFileSchema, LinuxBackend, LinuxBackendConfig, LinuxConfigStore, LinuxDirs,
     PersistedInstall, PersistedInstallSettings,
 };
-use dolphin_domain::{CreateInstallRequest, QueueCommand};
+use dolphin_domain::{CreateInstallRequest, GameAction, QueueCommand};
 
 struct MockServer {
     _shutdown: tokio::sync::oneshot::Sender<()>,
@@ -445,4 +445,156 @@ async fn test_cancel_fresh_install_while_cold_paused_or_queued_removes_install_a
     }
     assert!(wuwa_removed, "queued FreshInstall must be removed on Cancel");
     gate.notify_waiters();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn prioritize_cold_paused_job_spawns_worker_and_runs() {
+    let tmp = tempdir().expect("tempdir");
+    let (_server, config, registry) = setup_mock_wuwa_and_pgr_env(&tmp, None).await;
+
+    let install_dir = tmp.path().join("PGR_cold_prio");
+    fs::create_dir_all(&install_dir).unwrap();
+
+    let store = LinuxConfigStore::from_dirs(&config.dirs);
+    let mut schema = ConfigFileSchema::default();
+    schema.installs.push(PersistedInstall {
+        id: "pgr".to_string(),
+        game_id: "pgr".to_string(),
+        display_name: "Punishing: Gray Raven".to_string(),
+        icon_path: None,
+        installed_version: "0.0.0".to_string(),
+        sort_order: 0,
+        install_path: install_dir.to_string_lossy().into_owned(),
+        executable_path: install_dir.join("PGR.exe").to_string_lossy().into_owned(),
+        installed_size_bytes: 0,
+        selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
+        settings: PersistedInstallSettings::default(),
+    });
+    schema.selected_install_id = Some("pgr".to_string());
+    store.save_atomic(&schema).unwrap();
+
+    let state_dir = config.dirs.downloads_state_dir();
+    fs::create_dir_all(&state_dir).unwrap();
+    let persisted = PersistedDownloadState {
+        install_id: "pgr".to_string(),
+        game_id: "pgr".to_string(),
+        install_dir: install_dir.clone(),
+        target_version: "3.9.0".to_string(),
+        mode: GameDownloadMode::FreshInstall,
+        selected_components: Vec::new(),
+        completed_keys: HashSet::new(),
+        created_files: Vec::new(),
+        part_files: HashSet::new(),
+        temp_dirs: Vec::new(),
+    };
+    fs::write(
+        state_dir.join("pgr.json"),
+        serde_json::to_vec_pretty(&persisted).unwrap(),
+    )
+    .unwrap();
+
+    let backend =
+        LinuxBackend::with_config_and_registry(config, registry).expect("init backend");
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    assert!(snap.queue.paused_jobs.iter().any(|p| p.id == "game:pgr"));
+
+    backend
+        .queue_command(QueueCommand::Prioritize("game:pgr".into()))
+        .await
+        .expect("prioritize cold-paused job");
+
+    let mut completed = false;
+    for _ in 0..100 {
+        let snap = backend.bootstrap().await.expect("poll after prioritize");
+        if snap
+            .installs
+            .iter()
+            .any(|i| i.id == "pgr" && i.installed_version == "3.9.0")
+        {
+            completed = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        completed,
+        "cold-paused job must spawn worker and complete after Prioritize"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trigger_game_action_cancel_cleans_up_cold_paused_fresh_install() {
+    let tmp = tempdir().expect("tempdir");
+    let config = test_config(&tmp);
+
+    let install_dir = tmp.path().join("PGR_cold_action_cancel");
+    let temp_dir = install_dir.join("temp_extract");
+    fs::create_dir_all(&temp_dir).unwrap();
+    fs::write(install_dir.join("PGR.exe.hxpart"), b"partial").unwrap();
+
+    let store = LinuxConfigStore::from_dirs(&config.dirs);
+    let mut schema = ConfigFileSchema::default();
+    schema.installs.push(PersistedInstall {
+        id: "pgr".to_string(),
+        game_id: "pgr".to_string(),
+        display_name: "Punishing: Gray Raven".to_string(),
+        icon_path: None,
+        installed_version: "0.0.0".to_string(),
+        sort_order: 0,
+        install_path: install_dir.to_string_lossy().into_owned(),
+        executable_path: install_dir.join("PGR.exe").to_string_lossy().into_owned(),
+        installed_size_bytes: 0,
+        selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
+        settings: PersistedInstallSettings::default(),
+    });
+    schema.selected_install_id = Some("pgr".to_string());
+    store.save_atomic(&schema).unwrap();
+
+    let state_dir = config.dirs.downloads_state_dir();
+    fs::create_dir_all(&state_dir).unwrap();
+    let persisted = PersistedDownloadState {
+        install_id: "pgr".to_string(),
+        game_id: "pgr".to_string(),
+        install_dir: install_dir.clone(),
+        target_version: "3.9.0".to_string(),
+        mode: GameDownloadMode::FreshInstall,
+        selected_components: Vec::new(),
+        completed_keys: HashSet::new(),
+        created_files: Vec::new(),
+        part_files: HashSet::from(["PGR.exe.hxpart".to_string()]),
+        temp_dirs: vec![temp_dir.clone()],
+    };
+    fs::write(
+        state_dir.join("pgr.json"),
+        serde_json::to_vec_pretty(&persisted).unwrap(),
+    )
+    .unwrap();
+
+    let backend = LinuxBackend::with_config(config).expect("init backend");
+    let snap = backend.bootstrap().await.expect("bootstrap");
+    assert!(snap.queue.paused_jobs.iter().any(|p| p.id == "game:pgr"));
+
+    backend
+        .trigger_game_action("pgr", GameAction::Cancel)
+        .await
+        .expect("trigger GameAction::Cancel on cold-paused job");
+
+    let snap_after = backend.bootstrap().await.expect("bootstrap after cancel");
+    assert!(
+        snap_after.installs.is_empty(),
+        "cold-paused FreshInstall card must be removed on GameAction::Cancel"
+    );
+    assert!(
+        !install_dir.join("PGR.exe.hxpart").exists(),
+        ".hxpart file must be cleaned up"
+    );
+    assert!(!temp_dir.exists(), "temp_dir must be cleaned up");
+    assert!(
+        !state_dir.join("pgr.json").exists(),
+        ".state.json must be cleaned up"
+    );
 }

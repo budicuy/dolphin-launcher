@@ -41,7 +41,9 @@ impl LinuxBackend {
                         return true;
                     }
                     let has_state = incomplete.iter().any(|st| st.install_id == inst.id);
-                    let has_active_job = inner.queue.is_active(&format!("game:{}", inst.id));
+                    let job_id = format!("game:{}", inst.id);
+                    let has_active_job =
+                        inner.queue.is_active(&job_id) || inner.queue.has_control(&job_id);
                     has_state || has_active_job
                 });
                 let mut schema_changed = guard.installs.len() != before_len;
@@ -379,9 +381,11 @@ impl LinuxBackend {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let has_active_or_paused = guard.installs.iter().any(|inst| {
+                    let job_id = format!("game:{}", inst.id);
                     !inst.is_local_game
                         && inst.game_id == game_id
-                        && (inner.queue.is_active(&format!("game:{}", inst.id))
+                        && (inner.queue.is_active(&job_id)
+                            || inner.queue.has_control(&job_id)
                             || incomplete.iter().any(|st| st.install_id == inst.id))
                 });
                 if has_active_or_paused {
@@ -484,9 +488,11 @@ impl LinuxBackend {
                     let incomplete =
                         game_downloader::load_incomplete_download_states(&downloads_state_dir);
                     let has_active_or_paused = guard.installs.iter().any(|inst| {
+                        let job_id = format!("game:{}", inst.id);
                         !inst.is_local_game
                             && inst.game_id == game_id
-                            && (inner.queue.is_active(&format!("game:{}", inst.id))
+                            && (inner.queue.is_active(&job_id)
+                                || inner.queue.has_control(&job_id)
                                 || incomplete.iter().any(|st| st.install_id == inst.id))
                     });
                     if has_active_or_paused {

@@ -62,11 +62,7 @@ impl IslandDownloadsPanel {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&queue, |this, _, cx| {
-            this.pending_queue_cmd = false;
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&queue, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())

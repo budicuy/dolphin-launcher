@@ -420,19 +420,7 @@ pub async fn run_game_download_job_with_shared(
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> Result<DownloadJobOutcome, BackendError> {
     if ctrl.is_cancelled() {
-        let empty = PersistedDownloadState {
-            install_id: install_id.to_string(),
-            game_id: game_id.to_string(),
-            install_dir: install_dir.to_path_buf(),
-            target_version: plan.version().to_string(),
-            mode,
-            selected_components: selected_components.to_vec(),
-            completed_keys: HashSet::new(),
-            created_files: Vec::new(),
-            part_files: HashSet::new(),
-            temp_dirs: Vec::new(),
-        };
-        cleanup_on_cancel(state_dir, install_dir, &empty);
+        cleanup_persisted_state_on_cancel(state_dir, install_id);
         return Ok(DownloadJobOutcome::Cancelled);
     }
 
