@@ -78,6 +78,7 @@ fn catalog_synthetic_card(game: &GameEntry) -> InstallCard {
         sort_order: 0,
         is_local_game: false,
         has_custom_background: false,
+        last_played_at: None,
     }
 }
 

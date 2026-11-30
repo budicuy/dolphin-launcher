@@ -157,6 +157,7 @@ mod tests {
             sort_order,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         }
     }
 

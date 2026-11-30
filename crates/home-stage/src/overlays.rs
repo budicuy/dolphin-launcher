@@ -518,6 +518,7 @@ mod tests {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         }
     }
 
@@ -733,6 +734,7 @@ mod tests {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         };
         let zzz_state = resolve_active_action_state(&orphan_zzz, None, None, &queue);
         assert_eq!(zzz_state.button_type, ButtonType::Resume);

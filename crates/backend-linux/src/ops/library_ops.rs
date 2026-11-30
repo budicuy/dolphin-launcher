@@ -535,6 +535,7 @@ impl LinuxBackend {
                     selected_optional_packages: selected_optional_packages.clone(),
                     is_local_game: false,
                     background_image_path: None,
+                    last_played_at: None,
                     settings: PersistedInstallSettings {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: String::new(),
@@ -1063,6 +1064,7 @@ async fn add_local_install(
             selected_optional_packages: Vec::new(),
             is_local_game: true,
             background_image_path,
+            last_played_at: None,
             settings: PersistedInstallSettings {
                 prefix_path: prefix_path.to_string_lossy().to_string(),
                 ..Default::default()

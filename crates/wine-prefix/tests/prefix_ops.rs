@@ -138,6 +138,7 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         selected_optional_packages: vec![],
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings {
             prefix_path: shared.to_string_lossy().to_string(),
             ..Default::default()
@@ -156,6 +157,7 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         selected_optional_packages: vec![],
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings {
             prefix_path: shared.to_string_lossy().to_string(),
             ..Default::default()
@@ -174,6 +176,7 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         selected_optional_packages: vec![],
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings {
             prefix_path: isolated.to_string_lossy().to_string(),
             ..Default::default()

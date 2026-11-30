@@ -1949,6 +1949,7 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
                     sort_order: 0,
                     is_local_game: true,
                     has_custom_background: true,
+                    last_played_at: None,
                 },
             );
 

@@ -87,6 +87,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         sort_order: 0,
         is_local_game: false,
         has_custom_background: false,
+        last_played_at: None,
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::LibrarySynced(vec![card.clone()]),
@@ -265,6 +266,7 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         sort_order: 1,
         is_local_game: false,
         has_custom_background: false,
+        last_played_at: None,
     };
     let target = dispatch_backend_event_sync(
         BackendEvent::LibrarySynced(vec![card2]),

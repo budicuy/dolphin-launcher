@@ -208,6 +208,7 @@ mod tests {
                 sort_order: 0,
                 is_local_game: true,
                 has_custom_background: false,
+                last_played_at: None,
             }],
             ..Default::default()
         };

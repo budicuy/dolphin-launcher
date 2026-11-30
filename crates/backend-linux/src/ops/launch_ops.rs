@@ -448,6 +448,29 @@ impl LinuxBackend {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
 
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let cards = {
+                let mut guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(entry) = guard.installs.iter_mut().find(|entry| entry.id == install_id)
+                {
+                    entry.last_played_at = Some(now_ms);
+                    let _ = inner.store.save_atomic(&guard);
+                    let (cards, _) = inner.sync_cards_and_selected_details(&guard);
+                    Some(cards)
+                } else {
+                    None
+                }
+            };
+            if let Some(cards) = cards {
+                inner.emit(BackendEvent::LibrarySynced(cards));
+            }
+
             Ok(())
         })
     }

@@ -580,6 +580,7 @@ fn test_library_filter_all_installed_local_catalog_and_search() {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         },
         InstallCard {
             id: "local-elden-ring".into(),
@@ -592,6 +593,7 @@ fn test_library_filter_all_installed_local_catalog_and_search() {
             sort_order: 1,
             is_local_game: true,
             has_custom_background: true,
+            last_played_at: None,
         },
     ];
 
@@ -671,6 +673,7 @@ fn test_library_filter_handles_orphan_0_0_0_and_deduplicates_game_id() {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         },
         InstallCard {
             id: "pgr-1".into(),
@@ -683,6 +686,7 @@ fn test_library_filter_handles_orphan_0_0_0_and_deduplicates_game_id() {
             sort_order: 1,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         },
         InstallCard {
             id: "wuwa".into(),
@@ -695,6 +699,7 @@ fn test_library_filter_handles_orphan_0_0_0_and_deduplicates_game_id() {
             sort_order: 2,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         },
     ];
 
