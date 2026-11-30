@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gpui::{
     Context, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    PathPromptOptions, StatefulInteractiveElement, Styled, StyledImage, Window, div, img, px,
+    PathPromptOptions, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
 };
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
 use dolphin_components::tokens::DesignTokens;
@@ -249,7 +249,25 @@ impl GameSettingsModal {
                 .and_then(|paths| paths.into_iter().next())
             {
                 let path_str = path.to_string_lossy().to_string();
+                let is_supported_image = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "ico"
+                        )
+                    });
                 let _ = weak.update(cx, |this, cx| {
+                    if !is_supported_image {
+                        this.appearance_search_error = Some(
+                            "Unsupported file type. Please choose a PNG, JPG, JPEG, WEBP, or ICO image."
+                                .to_string(),
+                        );
+                        cx.notify();
+                        return;
+                    }
+                    this.appearance_search_error = None;
                     match kind {
                         ArtworkSearchKind::Icon => {
                             this.appearance_pending_icon = PendingArtworkChange::Set(
@@ -339,7 +357,7 @@ impl GameSettingsModal {
         };
 
         let icon_preview_box = div()
-            .size(px(64.0))
+            .size(t.scale.pixels(64.0))
             .flex_shrink_0()
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface_elevated)
@@ -351,15 +369,15 @@ impl GameSettingsModal {
             .justify_center()
             .child(crate::render_game_icon(
                 effective_icon_preview.as_deref(),
-                px(36.0),
+                t.scale.pixels(36.0),
                 t.radius.md,
                 t,
             ));
 
         let bg_preview_box = {
             let mut frame = div()
-                .w(px(160.0))
-                .h(px(100.0))
+                .w(t.scale.pixels(160.0))
+                .h(t.scale.pixels(100.0))
                 .flex_shrink_0()
                 .rounded(t.radius.md)
                 .bg(t.colors.bg_surface_elevated)
@@ -655,8 +673,10 @@ impl GameSettingsModal {
                         ArtworkProviderKind::SteamGridDb => "SGDB",
                     };
                     let (thumb_w, thumb_h) = match kind {
-                        ArtworkSearchKind::Icon => (px(56.0), px(56.0)),
-                        ArtworkSearchKind::Background => (px(120.0), px(68.0)),
+                        ArtworkSearchKind::Icon => (t.scale.pixels(56.0), t.scale.pixels(56.0)),
+                        ArtworkSearchKind::Background => {
+                            (t.scale.pixels(120.0), t.scale.pixels(68.0))
+                        }
                     };
 
                     let thumb_el = if let Some(local_path) = thumb_local {

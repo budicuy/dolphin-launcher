@@ -104,9 +104,9 @@ impl LocalArtworkStore {
         let dir = self.install_dir(install_id);
         let target = dir.join(format!("custom_icon_{sha8}.png"));
 
-        remove_matching_files(&dir, "custom_icon_");
         atomic_write_bytes(&target, &encoded)
             .map_err(|err| BackendError::Io(format!("Failed to write custom icon: {err}")))?;
+        remove_matching_files(&dir, "custom_icon_", Some(&target));
 
         Ok(target)
     }
@@ -154,10 +154,10 @@ impl LocalArtworkStore {
         let dir = self.install_dir(install_id);
         let target = dir.join(format!("custom_background_{sha8}.{ext}"));
 
-        remove_matching_files(&dir, "custom_background_");
         atomic_write_bytes(&target, &encoded).map_err(|err| {
             BackendError::Io(format!("Failed to write custom background: {err}"))
         })?;
+        remove_matching_files(&dir, "custom_background_", Some(&target));
 
         Ok(target)
     }
@@ -165,14 +165,14 @@ impl LocalArtworkStore {
     /// Removes any custom icon files for `install_id`.
     pub fn clear_custom_icon(&self, install_id: &str) -> Result<(), BackendError> {
         let dir = self.install_dir(install_id);
-        remove_matching_files(&dir, "custom_icon_");
+        remove_matching_files(&dir, "custom_icon_", None);
         Ok(())
     }
 
     /// Removes any custom background files for `install_id`.
     pub fn clear_custom_background(&self, install_id: &str) -> Result<(), BackendError> {
         let dir = self.install_dir(install_id);
-        remove_matching_files(&dir, "custom_background_");
+        remove_matching_files(&dir, "custom_background_", None);
         Ok(())
     }
 
@@ -340,13 +340,14 @@ fn sha256_prefix(bytes: &[u8], hex_len: usize) -> String {
     encoded[..hex_len.min(encoded.len())].to_string()
 }
 
-fn remove_matching_files(dir: &Path, prefix: &str) {
+fn remove_matching_files(dir: &Path, prefix: &str, keep: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file()
+            && keep != Some(path.as_path())
             && let Some(name) = path.file_name().and_then(|n| n.to_str())
             && name.starts_with(prefix)
         {

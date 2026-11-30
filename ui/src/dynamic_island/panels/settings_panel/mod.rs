@@ -1290,6 +1290,7 @@ impl IslandSettingsPanel {
             self.speed_limit_input.focus_handle(cx),
             self.default_install_dir_input.focus_handle(cx),
             self.default_prefix_dir_input.focus_handle(cx),
+            self.steamgriddb_api_key_input.focus_handle(cx),
         ]
     }
 }

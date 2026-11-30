@@ -1476,6 +1476,7 @@ impl GameSettingsModal {
     pub(crate) fn compute_focus_targets(
         ctrl: &GameSettingsController,
         embedded_mode: bool,
+        is_local_game: bool,
     ) -> Vec<SettingsFocusTarget> {
         let mut targets = if embedded_mode {
             Vec::new()
@@ -1529,7 +1530,9 @@ impl GameSettingsModal {
             }
             GameSettingTab::Appearance => {}
             GameSettingTab::Uninstall => {
-                targets.push(SettingsFocusTarget::DeleteGameFiles);
+                if !is_local_game {
+                    targets.push(SettingsFocusTarget::DeleteGameFiles);
+                }
                 targets.push(SettingsFocusTarget::DeletePrefix);
                 targets.push(SettingsFocusTarget::AckToggle);
                 targets.push(SettingsFocusTarget::ConfirmUninstall);
@@ -1663,7 +1666,7 @@ mod tests {
             active_tab: GameSettingTab::Launch,
             ..Default::default()
         };
-        let embedded_targets = GameSettingsModal::compute_focus_targets(&ctrl, true);
+        let embedded_targets = GameSettingsModal::compute_focus_targets(&ctrl, true, false);
         assert!(
             !embedded_targets
                 .iter()
@@ -1681,14 +1684,23 @@ mod tests {
                 active_tab: tab,
                 ..Default::default()
             };
-            let targets = GameSettingsModal::compute_focus_targets(&tab_ctrl, true);
+            let targets = GameSettingsModal::compute_focus_targets(&tab_ctrl, true, false);
             assert!(
                 !targets.contains(&SettingsFocusTarget::Save),
                 "embedded tab {tab:?} must not include phantom Save target"
             );
         }
 
-        let desktop_targets = GameSettingsModal::compute_focus_targets(&ctrl, false);
+        let local_uninstall_ctrl = GameSettingsController {
+            active_tab: GameSettingTab::Uninstall,
+            ..Default::default()
+        };
+        let local_uninstall_targets =
+            GameSettingsModal::compute_focus_targets(&local_uninstall_ctrl, false, true);
+        assert!(!local_uninstall_targets.contains(&SettingsFocusTarget::DeleteGameFiles));
+        assert!(local_uninstall_targets.contains(&SettingsFocusTarget::DeletePrefix));
+
+        let desktop_targets = GameSettingsModal::compute_focus_targets(&ctrl, false, false);
         assert!(desktop_targets.contains(&SettingsFocusTarget::Tab(GameSettingTab::Launch)));
         assert!(desktop_targets.contains(&SettingsFocusTarget::Close));
 

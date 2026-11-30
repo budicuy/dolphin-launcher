@@ -41,12 +41,24 @@ pub fn filter_library_items(
 
     for card in installs {
         installed_game_ids.insert(card.game_id.as_str());
+        let icon_path = card
+            .icon_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                catalog
+                    .iter()
+                    .find(|e| e.id == card.game_id)
+                    .and_then(|e| e.icon_url.clone())
+            });
         items.push(LibraryGridItem {
             id: card.id.clone(),
             game_id: card.game_id.clone(),
             install_id: Some(card.id.clone()),
             title: card.display_name.clone(),
-            icon_path: card.icon_path.clone(),
+            icon_path,
             background_image_path: card.background_image_path.clone(),
             version_label: card.installed_version.clone(),
             is_installed: true,
