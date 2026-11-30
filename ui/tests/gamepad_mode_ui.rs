@@ -1768,10 +1768,12 @@ fn hero_crossfade_alpha_starts_at_zero_and_ends_at_one() {
     use dolphin_ui::gamepad_mode::detail_morph::hero_crossfade_alpha;
 
     assert_eq!(hero_crossfade_alpha(0.0), 0.0);
-    assert_eq!(hero_crossfade_alpha(0.12), 0.0);
-    let mid = hero_crossfade_alpha(0.41);
-    assert!(mid > 0.0 && mid < 1.0);
-    assert_eq!(hero_crossfade_alpha(0.70), 1.0);
+    assert_eq!(hero_crossfade_alpha(0.20), 0.0);
+    let mid_early = hero_crossfade_alpha(0.55);
+    assert!(mid_early > 0.0 && mid_early < 1.0);
+    let mid_late = hero_crossfade_alpha(0.70);
+    assert!(mid_late > 0.0 && mid_late < 1.0);
+    assert_eq!(hero_crossfade_alpha(0.85), 1.0);
     assert_eq!(hero_crossfade_alpha(1.0), 1.0);
 }
 
@@ -1952,6 +1954,7 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
                     last_played_at: None,
                 },
             );
+            snapshot.active_install_id = Some("local-hades-ii".to_string());
 
             let shell_window = cx.update(|cx| {
                 cx.set_global(DesignTokens::default());

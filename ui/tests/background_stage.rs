@@ -375,20 +375,6 @@ fn ui_shell_views_have_no_infinite_repeat_animations() {
 
     for file in files {
         let src = std::fs::read_to_string(&file).expect("read view file");
-        let is_bg_stage = file.ends_with("home_stage/background_stage.rs");
-        if is_bg_stage {
-            // Only the gated 30fps ambient Ken Burns animation is permitted to use `.repeat()`.
-            let repeat_count = src.matches(".repeat(").count();
-            assert!(
-                repeat_count <= 1,
-                "Expected at most one gated .repeat() in background_stage.rs, found {repeat_count}"
-            );
-            assert!(
-                src.contains("ambient_motion_paused") && src.contains(".with_max_fps(30.0)"),
-                "background_stage.rs .repeat() must be gated by ambient_motion_paused and capped with .with_max_fps(30.0)"
-            );
-            continue;
-        }
         for (idx, line) in src.lines().enumerate() {
             assert!(
                 !line.contains(".repeat("),

@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    div, ease_out_quint, img, linear_color_stop, linear_gradient, point, relative, svg, Animation,
-    AnimationExt, AnyElement, BoxShadow, ColorExt, Entity, ImageSource, InteractiveElement,
-    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
+    div, ease_out_quint, img, linear_color_stop, linear_gradient, relative, svg, Animation,
+    AnimationExt, AnyElement, ColorExt, Entity, ImageSource, InteractiveElement, IntoElement,
+    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::{ButtonTone, ButtonType};
@@ -11,7 +11,6 @@ use dolphin_home_stage::PrimaryButtonPresentation;
 
 use crate::assets::CachedImageHandle;
 use crate::popups::game_settings::GameSettingsModal;
-use crate::render_game_icon_badge;
 
 use super::home_carousel::CardRect;
 use super::overview_tab::{render_overview_tab, OverviewViewModel};
@@ -28,7 +27,7 @@ pub enum DetailFocusZone {
 
 /// Computes Layer B (target hero banner) crossfade opacity from morph progress `p` in `[0.0, 1.0]`.
 pub fn hero_crossfade_alpha(p: f32) -> f32 {
-    ((p - 0.12) / 0.58).clamp(0.0, 1.0)
+    ((p - 0.20) / 0.65).clamp(0.0, 1.0)
 }
 
 pub(crate) fn has_active_queue_job(button_type: ButtonType) -> bool {
@@ -142,14 +141,6 @@ pub fn render_detail_morph(
     let card_morph_dur = t.motion.card_morph();
     let radius_card = f32::from(t.radius.card_gamepad());
 
-    let cta_glow = vec![BoxShadow {
-        color: t.colors.accent_glow.into(),
-        offset: point(t.scale.pixels(0.0), t.scale.space_xxs()),
-        blur_radius: t.scale.space_lg(),
-        spread_radius: t.scale.pixels(0.0),
-        inset: false,
-    }];
-
     // Layer B (Target Hero Banner): full-resolution artwork, or non-grayscale poster fallback for catalog games.
     let layer_b = props.hero_image.clone().or_else(|| {
         if !props.is_installed {
@@ -159,76 +150,95 @@ pub fn render_detail_morph(
         }
     });
 
-    // Brand bar inside Hero Banner: morphs smoothly from card bottom-left -> Hero Banner bottom-left
-    let hero_brand: AnyElement = if is_animating {
-        let home_icon_px = f32::from(t.scale.gamepad_card_icon_focused());
-        let detail_icon_px = f32::from(t.scale.gamepad_detail_icon());
-        let home_icon_radius = f32::from(t.radius.md);
-        let detail_icon_radius = f32::from(t.radius.lg);
-        let home_title_px = f32::from(t.typography.body());
-        let detail_title_px = f32::from(t.scale.gamepad_hero_title());
-        let home_pad_x = f32::from(t.scale.space_md());
-        let detail_pad_x = f32::from(t.scale.space_xxl());
-        let home_pad_b = f32::from(t.scale.space_md());
-        let detail_pad_b = f32::from(t.scale.space_lg());
+    // Brand bar inside Hero Banner: unified element tree across Expanding, Open, and Collapsing
+    let home_icon_px = f32::from(t.scale.gamepad_card_icon_focused());
+    let detail_icon_px = f32::from(t.scale.gamepad_detail_icon());
+    let home_icon_radius = f32::from(t.radius.md);
+    let detail_icon_radius = f32::from(t.radius.lg);
+    let home_title_px = f32::from(t.typography.body());
+    let detail_title_px = f32::from(t.scale.gamepad_hero_title());
+    let home_pad_x = f32::from(t.scale.space_md());
+    let detail_pad_x = f32::from(t.scale.space_xxl());
+    let home_pad_b = f32::from(t.scale.space_md());
+    let detail_pad_b = f32::from(t.scale.space_lg());
 
-        div()
-            .id("gamepad-morph-hero-brand")
-            .relative()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .id("gamepad-morph-brand-icon")
-                    .flex_shrink_0()
-                    .bg(t.colors.bg_surface_elevated)
-                    .border_1()
-                    .border_color(t.colors.border_subtle)
-                    .overflow_hidden()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(crate::render_game_icon_with_grayscale(
-                        props.icon_path,
-                        t.scale.icon_lg(),
-                        crate::inner_corner_radius(t.radius.lg, t.scale.border_thin()),
-                        false,
-                        t,
-                    ))
-                    .with_animation(
-                        ("gamepad-morph-brand-icon", props.morph_gen),
-                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
-                        move |this, delta| {
-                            let p = if is_collapsing { 1.0 - delta } else { delta };
-                            let cur_sz = home_icon_px + (detail_icon_px - home_icon_px) * p;
-                            let cur_r =
-                                home_icon_radius + (detail_icon_radius - home_icon_radius) * p;
-                            this.w(gpui::Pixels::from(cur_sz))
-                                .h(gpui::Pixels::from(cur_sz))
-                                .rounded(gpui::Pixels::from(cur_r))
-                        },
-                    ),
+    let brand_icon_base = div()
+        .id("gamepad-morph-brand-icon")
+        .flex_shrink_0()
+        .bg(t.colors.bg_surface_elevated)
+        .border_1()
+        .border_color(t.colors.border_subtle)
+        .overflow_hidden()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(crate::render_game_icon_with_grayscale(
+            props.icon_path,
+            t.scale.icon_lg(),
+            crate::inner_corner_radius(t.radius.lg, t.scale.border_thin()),
+            false,
+            t,
+        ));
+    let brand_icon_el: AnyElement = if is_animating {
+        brand_icon_base
+            .with_animation(
+                ("gamepad-morph-brand-icon", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    let cur_sz = home_icon_px + (detail_icon_px - home_icon_px) * p;
+                    let cur_r = home_icon_radius + (detail_icon_radius - home_icon_radius) * p;
+                    this.w(gpui::Pixels::from(cur_sz))
+                        .h(gpui::Pixels::from(cur_sz))
+                        .rounded(gpui::Pixels::from(cur_r))
+                },
             )
-            .child(
-                div()
-                    .id("gamepad-morph-brand-title")
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                    .text_color(t.colors.text_primary)
-                    .truncate()
-                    .child(props.title.to_string())
-                    .with_animation(
-                        ("gamepad-morph-brand-title", props.morph_gen),
-                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
-                        move |this, delta| {
-                            let p = if is_collapsing { 1.0 - delta } else { delta };
-                            let cur_sz = home_title_px + (detail_title_px - home_title_px) * p;
-                            this.text_size(gpui::Pixels::from(cur_sz))
-                                .line_height(gpui::Pixels::from(cur_sz))
-                        },
-                    ),
+            .into_any_element()
+    } else {
+        brand_icon_base
+            .w(t.scale.gamepad_detail_icon())
+            .h(t.scale.gamepad_detail_icon())
+            .rounded(t.radius.lg)
+            .into_any_element()
+    };
+
+    let brand_title_base = div()
+        .id("gamepad-morph-brand-title")
+        .font_weight(gpui::FontWeight::EXTRA_BOLD)
+        .text_color(t.colors.text_primary)
+        .truncate()
+        .child(props.title.to_string());
+    let brand_title_el: AnyElement = if is_animating {
+        brand_title_base
+            .with_animation(
+                ("gamepad-morph-brand-title", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |this, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    let cur_sz = home_title_px + (detail_title_px - home_title_px) * p;
+                    this.text_size(gpui::Pixels::from(cur_sz))
+                        .line_height(gpui::Pixels::from(cur_sz))
+                },
             )
+            .into_any_element()
+    } else {
+        brand_title_base
+            .text_size(t.scale.gamepad_hero_title())
+            .line_height(t.scale.gamepad_hero_title())
+            .into_any_element()
+    };
+
+    let hero_brand_base = div()
+        .id("gamepad-morph-hero-brand")
+        .relative()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(t.scale.space_md())
+        .child(brand_icon_el)
+        .child(brand_title_el);
+    let hero_brand: AnyElement = if is_animating {
+        hero_brand_base
             .with_animation(
                 ("gamepad-morph-brand-pad", props.morph_gen),
                 Animation::new(card_morph_dur).with_easing(ease_out_quint()),
@@ -242,32 +252,9 @@ pub fn render_detail_morph(
             )
             .into_any_element()
     } else {
-        div()
-            .id("gamepad-morph-hero-brand")
-            .relative()
-            .w_full()
+        hero_brand_base
             .px(t.scale.space_xxl())
             .pb(t.scale.space_lg())
-            .flex()
-            .items_center()
-            .gap(t.scale.space_md())
-            .child(render_game_icon_badge(
-                props.icon_path,
-                t.scale.gamepad_detail_icon(),
-                t.radius.lg,
-                t.scale.icon_lg(),
-                t.colors.bg_surface_elevated,
-                t,
-            ))
-            .child(
-                div()
-                    .text_size(t.scale.gamepad_hero_title())
-                    .line_height(t.scale.gamepad_hero_title())
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                    .text_color(t.colors.text_primary)
-                    .truncate()
-                    .child(props.title.to_string()),
-            )
             .into_any_element()
     };
 
@@ -301,6 +288,71 @@ pub fn render_detail_morph(
         top_scrim.into_any_element()
     };
 
+    let hero_parallax_base = div()
+        .id("gamepad-morph-hero-parallax")
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .when_some(poster_layer, |d, handle| {
+            d.child(
+                img(ImageSource::Render(handle))
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .grayscale(!props.is_installed),
+            )
+        })
+        .when_some(layer_b, |d, handle| {
+            let layer_b_div = div()
+                .id("gamepad-morph-hero-layer-b")
+                .absolute()
+                .inset_0()
+                .child(
+                    img(ImageSource::Render(handle))
+                        .size_full()
+                        .object_fit(ObjectFit::Cover),
+                );
+            d.child(if is_animating {
+                layer_b_div
+                    .with_animation(
+                        ("gamepad-morph-hero-xfade", props.morph_gen),
+                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                        move |el, delta| {
+                            let p = if is_collapsing { 1.0 - delta } else { delta };
+                            el.opacity(hero_crossfade_alpha(p))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                layer_b_div.opacity(1.0).into_any_element()
+            })
+        });
+
+    let hero_parallax_el: AnyElement = if is_animating {
+        hero_parallax_base
+            .with_animation(
+                ("gamepad-morph-hero-img", props.morph_gen),
+                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                move |el, delta| {
+                    let p = if is_collapsing { 1.0 - delta } else { delta };
+                    let overscan = -0.05 * (1.0 - p);
+                    el.left(relative(overscan))
+                        .right(relative(overscan))
+                        .top(relative(overscan))
+                        .bottom(relative(overscan))
+                },
+            )
+            .into_any_element()
+    } else {
+        hero_parallax_base
+            .left(relative(0.0))
+            .right(relative(0.0))
+            .top(relative(0.0))
+            .bottom(relative(0.0))
+            .into_any_element()
+    };
+
     let hero_banner_base = div()
         .id("gamepad-morph-hero-banner")
         .w_full()
@@ -312,79 +364,7 @@ pub fn render_detail_morph(
         .flex()
         .items_end()
         // 2-Layer Crossfade Hero Banner: Layer A (origin poster) -> Layer B (target hero banner)
-        .when(is_animating, |this| {
-            this.child(
-                div()
-                    .id("gamepad-morph-hero-parallax")
-                    .absolute()
-                    .when_some(poster_layer.clone(), |d, handle| {
-                        d.child(
-                            img(ImageSource::Render(handle))
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover)
-                                .grayscale(!props.is_installed),
-                        )
-                    })
-                    .when_some(layer_b.clone(), |d, handle| {
-                        d.child(
-                            div()
-                                .id("gamepad-morph-hero-layer-b")
-                                .absolute()
-                                .inset_0()
-                                .child(
-                                    img(ImageSource::Render(handle))
-                                        .size_full()
-                                        .object_fit(ObjectFit::Cover),
-                                )
-                                .with_animation(
-                                    ("gamepad-morph-hero-xfade", props.morph_gen),
-                                    Animation::new(card_morph_dur).with_easing(ease_out_quint()),
-                                    move |el, delta| {
-                                        let p = if is_collapsing { 1.0 - delta } else { delta };
-                                        el.opacity(hero_crossfade_alpha(p))
-                                    },
-                                ),
-                        )
-                    })
-                    .with_animation(
-                        ("gamepad-morph-hero-img", props.morph_gen),
-                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
-                        move |el, delta| {
-                            let p = if is_collapsing { 1.0 - delta } else { delta };
-                            let breath = -(p * std::f32::consts::PI).sin() * 0.015;
-                            el.left(relative(breath))
-                                .right(relative(breath))
-                                .top(relative(breath))
-                                .bottom(relative(breath))
-                        },
-                    ),
-            )
-        })
-        .when(!is_animating, |this| {
-            this.when(layer_b.is_none(), |d| {
-                d.when_some(poster_layer, |d, handle| {
-                    d.child(
-                        img(ImageSource::Render(handle))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .grayscale(!props.is_installed),
-                    )
-                })
-            })
-            .when_some(layer_b, |d, handle| {
-                d.child(
-                    img(ImageSource::Render(handle))
-                        .absolute()
-                        .inset_0()
-                        .size_full()
-                        .object_fit(ObjectFit::Cover),
-                )
-            })
-        })
+        .child(hero_parallax_el)
         // Gentle top scrim only so top-right status chips stay crisp without darkening artwork
         .child(top_scrim_el)
         // Smooth bottom gradient blending cleanly into the solid obsidian Detail Sheet
@@ -462,43 +442,37 @@ pub fn render_detail_morph(
                                     props.is_installed,
                                     props.button_type,
                                 ) {
-                                    let (cta_bg, cta_hover, cta_fg, use_glow) =
+                                    let (cta_bg, cta_hover, cta_fg) =
                                         match props.cta_presentation.tone {
                                             ButtonTone::Danger => (
                                                 t.colors.danger,
                                                 t.colors.danger_hover,
                                                 t.colors.text_on_accent,
-                                                false,
                                             ),
                                             ButtonTone::Green => (
                                                 t.colors.action_update,
                                                 t.colors.action_update,
                                                 t.colors.text_on_accent,
-                                                false,
                                             ),
                                             ButtonTone::Blue => (
                                                 t.colors.action_download,
                                                 t.colors.action_download,
                                                 t.colors.text_on_accent,
-                                                false,
                                             ),
                                             ButtonTone::Amber => (
                                                 t.colors.action_resume,
                                                 t.colors.action_resume,
                                                 t.colors.text_on_accent,
-                                                false,
                                             ),
                                             ButtonTone::Yellow => (
                                                 t.colors.action_pause,
                                                 t.colors.action_pause,
                                                 t.colors.text_on_bright,
-                                                false,
                                             ),
                                             ButtonTone::Muted => (
                                                 t.colors.action_queued,
                                                 t.colors.action_queued,
                                                 t.colors.text_on_accent,
-                                                false,
                                             ),
                                             ButtonTone::Primary
                                             | ButtonTone::Secondary
@@ -506,7 +480,6 @@ pub fn render_detail_morph(
                                                 t.colors.accent_primary,
                                                 t.colors.accent_hover,
                                                 t.colors.text_on_accent,
-                                                true,
                                             ),
                                         };
                                     div()
@@ -522,7 +495,6 @@ pub fn render_detail_morph(
                                             t.colors.transparent
                                         })
                                         .bg(cta_bg)
-                                        .when(use_glow, |d| d.shadow(cta_glow.clone()))
                                         .when(primary_focused, |d| {
                                             d.shadow(crate::gamepad::focus_glow_shadow(t))
                                         })
@@ -566,7 +538,6 @@ pub fn render_detail_morph(
                                             t.colors.transparent
                                         })
                                         .bg(t.colors.accent_primary)
-                                        .shadow(cta_glow)
                                         .when(primary_focused, |d| {
                                             d.shadow(crate::gamepad::focus_glow_shadow(t))
                                         })
@@ -855,12 +826,7 @@ pub fn render_detail_morph(
         sheet_inner.into_any_element()
     };
 
-    let glow_color = t.colors.accent_glow;
     let border_col = t.colors.border_gamepad_card_focus;
-    let glow_offset_x = t.scale.pixels(0.0);
-    let glow_offset_y = t.scale.space_sm();
-    let glow_blur = t.scale.space_xxl();
-    let glow_spread = t.scale.border_focus();
 
     let shell = div()
         .id("gamepad-detail-morph-shell")
@@ -896,13 +862,6 @@ pub fn render_detail_morph(
                     .rounded(gpui::Pixels::from(cur_r))
                     .border_2()
                     .border_color(border_col.opacity(inv))
-                    .shadow(vec![BoxShadow {
-                        color: glow_color.opacity(inv).into(),
-                        offset: point(glow_offset_x, glow_offset_y),
-                        blur_radius: glow_blur,
-                        spread_radius: glow_spread,
-                        inset: false,
-                    }])
             },
         )
         .into_any_element()
@@ -971,5 +930,14 @@ mod tests {
             assert!(should_render_cta_presentation(true, btn));
             assert!(!should_show_import_button(true, btn));
         }
+    }
+
+    #[test]
+    fn hero_crossfade_alpha_delays_blend_for_visible_card_morph() {
+        assert_eq!(hero_crossfade_alpha(0.0), 0.0);
+        assert!(hero_crossfade_alpha(0.20) <= 0.01);
+        let mid = hero_crossfade_alpha(0.55);
+        assert!(mid > 0.4 && mid < 0.7, "expected 0.4 < mid < 0.7, got {mid}");
+        assert_eq!(hero_crossfade_alpha(1.0), 1.0);
     }
 }

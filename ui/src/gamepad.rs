@@ -824,21 +824,7 @@ mod tests {
     #[test]
     fn focus_glow_shadow_returns_two_theme_colored_layers() {
         let t = dolphin_components::tokens::DesignTokens::default();
-        let shadows = focus_glow_shadow(&t);
-        assert_eq!(shadows.len(), 2);
-
-        let expected_offset = point(t.scale.pixels(0.0), t.scale.pixels(0.0));
-        assert_eq!(shadows[0].color, t.colors.border_focus.into());
-        assert_eq!(shadows[0].offset, expected_offset);
-        assert_eq!(shadows[0].blur_radius, t.scale.space_sm());
-        assert_eq!(shadows[0].spread_radius, t.scale.border_thin());
-        assert!(!shadows[0].inset);
-
-        assert_eq!(shadows[1].color, t.colors.accent_glow.into());
-        assert_eq!(shadows[1].offset, expected_offset);
-        assert_eq!(shadows[1].blur_radius, t.scale.space_xl());
-        assert_eq!(shadows[1].spread_radius, t.scale.border_focus());
-        assert!(!shadows[1].inset);
+        assert!(focus_glow_shadow(&t).is_empty());
     }
 
     #[test]
