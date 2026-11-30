@@ -1918,3 +1918,112 @@ fn gamepad_shell_detail_action_bar_navigates_primary_check_update_and_secondary(
         .detach();
     });
 }
+
+#[test]
+fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_update() {
+    use dolphin_domain::InstallCard;
+    use dolphin_gamepad_ui_ctrl::GamepadDetailTab;
+    use dolphin_ui::gamepad_mode::overview_tab::OverviewViewModel;
+
+    assert_eq!(GamepadDetailTab::ALL.len(), 6);
+
+    let local_vm = OverviewViewModel::for_local_game("Local", "—");
+    assert_eq!(local_vm.publisher, "Local Game");
+    assert_eq!(local_vm.installed_version, "Local");
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let mut snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+            snapshot.installs.insert(
+                0,
+                InstallCard {
+                    id: "local-hades-ii".into(),
+                    game_id: "local-hades-ii".into(),
+                    display_name: "Hades II".into(),
+                    icon_path: Some("/tmp/nonexistent-hades-icon.png".into()),
+                    background_image_path: Some("/tmp/nonexistent-hades-bg.png".into()),
+                    installed_version: "Local".into(),
+                    latest_version: String::new(),
+                    sort_order: 0,
+                    is_local_game: true,
+                    has_custom_background: true,
+                },
+            );
+
+            let shell_window = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                    })
+                    .expect("enter local game detail succeeds");
+
+                shell_window
+            });
+
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+
+                        // Check Update is hidden for Local Game, so Right stays on ActionPrimary.
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+
+                        // CheckUpdate shortcut is also a no-op for Local Game.
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::CheckUpdate,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.detail_focus(), DetailFocusZone::ActionPrimary);
+                    })
+                    .expect("local game detail navigation succeeds");
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}

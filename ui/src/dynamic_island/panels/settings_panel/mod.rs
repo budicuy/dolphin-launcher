@@ -65,6 +65,7 @@ pub struct IslandSettingsPanel {
     pub(super) speed_limit_input: Entity<TextInput>,
     pub(super) default_install_dir_input: Entity<PathInput>,
     pub(super) default_prefix_dir_input: Entity<PathInput>,
+    pub(super) steamgriddb_api_key_input: Entity<TextInput>,
     pub(super) allow_downloads_while_playing_toggle: Entity<ToggleSwitch>,
     pub(super) gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     pub(super) ui_sound_effects_toggle: Entity<ToggleSwitch>,
@@ -94,6 +95,12 @@ impl IslandSettingsPanel {
         let speed_limit_input = cx.new(|cx| {
             let mut input = TextInput::new(cx).placeholder("0 = Unlimited");
             input.set_text(initial_settings.max_download_speed_kbps.to_string(), cx);
+            input
+        });
+        let steamgriddb_api_key_input = cx.new(|cx| {
+            let mut input =
+                TextInput::new(cx).placeholder("Optional — Steam Store works without a key");
+            input.set_text(initial_settings.steamgriddb_api_key.clone(), cx);
             input
         });
 
@@ -212,6 +219,7 @@ impl IslandSettingsPanel {
             speed_limit_input,
             default_install_dir_input,
             default_prefix_dir_input,
+            steamgriddb_api_key_input,
             allow_downloads_while_playing_toggle,
             gamepad_mode_ui_toggle,
             ui_sound_effects_toggle,
@@ -694,9 +702,15 @@ impl IslandSettingsPanel {
     }
 
     fn sync_from_session(&mut self, next: &GlobalSettings, cx: &mut Context<Self>) {
+        let sgdb_changed =
+            self.state.last_synced_settings().steamgriddb_api_key != next.steamgriddb_api_key;
         let Some(diff) = self.state.sync_from_session(next) else {
             return;
         };
+        if sgdb_changed {
+            self.steamgriddb_api_key_input
+                .update(cx, |ti, cx| ti.set_text(next.steamgriddb_api_key.clone(), cx));
+        }
         if let Some(workers) = diff.download_workers {
             self.download_workers_input
                 .update(cx, |ti, cx| ti.set_text(workers.to_string(), cx));
@@ -797,6 +811,58 @@ impl IslandSettingsPanel {
                     );
                     cx.notify();
                 });
+            }
+        })
+        .detach();
+    }
+
+    /// Saves or clears the optional SteamGridDB API key in `config.json`.
+    pub fn save_steamgriddb_api_key(&mut self, clear: bool, cx: &mut Context<Self>) {
+        let key = if clear {
+            self.steamgriddb_api_key_input
+                .update(cx, |ti, cx| ti.set_text(String::new(), cx));
+            String::new()
+        } else {
+            self.steamgriddb_api_key_input
+                .read(cx)
+                .text()
+                .trim()
+                .to_string()
+        };
+
+        let patch = dolphin_domain::GlobalSettingsPatch {
+            steamgriddb_api_key: Some(key),
+            ..Default::default()
+        };
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        cx.spawn(async move |_this, cx| {
+            match backend.update_global_settings(patch).await {
+                Ok(()) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(
+                            if clear {
+                                "SteamGridDB API key cleared."
+                            } else {
+                                "SteamGridDB API key saved."
+                            },
+                            false,
+                        );
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    session.update(cx, |sess, cx| {
+                        sess.push_notification(
+                            "Failed to save SteamGridDB API key",
+                            true,
+                            Some(err.to_string()),
+                            "ui::settings",
+                        );
+                        cx.notify();
+                    });
+                }
             }
         })
         .detach();

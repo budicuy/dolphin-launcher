@@ -1533,6 +1533,63 @@ impl Render for IslandSettingsPanel {
                     )),
             );
 
+        let artwork_search_card = div()
+            .id("island_settings_steamgriddb_card")
+            .p(t.scale.space_sm())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child("SteamGridDB API Key (Optional)"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                Button::new("Clear")
+                                    .id("island_settings_sgdb_clear")
+                                    .tone(ButtonTone::Ghost)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_steamgriddb_api_key(true, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("Save")
+                                    .id("island_settings_sgdb_save")
+                                    .tone(ButtonTone::Secondary)
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_steamgriddb_api_key(false, cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .child(self.steamgriddb_api_key_input.clone())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child("Stored locally in config.json. Leave blank to use Steam Store search without a key."),
+            );
+
         div()
             .id("island_settings_panel")
             .w_full()
@@ -1543,6 +1600,7 @@ impl Render for IslandSettingsPanel {
             .child(appearance_card)
             .child(downloads_card)
             .child(folders_card)
+            .child(artwork_search_card)
             .child(runtime_card)
             .child(launcher_updates_card)
             .child(prefixes_card)

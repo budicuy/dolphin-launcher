@@ -543,12 +543,12 @@ impl GamepadShell {
                 DetailFocusZone::ActionSecondary,
             ],
             Some(GamepadCardRef::Installed(install_id)) => {
-                let mut zones = vec![
-                    DetailFocusZone::ActionPrimary,
-                    DetailFocusZone::ActionCheckUpdate,
-                ];
+                let mut zones = vec![DetailFocusZone::ActionPrimary];
                 let lib = self.library.read(cx);
                 if let Some(install) = lib.installs.iter().find(|i| &i.id == install_id) {
+                    if !install.is_local_game {
+                        zones.push(DetailFocusZone::ActionCheckUpdate);
+                    }
                     let queue = self.queue.read(cx);
                     let action_state = resolve_active_action_state(install, None, None, queue);
                     let sess = self.session.read(cx);
@@ -851,7 +851,7 @@ impl GamepadShell {
         background_image_path: Option<&str>,
         cx: &mut Context<Self>,
     ) {
-        if background_image_path.is_none() {
+        if background_image_path.is_none_or(|p| p.trim().is_empty()) {
             return;
         }
         if !self.poster_cache.begin_load(cache_key) {
@@ -1010,6 +1010,9 @@ impl GamepadShell {
         let Some(install) = lib.installs.iter().find(|i| i.id == install_id) else {
             return;
         };
+        if install.is_local_game {
+            return;
+        }
         let queue = self.queue.read(cx);
         let action_state = resolve_active_action_state(install, None, None, queue);
         let running_state = self.session.read(cx).running_state;
@@ -1419,12 +1422,20 @@ impl Render for GamepadShell {
                             (ButtonType::Queued, _) => "Queued",
                         };
 
-                        let overview_vm = OverviewViewModel::from_metadata(
-                            game.map(|g| &g.overview),
-                            &install.installed_version,
-                            &size_str,
-                        );
-                        let desc = game.map(|g| g.description.as_str()).unwrap_or("");
+                        let overview_vm = if install.is_local_game {
+                            OverviewViewModel::for_local_game(&install.installed_version, &size_str)
+                        } else {
+                            OverviewViewModel::from_metadata(
+                                game.map(|g| &g.overview),
+                                &install.installed_version,
+                                &size_str,
+                            )
+                        };
+                        let desc = if install.is_local_game && game.is_none() {
+                            "Added as a Local Game in Dolphin Launcher."
+                        } else {
+                            game.map(|g| g.description.as_str()).unwrap_or("")
+                        };
                         let is_checking_this = self.is_checking_update
                             && self.checking_update_install_id.as_deref()
                                 == Some(install.id.as_str());
@@ -1450,6 +1461,7 @@ impl Render for GamepadShell {
                                 poster_image,
                                 button_type: btn_type,
                                 is_installed: true,
+                                is_local_game: install.is_local_game,
                                 cta_presentation,
                                 is_checking_update: is_checking_this,
                                 check_update_disabled,
@@ -1546,6 +1558,7 @@ impl Render for GamepadShell {
                                 poster_image,
                                 button_type: ButtonType::Download,
                                 is_installed: false,
+                                is_local_game: false,
                                 cta_presentation,
                                 is_checking_update: false,
                                 check_update_disabled: true,

@@ -152,6 +152,27 @@ impl OverviewViewModel {
     ) -> Self {
         Self::from_sources(overview, Some(installed_version), Some(install_size))
     }
+
+    pub fn for_local_game(installed_version: &str, install_size: &str) -> Self {
+        let installed_version = {
+            let trimmed = installed_version.trim();
+            if trimmed.is_empty() { "Local" } else { trimmed }
+        };
+        let install_size = {
+            let trimmed = install_size.trim();
+            if trimmed.is_empty() { "—" } else { trimmed }
+        };
+        Self {
+            publisher: "Local Game".to_string(),
+            release_date: "Local".to_string(),
+            latest_update: "Managed Locally".to_string(),
+            installed_version: installed_version.to_string(),
+            install_size: install_size.to_string(),
+            text_languages: Vec::new(),
+            audio_languages: Vec::new(),
+            official_links: Vec::new(),
+        }
+    }
 }
 
 pub fn render_overview_tab(
