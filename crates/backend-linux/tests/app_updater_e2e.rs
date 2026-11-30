@@ -323,6 +323,7 @@ async fn request_restart_blocked_when_game_running_or_download_active() {
         wineprefix: tmp.path().join("pfx"),
         proton_path: Path::new("").to_path_buf(),
         executable: Path::new("/tmp/Game.exe").to_path_buf(),
+        tracked_child_exe: None,
     };
     session_info.save_to_file(&cfg.dirs.active_session_file());
 

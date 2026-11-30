@@ -533,6 +533,7 @@ pub struct LaunchPlan {
     pub args: Vec<String>,
     pub env_pairs: Vec<(String, String)>,
     pub exit_after_launch: bool,
+    pub tracked_child_exe: Option<String>,
 }
 
 /// Parses multiline environment variable declarations into `(KEY, VALUE)` tuples.
@@ -673,6 +674,7 @@ pub fn prepare_launch_plan(
         args,
         env_pairs,
         exit_after_launch,
+        tracked_child_exe: None,
     })
 }
 
@@ -783,6 +785,8 @@ pub struct PersistedSessionInfo {
     pub wineprefix: PathBuf,
     pub proton_path: PathBuf,
     pub executable: PathBuf,
+    #[serde(default)]
+    pub tracked_child_exe: Option<String>,
 }
 
 impl PersistedSessionInfo {
@@ -944,6 +948,76 @@ fn find_session_pids_internal(
     out
 }
 
+/// Returns `true` if any command line in `cmdlines` contains `needle` (case-insensitive).
+pub fn session_has_matching_process(cmdlines: &[String], needle: &str) -> bool {
+    let trimmed = needle.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let needle_lower = trimmed.to_ascii_lowercase();
+    cmdlines
+        .iter()
+        .any(|cmd| cmd.to_ascii_lowercase().contains(&needle_lower))
+}
+
+/// Scans `/proc/<pid>/cmdline` for all PIDs belonging to `info` and checks whether any
+/// matches `needle` (case-insensitive).
+pub fn session_has_tracked_child(info: &PersistedSessionInfo, needle: &str) -> bool {
+    if needle.trim().is_empty() {
+        return false;
+    }
+    for pid in find_session_pids(info) {
+        let cmdline_path = Path::new("/proc").join(pid.to_string()).join("cmdline");
+        if let Ok(bytes) = std::fs::read(cmdline_path) {
+            let cmdline = String::from_utf8_lossy(&bytes).replace('\0', " ");
+            if session_has_matching_process(&[cmdline], needle) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// State machine that detects when a tracked child process (e.g. `HTGame.exe` spawned by
+/// `NTEGlobalGame.exe`) has started and subsequently exited, so background launcher processes
+/// can be torn down cleanly.
+#[derive(Debug, Clone)]
+pub struct TrackedChildExitMonitor {
+    child_exe: String,
+    saw_child: bool,
+    absent_streak: u8,
+    required_absent_ticks: u8,
+}
+
+impl TrackedChildExitMonitor {
+    pub fn new(child_exe: impl Into<String>, required_absent_ticks: u8) -> Self {
+        Self {
+            child_exe: child_exe.into(),
+            saw_child: false,
+            absent_streak: 0,
+            required_absent_ticks: required_absent_ticks.max(1),
+        }
+    }
+
+    pub fn record_observation(&mut self, child_present: bool) -> bool {
+        if child_present {
+            self.saw_child = true;
+            self.absent_streak = 0;
+            return false;
+        }
+        if !self.saw_child {
+            return false;
+        }
+        self.absent_streak = self.absent_streak.saturating_add(1);
+        self.absent_streak >= self.required_absent_ticks
+    }
+
+    pub fn poll_session(&mut self, info: &PersistedSessionInfo) -> bool {
+        let present = session_has_tracked_child(info, &self.child_exe);
+        self.record_observation(present)
+    }
+}
+
 /// Scans `/proc` for all live PIDs belonging to `info` (descendants of `pgid` + env-matched Wine/Proton processes).
 pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
     find_session_pids_internal(info, false)
@@ -1063,6 +1137,10 @@ pub fn attach_persisted_session(
     let file_clone = session_file.clone();
 
     let handle = tokio::spawn(async move {
+        let mut child_monitor = info_clone
+            .tracked_child_exe
+            .as_deref()
+            .map(|exe| TrackedChildExitMonitor::new(exe, 3));
         loop {
             tokio::select! {
                 _ = &mut kill_rx => {
@@ -1071,10 +1149,29 @@ pub fn attach_persisted_session(
                 }
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
                     let check_info = info_clone.clone();
-                    let alive = tokio::task::spawn_blocking(move || is_session_alive(&check_info))
-                        .await
-                        .unwrap_or(false);
-                    if !alive {
+                    let mut mon_opt = child_monitor.take();
+                    let (alive, mon_opt, should_teardown) = tokio::task::spawn_blocking(move || {
+                        let alive = is_session_alive(&check_info);
+                        let should_teardown = if alive {
+                            if let Some(ref mut mon) = mon_opt {
+                                if mon.poll_session(&check_info) {
+                                    terminate_session_processes(&check_info);
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        (alive, mon_opt, should_teardown)
+                    })
+                    .await
+                    .unwrap_or((false, None, false));
+                    child_monitor = mon_opt;
+                    if !alive || should_teardown {
                         PersistedSessionInfo::remove_file(&file_clone);
                         on_event(BackendEvent::SessionChanged {
                             connectivity,
@@ -1244,6 +1341,7 @@ fn spawn_and_track_game_inner(
                     wineprefix: plan.wineprefix.clone(),
                     proton_path: plan.proton_path.clone(),
                     executable: plan.executable.clone(),
+                    tracked_child_exe: plan.tracked_child_exe.clone(),
                 };
                 info.save_to_file(&session_file);
                 on_event(BackendEvent::SessionChanged {
@@ -1332,6 +1430,7 @@ fn spawn_and_track_game_inner(
             wineprefix: plan.wineprefix.clone(),
             proton_path: plan.proton_path.clone(),
             executable: plan.executable.clone(),
+            tracked_child_exe: plan.tracked_child_exe.clone(),
         };
         session_info.save_to_file(&session_file);
         let session_file_for_task = session_file.clone();
@@ -1369,17 +1468,47 @@ fn spawn_and_track_game_inner(
                 buf.into_string()
             });
 
-            let (wait_res, was_terminated) = tokio::select! {
-                res = child.wait() => (res, false),
-                _ = &mut kill_rx => {
-                    let _ = child.start_kill();
-                    let info_kill = info_for_kill.clone();
-                    let _ = tokio::task::spawn_blocking(move || {
-                        terminate_session_processes(&info_kill);
-                    })
-                    .await;
-                    let res = child.wait().await;
-                    (res, true)
+            let mut child_monitor = info_for_kill
+                .tracked_child_exe
+                .as_deref()
+                .map(|exe| TrackedChildExitMonitor::new(exe, 2));
+            let mut child_poll_interval = tokio::time::interval(Duration::from_millis(1500));
+            child_poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+            let (wait_res, was_terminated) = loop {
+                tokio::select! {
+                    res = child.wait() => break (res, false),
+                    _ = &mut kill_rx => {
+                        let _ = child.start_kill();
+                        let info_kill = info_for_kill.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            terminate_session_processes(&info_kill);
+                        })
+                        .await;
+                        let res = child.wait().await;
+                        break (res, true);
+                    }
+                    _ = child_poll_interval.tick(), if child_monitor.is_some() => {
+                        let check_info = info_for_kill.clone();
+                        let mut mon = child_monitor.take().unwrap();
+                        let (mon, should_teardown) = tokio::task::spawn_blocking(move || {
+                            let teardown = mon.poll_session(&check_info);
+                            (mon, teardown)
+                        })
+                        .await
+                        .unwrap_or_else(|_| (TrackedChildExitMonitor::new("", 2), false));
+                        child_monitor = Some(mon);
+                        if should_teardown {
+                            let _ = child.start_kill();
+                            let info_kill = info_for_kill.clone();
+                            let _ = tokio::task::spawn_blocking(move || {
+                                terminate_session_processes(&info_kill);
+                            })
+                            .await;
+                            let res = child.wait().await;
+                            break (res, true);
+                        }
+                    }
                 }
             };
             let (_stdout_log, piped_stderr_log) = tokio::join!(stdout_task, stderr_task);
