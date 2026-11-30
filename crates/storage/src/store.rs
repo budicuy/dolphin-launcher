@@ -58,14 +58,15 @@ impl From<PersistedAfterLaunchAction> for AfterLaunchAction {
 #[serde(rename_all = "snake_case")]
 pub enum PersistedUpdateChannel {
     Stable,
-    Rolling,
+    #[serde(alias = "rolling")]
+    Beta,
 }
 
 impl From<UpdateChannel> for PersistedUpdateChannel {
     fn from(value: UpdateChannel) -> Self {
         match value {
             UpdateChannel::Stable => Self::Stable,
-            UpdateChannel::Rolling => Self::Rolling,
+            UpdateChannel::Beta => Self::Beta,
         }
     }
 }
@@ -74,7 +75,7 @@ impl From<PersistedUpdateChannel> for UpdateChannel {
     fn from(value: PersistedUpdateChannel) -> Self {
         match value {
             PersistedUpdateChannel::Stable => Self::Stable,
-            PersistedUpdateChannel::Rolling => Self::Rolling,
+            PersistedUpdateChannel::Beta => Self::Beta,
         }
     }
 }
@@ -196,7 +197,7 @@ impl PersistedGlobalSettings {
             update_channel: self
                 .update_channel
                 .map(Into::into)
-                .unwrap_or(UpdateChannel::Stable),
+                .unwrap_or(UpdateChannel::Beta),
             auto_check_updates: self.auto_check_updates,
             steamgriddb_api_key: self.steamgriddb_api_key.clone(),
         }
@@ -689,11 +690,26 @@ mod tests {
         assert!(parsed.global.auto_check_updates);
         assert_eq!(
             parsed.global.to_domain().update_channel,
-            dolphin_domain::UpdateChannel::Stable
+            dolphin_domain::UpdateChannel::Beta
         );
         assert!(parsed.global.to_domain().auto_check_updates);
         assert_eq!(parsed.global.steamgriddb_api_key, "");
         assert_eq!(parsed.global.to_domain().steamgriddb_api_key, "");
+
+        let rolling_channel_json = r#"{"update_channel":"rolling"}"#;
+        let parsed_rolling: PersistedGlobalSettings =
+            serde_json::from_str(rolling_channel_json).expect("deserialize legacy rolling channel");
+        assert_eq!(
+            parsed_rolling.update_channel,
+            Some(PersistedUpdateChannel::Beta)
+        );
+        assert_eq!(
+            parsed_rolling.to_domain().update_channel,
+            dolphin_domain::UpdateChannel::Beta
+        );
+        let reserialized =
+            serde_json::to_string(&parsed_rolling).expect("serialize PersistedGlobalSettings");
+        assert!(reserialized.contains(r#""update_channel":"beta""#));
     }
 
     #[test]

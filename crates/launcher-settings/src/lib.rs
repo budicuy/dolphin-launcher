@@ -686,21 +686,21 @@ mod tests {
     #[test]
     fn test_launcher_settings_update_channel_and_auto_check_patches() {
         let mut state = LauncherSettingsState::default();
-        assert_eq!(state.update_channel(), dolphin_domain::UpdateChannel::Stable);
+        assert_eq!(state.update_channel(), dolphin_domain::UpdateChannel::Beta);
         assert!(state.auto_check_updates());
 
         assert_eq!(
-            state.set_update_channel(dolphin_domain::UpdateChannel::Stable),
+            state.set_update_channel(dolphin_domain::UpdateChannel::Beta),
             None
         );
         assert_eq!(
-            state.set_update_channel(dolphin_domain::UpdateChannel::Rolling),
+            state.set_update_channel(dolphin_domain::UpdateChannel::Stable),
             Some(GlobalSettingsPatch {
-                update_channel: Some(dolphin_domain::UpdateChannel::Rolling),
+                update_channel: Some(dolphin_domain::UpdateChannel::Stable),
                 ..Default::default()
             })
         );
-        assert_eq!(state.update_channel(), dolphin_domain::UpdateChannel::Rolling);
+        assert_eq!(state.update_channel(), dolphin_domain::UpdateChannel::Stable);
 
         assert_eq!(state.set_auto_check_updates(true), None);
         assert_eq!(
@@ -714,14 +714,14 @@ mod tests {
 
         let old = GlobalSettings::default();
         let new = GlobalSettings {
-            update_channel: dolphin_domain::UpdateChannel::Rolling,
+            update_channel: dolphin_domain::UpdateChannel::Stable,
             auto_check_updates: false,
             ..GlobalSettings::default()
         };
         let diff = compute_settings_sync_diff(&old, &new);
         assert_eq!(
             diff.update_channel,
-            Some(dolphin_domain::UpdateChannel::Rolling)
+            Some(dolphin_domain::UpdateChannel::Stable)
         );
         assert_eq!(diff.auto_check_updates, Some(false));
     }
