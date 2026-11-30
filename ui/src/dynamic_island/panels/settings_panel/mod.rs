@@ -45,8 +45,8 @@ pub enum SettingsPanelFocusTarget {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    UpdateChannelBeta,
     UpdateChannelStable,
-    UpdateChannelRolling,
     AutoCheckUpdatesToggle,
     AppCheckUpdate,
     AppInstallOrRestart,
@@ -368,8 +368,8 @@ impl IslandSettingsPanel {
         }
 
         rows.push(vec![
+            SettingsPanelFocusTarget::UpdateChannelBeta,
             SettingsPanelFocusTarget::UpdateChannelStable,
-            SettingsPanelFocusTarget::UpdateChannelRolling,
         ]);
         rows.push(vec![SettingsPanelFocusTarget::AutoCheckUpdatesToggle]);
         let (app_op_active, app_install_disabled) = {
@@ -600,11 +600,11 @@ impl IslandSettingsPanel {
             SettingsPanelFocusTarget::ProtonRepair => {
                 self.repair_proton(cx);
             }
+            SettingsPanelFocusTarget::UpdateChannelBeta => {
+                self.set_update_channel(UpdateChannel::Beta, cx);
+            }
             SettingsPanelFocusTarget::UpdateChannelStable => {
                 self.set_update_channel(UpdateChannel::Stable, cx);
-            }
-            SettingsPanelFocusTarget::UpdateChannelRolling => {
-                self.set_update_channel(UpdateChannel::Rolling, cx);
             }
             SettingsPanelFocusTarget::AutoCheckUpdatesToggle => {
                 let next = !self.auto_check_updates_toggle.read(cx).checked;
@@ -995,8 +995,8 @@ impl IslandSettingsPanel {
         }
         if status.is_channel_switch {
             return match status.channel {
+                UpdateChannel::Beta => "Switch to Beta & Restart",
                 UpdateChannel::Stable => "Switch to Stable & Restart",
-                UpdateChannel::Rolling => "Switch to Rolling & Restart",
             };
         }
         "Update & Restart"
@@ -1730,17 +1730,17 @@ mod tests {
             &regular_update
         ));
 
-        let switch_rolling = AppUpdateStatus {
+        let switch_beta = AppUpdateStatus {
             managed_install: true,
             update_available: true,
             is_channel_switch: true,
-            channel: UpdateChannel::Rolling,
+            channel: UpdateChannel::Beta,
             operation: AppUpdateOperationState::Idle,
             ..Default::default()
         };
         assert_eq!(
-            IslandSettingsPanel::app_update_action_label(&switch_rolling),
-            "Switch to Rolling & Restart"
+            IslandSettingsPanel::app_update_action_label(&switch_beta),
+            "Switch to Beta & Restart"
         );
 
         let switch_stable = AppUpdateStatus {
@@ -1819,12 +1819,12 @@ mod tests {
                     win.update(cx, |panel, _window, cx| {
                         let rows = panel.focus_rows(cx);
                         let flattened: Vec<_> = rows.into_iter().flatten().collect();
+                        assert!(flattened.contains(&SettingsPanelFocusTarget::UpdateChannelBeta));
                         assert!(flattened.contains(&SettingsPanelFocusTarget::UpdateChannelStable));
-                        assert!(flattened.contains(&SettingsPanelFocusTarget::UpdateChannelRolling));
                         assert!(flattened.contains(&SettingsPanelFocusTarget::AutoCheckUpdatesToggle));
                         assert!(flattened.contains(&SettingsPanelFocusTarget::AppCheckUpdate));
 
-                        panel.set_update_channel(UpdateChannel::Rolling, cx);
+                        panel.set_update_channel(UpdateChannel::Stable, cx);
                         panel.set_auto_check_updates(false, cx);
                         assert!(!panel.auto_check_updates_toggle.read(cx).checked);
                     })
@@ -1839,8 +1839,8 @@ mod tests {
                 assert!(
                     patches
                         .iter()
-                        .any(|p| p.update_channel == Some(UpdateChannel::Rolling)),
-                    "expected update_channel: Some(Rolling) patch, got {patches:?}"
+                        .any(|p| p.update_channel == Some(UpdateChannel::Stable)),
+                    "expected update_channel: Some(Stable) patch, got {patches:?}"
                 );
                 assert!(
                     patches.iter().any(|p| p.auto_check_updates == Some(false)),
