@@ -904,6 +904,7 @@ impl HomeOverlaysView {
                 sort_order: 0,
                 is_local_game: false,
                 has_custom_background: false,
+                last_played_at: None,
             };
             let action_state =
                 resolve_active_action_state(&synthetic_card, None, None, self.queue.read(cx));
@@ -1006,6 +1007,7 @@ impl HomeOverlaysView {
                 sort_order: 0,
                 is_local_game: false,
                 has_custom_background: false,
+                last_played_at: None,
             };
             let action_state =
                 resolve_active_action_state(&synthetic_card, None, None, self.queue.read(cx));
@@ -1049,6 +1051,7 @@ impl Render for HomeOverlaysView {
                 sort_order: 0,
                 is_local_game: false,
                 has_custom_background: false,
+                last_played_at: None,
             };
             let queue_read = self.queue.read(cx);
             let mut action_state =

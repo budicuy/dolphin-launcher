@@ -272,6 +272,7 @@ async fn test_bootstrap_cleans_orphan_zero_version_and_add_install_blocks_duplic
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings::default(),
     };
     schema.installs.push(make_orphan("pgr"));
@@ -342,6 +343,7 @@ async fn test_cancel_fresh_install_while_cold_paused_or_queued_removes_install_a
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings::default(),
     });
     schema.selected_install_id = Some("pgr".to_string());
@@ -470,6 +472,7 @@ async fn prioritize_cold_paused_job_spawns_worker_and_runs() {
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings::default(),
     });
     schema.selected_install_id = Some("pgr".to_string());
@@ -549,6 +552,7 @@ async fn trigger_game_action_cancel_cleans_up_cold_paused_fresh_install() {
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: PersistedInstallSettings::default(),
     });
     schema.selected_install_id = Some("pgr".to_string());

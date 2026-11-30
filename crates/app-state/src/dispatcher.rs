@@ -164,6 +164,7 @@ mod tests {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         };
         let target = dispatch_backend_event_sync(
             BackendEvent::LibrarySynced(vec![card]),
@@ -415,6 +416,7 @@ mod tests {
             sort_order: 1,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         };
         let target = dispatch_backend_event_sync(
             BackendEvent::LibrarySynced(vec![card2]),

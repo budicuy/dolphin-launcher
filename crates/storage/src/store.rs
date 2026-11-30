@@ -314,6 +314,8 @@ pub struct PersistedInstall {
     #[serde(default)]
     pub background_image_path: Option<String>,
     #[serde(default)]
+    pub last_played_at: Option<u64>,
+    #[serde(default)]
     pub settings: PersistedInstallSettings,
 }
 
@@ -330,6 +332,7 @@ impl PersistedInstall {
             sort_order: self.sort_order,
             is_local_game: self.is_local_game,
             has_custom_background: self.background_image_path.is_some(),
+            last_played_at: self.last_played_at,
         }
     }
 
@@ -558,6 +561,7 @@ mod tests {
             selected_optional_packages: Vec::new(),
             is_local_game: false,
             background_image_path: None,
+            last_played_at: None,
             settings: PersistedInstallSettings::default(),
         });
 
@@ -749,6 +753,7 @@ mod tests {
             selected_optional_packages: Vec::new(),
             is_local_game: true,
             background_image_path: Some("/tmp/custom_background_def.jpg".into()),
+            last_played_at: None,
             settings: PersistedInstallSettings::default(),
         });
 
@@ -783,5 +788,26 @@ mod tests {
             details.background_image_path.as_deref(),
             Some("/tmp/custom_background_def.jpg")
         );
+    }
+
+    #[test]
+    fn persisted_install_last_played_at_roundtrip_and_legacy_default() {
+        let legacy_json = r#"{
+            "id": "legacy-1",
+            "game_id": "genshin",
+            "display_name": "Genshin Impact",
+            "install_path": "/games/genshin"
+        }"#;
+        let mut inst: PersistedInstall =
+            serde_json::from_str(legacy_json).expect("deserialize legacy PersistedInstall");
+        assert_eq!(inst.last_played_at, None);
+        assert_eq!(inst.to_card("1.0.0").last_played_at, None);
+
+        inst.last_played_at = Some(1_796_000_000_000);
+        let roundtrip_json = serde_json::to_string(&inst).expect("serialize PersistedInstall");
+        let decoded: PersistedInstall =
+            serde_json::from_str(&roundtrip_json).expect("deserialize roundtrip PersistedInstall");
+        assert_eq!(decoded.last_played_at, Some(1_796_000_000_000));
+        assert_eq!(decoded.to_card("1.0.0").last_played_at, Some(1_796_000_000_000));
     }
 }

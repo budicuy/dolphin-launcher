@@ -860,6 +860,7 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     fs::create_dir_all(&config.dirs.config_dir).unwrap();
@@ -935,6 +936,7 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     schema.selected_install_id = Some("wuwa".into());
@@ -1035,6 +1037,7 @@ async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orpha
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     fs::write(
@@ -1401,6 +1404,7 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     fs::create_dir_all(&config.dirs.config_dir).unwrap();
@@ -2180,6 +2184,7 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     schema.selected_install_id = Some("wuwa".into());
@@ -2257,6 +2262,7 @@ async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     fs::create_dir_all(&config.dirs.config_dir).unwrap();
@@ -2347,6 +2353,7 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
         selected_optional_packages: Vec::new(),
         is_local_game: false,
         background_image_path: None,
+        last_played_at: None,
         settings: Default::default(),
     });
     schema.selected_install_id = Some("wuwa".into());

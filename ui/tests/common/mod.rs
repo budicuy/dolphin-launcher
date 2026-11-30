@@ -96,6 +96,7 @@ impl LauncherBackend for StubBackend {
                     sort_order: 0,
                     is_local_game: false,
                     has_custom_background: false,
+                    last_played_at: None,
                 },
                 InstallCard {
                     id: "hsr".into(),
@@ -108,6 +109,7 @@ impl LauncherBackend for StubBackend {
                     sort_order: 1,
                     is_local_game: false,
                     has_custom_background: false,
+                    last_played_at: None,
                 },
             ],
             active_install_id: Some("genshin".into()),

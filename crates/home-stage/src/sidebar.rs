@@ -106,6 +106,7 @@ mod tests {
                     sort_order: 0,
                     is_local_game: false,
                     has_custom_background: false,
+                    last_played_at: None,
                 },
                 InstallCard {
                     id: "inst-details".into(),
@@ -118,6 +119,7 @@ mod tests {
                     sort_order: 1,
                     is_local_game: false,
                     has_custom_background: false,
+                    last_played_at: None,
                 },
                 InstallCard {
                     id: "inst-catalog".into(),
@@ -130,6 +132,7 @@ mod tests {
                     sort_order: 2,
                     is_local_game: false,
                     has_custom_background: false,
+                    last_played_at: None,
                 },
             ],
             details: std::collections::HashMap::from([(

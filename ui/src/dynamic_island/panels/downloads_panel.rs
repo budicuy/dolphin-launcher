@@ -1106,6 +1106,7 @@ mod tests {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         });
         library.set_details(InstallDetails {
             id: "genshin-1".into(),

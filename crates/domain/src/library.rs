@@ -50,6 +50,7 @@ pub struct InstallCard {
     pub sort_order: u16,
     pub is_local_game: bool,
     pub has_custom_background: bool,
+    pub last_played_at: Option<u64>,
 }
 
 impl InstallCard {
@@ -68,6 +69,7 @@ impl InstallCard {
             sort_order: 0,
             is_local_game: false,
             has_custom_background: false,
+            last_played_at: None,
         }
     }
 }
