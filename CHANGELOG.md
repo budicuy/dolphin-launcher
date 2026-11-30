@@ -4,6 +4,14 @@ All notable changes to Dolphin Launcher are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Neverness to Everness (`nte`) background launcher bridge: syncs the official `NTEGlobal` login runtime into `$XDG_DATA_HOME/dolphin-launcher/runtime/nte-launcher/NTEGlobal/` during install, update, and verify/repair jobs (preserving `UserData/`), links `Client` read-only via symlink, and launches `NTEGlobalGame.exe /launcher /directly /autoplay` while tracking `HTGame.exe` for session lifecycle and Wine prefix cleanup.
+
+### Changed
+- Neverness to Everness (`nte`) background artwork now resolves the latest 1920x1080 official key art (`bg_0.png`) from the Perfect World launcher manifest, with `.zip` image extraction support in `crates/media-cache`.
+
 ## [0.1.0] - 2026-11-30
 
 First public beta release of Dolphin Launcher, a native Linux desktop and gamepad-first game launcher built in Rust and GPUI.

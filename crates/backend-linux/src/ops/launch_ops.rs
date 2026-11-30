@@ -317,26 +317,50 @@ impl LinuxBackend {
             }
             let env_pairs: Vec<(String, String)> = env_map.into_iter().collect();
 
-            let mut args = parse_launch_args(&inst.settings.launch_args)?;
-            apply_dynamic_game_launch_args(
-                &inst.game_id,
-                &inst.executable_path,
-                &inst.settings.wuwa_quality,
-                &inst.selected_optional_packages,
-                &mut args,
-            );
-            let executable = PathBuf::from(&inst.executable_path);
-            if !executable.exists() {
+            let user_args = parse_launch_args(&inst.settings.launch_args)?;
+            let raw_executable = PathBuf::from(&inst.executable_path);
+            if !raw_executable.exists() {
                 return Err(BackendError::NotFound(format!(
                     "Executable not found at {}",
-                    executable.display()
+                    raw_executable.display()
                 )));
             }
 
-            let working_dir = executable
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .to_path_buf();
+            let bridge_target = if inst.game_id.eq_ignore_ascii_case("nte") {
+                prepare_nte_launcher_bridge(
+                    &inner.config.dirs.nte_launcher_dir(),
+                    Path::new(&inst.install_path),
+                    &raw_executable,
+                    &user_args,
+                )?
+            } else {
+                None
+            };
+
+            let (executable, working_dir, args, tracked_child_exe) =
+                if let Some(bridge) = bridge_target {
+                    (
+                        bridge.executable,
+                        bridge.working_dir,
+                        bridge.args,
+                        Some(bridge.tracked_child_exe),
+                    )
+                } else {
+                    let mut args = user_args;
+                    apply_dynamic_game_launch_args(
+                        &inst.game_id,
+                        &inst.executable_path,
+                        &inst.settings.wuwa_quality,
+                        &inst.selected_optional_packages,
+                        &mut args,
+                    );
+                    let working_dir = raw_executable
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .to_path_buf();
+                    (raw_executable, working_dir, args, None)
+                };
+
             let prefix_dir = {
                 let guard = inner
                     .schema
@@ -359,7 +383,7 @@ impl LinuxBackend {
                 args,
                 env_pairs,
                 exit_after_launch,
-                tracked_child_exe: None,
+                tracked_child_exe,
             };
 
             if !allow_downloads_while_playing
@@ -473,6 +497,115 @@ impl LinuxBackend {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NteBridgeLaunchTarget {
+    pub executable: PathBuf,
+    pub working_dir: PathBuf,
+    pub args: Vec<String>,
+    pub tracked_child_exe: String,
+}
+
+pub(crate) fn prepare_nte_launcher_bridge(
+    nte_launcher_dir: &Path,
+    install_dir: &Path,
+    executable_path: &Path,
+    user_args: &[String],
+) -> Result<Option<NteBridgeLaunchTarget>, BackendError> {
+    let is_htgame = executable_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("htgame.exe"));
+    if !is_htgame {
+        return Ok(None);
+    }
+
+    let runtime_dir = nte_launcher_dir.join("NTEGlobal");
+    let bridge_exe = runtime_dir.join("NTEGlobalGame.exe");
+    let sdk_dll = runtime_dir.join("WPGameClientSDK_64.dll");
+    if !bridge_exe.is_file() || !sdk_dll.is_file() {
+        return Err(BackendError::Validation(
+            "NTE login runtime is not installed yet. Run Verify & Repair on Neverness to Everness to download the required login runtime.".to_string(),
+        ));
+    }
+
+    let direct_client = install_dir.join("Client");
+    let client_dir = if direct_client.is_dir() {
+        direct_client
+    } else {
+        executable_path
+            .ancestors()
+            .find(|ancestor| {
+                ancestor
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name == "Client")
+                    && ancestor.is_dir()
+            })
+            .map(Path::to_path_buf)
+            .ok_or_else(|| {
+                BackendError::Validation(format!(
+                    "NTE Client directory not found under {}",
+                    install_dir.display()
+                ))
+            })?
+    };
+
+    let link_path = nte_launcher_dir.join("Client");
+    match std::fs::symlink_metadata(&link_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let needs_update = std::fs::read_link(&link_path).ok().as_deref() != Some(client_dir.as_path());
+            if needs_update {
+                std::fs::remove_file(&link_path).map_err(|err| {
+                    BackendError::Io(format!(
+                        "Failed to remove stale NTE Client symlink at {}: {err}",
+                        link_path.display()
+                    ))
+                })?;
+                std::os::unix::fs::symlink(&client_dir, &link_path).map_err(|err| {
+                    BackendError::Io(format!(
+                        "Failed to create NTE Client symlink at {}: {err}",
+                        link_path.display()
+                    ))
+                })?;
+            }
+        }
+        Ok(_) => {
+            return Err(BackendError::Validation(format!(
+                "Refusing to replace existing non-symlink Client path at {}",
+                link_path.display()
+            )));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            std::os::unix::fs::symlink(&client_dir, &link_path).map_err(|sym_err| {
+                BackendError::Io(format!(
+                    "Failed to create NTE Client symlink at {}: {sym_err}",
+                    link_path.display()
+                ))
+            })?;
+        }
+        Err(err) => {
+            return Err(BackendError::Io(format!(
+                "Failed to inspect NTE Client symlink at {}: {err}",
+                link_path.display()
+            )));
+        }
+    }
+
+    let mut args = vec![
+        "/launcher".to_string(),
+        "/directly".to_string(),
+        "/autoplay".to_string(),
+    ];
+    args.extend(user_args.iter().cloned());
+
+    Ok(Some(NteBridgeLaunchTarget {
+        executable: bridge_exe,
+        working_dir: runtime_dir,
+        args,
+        tracked_child_exe: "HTGame.exe".to_string(),
+    }))
+}
+
 fn apply_dynamic_game_launch_args(
     game_id: &str,
     executable_path: &str,
@@ -582,7 +715,9 @@ pub fn apply_shader_cache_env_vars(
 
 #[cfg(test)]
 mod tests {
-    use super::apply_dynamic_game_launch_args;
+    use super::{apply_dynamic_game_launch_args, prepare_nte_launcher_bridge};
+    use dolphin_domain::BackendError;
+    use std::fs;
 
     #[test]
     fn wuwa_injects_sd() {
@@ -708,5 +843,125 @@ mod tests {
             override_args,
             vec!["/Game/Custom/Map", "-SAVEWINPOS=0"]
         );
+    }
+
+    fn create_dummy_nte_runtime(nte_launcher_dir: &std::path::Path) {
+        let runtime_dir = nte_launcher_dir.join("NTEGlobal");
+        fs::create_dir_all(&runtime_dir).expect("create NTEGlobal dir");
+        fs::write(runtime_dir.join("NTEGlobalGame.exe"), b"exe").expect("write NTEGlobalGame.exe");
+        fs::write(runtime_dir.join("WPGameClientSDK_64.dll"), b"dll")
+            .expect("write WPGameClientSDK_64.dll");
+    }
+
+    #[test]
+    fn prepare_nte_bridge_errors_when_runtime_missing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let nte_launcher_dir = tmp.path().join("runtime/nte-launcher");
+        fs::create_dir_all(&nte_launcher_dir).expect("create nte_launcher_dir");
+        let install_dir = tmp.path().join("games/nte");
+        let executable_path =
+            install_dir.join("Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe");
+
+        let err = prepare_nte_launcher_bridge(&nte_launcher_dir, &install_dir, &executable_path, &[])
+            .expect_err("missing runtime must fail");
+        match err {
+            BackendError::Validation(msg) => {
+                assert!(
+                    msg.contains("Verify & Repair"),
+                    "unexpected validation message: {msg}"
+                );
+            }
+            other => panic!("expected Validation error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn prepare_nte_bridge_creates_and_updates_client_symlink_and_returns_autoplay_target() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let nte_launcher_dir = tmp.path().join("runtime/nte-launcher");
+        create_dummy_nte_runtime(&nte_launcher_dir);
+
+        let install_dir_1 = tmp.path().join("games/nte-1");
+        fs::create_dir_all(install_dir_1.join("Client")).expect("create Client 1");
+        let exe_1 = install_dir_1.join("Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe");
+
+        let target = prepare_nte_launcher_bridge(
+            &nte_launcher_dir,
+            &install_dir_1,
+            &exe_1,
+            &["-dx12".to_string()],
+        )
+        .expect("bridge should succeed")
+        .expect("HTGame.exe should return Some(target)");
+
+        assert_eq!(
+            target.executable,
+            nte_launcher_dir.join("NTEGlobal/NTEGlobalGame.exe")
+        );
+        assert_eq!(target.working_dir, nte_launcher_dir.join("NTEGlobal"));
+        assert_eq!(
+            target.args,
+            vec!["/launcher", "/directly", "/autoplay", "-dx12"]
+        );
+        assert_eq!(target.tracked_child_exe, "HTGame.exe");
+        assert_eq!(
+            fs::read_link(nte_launcher_dir.join("Client")).expect("read Client symlink"),
+            install_dir_1.join("Client")
+        );
+
+        // Update symlink when switching to another install dir
+        let install_dir_2 = tmp.path().join("games/nte-2");
+        fs::create_dir_all(install_dir_2.join("Client")).expect("create Client 2");
+        let exe_2 = install_dir_2.join("Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe");
+
+        prepare_nte_launcher_bridge(&nte_launcher_dir, &install_dir_2, &exe_2, &[])
+            .expect("bridge update should succeed")
+            .expect("HTGame.exe should return Some(target)");
+        assert_eq!(
+            fs::read_link(nte_launcher_dir.join("Client")).expect("read updated symlink"),
+            install_dir_2.join("Client")
+        );
+
+        // Calling again with same install_dir_2 is a no-op success
+        prepare_nte_launcher_bridge(&nte_launcher_dir, &install_dir_2, &exe_2, &[])
+            .expect("bridge no-op should succeed")
+            .expect("HTGame.exe should return Some(target)");
+        assert_eq!(
+            fs::read_link(nte_launcher_dir.join("Client")).expect("read unchanged symlink"),
+            install_dir_2.join("Client")
+        );
+    }
+
+    #[test]
+    fn prepare_nte_bridge_refuses_real_client_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let nte_launcher_dir = tmp.path().join("runtime/nte-launcher");
+        create_dummy_nte_runtime(&nte_launcher_dir);
+
+        let real_client_dir = nte_launcher_dir.join("Client");
+        fs::create_dir_all(&real_client_dir).expect("create real Client dir");
+        let sentinel = real_client_dir.join("sentinel.txt");
+        fs::write(&sentinel, b"do not delete").expect("write sentinel");
+
+        let install_dir = tmp.path().join("games/nte");
+        fs::create_dir_all(install_dir.join("Client")).expect("create install Client dir");
+        let exe = install_dir.join("Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe");
+
+        let err = prepare_nte_launcher_bridge(&nte_launcher_dir, &install_dir, &exe, &[])
+            .expect_err("real Client directory must be rejected");
+        assert!(matches!(err, BackendError::Validation(_)));
+        assert!(sentinel.exists(), "sentinel.txt must remain untouched");
+    }
+
+    #[test]
+    fn prepare_nte_bridge_returns_none_for_custom_non_htgame_executable() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let nte_launcher_dir = tmp.path().join("runtime/nte-launcher");
+        let install_dir = tmp.path().join("games/nte");
+        let custom_exe = install_dir.join("CustomTool.exe");
+
+        let res = prepare_nte_launcher_bridge(&nte_launcher_dir, &install_dir, &custom_exe, &[])
+            .expect("custom executable should not error");
+        assert!(res.is_none());
     }
 }
