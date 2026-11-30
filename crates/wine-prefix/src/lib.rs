@@ -305,7 +305,24 @@ pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
             "AppData/LocalLow/KuroGame/Punishing Gray Raven",
             "AppData/Local/Temp/KuroGame/Punishing Gray Raven",
         ],
-        "nte" => &["AppData/Local/HT", "AppData/Local/Temp/HT"],
+        "nte" => &[
+            "AppData/Local/HT",
+            "AppData/Local/Temp/HT",
+            "AppData/Local/NTEGlobalGame",
+        ],
         _ => &[],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::game_appdata_subpaths;
+
+    #[test]
+    fn nte_appdata_subpaths_include_nteglobalgame() {
+        let paths = game_appdata_subpaths("nte");
+        assert!(paths.contains(&"AppData/Local/HT"));
+        assert!(paths.contains(&"AppData/Local/Temp/HT"));
+        assert!(paths.contains(&"AppData/Local/NTEGlobalGame"));
     }
 }
