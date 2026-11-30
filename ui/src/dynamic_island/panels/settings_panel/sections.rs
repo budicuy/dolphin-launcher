@@ -811,6 +811,24 @@ impl Render for IslandSettingsPanel {
             .items_center()
             .gap(t.scale.space_xxs())
             .child(focus_ring_wrap(
+                "focus_update_channel_beta",
+                SettingsPanelFocusTarget::UpdateChannelBeta,
+                Button::new("Beta")
+                    .id("settings_update_channel_beta")
+                    .tone(if active_channel == UpdateChannel::Beta {
+                        ButtonTone::Primary
+                    } else {
+                        ButtonTone::Ghost
+                    })
+                    .size(ButtonSize::Sm)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_update_channel(UpdateChannel::Beta, cx);
+                    })),
+                self.is_target_focused(&SettingsPanelFocusTarget::UpdateChannelBeta, cx),
+                &self.focus_bounds,
+                &t,
+            ))
+            .child(focus_ring_wrap(
                 "focus_update_channel_stable",
                 SettingsPanelFocusTarget::UpdateChannelStable,
                 Button::new("Stable")
@@ -825,24 +843,6 @@ impl Render for IslandSettingsPanel {
                         this.set_update_channel(UpdateChannel::Stable, cx);
                     })),
                 self.is_target_focused(&SettingsPanelFocusTarget::UpdateChannelStable, cx),
-                &self.focus_bounds,
-                &t,
-            ))
-            .child(focus_ring_wrap(
-                "focus_update_channel_rolling",
-                SettingsPanelFocusTarget::UpdateChannelRolling,
-                Button::new("Rolling")
-                    .id("settings_update_channel_rolling")
-                    .tone(if active_channel == UpdateChannel::Rolling {
-                        ButtonTone::Primary
-                    } else {
-                        ButtonTone::Ghost
-                    })
-                    .size(ButtonSize::Sm)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.set_update_channel(UpdateChannel::Rolling, cx);
-                    })),
-                self.is_target_focused(&SettingsPanelFocusTarget::UpdateChannelRolling, cx),
                 &self.focus_bounds,
                 &t,
             ));

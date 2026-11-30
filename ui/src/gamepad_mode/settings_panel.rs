@@ -672,9 +672,9 @@ impl GamepadSettingsPanel {
             GamepadSettingsRow::UpdateChannel => {
                 let current = self.state.update_channel();
                 let next = if delta < 0 {
-                    UpdateChannel::Stable
+                    UpdateChannel::Beta
                 } else {
-                    UpdateChannel::Rolling
+                    UpdateChannel::Stable
                 };
                 if next != current {
                     self.set_update_channel(next, cx);
@@ -785,8 +785,8 @@ impl GamepadSettingsPanel {
             }
             GamepadSettingsRow::UpdateChannel => {
                 let next = match self.state.update_channel() {
-                    UpdateChannel::Stable => UpdateChannel::Rolling,
-                    UpdateChannel::Rolling => UpdateChannel::Stable,
+                    UpdateChannel::Beta => UpdateChannel::Stable,
+                    UpdateChannel::Stable => UpdateChannel::Beta,
                 };
                 self.set_update_channel(next, cx);
             }
@@ -1225,8 +1225,8 @@ impl GamepadSettingsPanel {
             "Restart Now"
         } else if status.is_channel_switch {
             match status.channel {
+                UpdateChannel::Beta => "Switch to Beta & Restart",
                 UpdateChannel::Stable => "Switch to Stable & Restart",
-                UpdateChannel::Rolling => "Switch to Rolling & Restart",
             }
         } else {
             "Update & Restart"
@@ -2686,7 +2686,7 @@ impl GamepadSettingsPanel {
             .flex()
             .items_center()
             .gap(t.scale.space_xxs());
-        for channel in [UpdateChannel::Stable, UpdateChannel::Rolling] {
+        for channel in [UpdateChannel::Beta, UpdateChannel::Stable] {
             let active = active_channel == channel;
             channel_pill = channel_pill.child(
                 Button::new(channel.label())
@@ -2736,7 +2736,7 @@ impl GamepadSettingsPanel {
                         div()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
-                            .child("Stable releases or Rolling builds from main"),
+                            .child("Beta or Stable releases"),
                     ),
             )
             .child(channel_pill)
@@ -3886,13 +3886,13 @@ mod tests {
                         );
                         assert_eq!(
                             GamepadSettingsPanel::app_update_install_label(&AppUpdateStatus {
-                                channel: UpdateChannel::Rolling,
+                                channel: UpdateChannel::Beta,
                                 update_available: true,
                                 is_channel_switch: true,
                                 managed_install: true,
                                 ..Default::default()
                             }),
-                            "Switch to Rolling & Restart"
+                            "Switch to Beta & Restart"
                         );
                         assert_eq!(
                             GamepadSettingsPanel::app_update_install_label(&AppUpdateStatus {
@@ -3920,7 +3920,7 @@ mod tests {
                             }
                         ));
 
-                        // Enter Content -> UpdateChannel -> Right cycles to Rolling
+                        // Enter Content -> UpdateChannel -> Right cycles from default Beta to Stable
                         assert!(panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             window,
@@ -3937,7 +3937,7 @@ mod tests {
                         ));
                         assert_eq!(
                             session.read(cx).global_settings.update_channel,
-                            UpdateChannel::Rolling
+                            UpdateChannel::Stable
                         );
 
                         // Down -> AutoCheckUpdates -> Confirm toggles OFF
@@ -3988,8 +3988,8 @@ mod tests {
                 assert!(
                     patches
                         .iter()
-                        .any(|p| p.update_channel == Some(UpdateChannel::Rolling)),
-                    "expected update_channel: Some(Rolling), got {patches:?}"
+                        .any(|p| p.update_channel == Some(UpdateChannel::Stable)),
+                    "expected update_channel: Some(Stable), got {patches:?}"
                 );
                 assert!(
                     patches.iter().any(|p| p.auto_check_updates == Some(false)),
