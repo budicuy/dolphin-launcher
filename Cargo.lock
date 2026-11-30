@@ -1784,6 +1784,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolphin-local-game"
+version = "0.1.0"
+dependencies = [
+ "dolphin-domain",
+ "dolphin-storage",
+ "hex",
+ "image",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dolphin-media-cache"
 version = "0.1.0"
 dependencies = [
