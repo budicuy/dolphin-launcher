@@ -18,6 +18,9 @@ use crate::*;
 impl LinuxBackend {
     pub(crate) fn bootstrap_impl(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
         self.bridge(move |inner| async move {
+            let downloads_state_dir = inner.config.dirs.downloads_state_dir();
+            let incomplete = game_downloader::load_incomplete_download_states(&downloads_state_dir);
+
             // 1. Build immediate local snapshot
             let (
                 installs,
@@ -31,6 +34,17 @@ impl LinuxBackend {
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+                let before_len = guard.installs.len();
+                guard.installs.retain(|inst| {
+                    if inst.is_local_game || inst.installed_version != "0.0.0" {
+                        return true;
+                    }
+                    let has_state = incomplete.iter().any(|st| st.install_id == inst.id);
+                    let has_active_job = inner.queue.is_active(&format!("game:{}", inst.id));
+                    has_state || has_active_job
+                });
+                let mut schema_changed = guard.installs.len() != before_len;
 
                 let global_settings = guard.global.to_domain();
 
@@ -66,8 +80,11 @@ impl LinuxBackend {
                     active_id = guard.installs.first().map(|i| i.id.clone());
                     if guard.selected_install_id != active_id {
                         guard.selected_install_id = active_id.clone();
-                        let _ = inner.store.save_atomic(&guard);
+                        schema_changed = true;
                     }
+                }
+                if schema_changed {
+                    let _ = inner.store.save_atomic(&guard);
                 }
 
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
@@ -86,8 +103,6 @@ impl LinuxBackend {
 
             // Restore any interrupted game downloads into paused_jobs (no silent auto-download),
             // and prune orphaned download states whose install is no longer present in config.json.
-            let downloads_state_dir = inner.config.dirs.downloads_state_dir();
-            let incomplete = game_downloader::load_incomplete_download_states(&downloads_state_dir);
             if !incomplete.is_empty() {
                 let mut paused_jobs = Vec::new();
                 for st in incomplete {
@@ -355,6 +370,27 @@ impl LinuxBackend {
                 ));
             }
 
+            if !req.existing_install {
+                let downloads_state_dir = inner.config.dirs.downloads_state_dir();
+                let incomplete =
+                    game_downloader::load_incomplete_download_states(&downloads_state_dir);
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let has_active_or_paused = guard.installs.iter().any(|inst| {
+                    !inst.is_local_game
+                        && inst.game_id == game_id
+                        && (inner.queue.is_active(&format!("game:{}", inst.id))
+                            || incomplete.iter().any(|st| st.install_id == inst.id))
+                });
+                if has_active_or_paused {
+                    return Err(BackendError::Validation(format!(
+                        "A download for '{game_id}' is already active or paused"
+                    )));
+                }
+            }
+
             let selected_optional_packages =
                 normalize_optional_packages(&game_id, &req.selected_optional_packages);
 
@@ -442,7 +478,38 @@ impl LinuxBackend {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-                let mut id = game_id.clone();
+                let mut reused_orphan_id: Option<String> = None;
+                if !req.existing_install {
+                    let downloads_state_dir = inner.config.dirs.downloads_state_dir();
+                    let incomplete =
+                        game_downloader::load_incomplete_download_states(&downloads_state_dir);
+                    let has_active_or_paused = guard.installs.iter().any(|inst| {
+                        !inst.is_local_game
+                            && inst.game_id == game_id
+                            && (inner.queue.is_active(&format!("game:{}", inst.id))
+                                || incomplete.iter().any(|st| st.install_id == inst.id))
+                    });
+                    if has_active_or_paused {
+                        return Err(BackendError::Validation(format!(
+                            "A download for '{game_id}' is already active or paused"
+                        )));
+                    }
+                    if let Some(pos) = guard.installs.iter().position(|inst| {
+                        !inst.is_local_game
+                            && inst.game_id == game_id
+                            && inst.installed_version == "0.0.0"
+                    }) {
+                        let orphan = guard.installs.remove(pos);
+                        reused_orphan_id = Some(orphan.id);
+                    }
+                    guard.installs.retain(|inst| {
+                        inst.is_local_game
+                            || inst.game_id != game_id
+                            || inst.installed_version != "0.0.0"
+                    });
+                }
+
+                let mut id = reused_orphan_id.unwrap_or_else(|| game_id.clone());
                 let mut idx = 1;
                 while guard.installs.iter().any(|i| i.id == id) {
                     id = format!("{game_id}-{idx}");
