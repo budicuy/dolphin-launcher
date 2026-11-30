@@ -1,11 +1,13 @@
 use chrono::Local;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, linear_color_stop, linear_gradient,
-    svg,
+    Animation, AnimationExt, AnyElement, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    StatefulInteractiveElement, Styled, StyledImage, div, ease_out_quint, img, linear_color_stop,
+    linear_gradient, svg,
 };
+use dolphin_components::CircularProgressRing;
 use dolphin_components::tokens::DesignTokens;
+use dolphin_gamepad_ui_ctrl::CardMorphPhase;
 
 /// Formats a local timestamp as a clean 12-hour AM/PM clock string (e.g. `"8:05 AM"`, `"1:30 PM"`).
 pub fn format_clock_12h(dt: chrono::DateTime<Local>) -> String {
@@ -14,15 +16,70 @@ pub fn format_clock_12h(dt: chrono::DateTime<Local>) -> String {
 
 /// Renders the top status bar for Gamepad Mode with a subtle top black shadow gradient scrim.
 /// Top-left displays the transparent horizontal brand logo on Home; top-right holds icon-only Downloads & Notifications buttons and a 12h AM/PM clock.
+#[allow(clippy::too_many_arguments)]
 pub fn render_top_bar(
     show_brand_logo: bool,
     active_download_count: usize,
+    download_progress: Option<f32>,
     notification_count: usize,
+    morph_phase: CardMorphPhase,
+    morph_gen: usize,
     on_toggle_downloads: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_toggle_notifications: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
     let time_str = format_clock_12h(Local::now());
+    let base_logo_w = f32::from(t.scale.home_brand_logo_width());
+    let base_logo_h = f32::from(t.scale.home_brand_logo_height());
+
+    let brand_logo_el: Option<AnyElement> = match morph_phase {
+        CardMorphPhase::Closed => show_brand_logo.then(|| {
+            img("logo/logo-horizontal.png")
+                .w(t.scale.home_brand_logo_width())
+                .h(t.scale.home_brand_logo_height())
+                .object_fit(ObjectFit::Contain)
+                .into_any_element()
+        }),
+        CardMorphPhase::Open => None,
+        CardMorphPhase::Expanding | CardMorphPhase::Collapsing => {
+            let is_collapsing = morph_phase == CardMorphPhase::Collapsing;
+            Some(
+                div()
+                    .id("gamepad-top-brand-logo-anim-wrap")
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .with_animation(
+                        ("gamepad-top-brand-logo", morph_gen),
+                        Animation::new(t.motion.card_morph()).with_easing(ease_out_quint()),
+                        move |this, delta| {
+                            let p = (if is_collapsing { 1.0 - delta } else { delta })
+                                .clamp(0.0, 1.0);
+                            let scale = 1.0 + 0.06 * p;
+                            this.child(
+                                div()
+                                    .opacity((1.0 - p).clamp(0.0, 1.0))
+                                    .child(
+                                        img("logo/logo-horizontal.png")
+                                            .w(gpui::Pixels::from(base_logo_w * scale))
+                                            .h(gpui::Pixels::from(base_logo_h * scale))
+                                            .object_fit(ObjectFit::Contain),
+                                    ),
+                            )
+                            // Separate blur overlay node without `.opacity(...)` on the blur node itself.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .backdrop_blur(gpui::Pixels::from(12.0 * p)),
+                            )
+                        },
+                    )
+                    .into_any_element(),
+            )
+        }
+    };
 
     div()
         .w_full()
@@ -57,14 +114,7 @@ pub fn render_top_bar(
                         .flex()
                         .items_center()
                         .flex_shrink_0()
-                        .when(show_brand_logo, |this| {
-                            this.child(
-                                img("logo/logo-horizontal.png")
-                                    .w(t.scale.home_brand_logo_width())
-                                    .h(t.scale.home_brand_logo_height())
-                                    .object_fit(ObjectFit::Contain),
-                            )
-                        }),
+                        .children(brand_logo_el),
                 )
                 .child(
                     div()
@@ -75,6 +125,7 @@ pub fn render_top_bar(
                             "gamepad-top-downloads-chip",
                             "icons/download.svg",
                             active_download_count,
+                            download_progress,
                             on_toggle_downloads,
                             t,
                         ))
@@ -82,6 +133,7 @@ pub fn render_top_bar(
                             "gamepad-top-notifications-chip",
                             "icons/bell.svg",
                             notification_count,
+                            None,
                             on_toggle_notifications,
                             t,
                         ))
@@ -102,9 +154,47 @@ fn render_top_icon_chip(
     id: &'static str,
     icon_path: &'static str,
     count: usize,
+    progress: Option<f32>,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
+    let ring_size = t.scale.island_idle_ring_size();
+    let icon_el: AnyElement = if let Some(progress) = progress {
+        div()
+            .relative()
+            .size(ring_size)
+            .flex_shrink_0()
+            .child(
+                CircularProgressRing::new(progress.clamp(0.0, 1.0))
+                    .size(ring_size)
+                    .track_color(t.colors.ring_track)
+                    .fill_color(t.colors.ring_fill),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path(icon_path)
+                            .size(t.scale.badge_size())
+                            .text_color(t.colors.text_primary)
+                            .hover(|s| s.text_color(t.colors.accent_primary)),
+                    ),
+            )
+            .into_any_element()
+    } else {
+        svg()
+            .path(icon_path)
+            .size(t.scale.icon_md())
+            .text_color(t.colors.text_primary)
+            .hover(|s| s.text_color(t.colors.accent_primary))
+            .into_any_element()
+    };
+
     div()
         .id(id)
         .relative()
@@ -116,13 +206,7 @@ fn render_top_icon_chip(
         .text_color(t.colors.text_primary)
         .hover(|s| s.text_color(t.colors.accent_primary))
         .on_click(move |_, window, cx| on_click(window, cx))
-        .child(
-            svg()
-                .path(icon_path)
-                .size(t.scale.icon_md())
-                .text_color(t.colors.text_primary)
-                .hover(|s| s.text_color(t.colors.accent_primary)),
-        )
+        .child(icon_el)
         .when(count > 0, |this| {
             let label = if count > 99 {
                 "99+".to_string()
