@@ -67,6 +67,7 @@ impl LinuxDirs {
         fs::create_dir_all(self.games_dir())?;
         fs::create_dir_all(self.prefixes_dir())?;
         fs::create_dir_all(self.runners_dir().join("Dolphin-Proton"))?;
+        fs::create_dir_all(self.runtime_dir())?;
         fs::create_dir_all(self.tmp_cache_dir())?;
         fs::create_dir_all(self.media_cache_dir())?;
         fs::create_dir_all(self.downloads_state_dir())?;
@@ -75,6 +76,14 @@ impl LinuxDirs {
 
     pub fn runners_dir(&self) -> PathBuf {
         self.data_dir.join("runners")
+    }
+
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.data_dir.join("runtime")
+    }
+
+    pub fn nte_launcher_dir(&self) -> PathBuf {
+        self.runtime_dir().join("nte-launcher")
     }
 
     pub fn prefixes_dir(&self) -> PathBuf {
@@ -119,5 +128,27 @@ impl Default for LinuxBackendConfig {
 impl LinuxBackendConfig {
     pub fn with_dirs(dirs: LinuxDirs) -> Self {
         Self { dirs }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LinuxDirs;
+
+    #[test]
+    fn runtime_and_nte_launcher_dirs_created_by_ensure_base_directories() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        assert_eq!(dirs.runtime_dir(), tmp.path().join("data/runtime"));
+        assert_eq!(
+            dirs.nte_launcher_dir(),
+            tmp.path().join("data/runtime/nte-launcher")
+        );
+        dirs.ensure_base_directories().expect("ensure dirs");
+        assert!(dirs.runtime_dir().is_dir());
     }
 }
