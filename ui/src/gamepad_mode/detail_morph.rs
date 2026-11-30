@@ -31,6 +31,21 @@ pub fn hero_crossfade_alpha(p: f32) -> f32 {
     ((p - 0.12) / 0.58).clamp(0.0, 1.0)
 }
 
+pub(crate) fn has_active_queue_job(button_type: ButtonType) -> bool {
+    matches!(
+        button_type,
+        ButtonType::Pause | ButtonType::Resume | ButtonType::Queued
+    )
+}
+
+pub(crate) fn should_render_cta_presentation(is_installed: bool, button_type: ButtonType) -> bool {
+    is_installed || has_active_queue_job(button_type)
+}
+
+pub(crate) fn should_show_import_button(is_installed: bool, button_type: ButtonType) -> bool {
+    !is_installed && !has_active_queue_job(button_type)
+}
+
 pub struct DetailMorphProps<'a> {
     pub phase: CardMorphPhase,
     pub morph_gen: usize,
@@ -443,7 +458,10 @@ pub fn render_detail_morph(
                                 .flex()
                                 .items_center()
                                 .gap(t.scale.space_sm())
-                                .child(if props.is_installed {
+                                .child(if should_render_cta_presentation(
+                                    props.is_installed,
+                                    props.button_type,
+                                ) {
                                     let (cta_bg, cta_hover, cta_fg, use_glow) =
                                         match props.cta_presentation.tone {
                                             ButtonTone::Danger => (
@@ -684,7 +702,12 @@ pub fn render_detail_morph(
                                             ),
                                     )
                                 })
-                                .when(!props.is_installed, |this| {
+                                .when(
+                                    should_show_import_button(
+                                        props.is_installed,
+                                        props.button_type,
+                                    ),
+                                    |this| {
                                     this.child(
                                         div()
                                             .id("gamepad-detail-import-btn")
@@ -909,4 +932,44 @@ fn render_inline_meta(
                 .child(value.to_string()),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_paused_and_downloading_fresh_installs_render_live_cta_and_hide_import() {
+        for btn in [ButtonType::Queued, ButtonType::Pause, ButtonType::Resume] {
+            assert!(
+                should_render_cta_presentation(false, btn),
+                "fresh install with {btn:?} must render live CTA presentation instead of Install"
+            );
+            assert!(
+                !should_show_import_button(false, btn),
+                "fresh install with {btn:?} must hide Import while job is active/queued/paused"
+            );
+        }
+    }
+
+    #[test]
+    fn idle_uninstalled_game_renders_install_and_import() {
+        assert!(!should_render_cta_presentation(false, ButtonType::Download));
+        assert!(should_show_import_button(false, ButtonType::Download));
+    }
+
+    #[test]
+    fn installed_game_always_renders_cta_presentation_and_hides_import() {
+        for btn in [
+            ButtonType::Launch,
+            ButtonType::Update,
+            ButtonType::Pause,
+            ButtonType::Resume,
+            ButtonType::Queued,
+            ButtonType::Download,
+        ] {
+            assert!(should_render_cta_presentation(true, btn));
+            assert!(!should_show_import_button(true, btn));
+        }
+    }
 }
