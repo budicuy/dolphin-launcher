@@ -6,11 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-### Added
-- Neverness to Everness (`nte`) background launcher bridge: syncs the official `NTEGlobal` login runtime into `$XDG_DATA_HOME/dolphin-launcher/runtime/nte-launcher/NTEGlobal/` during install, update, and verify/repair jobs (preserving `UserData/`), links `Client` read-only via symlink, and launches `NTEGlobalGame.exe /launcher /directly /autoplay` while tracking `HTGame.exe` for session lifecycle and Wine prefix cleanup.
+## [0.1.1] - 2026-11-30
+
+### Fixed
+- Fixed Neverness to Everness login failing to open (`OneSDK init fail`) when launched directly through `HTGame.exe`. Dolphin Launcher now downloads and verifies the official `NTEGlobal` login runtime into `$XDG_DATA_HOME/dolphin-launcher/runtime/nte-launcher/` during install, update, and Verify & Repair jobs (keeping the game folder untouched and preserving `UserData/` sessions), symlinks `Client` read-only, and launches `NTEGlobalGame.exe` in background autoplay mode.
+- Fixed background `NTEGlobalGame.exe` processes staying alive after closing Neverness to Everness. Dolphin Launcher now tracks `HTGame.exe` across Keep Open, System Tray, and restored sessions, shuts down leftover launcher processes when the game exits, and suppresses false crash toasts.
+- Replaced the blurry 460x215 Steam thumbnail for Neverness to Everness with the latest 1920x1080 official PNG background from the Perfect World launcher manifest, and removed older cached `.jpg` files during media sync.
 
 ### Changed
-- Neverness to Everness (`nte`) background artwork now resolves the latest 1920x1080 official key art (`bg_0.png`) from the Perfect World launcher manifest, with `.zip` image extraction support in `crates/media-cache`.
+- Pressing Play on Neverness to Everness before the login runtime is installed now prompts you to run Verify & Repair first.
+- Wine prefix cleanup for Neverness to Everness now also removes `AppData/Local/NTEGlobalGame`.
 
 ## [0.1.0] - 2026-11-30
 
@@ -45,3 +50,7 @@ First public beta release of Dolphin Launcher, a native Linux desktop and gamepa
 - 64-bit Linux distribution with `glibc >= 2.35` (Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch Linux, openSUSE Tumbleweed, SteamOS 3.6+)
 - Vulkan-capable GPU
 - Wayland or X11 desktop session
+
+[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/budicuy/dolphin-launcher/releases/tag/v0.1.0
