@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- Added a circular progress ring around the top-right Downloads icon in Gamepad Mode when downloads are queued or running.
+- Added zoom and blur animations to the top-left brand logo when opening or closing a game detail view in Gamepad Mode.
+
+### Changed
+- Sorted installed games in the Gamepad Mode carousel by most recently played, placing the latest launched game on the left while keeping catalog games on the right.
+- Removed outer glow from keyboard and gamepad focus rings in favor of crisp focus borders.
+
+### Fixed
+- Fixed subtle background jitter on the Home screen by keeping the ambient artwork static until you switch games or open a detail view.
+- Fixed hero artwork snapping abruptly during the wide card to detail transition by delaying the crossfade and unifying the morph container.
+- Fixed the Home background falling out of sync with the selected game after switching games, closing, and reopening Gamepad Mode.
+- Fixed wide cards briefly sliding out of place when returning from a game detail view to the Home carousel.
+- Fixed game titles, icons, and descriptions flickering when entering or exiting a game detail view in Gamepad Mode.
+
 ## [0.1.3] - 2026-11-30
 
 ### Fixed
