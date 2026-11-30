@@ -146,6 +146,9 @@ pub(crate) fn apply_cached_media_to_card(
     card: &mut dolphin_domain::InstallCard,
     cache: &media_cache::MediaCacheService,
 ) {
+    if card.background_image_path.is_some() {
+        return;
+    }
     let cached = cache.read_cached(&card.game_id);
     if let Some(img) = cached.image_path {
         card.background_image_path = Some(img.to_string_lossy().into_owned());
@@ -156,6 +159,9 @@ pub(crate) fn apply_cached_media_to_details(
     details: &mut InstallDetails,
     cache: &media_cache::MediaCacheService,
 ) {
+    if details.background_image_path.is_some() {
+        return;
+    }
     let cached = cache.read_cached(&details.game_id);
     if let Some(img) = cached.image_path {
         details.background_image_path = Some(img.to_string_lossy().into_owned());

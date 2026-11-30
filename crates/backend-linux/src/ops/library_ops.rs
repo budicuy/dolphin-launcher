@@ -337,6 +337,10 @@ impl LinuxBackend {
         req: CreateInstallRequest,
     ) -> BackendFuture<Result<InstallId, BackendError>> {
         self.bridge(move |inner| async move {
+            if req.is_local_game {
+                return add_local_install(inner, req).await;
+            }
+
             let game_id = req.game_id.trim().to_string();
             if game_id.is_empty() {
                 return Err(BackendError::Validation(
@@ -578,16 +582,111 @@ impl LinuxBackend {
     ) -> BackendFuture<Result<(), BackendError>> {
         let id = id.to_string();
         self.bridge(move |inner| async move {
-            let (updated_settings, details_to_emit) = {
+            {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if !guard.installs.iter().any(|i| i.id == id) {
+                    return Err(BackendError::NotFound(format!("Install '{id}' not found")));
+                }
+            }
+
+            let artwork_store =
+                dolphin_local_game::LocalArtworkStore::new(inner.config.dirs.media_cache_dir());
+            let new_icon_path: Option<Option<String>> = match patch.custom_icon {
+                Some(Some(ref src)) => {
+                    let path = artwork_store
+                        .install_custom_icon(&inner.http, &id, src)
+                        .await?;
+                    Some(Some(path.to_string_lossy().into_owned()))
+                }
+                Some(None) => {
+                    artwork_store.clear_custom_icon(&id)?;
+                    Some(None)
+                }
+                None => None,
+            };
+            let new_bg_path: Option<Option<String>> = match patch.custom_background {
+                Some(Some(ref src)) => {
+                    let path = artwork_store
+                        .install_custom_background(&inner.http, &id, src)
+                        .await?;
+                    Some(Some(path.to_string_lossy().into_owned()))
+                }
+                Some(None) => {
+                    artwork_store.clear_custom_background(&id)?;
+                    Some(None)
+                }
+                None => None,
+            };
+
+            let (updated_settings, cards, is_selected, details_to_emit) = {
                 let mut guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let default_prefix_dir = if guard.global.default_prefix_dir.trim().is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(guard.global.default_prefix_dir.trim())
+                };
+
                 let inst = guard
                     .installs
                     .iter_mut()
                     .find(|i| i.id == id)
                     .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
+
+                if let Some(raw_name) = patch.display_name {
+                    let trimmed = raw_name.trim();
+                    if !trimmed.is_empty() && trimmed != inst.display_name {
+                        let old_slug = dolphin_domain::shader_cache_slug(
+                            &inst.display_name,
+                            &inst.game_id,
+                            &inst.id,
+                        );
+                        let new_slug = dolphin_domain::shader_cache_slug(
+                            trimmed,
+                            &inst.game_id,
+                            &inst.id,
+                        );
+                        if old_slug != new_slug {
+                            let is_idle = *inner
+                                .running_state
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                == dolphin_domain::RunningState::Idle;
+                            if is_idle {
+                                let shared_prefix =
+                                    dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
+                                let shader_root = shared_prefix.join("shadercache");
+                                let old_dir = shader_root.join(&old_slug);
+                                let new_dir = shader_root.join(&new_slug);
+                                if old_dir.exists()
+                                    && !new_dir.exists()
+                                    && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                        &shader_root,
+                                        &old_dir,
+                                    )
+                                    && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                        &shader_root,
+                                        &new_dir,
+                                    )
+                                {
+                                    let _ = std::fs::rename(&old_dir, &new_dir);
+                                }
+                            }
+                        }
+                        inst.display_name = trimmed.to_string();
+                    }
+                }
+                if let Some(icon_opt) = new_icon_path {
+                    inst.icon_path = icon_opt;
+                }
+                if let Some(bg_opt) = new_bg_path {
+                    inst.background_image_path = bg_opt;
+                }
 
                 if let Some(p) = patch.executable_path {
                     inst.executable_path = p;
@@ -623,20 +722,41 @@ impl LinuxBackend {
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
+                let latest_fallback = inst.installed_version.clone();
+                let inst_snapshot = inst.clone();
 
                 inner.store.save_atomic(&guard)?;
-                let (_, details) = inner.sync_cards_and_selected_details(&guard);
-                let details = details.filter(|d| d.id == id);
+                let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
+                let is_selected = guard.selected_install_id.as_deref() == Some(&id);
+                let details = if is_selected {
+                    selected_details
+                } else {
+                    let latest = inner
+                        .latest_versions
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .get(&inst_snapshot.game_id)
+                        .cloned()
+                        .or(Some(latest_fallback));
+                    let mut d = inst_snapshot.to_details(latest);
+                    apply_cached_media_to_details(&mut d, &inner.media_cache);
+                    Some(d)
+                };
 
-                (updated, details)
+                (updated, cards, is_selected, details)
             };
 
+            inner.emit(BackendEvent::LibrarySynced(cards));
             inner.emit(BackendEvent::InstallSettingsUpdated {
                 install_id: id,
                 settings: updated_settings,
             });
             if let Some(details) = details_to_emit {
-                inner.emit(BackendEvent::InstallSelected(details));
+                if is_selected {
+                    inner.emit(BackendEvent::InstallSelected(details));
+                } else {
+                    inner.emit(BackendEvent::InstallDetailsUpdated(details));
+                }
             }
             inner.emit(BackendEvent::info_toast("Installation settings saved"));
 
@@ -670,6 +790,11 @@ impl LinuxBackend {
                     .ok_or_else(|| BackendError::NotFound(format!("Install '{id}' not found")))?;
 
                 let target = guard.installs.remove(pos);
+                let effective_opts = if target.is_local_game {
+                    dolphin_local_game::sanitize_local_uninstall_options(opts)
+                } else {
+                    opts
+                };
                 let _ = inner.queue.handle_command(
                     dolphin_domain::QueueCommand::Cancel(format!("game:{id}")),
                     &|ev| inner.emit(ev),
@@ -687,7 +812,7 @@ impl LinuxBackend {
                 let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
                 // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
-                if opts.delete_prefix_data {
+                if effective_opts.delete_prefix_data {
                     let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
                         &shared_prefix,
                         &target.game_id,
@@ -720,12 +845,19 @@ impl LinuxBackend {
                     }
                 }
 
-                // Handle game files removal
-                if opts.delete_game_files {
+                // Handle game files removal (never delete shared local game parent folders)
+                if effective_opts.delete_game_files && !target.is_local_game {
                     let game_dir = Path::new(&target.install_path);
                     if is_safe_user_subdir_for_removal(game_dir) {
                         let _ = std::fs::remove_dir_all(game_dir);
                     }
+                }
+
+                if target.is_local_game {
+                    let artwork_store = dolphin_local_game::LocalArtworkStore::new(
+                        inner.config.dirs.media_cache_dir(),
+                    );
+                    let _ = artwork_store.remove_install_media_dir(&target.id);
                 }
 
                 // Maintain sort_order and selected_install_id consistency
@@ -757,6 +889,132 @@ impl LinuxBackend {
             Ok(())
         })
     }
+}
+
+async fn add_local_install(
+    inner: Arc<LinuxBackendInner>,
+    req: CreateInstallRequest,
+) -> Result<InstallId, BackendError> {
+    let exe_path = dolphin_local_game::validate_local_exe_path_str(&req.executable_path)?;
+    let install_dir_path = if req.install_dir.trim().is_empty() {
+        dolphin_local_game::resolve_local_install_dir(&exe_path)?
+    } else {
+        let dir = PathBuf::from(req.install_dir.trim());
+        if !dir.is_dir() {
+            return Err(BackendError::Validation(format!(
+                "Install directory does not exist: '{}'",
+                dir.display()
+            )));
+        }
+        dir
+    };
+
+    let display_name = req
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| dolphin_local_game::derive_title_from_exe_path(&req.executable_path));
+
+    let (id, default_pfx_dir) = {
+        let guard = inner
+            .schema
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let existing_ids: Vec<String> = guard.installs.iter().map(|i| i.id.clone()).collect();
+        let id = dolphin_local_game::build_local_game_id(&display_name, &existing_ids);
+        let pfx_dir = if guard.global.default_prefix_dir.trim().is_empty() {
+            inner.config.dirs.prefixes_dir()
+        } else {
+            PathBuf::from(guard.global.default_prefix_dir.trim())
+        };
+        (id, pfx_dir)
+    };
+
+    let prefix_path = dolphin_wine_prefix::shared_prefix_path(&default_pfx_dir);
+    std::fs::create_dir_all(&prefix_path).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to create prefix directory {}: {e}",
+            prefix_path.display()
+        ))
+    })?;
+
+    let artwork_store =
+        dolphin_local_game::LocalArtworkStore::new(inner.config.dirs.media_cache_dir());
+    let icon_path = if let Some(ref src) = req.custom_icon_source {
+        let path = artwork_store
+            .install_custom_icon(&inner.http, &id, src)
+            .await?;
+        Some(path.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+    let background_image_path = if let Some(ref src) = req.custom_background_source {
+        match artwork_store
+            .install_custom_background(&inner.http, &id, src)
+            .await
+        {
+            Ok(path) => Some(path.to_string_lossy().into_owned()),
+            Err(err) => {
+                let _ = artwork_store.remove_install_media_dir(&id);
+                return Err(err);
+            }
+        }
+    } else {
+        None
+    };
+
+    let (cards, details, install_settings, prefixes) = {
+        let mut guard = inner
+            .schema
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let install = PersistedInstall {
+            id: id.clone(),
+            game_id: id.clone(),
+            display_name: display_name.clone(),
+            icon_path,
+            installed_version: "Local".to_string(),
+            sort_order: u16::try_from(guard.installs.len()).unwrap_or(u16::MAX),
+            install_path: install_dir_path.to_string_lossy().to_string(),
+            executable_path: exe_path.to_string_lossy().to_string(),
+            installed_size_bytes: 0,
+            selected_optional_packages: Vec::new(),
+            is_local_game: true,
+            background_image_path,
+            settings: PersistedInstallSettings {
+                prefix_path: prefix_path.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+        };
+        guard.installs.push(install.clone());
+        guard.selected_install_id = Some(id.clone());
+        inner.store.save_atomic(&guard)?;
+
+        let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
+        let new_details = selected_details.unwrap_or_else(|| {
+            let mut d = install.to_details(Some(install.installed_version.clone()));
+            apply_cached_media_to_details(&mut d, &inner.media_cache);
+            d
+        });
+        let install_settings = install.settings.to_domain(&id, &install.executable_path);
+        let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
+        (cards, new_details, install_settings, prefixes)
+    };
+
+    let catalog = inner.build_catalog(&cards);
+    inner.emit(BackendEvent::LibrarySynced(cards));
+    inner.emit(BackendEvent::CatalogSynced(catalog));
+    inner.emit(BackendEvent::InstallSelected(details));
+    inner.emit(BackendEvent::InstallSettingsUpdated {
+        install_id: id.clone(),
+        settings: install_settings,
+    });
+    inner.emit(BackendEvent::PrefixesUpdated(prefixes));
+    inner.emit(BackendEvent::info_toast(format!("Added {display_name}")));
+
+    Ok(id)
 }
 
 #[cfg(test)]

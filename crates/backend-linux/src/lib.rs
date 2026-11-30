@@ -444,6 +444,66 @@ impl LauncherBackend for LinuxBackend {
         self.clear_shader_cache_impl(install_id)
     }
 
+    fn search_game_artwork(
+        &self,
+        query: &str,
+    ) -> BackendFuture<Result<Vec<dolphin_domain::ArtworkCandidate>, BackendError>> {
+        let query = query.to_string();
+        self.bridge(move |inner| async move {
+            let api_key = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let trimmed = guard.global.steamgriddb_api_key.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            };
+            dolphin_local_game::search_game_artwork(
+                &inner.http,
+                &query,
+                api_key.as_deref(),
+                &dolphin_local_game::ArtworkSearchEndpoints::default(),
+            )
+            .await
+        })
+    }
+
+    fn search_artwork_images(
+        &self,
+        query: &str,
+        kind: dolphin_domain::ArtworkSearchKind,
+    ) -> BackendFuture<Result<Vec<dolphin_domain::ArtworkImageOption>, BackendError>> {
+        let query = query.to_string();
+        self.bridge(move |inner| async move {
+            let api_key = {
+                let guard = inner
+                    .schema
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let trimmed = guard.global.steamgriddb_api_key.trim().to_string();
+                (!trimmed.is_empty()).then_some(trimmed)
+            };
+            dolphin_local_game::search_artwork_images(
+                &inner.http,
+                &query,
+                kind,
+                api_key.as_deref(),
+                &dolphin_local_game::ArtworkSearchEndpoints::default(),
+            )
+            .await
+        })
+    }
+
+    fn fetch_artwork_preview(&self, url: &str) -> BackendFuture<Result<String, BackendError>> {
+        let url = url.to_string();
+        self.bridge(move |inner| async move {
+            let store =
+                dolphin_local_game::LocalArtworkStore::new(inner.config.dirs.media_cache_dir());
+            let path = store.fetch_preview_to_temp_cache(&inner.http, &url).await?;
+            Ok(path.to_string_lossy().into_owned())
+        })
+    }
+
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
         let (tx, rx) = async_channel::unbounded();
         let mut subs = self
