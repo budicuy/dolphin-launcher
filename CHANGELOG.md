@@ -6,6 +6,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-30
+
+### Fixed
+- Fixed split-zip fresh installs (such as Arknights: Endfield) showing combined download and extraction totals (130.03 GB) in the Downloads & Queue panel. The queue now displays the actual archive download size (62.12 GB) while downloading, then switches to the unpacked size (67.91 GB) once extraction starts.
+- Fixed Gamepad Mode showing `0.0.0` for `VERSION` and `INSTALLED VERSION` while a fresh install is queued, downloading, or paused, and showing the latest catalog version under `INSTALLED VERSION` before the game is installed. Both views now keep `VERSION` on the latest catalog version and display `Not Installed` under `INSTALLED VERSION` until installation finishes.
+- Fixed `INSTALL SIZE` in Gamepad Mode jumping between download size and installed size (or showing partial download files after a pause and restart) when queuing a fresh install, and updated Arknights: Endfield catalog estimates to 62 GB download / 68 GB installed to match the live Gryphline API.
+
 ## [0.1.2] - 2026-11-30
 
 ### Fixed
@@ -57,7 +64,8 @@ First public beta release of Dolphin Launcher, a native Linux desktop and gamepa
 - Vulkan-capable GPU
 - Wayland or X11 desktop session
 
-[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/budicuy/dolphin-launcher/releases/tag/v0.1.0
