@@ -480,11 +480,26 @@ pub async fn resolve_perfectworld_release(
 }
 
 pub async fn fetch_perfectworld_media(
-    _http: &reqwest::Client,
+    http: &reqwest::Client,
     spec: &GameManifestSpec,
 ) -> Result<MediaAssetInfo, BackendError> {
+    let version_urls = crate::perfectworld_launcher::derive_launcher_version_urls(spec);
+    let image_url = match crate::perfectworld_launcher::resolve_nte_launcher_manifest(
+        http,
+        &version_urls,
+    )
+    .await
+    {
+        Ok(manifest) => crate::perfectworld_launcher::resolve_nte_launcher_background_url(
+            &manifest,
+            &spec.global_app_id,
+        )
+        .or_else(|| spec.media_image_url.clone()),
+        Err(_) => spec.media_image_url.clone(),
+    };
+
     Ok(MediaAssetInfo {
-        image_url: spec.media_image_url.clone(),
+        image_url,
         icon_url: None,
     })
 }
