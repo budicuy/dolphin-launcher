@@ -1653,6 +1653,8 @@ dependencies = [
  "dolphin-game-manifest",
  "dolphin-storage",
  "flate2",
+ "hex",
+ "md-5",
  "quick-xml 0.37.5",
  "reqwest",
  "serde",
@@ -1813,6 +1815,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "zip",
 ]
 
 [[package]]
