@@ -317,7 +317,7 @@ pub fn render_detail_morph(
                 layer_b_div
                     .with_animation(
                         ("gamepad-morph-hero-xfade", props.morph_gen),
-                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
+                        Animation::new(card_morph_dur),
                         move |el, delta| {
                             let p = if is_collapsing { 1.0 - delta } else { delta };
                             el.opacity(hero_crossfade_alpha(p))

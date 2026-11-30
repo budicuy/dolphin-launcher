@@ -822,7 +822,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_glow_shadow_returns_two_theme_colored_layers() {
+    fn focus_glow_shadow_returns_empty_without_glow() {
         let t = dolphin_components::tokens::DesignTokens::default();
         assert!(focus_glow_shadow(&t).is_empty());
     }
