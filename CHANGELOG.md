@@ -14,18 +14,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Streaming `SplitZipArchive` worker (`split_zip_worker` with `MultiVolumeReader`) in `crates/game-downloader` to extract multi-part `.zip.001..NNN` archives without concatenating them on disk, rejecting symlink and path-traversal ZIP entries.
 - Custom HTTP header forwarding and HTTP `Range` byte-slice (`source_offset`) support in `direct_file_worker` for Perfect World `PatcherPak` entries, with automatic mirror failover when a server ignores `Range` and replies with `200 OK`.
 - Backward-compatible `file_sizes` tracking in `.dolphin-manifest.json` and automatic NTE `HTGame.exe` launch argument injection (`/Game/LoginAndCreate/Map/Updater/Updater_P`, `-SAVEWINPOS=1`) that preserves user flags and skips non-`HTGame.exe` overrides such as `NTEGlobalGame.exe`.
+- Dedicated `crates/local-game` (`dolphin-local-game`) workspace crate handling local `.exe` game validation, title/slug derivation, Steam Store and optional SteamGridDB API v2 artwork search, content-hashed custom artwork storage (1:1 256x256 PNG icon cropping with `.ico` support and background fallback `library_hero.jpg` -> `page_bg_raw.jpg` -> `header.jpg`), and Library filtering.
+- Library page (`LibraryView`) with real-time search, `All` / `Installed` / `Local` / `Catalog` filters, visual game cards, and automatic fallback to the Library view when no games are installed.
+- `Add Local Game` modal supporting `.exe`-only import (deriving the install directory from the executable parent folder), debounced title autocomplete with thumbnail previews, and independent Search, Import File, and Clear controls for icons and backgrounds.
+- `Appearance` tab in Desktop `GameSettingsModal` to rename games and customize or reset icons and backgrounds at any time, plus an optional `SteamGridDB API Key` field in Global Settings (`IslandSettingsPanel`).
+- Gamepad Mode carousel and detail view display support for local games with their custom icons and backgrounds (keeping `GamepadDetailTab` at 6 tabs).
 
 ### Changed
 
 - Consolidated `crates/cdn-sophon` and `crates/cdn-kuro` into a single `crates/game-cdn` (`dolphin-game-cdn`) crate exposing an 8-function provider dispatch interface, removing scattered `ManifestProviderKind` matches from `backend-linux`, `media-cache`, and `game-import`.
 - Generalized `kuro_worker` into `direct_file_worker` shared across `wuwa`, `pgr`, and `nte`.
 - Deduplicated Sophon asset entries across minimal components (such as HI3 `game` + `asb`) and replaced hardcoded 4-game catalog loops in backend tests and state with dynamic manifest iteration.
+- Converted the left `Sidebar` into a Quick Dock showing only installed and local games, with pinned `Library` (top) and `+` (`Add Local Game`, bottom) buttons.
+- Extended `render_game_icon_with_grayscale` to render both embedded asset paths and absolute filesystem icon paths, and enabled the `ico` feature on the workspace `image` crate.
+- Automatically migrated per-game shader cache directories when renaming `display_name` while the launcher is idle.
 
 ### Fixed
 
 - Removed the hardcoded Wuthering Waves app token fallback (`50004_...`) in the Kuro media resolver so other Kuro titles require their own manifest `branch` token.
 - Normalized leading slashes in Kuro `indexFile.json` destination paths before relative-path safety validation while continuing to reject traversal segments.
 - Cleaned up temporary `.dolphin-splitzip/` staging directories when cancelling split-zip downloads via `PersistedDownloadState.temp_dirs`.
+- Blocked `delete_game_files` on uninstall for `is_local_game` entries so removing a local game only removes the launcher entry and cached custom artwork instead of deleting a shared parent directory.
+- Prevented catalog `MediaCacheUpdated` events and `prune_stale_files` from overwriting or deleting per-install custom artwork overrides, and rotated content-hashed filenames (`custom_icon_<sha8>.png`, `custom_background_<sha8>.*`) to bust GPU/LRU image caches on update.
 
 ### Removed
 
