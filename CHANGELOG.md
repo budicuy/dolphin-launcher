@@ -40,6 +40,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Serialized download workers behind a single-permit `execution_gate` semaphore with cancellation-aware wait handling, made `enqueue` and `Prioritize` transitions atomic (including cold-paused jobs via `resume_job_with_preempt`), preserved omitted jobs during stale `Reorder` payloads, guarded `IslandDownloadsPanel` against rapid queue-button spam, and added `game_id` fallback queue matching in `crates/home-stage` so active downloads no longer show a stale `Download` button.
 - Unified cancelled fresh-install cleanup (`cleanup_cancelled_install` and `cancel_queue_job`) across running, paused, queued, cold-paused, execution-gate, and `GameAction::Cancel` paths, and treated `0.0.0` installs as not installed in Gamepad Mode and Library filters so cancelled downloads return to grayscale cards.
 - Handled `GameAction::Download` in `HomeOverlaysView::execute_primary_action` so clicking `Download` always opens `DownloadGameModal` instead of bypassing directory selection and starting immediately.
+- Rendered live queue CTA states (`Queued`, `Pause`, `Resume`) and hid `Import` in Gamepad Mode detail view (`detail_morph.rs`, `gamepad_mode/mod.rs`) and Desktop Mode hint/trigger helpers (`home_overlays.rs`) for queued, downloading, or paused fresh installs (`0.0.0`) instead of falling back to hardcoded `Install` / `Download` buttons.
 
 ### Removed
 

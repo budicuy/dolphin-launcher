@@ -891,10 +891,47 @@ impl HomeOverlaysView {
             return true;
         }
 
-        let catalog_gid = self.library.read(cx).selected_catalog_game_id.clone();
-        if let Some(gid) = catalog_gid {
+        let cat_entry_opt = self.library.read(cx).active_catalog_entry().cloned();
+        if let Some(cat_entry) = cat_entry_opt {
+            let synthetic_card = InstallCard {
+                id: cat_entry.id.clone(),
+                game_id: cat_entry.id.clone(),
+                display_name: cat_entry.title.clone(),
+                installed_version: "0.0.0".to_string(),
+                latest_version: cat_entry.latest_version.clone(),
+                icon_path: cat_entry.icon_url.clone(),
+                background_image_path: cat_entry.background_image_path.clone(),
+                sort_order: 0,
+                is_local_game: false,
+                has_custom_background: false,
+            };
+            let action_state =
+                resolve_active_action_state(&synthetic_card, None, None, self.queue.read(cx));
+            if action_state.active_job_id.is_some() {
+                let running_state = self.session.read(cx).running_state;
+                let presentation = self.resolve_primary_presentation(
+                    &synthetic_card,
+                    &action_state,
+                    running_state,
+                );
+                if presentation.disabled {
+                    return false;
+                }
+                let Some(action) = presentation.action else {
+                    return false;
+                };
+                self.execute_primary_action(
+                    &synthetic_card.id,
+                    action,
+                    action_state.active_job_id,
+                    cx,
+                );
+                return true;
+            }
             self.update_navigation(cx, |nav| {
-                nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
+                nav.open_popup(ActivePopup::DownloadGame {
+                    game_id: cat_entry.id,
+                });
             });
             return true;
         }
@@ -957,7 +994,28 @@ impl HomeOverlaysView {
                 .label
                 .into();
         }
-        if lib_read.selected_catalog_game_id.is_some() {
+        if let Some(cat_entry) = lib_read.active_catalog_entry() {
+            let synthetic_card = InstallCard {
+                id: cat_entry.id.clone(),
+                game_id: cat_entry.id.clone(),
+                display_name: cat_entry.title.clone(),
+                installed_version: "0.0.0".to_string(),
+                latest_version: cat_entry.latest_version.clone(),
+                icon_path: cat_entry.icon_url.clone(),
+                background_image_path: cat_entry.background_image_path.clone(),
+                sort_order: 0,
+                is_local_game: false,
+                has_custom_background: false,
+            };
+            let action_state =
+                resolve_active_action_state(&synthetic_card, None, None, self.queue.read(cx));
+            if action_state.active_job_id.is_some() {
+                let running_state = self.session.read(cx).running_state;
+                return self
+                    .resolve_primary_presentation(&synthetic_card, &action_state, running_state)
+                    .label
+                    .into();
+            }
             return "Download".into();
         }
         "".into()
