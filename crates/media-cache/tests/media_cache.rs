@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -245,6 +246,172 @@ async fn sync_media_staged_downloads_new_image_and_prunes_stale_files() {
     assert!(expected_img.is_file());
     assert!(!game_dir.join("old_media.mp4").exists());
     assert!(!game_dir.join("old_thumb.jpg").exists());
+
+    srv.abort();
+}
+
+fn build_single_file_zip(entry_name: &str, data: &[u8]) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buf);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file(entry_name, options).unwrap();
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap();
+    }
+    buf.into_inner()
+}
+
+#[tokio::test]
+async fn sync_media_staged_extracts_zipped_png_and_prunes_old_jpg() {
+    let tmp = tempdir().unwrap();
+    let cache = MediaCacheService::new(tmp.path().to_path_buf());
+    let game_dir = tmp.path().join("nte");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::write(game_dir.join("background_image.jpg"), b"OLD_BLURRY_JPG").unwrap();
+    std::fs::write(
+        game_dir.join("media.json"),
+        r#"{"image_url":"https://example.com/old_header.jpg","image_file":"background_image.jpg"}"#,
+    )
+    .unwrap();
+
+    let png_bytes = b"\x89PNG\r\n\x1a\nFAKE_1920X1080_PNG_PAYLOAD";
+    let zip_bytes = Arc::new(build_single_file_zip("bg_0.png", png_bytes));
+    let zip_bytes_srv = Arc::clone(&zip_bytes);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let zip_bytes_srv = Arc::clone(&zip_bytes_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/");
+                if path == "/bg_0.png.zip" {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        zip_bytes_srv.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&zip_bytes_srv).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "nte")
+        .unwrap();
+    spec.media_endpoint_url = None;
+    spec.media_image_url = Some(format!("{base}/bg_0.png.zip"));
+
+    let res = cache
+        .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
+        .await
+        .unwrap();
+
+    let expected_img = game_dir.join("background_image.png");
+    assert_eq!(res.image_path.as_deref(), Some(expected_img.as_path()));
+    assert!(expected_img.is_file());
+    assert_eq!(std::fs::read(&expected_img).unwrap(), png_bytes);
+    assert!(!game_dir.join("background_image.jpg").exists());
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn sync_media_staged_rejects_corrupt_zip_without_overwriting_existing_cache() {
+    let tmp = tempdir().unwrap();
+    let cache = MediaCacheService::new(tmp.path().to_path_buf());
+    let game_dir = tmp.path().join("nte");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    std::fs::write(game_dir.join("background_image.jpg"), b"EXISTING_JPG").unwrap();
+    std::fs::write(
+        game_dir.join("media.json"),
+        r#"{"image_url":"https://example.com/old_header.jpg","image_file":"background_image.jpg"}"#,
+    )
+    .unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/");
+                if path == "/bad.png.zip" {
+                    let body = b"NOT_A_VALID_ZIP_ARCHIVE_GARBAGE";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                } else {
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "nte")
+        .unwrap();
+    spec.media_endpoint_url = None;
+    spec.media_image_url = Some(format!("{base}/bad.png.zip"));
+
+    let res = cache
+        .sync_media_staged(&reqwest::Client::new(), &spec, |_| {})
+        .await
+        .unwrap();
+
+    assert_eq!(
+        res.image_path.as_deref(),
+        Some(game_dir.join("background_image.jpg").as_path())
+    );
+    assert!(!game_dir.join("background_image.png").exists());
+    assert!(!game_dir.join("background_image.png.hxpart").exists());
+    assert_eq!(
+        std::fs::read(game_dir.join("background_image.jpg")).unwrap(),
+        b"EXISTING_JPG"
+    );
 
     srv.abort();
 }
