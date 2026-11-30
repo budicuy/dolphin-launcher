@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use dolphin_domain::{AppUpdateOperationState, UpdateChannel};
+use dolphin_domain::{AppUpdateOperationState, BackendError, UpdateChannel};
 use dolphin_self_updater::{
-    BuildInfo, InstallLayout, InstallManageability, ReleaseManifest, UpdateEvaluation,
-    detect_install_manageability, download_and_apply_update, evaluate_update, fetch_manifest,
-    perform_uninstall, read_install_meta, resolve_manifest_url,
+    BuildInfo, GitHubRelease, GitHubReleaseAsset, InstallLayout, InstallManageability,
+    ReleaseManifest, UpdateEvaluation, detect_install_manageability, download_and_apply_update,
+    evaluate_update, fetch_manifest, perform_uninstall, read_install_meta, resolve_manifest_url,
+    resolve_releases_api_url, select_latest_beta_manifest_url,
 };
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -70,6 +71,7 @@ fn dummy_manifest(channel: &str, version: &str, commit_sha: &str) -> ReleaseMani
         sha256: "a".repeat(64),
         size_bytes: 1234,
         min_glibc: "2.35".to_string(),
+        release_date: "20261129".to_string(),
         published_at: "2026-11-29T05:30:00Z".to_string(),
         release_notes: "Test release".to_string(),
     }
@@ -195,6 +197,7 @@ fn rolling_to_stable_cross_channel_offers_update_even_when_semver_matches() {
         commit: "abc123456789",
         channel: "rolling",
         built_at: "2026-11-29T00:00:00Z",
+        release_date: "20261129",
     };
     let manifest = dummy_manifest("stable", "0.1.0", "def987654321");
 
@@ -215,6 +218,7 @@ fn stable_semver_and_rolling_commit_comparisons() {
         commit: "111111111111",
         channel: "stable",
         built_at: "",
+        release_date: "",
     };
     assert!(
         evaluate_update(
@@ -241,23 +245,310 @@ fn stable_semver_and_rolling_commit_comparisons() {
         commit: "aaaa1111bbbb",
         channel: "rolling",
         built_at: "",
+        release_date: "",
     };
     assert!(
         evaluate_update(
             &rolling_build,
-            UpdateChannel::Rolling,
-            &dummy_manifest("rolling", "0.1.0-rolling.cccc2222dddd", "cccc2222dddd"),
+            UpdateChannel::Beta,
+            &dummy_manifest("beta", "0.1.0-rolling.cccc2222dddd", "cccc2222dddd"),
         )
         .update_available
     );
     assert!(
         !evaluate_update(
             &rolling_build,
-            UpdateChannel::Rolling,
-            &dummy_manifest("rolling", "0.1.0-rolling.aaaa1111bbbb", "AAAA1111BBBB"),
+            UpdateChannel::Beta,
+            &dummy_manifest("beta", "0.1.0-rolling.aaaa1111bbbb", "AAAA1111BBBB"),
         )
         .update_available
     );
+}
+
+#[test]
+fn beta_same_version_newer_date_triggers_update() {
+    let build = BuildInfo {
+        version: "0.1.0",
+        commit: "aaaa1111",
+        channel: "beta",
+        built_at: "2026-11-30T10:00:00Z",
+        release_date: "20261130",
+    };
+    let mut manifest = dummy_manifest("beta", "0.1.0", "bbbb2222");
+    manifest.release_date = "20261201".to_string();
+    manifest.published_at = "2026-12-01T08:00:00Z".to_string();
+
+    assert_eq!(
+        evaluate_update(&build, UpdateChannel::Beta, &manifest),
+        UpdateEvaluation {
+            update_available: true,
+            is_channel_switch: false,
+        }
+    );
+}
+
+#[test]
+fn beta_same_version_same_commit_and_date_prevents_self_update_loop() {
+    let build = BuildInfo {
+        version: "0.1.0",
+        commit: "aaaa1111",
+        channel: "beta",
+        built_at: "2026-11-30T10:00:00Z",
+        release_date: "20261130",
+    };
+    let mut manifest = dummy_manifest("beta", "0.1.0", "aaaa1111");
+    manifest.release_date = "20261130".to_string();
+    manifest.published_at = "2026-11-30T10:03:00Z".to_string();
+
+    assert_eq!(
+        evaluate_update(&build, UpdateChannel::Beta, &manifest),
+        UpdateEvaluation {
+            update_available: false,
+            is_channel_switch: false,
+        }
+    );
+}
+
+#[test]
+fn beta_same_version_same_date_newer_commit_updates_and_older_does_not_downgrade() {
+    let build = BuildInfo {
+        version: "0.2.0",
+        commit: "aaaa1111",
+        channel: "beta",
+        built_at: "2026-11-30T10:00:00Z",
+        release_date: "20261130",
+    };
+
+    // Different commit, published_at >= built_at -> true
+    let mut newer_commit = dummy_manifest("beta", "0.2.0", "bbbb2222");
+    newer_commit.release_date = "20261130".to_string();
+    newer_commit.published_at = "2026-11-30T12:00:00Z".to_string();
+    assert!(evaluate_update(&build, UpdateChannel::Beta, &newer_commit).update_available);
+
+    // Different commit, published_at < built_at -> false
+    let mut older_timestamp = dummy_manifest("beta", "0.2.0", "bbbb2222");
+    older_timestamp.release_date = "20261130".to_string();
+    older_timestamp.published_at = "2026-11-30T08:00:00Z".to_string();
+    assert!(!evaluate_update(&build, UpdateChannel::Beta, &older_timestamp).update_available);
+
+    // Different commit, release_date < cur_date -> false
+    let mut older_date = dummy_manifest("beta", "0.2.0", "bbbb2222");
+    older_date.release_date = "20261129".to_string();
+    older_date.published_at = "2026-11-29T23:59:59Z".to_string();
+    assert!(!evaluate_update(&build, UpdateChannel::Beta, &older_date).update_available);
+
+    // Lower SemVer -> false (no downgrade)
+    let mut lower_semver = dummy_manifest("beta", "0.1.0", "cccc3333");
+    lower_semver.release_date = "20261205".to_string();
+    lower_semver.published_at = "2026-12-05T00:00:00Z".to_string();
+    assert!(!evaluate_update(&build, UpdateChannel::Beta, &lower_semver).update_available);
+}
+
+#[test]
+fn legacy_rolling_binary_on_beta_channel_has_no_spurious_channel_switch() {
+    let build = BuildInfo {
+        version: "0.1.0-rolling.aaaa1111",
+        commit: "aaaa1111",
+        channel: "rolling",
+        built_at: "2026-11-29T00:00:00Z",
+        release_date: "20261129",
+    };
+    let mut manifest = dummy_manifest("beta", "0.1.0", "bbbb2222");
+    manifest.release_date = "20261130".to_string();
+
+    assert_eq!(
+        evaluate_update(&build, UpdateChannel::Beta, &manifest),
+        UpdateEvaluation {
+            update_available: true,
+            is_channel_switch: false,
+        }
+    );
+    assert_eq!(
+        evaluate_update(&build, UpdateChannel::Stable, &manifest),
+        UpdateEvaluation {
+            update_available: true,
+            is_channel_switch: true,
+        }
+    );
+}
+
+#[test]
+fn select_latest_beta_manifest_url_ignores_draft_and_stable_and_breaks_ties_by_published_at() {
+    let releases = vec![
+        GitHubRelease {
+            tag_name: "v9.9.9".to_string(),
+            draft: true,
+            prerelease: true,
+            published_at: "2026-12-10T00:00:00Z".to_string(),
+            assets: vec![GitHubReleaseAsset {
+                name: "beta.json".to_string(),
+                browser_download_url: "https://example.com/draft/beta.json".to_string(),
+            }],
+        },
+        GitHubRelease {
+            tag_name: "v1.0.0".to_string(),
+            draft: false,
+            prerelease: false,
+            published_at: "2026-12-05T00:00:00Z".to_string(),
+            assets: vec![GitHubReleaseAsset {
+                name: "beta.json".to_string(),
+                browser_download_url: "https://example.com/stable/beta.json".to_string(),
+            }],
+        },
+        GitHubRelease {
+            tag_name: "v0.1.0".to_string(),
+            draft: false,
+            prerelease: true,
+            published_at: "2026-11-30T01:00:00Z".to_string(),
+            assets: vec![GitHubReleaseAsset {
+                name: "beta.json".to_string(),
+                browser_download_url: "https://example.com/older/beta.json".to_string(),
+            }],
+        },
+        GitHubRelease {
+            tag_name: "v0.1.0".to_string(),
+            draft: false,
+            prerelease: true,
+            published_at: "2026-12-01T01:00:00Z".to_string(),
+            assets: vec![GitHubReleaseAsset {
+                name: "beta.json".to_string(),
+                browser_download_url: "https://example.com/newer/beta.json".to_string(),
+            }],
+        },
+        GitHubRelease {
+            tag_name: "v0.1.0".to_string(),
+            draft: false,
+            prerelease: true,
+            published_at: "2026-12-02T01:00:00Z".to_string(),
+            assets: vec![GitHubReleaseAsset {
+                name: "Dolphin-Launcher-x86_64.tar.gz".to_string(),
+                browser_download_url: "https://example.com/no-manifest/app.tar.gz".to_string(),
+            }],
+        },
+    ];
+
+    assert_eq!(
+        select_latest_beta_manifest_url(&releases).as_deref(),
+        Some("https://example.com/newer/beta.json")
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn fetch_manifest_beta_uses_releases_api_with_headers_and_rejects_non_https_asset_url() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let mut manifest = dummy_manifest("beta", "0.1.0", "deadbeef1234");
+    manifest.release_date = "20261201".to_string();
+    manifest.download_url = format!("{base_url}/dolphin.tar.gz");
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+
+    let api_payload = serde_json::json!([
+        {
+            "tag_name": "v0.1.0",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-12-01T01:00:00Z",
+            "assets": [
+                {
+                    "name": "beta.json",
+                    "browser_download_url": format!("{base_url}/beta.json")
+                }
+            ]
+        }
+    ]);
+    let api_bytes = serde_json::to_vec(&api_payload).unwrap();
+
+    let bad_api_payload = serde_json::json!([
+        {
+            "tag_name": "v0.1.0",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-12-01T01:00:00Z",
+            "assets": [
+                {
+                    "name": "beta.json",
+                    "browser_download_url": "http://example.com/beta.json"
+                }
+            ]
+        }
+    ]);
+    let bad_api_bytes = serde_json::to_vec(&bad_api_payload).unwrap();
+
+    let captured_headers = Arc::new(Mutex::new(Vec::<String>::new()));
+    let captured_headers_srv = Arc::clone(&captured_headers);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let api_bytes = api_bytes.clone();
+            let bad_api_bytes = bad_api_bytes.clone();
+            let manifest_bytes = manifest_bytes.clone();
+            let captured_headers_srv = Arc::clone(&captured_headers_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if path == "/releases" {
+                    captured_headers_srv.lock().unwrap().push(req.clone());
+                }
+
+                let (status, body): (&str, Vec<u8>) = match path {
+                    "/releases" => ("200 OK", api_bytes),
+                    "/releases-bad-url" => ("200 OK", bad_api_bytes),
+                    "/beta.json" => ("200 OK", manifest_bytes),
+                    _ => ("404 Not Found", Vec::new()),
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let api_url = format!("{base_url}/releases");
+    {
+        let _guard = EnvGuard::set(&[
+            ("DOLPHIN_UPDATE_MANIFEST_URL", None),
+            ("DOLPHIN_UPDATE_RELEASES_API_URL", Some(&api_url)),
+        ]);
+        assert_eq!(resolve_releases_api_url().unwrap(), api_url);
+        let fetched = fetch_manifest(&client, UpdateChannel::Beta).await.unwrap();
+        assert_eq!(fetched.version, "0.1.0");
+        assert_eq!(fetched.release_date, "20261201");
+    }
+
+    let reqs = captured_headers.lock().unwrap();
+    assert_eq!(reqs.len(), 1);
+    let req_lower = reqs[0].to_ascii_lowercase();
+    assert!(req_lower.contains("user-agent: dolphin-launcher/"));
+    assert!(req_lower.contains("accept: application/vnd.github+json"));
+
+    let bad_api_url = format!("{base_url}/releases-bad-url");
+    {
+        let _guard = EnvGuard::set(&[
+            ("DOLPHIN_UPDATE_MANIFEST_URL", None),
+            ("DOLPHIN_UPDATE_RELEASES_API_URL", Some(&bad_api_url)),
+        ]);
+        let err = fetch_manifest(&client, UpdateChannel::Beta).await.unwrap_err();
+        assert!(matches!(err, BackendError::Validation(_)));
+    }
 }
 
 #[tokio::test]

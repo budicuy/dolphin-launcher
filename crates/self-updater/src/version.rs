@@ -10,6 +10,7 @@ pub struct BuildInfo {
     pub commit: &'static str,
     pub channel: &'static str,
     pub built_at: &'static str,
+    pub release_date: &'static str,
 }
 
 impl BuildInfo {
@@ -19,6 +20,7 @@ impl BuildInfo {
             commit: option_env!("DOLPHIN_BUILD_COMMIT").unwrap_or("dev"),
             channel: option_env!("DOLPHIN_BUILD_CHANNEL").unwrap_or("dev"),
             built_at: option_env!("DOLPHIN_BUILD_TIMESTAMP").unwrap_or(""),
+            release_date: option_env!("DOLPHIN_BUILD_DATE").unwrap_or(""),
         }
     }
 
@@ -60,7 +62,7 @@ impl PartialOrd for PreId {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct SemVer {
+pub(crate) struct SemVer {
     major: u64,
     minor: u64,
     patch: u64,
@@ -68,7 +70,7 @@ struct SemVer {
 }
 
 impl SemVer {
-    fn parse(raw: &str) -> Option<Self> {
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
         let trimmed = raw.trim().trim_start_matches(['v', 'V']);
         let without_build = trimmed.split('+').next()?;
         let (core, pre_str) = match without_build.split_once('-') {
@@ -133,19 +135,65 @@ fn commits_differ(current: &str, manifest_commit: &str) -> bool {
     !cand.is_empty() && !cand.eq_ignore_ascii_case(cur)
 }
 
+fn normalize_managed_channel(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "stable" => Some("stable"),
+        "beta" | "rolling" => Some("beta"),
+        _ => None,
+    }
+}
+
+fn extract_yyyymmdd(explicit_date: &str, iso_timestamp: &str) -> Option<String> {
+    let explicit = explicit_date.trim();
+    if explicit.len() == 8 && explicit.chars().all(|c| c.is_ascii_digit()) {
+        return Some(explicit.to_string());
+    }
+    let date_part = iso_timestamp.trim().split('T').next()?;
+    let digits: String = date_part.chars().filter(|c| *c != '-').collect();
+    if digits.len() == 8 && digits.chars().all(|c| c.is_ascii_digit()) {
+        return Some(digits);
+    }
+    None
+}
+
+fn evaluate_beta_update(build: &BuildInfo, manifest: &ReleaseManifest) -> bool {
+    match (SemVer::parse(build.version), SemVer::parse(&manifest.version)) {
+        (Some(cur), Some(cand)) => match cand.cmp(&cur) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => {
+                let cur_date = extract_yyyymmdd(build.release_date, build.built_at);
+                let cand_date = extract_yyyymmdd(&manifest.release_date, &manifest.published_at);
+                if let (Some(cur_d), Some(cand_d)) = (cur_date.as_deref(), cand_date.as_deref()) {
+                    match cand_d.cmp(cur_d) {
+                        Ordering::Greater => return true,
+                        Ordering::Less => return false,
+                        Ordering::Equal => {}
+                    }
+                }
+                if !commits_differ(build.commit, &manifest.commit_sha) {
+                    return false;
+                }
+                let published = manifest.published_at.trim();
+                let built = build.built_at.trim();
+                published.is_empty() || built.is_empty() || published >= built
+            }
+        },
+        _ => commits_differ(build.commit, &manifest.commit_sha),
+    }
+}
+
 pub fn evaluate_update(
     build: &BuildInfo,
     target_channel: UpdateChannel,
     manifest: &ReleaseManifest,
 ) -> UpdateEvaluation {
-    let build_channel = build.channel.trim().to_ascii_lowercase();
     let target_str = target_channel.as_str();
-
-    let is_managed_channel = build_channel == "stable" || build_channel == "rolling";
-    let is_channel_switch = is_managed_channel && build_channel != target_str;
+    let build_channel = normalize_managed_channel(build.channel);
+    let is_channel_switch = build_channel.is_some_and(|ch| ch != target_str);
 
     if is_channel_switch {
-        let manifest_channel = manifest.channel.trim().to_ascii_lowercase();
+        let manifest_channel = normalize_managed_channel(&manifest.channel);
         let update_available =
             commits_differ(build.commit, &manifest.commit_sha) || manifest_channel != build_channel;
         return UpdateEvaluation {
@@ -156,7 +204,7 @@ pub fn evaluate_update(
 
     let update_available = match target_channel {
         UpdateChannel::Stable => is_newer_semver(build.version, &manifest.version),
-        UpdateChannel::Rolling => commits_differ(build.commit, &manifest.commit_sha),
+        UpdateChannel::Beta => evaluate_beta_update(build, manifest),
     };
 
     UpdateEvaluation {
