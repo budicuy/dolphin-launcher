@@ -155,6 +155,8 @@ mod tests {
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order,
+            is_local_game: false,
+            has_custom_background: false,
         }
     }
 
@@ -196,6 +198,8 @@ mod tests {
             install_path: "/games/g2".into(),
             installed_size_bytes: 0,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
         });
         assert_eq!(lib.icon_for_install("i2"), Some("details/i2.png"));
 
@@ -229,6 +233,8 @@ mod tests {
                 install_path: "/games/g1".into(),
                 installed_size_bytes: 1024,
                 selected_optional_packages: vec!["jp".into()],
+                is_local_game: false,
+                has_custom_background: false,
             },
         );
 

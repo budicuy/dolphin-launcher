@@ -969,6 +969,8 @@ impl Render for HomeOverlaysView {
                 icon_path: cat_entry.icon_url.clone(),
                 background_image_path: cat_entry.background_image_path.clone(),
                 sort_order: 0,
+                is_local_game: false,
+                has_custom_background: false,
             };
             let queue_read = self.queue.read(cx);
             let mut action_state =

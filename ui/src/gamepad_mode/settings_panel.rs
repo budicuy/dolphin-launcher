@@ -3441,6 +3441,8 @@ mod tests {
                             installed_version: "1.0.0".into(),
                             latest_version: "1.0.0".into(),
                             sort_order: 0,
+                            is_local_game: false,
+                            has_custom_background: false,
                         }],
                     );
                     win.update(cx, |panel, window, cx| {

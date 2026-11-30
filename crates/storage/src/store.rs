@@ -110,6 +110,8 @@ pub struct PersistedGlobalSettings {
     pub update_channel: Option<PersistedUpdateChannel>,
     #[serde(default = "default_auto_check_updates")]
     pub auto_check_updates: bool,
+    #[serde(default)]
+    pub steamgriddb_api_key: String,
 }
 
 fn default_ui_sound_effects() -> bool {
@@ -141,6 +143,7 @@ impl Default for PersistedGlobalSettings {
             startup_video_enabled: true,
             update_channel: None,
             auto_check_updates: true,
+            steamgriddb_api_key: String::new(),
         }
     }
 }
@@ -162,6 +165,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             startup_video_enabled: s.startup_video_enabled,
             update_channel: Some(s.update_channel.into()),
             auto_check_updates: s.auto_check_updates,
+            steamgriddb_api_key: s.steamgriddb_api_key.clone(),
         }
     }
 }
@@ -194,6 +198,7 @@ impl PersistedGlobalSettings {
                 .map(Into::into)
                 .unwrap_or(UpdateChannel::Stable),
             auto_check_updates: self.auto_check_updates,
+            steamgriddb_api_key: self.steamgriddb_api_key.clone(),
         }
     }
 }
@@ -304,6 +309,10 @@ pub struct PersistedInstall {
     #[serde(default)]
     pub selected_optional_packages: Vec<String>,
     #[serde(default)]
+    pub is_local_game: bool,
+    #[serde(default)]
+    pub background_image_path: Option<String>,
+    #[serde(default)]
     pub settings: PersistedInstallSettings,
 }
 
@@ -314,10 +323,12 @@ impl PersistedInstall {
             game_id: self.game_id.clone(),
             display_name: self.display_name.clone(),
             icon_path: self.icon_path.clone(),
-            background_image_path: None,
+            background_image_path: self.background_image_path.clone(),
             installed_version: self.installed_version.clone(),
             latest_version: latest_version.to_string(),
             sort_order: self.sort_order,
+            is_local_game: self.is_local_game,
+            has_custom_background: self.background_image_path.is_some(),
         }
     }
 
@@ -330,11 +341,13 @@ impl PersistedInstall {
             version: self.installed_version.clone(),
             latest_version,
             icon_url: self.icon_path.clone(),
-            background_image_path: None,
+            background_image_path: self.background_image_path.clone(),
             version_synced,
             install_path: self.install_path.clone(),
             installed_size_bytes: self.installed_size_bytes,
             selected_optional_packages: self.selected_optional_packages.clone(),
+            is_local_game: self.is_local_game,
+            has_custom_background: self.background_image_path.is_some(),
         }
     }
 }
@@ -542,6 +555,8 @@ mod tests {
             executable_path: "/tmp/games/hsr/StarRail.exe".into(),
             installed_size_bytes: 1024,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            background_image_path: None,
             settings: PersistedInstallSettings::default(),
         });
 
@@ -677,5 +692,80 @@ mod tests {
             dolphin_domain::UpdateChannel::Stable
         );
         assert!(parsed.global.to_domain().auto_check_updates);
+        assert_eq!(parsed.global.steamgriddb_api_key, "");
+        assert_eq!(parsed.global.to_domain().steamgriddb_api_key, "");
+    }
+
+    #[test]
+    fn persisted_local_game_and_artwork_fields_round_trip_and_backward_compat() {
+        let legacy_install_json = r#"{
+            "id": "inst-old",
+            "game_id": "genshin",
+            "display_name": "Genshin Impact",
+            "installed_version": "5.5.0",
+            "install_path": "/games/genshin"
+        }"#;
+        let legacy_install: PersistedInstall =
+            serde_json::from_str(legacy_install_json).expect("legacy install");
+        assert!(!legacy_install.is_local_game);
+        assert_eq!(legacy_install.background_image_path, None);
+        let legacy_card = legacy_install.to_card("5.5.0");
+        assert!(!legacy_card.is_local_game);
+        assert!(!legacy_card.has_custom_background);
+        assert_eq!(legacy_card.background_image_path, None);
+        let legacy_details = legacy_install.to_details(Some("5.5.0".into()));
+        assert!(!legacy_details.is_local_game);
+        assert!(!legacy_details.has_custom_background);
+        assert_eq!(legacy_details.background_image_path, None);
+
+        let mut schema = ConfigFileSchema::default();
+        schema.global.steamgriddb_api_key = "sgdb-secret-key".into();
+        schema.installs.push(PersistedInstall {
+            id: "local-1".into(),
+            game_id: "local-game".into(),
+            display_name: "My Local Game".into(),
+            icon_path: Some("/tmp/custom_icon_abc.png".into()),
+            installed_version: "local".into(),
+            sort_order: 0,
+            install_path: "/games/my-local-game".into(),
+            executable_path: "/games/my-local-game/game.exe".into(),
+            installed_size_bytes: 1234,
+            selected_optional_packages: Vec::new(),
+            is_local_game: true,
+            background_image_path: Some("/tmp/custom_background_def.jpg".into()),
+            settings: PersistedInstallSettings::default(),
+        });
+
+        let json = serde_json::to_string(&schema).expect("serialize");
+        let decoded: ConfigFileSchema = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(decoded.global.steamgriddb_api_key, "sgdb-secret-key");
+        assert_eq!(decoded.global.to_domain().steamgriddb_api_key, "sgdb-secret-key");
+        let domain_global = decoded.global.to_domain();
+        assert_eq!(
+            PersistedGlobalSettings::from(&domain_global).steamgriddb_api_key,
+            "sgdb-secret-key"
+        );
+
+        let inst = &decoded.installs[0];
+        assert!(inst.is_local_game);
+        assert_eq!(
+            inst.background_image_path.as_deref(),
+            Some("/tmp/custom_background_def.jpg")
+        );
+        let card = inst.to_card("");
+        assert!(card.is_local_game);
+        assert!(card.has_custom_background);
+        assert_eq!(
+            card.background_image_path.as_deref(),
+            Some("/tmp/custom_background_def.jpg")
+        );
+        let details = inst.to_details(None);
+        assert!(details.is_local_game);
+        assert!(details.has_custom_background);
+        assert!(!details.version_synced);
+        assert_eq!(
+            details.background_image_path.as_deref(),
+            Some("/tmp/custom_background_def.jpg")
+        );
     }
 }

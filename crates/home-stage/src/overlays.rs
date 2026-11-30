@@ -478,6 +478,8 @@ mod tests {
             installed_version: installed_version.into(),
             latest_version: latest_version.into(),
             sort_order: 0,
+            is_local_game: false,
+            has_custom_background: false,
         }
     }
 
@@ -546,6 +548,8 @@ mod tests {
             install_path: "/games/hsr".into(),
             installed_size_bytes: 0,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
         };
 
         let active = resolve_active_action_state(&card, Some(&details), None, &live_queue);

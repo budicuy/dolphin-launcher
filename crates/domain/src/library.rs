@@ -48,6 +48,8 @@ pub struct InstallCard {
     pub installed_version: String,
     pub latest_version: String,
     pub sort_order: u16,
+    pub is_local_game: bool,
+    pub has_custom_background: bool,
 }
 
 impl InstallCard {
@@ -64,6 +66,8 @@ impl InstallCard {
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
+            is_local_game: false,
+            has_custom_background: false,
         }
     }
 }
@@ -82,6 +86,8 @@ pub struct InstallDetails {
     pub install_path: String,
     pub installed_size_bytes: u64,
     pub selected_optional_packages: Vec<String>,
+    pub is_local_game: bool,
+    pub has_custom_background: bool,
 }
 
 /// Action button state variants.
@@ -144,6 +150,7 @@ pub fn is_update_available(installed_version: &str, latest_version: &str) -> boo
     if installed.is_empty()
         || latest.is_empty()
         || installed.eq_ignore_ascii_case("imported")
+        || installed.eq_ignore_ascii_case("local")
         || installed.eq_ignore_ascii_case("unknown")
         || installed == "0.0.0"
     {
@@ -279,6 +286,47 @@ pub struct MediaAssetInfo {
     pub icon_url: Option<String>,
 }
 
+/// Source for custom game icon or background artwork.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArtworkSource {
+    LocalFile(String),
+    RemoteUrl(String),
+}
+
+/// Artwork search provider backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkProviderKind {
+    SteamStore,
+    SteamGridDb,
+}
+
+/// Kind of artwork image to search for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtworkSearchKind {
+    Icon,
+    Background,
+}
+
+/// Candidate game match returned by artwork search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtworkCandidate {
+    pub source: ArtworkProviderKind,
+    pub external_id: String,
+    pub title: String,
+    pub icon_url: Option<String>,
+    pub background_url: Option<String>,
+    pub thumbnail_url: Option<String>,
+}
+
+/// Selectable image option returned by artwork image search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtworkImageOption {
+    pub source: ArtworkProviderKind,
+    pub image_url: String,
+    pub thumbnail_url: String,
+    pub label: String,
+}
+
 /// Request payload to add a new game installation or import existing folder.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CreateInstallRequest {
@@ -290,6 +338,10 @@ pub struct CreateInstallRequest {
     pub skip_hash: bool,
     pub verify_on_import: bool,
     pub selected_optional_packages: Vec<String>,
+    pub is_local_game: bool,
+    pub display_name: Option<String>,
+    pub custom_icon_source: Option<ArtworkSource>,
+    pub custom_background_source: Option<ArtworkSource>,
 }
 
 /// Options payload for multi-tier uninstall confirmation.
@@ -361,6 +413,8 @@ mod tests {
         // Markerless or empty installed_version -> false
         assert!(!is_update_available("", "7.2.0"));
         assert!(!is_update_available("Imported", "7.2.0"));
+        assert!(!is_update_available("local", "7.2.0"));
+        assert!(!is_update_available("LOCAL", "7.2.0"));
         assert!(!is_update_available("unknown", "7.2.0"));
         assert!(!is_update_available("0.0.0", "7.2.0"));
 

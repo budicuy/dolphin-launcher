@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::library::ArtworkSource;
 use crate::navigation::InstallId;
 
 /// Default per-game shader cache size limit in GiB.
@@ -106,11 +107,12 @@ impl fmt::Display for WuwaQualityTier {
 }
 
 /// Returns `true` when `version` represents a concrete, synced version string
-/// (non-empty and not `"imported"` or `"unknown"`, case-insensitive).
+/// (non-empty and not `"imported"`, `"local"`, or `"unknown"`, case-insensitive).
 pub fn is_version_synced(version: &str) -> bool {
     let trimmed = version.trim();
     !trimmed.is_empty()
         && !trimmed.eq_ignore_ascii_case("imported")
+        && !trimmed.eq_ignore_ascii_case("local")
         && !trimmed.eq_ignore_ascii_case("unknown")
 }
 
@@ -161,6 +163,9 @@ pub struct InstallSettingPatch {
     pub gamescope_args: Option<String>,
     pub wuwa_quality: Option<Option<WuwaQualityTier>>,
     pub shader_cache_size_gb: Option<u8>,
+    pub display_name: Option<String>,
+    pub custom_icon: Option<Option<ArtworkSource>>,
+    pub custom_background: Option<Option<ArtworkSource>>,
 }
 
 /// Behavior of the launcher window after launching a game.
@@ -273,6 +278,7 @@ pub struct GlobalSettings {
     pub startup_video_enabled: bool,
     pub update_channel: UpdateChannel,
     pub auto_check_updates: bool,
+    pub steamgriddb_api_key: String,
 }
 
 impl GlobalSettings {
@@ -298,6 +304,7 @@ impl Default for GlobalSettings {
             startup_video_enabled: true,
             update_channel: UpdateChannel::Stable,
             auto_check_updates: true,
+            steamgriddb_api_key: String::new(),
         }
     }
 }
@@ -318,6 +325,7 @@ pub struct GlobalSettingsPatch {
     pub startup_video_enabled: Option<bool>,
     pub update_channel: Option<UpdateChannel>,
     pub auto_check_updates: Option<bool>,
+    pub steamgriddb_api_key: Option<String>,
 }
 
 /// Health state of the local `Dolphin Proton` installation.
@@ -456,6 +464,8 @@ mod tests {
         assert!(!is_version_synced("   "));
         assert!(!is_version_synced("imported"));
         assert!(!is_version_synced("Imported"));
+        assert!(!is_version_synced("local"));
+        assert!(!is_version_synced("Local"));
         assert!(!is_version_synced("UNKNOWN"));
         assert!(is_version_synced("1.2.3"));
     }

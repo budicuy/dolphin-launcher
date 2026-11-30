@@ -456,6 +456,8 @@ impl LinuxBackend {
                     executable_path: exe_path.to_string_lossy().to_string(),
                     installed_size_bytes,
                     selected_optional_packages: selected_optional_packages.clone(),
+                    is_local_game: false,
+                    background_image_path: None,
                     settings: PersistedInstallSettings {
                         prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: String::new(),

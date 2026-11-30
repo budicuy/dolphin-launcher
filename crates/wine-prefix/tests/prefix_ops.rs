@@ -136,6 +136,8 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         executable_path: "/tmp/hsr/StarRail.exe".into(),
         installed_size_bytes: 0,
         selected_optional_packages: vec![],
+        is_local_game: false,
+        background_image_path: None,
         settings: PersistedInstallSettings {
             prefix_path: shared.to_string_lossy().to_string(),
             ..Default::default()
@@ -152,6 +154,8 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         executable_path: "/tmp/genshin/Genshin.exe".into(),
         installed_size_bytes: 0,
         selected_optional_packages: vec![],
+        is_local_game: false,
+        background_image_path: None,
         settings: PersistedInstallSettings {
             prefix_path: shared.to_string_lossy().to_string(),
             ..Default::default()
@@ -168,6 +172,8 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         executable_path: "/tmp/zzz/ZZZ.exe".into(),
         installed_size_bytes: 0,
         selected_optional_packages: vec![],
+        is_local_game: false,
+        background_image_path: None,
         settings: PersistedInstallSettings {
             prefix_path: isolated.to_string_lossy().to_string(),
             ..Default::default()

@@ -8,10 +8,11 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dolphin_domain::{
-    AppUpdateStatus, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
-    ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
-    UninstallOptions, VerifyScope,
+    AppUpdateStatus, ArtworkCandidate, ArtworkImageOption, ArtworkSearchKind, BackendError,
+    BackendEvent, BootstrapSnapshot, CreateInstallRequest, ExternalTarget, GameAction,
+    GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch,
+    NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo, UninstallOptions,
+    VerifyScope,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -105,6 +106,26 @@ pub trait LauncherBackend: Send + Sync {
     }
     fn request_restart_for_update(&self) -> BackendFuture<Result<(), BackendError>> {
         Box::pin(std::future::ready(Ok(())))
+    }
+
+    // Artwork Search & Preview (Local Games & Appearance Customization)
+    fn search_game_artwork(
+        &self,
+        _query: &str,
+    ) -> BackendFuture<Result<Vec<ArtworkCandidate>, BackendError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn search_artwork_images(
+        &self,
+        _query: &str,
+        _kind: ArtworkSearchKind,
+    ) -> BackendFuture<Result<Vec<ArtworkImageOption>, BackendError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn fetch_artwork_preview(&self, _url: &str) -> BackendFuture<Result<String, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Runtime(
+            "Artwork preview not supported by this backend".into(),
+        ))))
     }
 
     // Event Stream (Backend -> UI)

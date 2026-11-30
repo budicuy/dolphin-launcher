@@ -94,6 +94,8 @@ impl LauncherBackend for StubBackend {
                     installed_version: "7.2.0".into(),
                     latest_version: "7.2.0".into(),
                     sort_order: 0,
+                    is_local_game: false,
+                    has_custom_background: false,
                 },
                 InstallCard {
                     id: "hsr".into(),
@@ -104,6 +106,8 @@ impl LauncherBackend for StubBackend {
                     installed_version: "4.6.0".into(),
                     latest_version: "4.7.0".into(),
                     sort_order: 1,
+                    is_local_game: false,
+                    has_custom_background: false,
                 },
             ],
             active_install_id: Some("genshin".into()),
@@ -143,6 +147,8 @@ impl LauncherBackend for StubBackend {
             install_path: String::new(),
             installed_size_bytes: 0,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
         }))
     }
 
