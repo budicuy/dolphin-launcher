@@ -152,6 +152,21 @@ pub struct GameSettingsModal {
     pub(crate) shader_cache_size_dropdown: Entity<SelectDropdown<u8>>,
     pub(crate) shader_size_tooltip: Entity<TooltipWrapper>,
     pub(crate) shader_usage_tooltip: Entity<TooltipWrapper>,
+
+    // Appearance tab controls & state
+    pub(crate) appearance_display_name_input: Entity<TextInput>,
+    pub(crate) appearance_initial_display_name: String,
+    pub(crate) appearance_pending_icon: tabs::appearance_tab::PendingArtworkChange,
+    pub(crate) appearance_pending_bg: tabs::appearance_tab::PendingArtworkChange,
+    pub(crate) appearance_icon_preview: Option<String>,
+    pub(crate) appearance_bg_preview: Option<String>,
+    pub(crate) appearance_search_kind: Option<dolphin_domain::ArtworkSearchKind>,
+    pub(crate) appearance_search_input: Entity<TextInput>,
+    pub(crate) appearance_search_loading: bool,
+    pub(crate) appearance_search_error: Option<String>,
+    pub(crate) appearance_search_results: Vec<dolphin_domain::ArtworkImageOption>,
+    pub(crate) appearance_search_gen: u64,
+    pub(crate) appearance_preview_cache: std::collections::HashMap<String, String>,
 }
 
 impl GameSettingsModal {
@@ -298,6 +313,17 @@ impl GameSettingsModal {
              currently stored in this game's isolated folder.",
         );
 
+        let appearance_display_name_input = cx.new(|cx| {
+            let mut ti = TextInput::new(cx);
+            ti.placeholder = "Game Display Name".into();
+            ti
+        });
+        let appearance_search_input = cx.new(|cx| {
+            let mut ti = TextInput::new(cx);
+            ti.placeholder = "Search game artwork...".into();
+            ti
+        });
+
         Self {
             backend,
             navigation,
@@ -344,6 +370,20 @@ impl GameSettingsModal {
             shader_cache_size_dropdown,
             shader_size_tooltip,
             shader_usage_tooltip,
+
+            appearance_display_name_input,
+            appearance_initial_display_name: String::new(),
+            appearance_pending_icon: tabs::appearance_tab::PendingArtworkChange::Unchanged,
+            appearance_pending_bg: tabs::appearance_tab::PendingArtworkChange::Unchanged,
+            appearance_icon_preview: None,
+            appearance_bg_preview: None,
+            appearance_search_kind: None,
+            appearance_search_input,
+            appearance_search_loading: false,
+            appearance_search_error: None,
+            appearance_search_results: Vec::new(),
+            appearance_search_gen: 0,
+            appearance_preview_cache: std::collections::HashMap::new(),
         }
     }
 
@@ -462,6 +502,11 @@ impl GameSettingsModal {
             .detach();
         }
 
+        let display_name = details_opt
+            .as_ref()
+            .map(|d| d.display_name.clone())
+            .or_else(|| card_opt.map(|c| c.display_name.clone()))
+            .unwrap_or_default();
         let current_settings = lib_read
             .settings
             .get(install_id)
@@ -522,6 +567,23 @@ impl GameSettingsModal {
         self.ack_toggle.update(cx, |t, cx| {
             t.checked = false;
             cx.notify();
+        });
+
+        // 4. Appearance editor reset
+        self.appearance_initial_display_name = display_name.clone();
+        self.appearance_display_name_input.update(cx, |ti, cx| {
+            ti.set_text(display_name, cx);
+        });
+        self.appearance_pending_icon = tabs::appearance_tab::PendingArtworkChange::Unchanged;
+        self.appearance_pending_bg = tabs::appearance_tab::PendingArtworkChange::Unchanged;
+        self.appearance_icon_preview = None;
+        self.appearance_bg_preview = None;
+        self.appearance_search_kind = None;
+        self.appearance_search_loading = false;
+        self.appearance_search_error = None;
+        self.appearance_search_results.clear();
+        self.appearance_search_input.update(cx, |ti, cx| {
+            ti.set_text(String::new(), cx);
         });
 
         cx.notify();
@@ -737,7 +799,7 @@ impl Render for GameSettingsModal {
             GameSettingTab::Compat => self.render_compat_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Shader => self.render_shader_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Manage => self.render_manage_tab(&t, window, cx).into_any_element(),
-            GameSettingTab::Appearance => div().into_any_element(),
+            GameSettingTab::Appearance => self.render_appearance_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Uninstall => self.render_uninstall_tab(&t, window, cx).into_any_element(),
         };
 
@@ -1487,7 +1549,7 @@ mod tests {
     use dolphin_domain::OptionalPackageInfo;
 
     #[test]
-    fn gamepad_tab_switching_cycles_all_five_tabs_and_resets_edit_state() {
+    fn gamepad_tab_switching_cycles_all_six_tabs_and_resets_edit_state() {
         let mut ctrl = GameSettingsController::default();
         let mut edit_state = TwoStageEditState::default();
         edit_state.enter();

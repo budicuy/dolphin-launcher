@@ -46,6 +46,7 @@ pub struct DetailMorphProps<'a> {
     pub poster_image: Option<CachedImageHandle>,
     pub button_type: ButtonType,
     pub is_installed: bool,
+    pub is_local_game: bool,
     pub cta_presentation: PrimaryButtonPresentation,
     pub is_checking_update: bool,
     pub check_update_disabled: bool,
@@ -577,7 +578,7 @@ pub fn render_detail_morph(
                                         )
                                         .into_any_element()
                                 })
-                                .when(props.is_installed, |this| {
+                                .when(props.is_installed && !props.is_local_game, |this| {
                                     let check_focused = props.show_focus_ring
                                         && props.focused_zone
                                             == Some(DetailFocusZone::ActionCheckUpdate);

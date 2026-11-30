@@ -187,7 +187,7 @@ impl GameSettingsModal {
             return;
         }
 
-        let patch = build_install_setting_patch(
+        let mut patch = build_install_setting_patch(
             self.executable_path_input.read(cx).path(cx),
             self.launch_args_input.read(cx).text(),
             self.env_vars_input.read(cx).text(),
@@ -199,6 +199,15 @@ impl GameSettingsModal {
             self.ctrl.active_wuwa_quality,
             self.ctrl.active_shader_cache_size_gb,
         );
+        let appearance_patch = super::tabs::appearance_tab::build_appearance_patch(
+            &self.appearance_initial_display_name,
+            &self.appearance_display_name_input.read(cx).text(),
+            &self.appearance_pending_icon,
+            &self.appearance_pending_bg,
+        );
+        patch.display_name = appearance_patch.display_name;
+        patch.custom_icon = appearance_patch.custom_icon;
+        patch.custom_background = appearance_patch.custom_background;
 
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
@@ -211,9 +220,18 @@ impl GameSettingsModal {
             backend.update_install_setting(&id_for_task, patch_copy).await
         });
 
-        cx.spawn(async move |_this, cx| {
+        cx.spawn(async move |this, cx| {
             match task.await {
                 Ok(()) => {
+                    let _ = this.update(cx, |modal, _cx| {
+                        if let Some(new_name) = &patch.display_name {
+                            modal.appearance_initial_display_name = new_name.clone();
+                        }
+                        modal.appearance_pending_icon =
+                            super::tabs::appearance_tab::PendingArtworkChange::Unchanged;
+                        modal.appearance_pending_bg =
+                            super::tabs::appearance_tab::PendingArtworkChange::Unchanged;
+                    });
                     library.update(cx, |lib, cx| {
                         if let Some(s) = lib.settings.get_mut(&id_for_update) {
                             apply_install_setting_patch(s, &patch);
@@ -387,9 +405,27 @@ impl GameSettingsModal {
         if self.ctrl.is_uninstalling {
             return;
         }
+        let is_local_game = {
+            let lib = self.library.read(cx);
+            lib.details
+                .get(&self.ctrl.install_id)
+                .map(|d| d.is_local_game)
+                .or_else(|| {
+                    lib.installs
+                        .iter()
+                        .find(|c| c.id == self.ctrl.install_id)
+                        .map(|c| c.is_local_game)
+                })
+                .unwrap_or(false)
+        };
+        let delete_game_files = if is_local_game {
+            false
+        } else {
+            self.delete_game_files_toggle.read(cx).checked
+        };
         let Some(opts) = build_uninstall_options(
             ack,
-            self.delete_game_files_toggle.read(cx).checked,
+            delete_game_files,
             self.delete_prefix_toggle.read(cx).checked,
         ) else {
             return;

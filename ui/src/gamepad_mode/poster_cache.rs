@@ -127,7 +127,7 @@ fn decode_image_to_render_handle(path: &Path) -> Option<CachedImageHandle> {
 /// Decodes, focal-crops to 16:10, and resizes a static background image (`<= 720px` wide) off the UI thread.
 pub fn load_poster_blocking(background_image_path: Option<PathBuf>) -> Option<CachedImageHandle> {
     let img_path = background_image_path?;
-    if !img_path.is_file() {
+    if img_path.as_os_str().is_empty() || !img_path.is_file() {
         return None;
     }
     decode_image_to_render_handle(&img_path)

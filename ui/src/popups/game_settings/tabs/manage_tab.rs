@@ -17,6 +17,18 @@ impl GameSettingsModal {
     ) -> gpui::Div {
         let install_id = self.ctrl.install_id.clone();
         let lib_read = self.library.read(cx);
+                let is_local_game = lib_read
+                    .details
+                    .get(&install_id)
+                    .map(|d| d.is_local_game)
+                    .or_else(|| {
+                        lib_read
+                            .installs
+                            .iter()
+                            .find(|c| c.id == install_id)
+                            .map(|c| c.is_local_game)
+                    })
+                    .unwrap_or(false);
                 let prefix_dir = self.game_prefix_data_dir(cx).to_string_lossy().to_string();
                 let install_dir = lib_read
                     .details
@@ -30,9 +42,10 @@ impl GameSettingsModal {
                 let entity_verify_packs = cx.entity().clone();
                 let can_verify_packs = self.ctrl.can_verify_with_optional_packs();
 
-                let optional_packs_card = if self.ctrl.is_loading_packs
-                    || !self.ctrl.available_optional_packages.is_empty()
-                    || self.ctrl.packs_error.is_some()
+                let optional_packs_card = if !is_local_game
+                    && (self.ctrl.is_loading_packs
+                        || !self.ctrl.available_optional_packages.is_empty()
+                        || self.ctrl.packs_error.is_some())
                 {
                     let mut packs_card = div()
                         .p(t.scale.space_md())
@@ -235,11 +248,8 @@ impl GameSettingsModal {
                     None
                 };
 
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_md())
-                    .child(
+                let file_integrity_card = if !is_local_game {
+                    Some(
                         div()
                             .p(t.scale.space_md())
                             .bg(t.colors.bg_surface)
@@ -316,6 +326,15 @@ impl GameSettingsModal {
                                 )
                             }),
                     )
+                } else {
+                    None
+                };
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_md())
+                    .when_some(file_integrity_card, |d, card| d.child(card))
                     .when_some(optional_packs_card, |d, card| d.child(card))
                     .child(
                         div()

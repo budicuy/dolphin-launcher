@@ -1,3 +1,4 @@
+use gpui::prelude::FluentBuilder;
 use gpui::{Context, ParentElement, Styled, Window, div};
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
 use dolphin_components::tokens::DesignTokens;
@@ -15,38 +16,22 @@ impl GameSettingsModal {
                 let ack_checked = self.ack_toggle.read(cx).checked;
                 let can_uninstall = can_confirm_uninstall(ack_checked);
                 let is_busy = self.ctrl.is_uninstalling;
+                let is_local_game = {
+                    let lib = self.library.read(cx);
+                    lib.details
+                        .get(&self.ctrl.install_id)
+                        .map(|d| d.is_local_game)
+                        .or_else(|| {
+                            lib.installs
+                                .iter()
+                                .find(|c| c.id == self.ctrl.install_id)
+                                .map(|c| c.is_local_game)
+                        })
+                        .unwrap_or(false)
+                };
 
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_md())
-                    .child(
-                        // Danger Warning Box
-                        div()
-                            .p(t.scale.space_md())
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.danger)
-                            .rounded(t.radius.md)
-                            .flex()
-                            .flex_col()
-                            .gap(t.scale.space_xxs())
-                            .child(
-                                div()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_size(t.typography.body())
-                                    .text_color(t.colors.danger)
-                                    .child("Permanent Removal"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_secondary)
-                                    .child("Uninstalling will remove this installation from Dolphin Launcher. Review removal options below carefully."),
-                            ),
-                    )
-                    .child(
-                        // Delete Game Files
+                let delete_game_files_card = if !is_local_game {
+                    Some(
                         div()
                             .p(t.scale.space_md())
                             .bg(t.colors.bg_surface)
@@ -75,6 +60,48 @@ impl GameSettingsModal {
                                 ),
                             )),
                     )
+                } else {
+                    None
+                };
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_md())
+                    .child(
+                        // Danger Warning Box
+                        div()
+                            .p(t.scale.space_md())
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.danger)
+                            .rounded(t.radius.md)
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_size(t.typography.body())
+                                    .text_color(t.colors.danger)
+                                    .child(if is_local_game {
+                                        "Remove Local Game"
+                                    } else {
+                                        "Permanent Removal"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_secondary)
+                                    .child(if is_local_game {
+                                        "Removing a Local Game only removes this entry and its cached artwork from Dolphin Launcher. Your game files on disk will not be deleted."
+                                    } else {
+                                        "Uninstalling will remove this installation from Dolphin Launcher. Review removal options below carefully."
+                                    }),
+                            ),
+                    )
+                    .when_some(delete_game_files_card, |d, card| d.child(card))
                     .child({
                         div()
                             .p(t.scale.space_md())
