@@ -68,12 +68,12 @@ pub fn dispatch_backend_event_sync(
         } => {
             if let Some(ref image_path) = background_image_path {
                 for card in &mut library.installs {
-                    if card.game_id == game_id {
+                    if card.game_id == game_id && !card.has_custom_background {
                         card.background_image_path = Some(image_path.clone());
                     }
                 }
                 for details in library.details.values_mut() {
-                    if details.game_id == game_id {
+                    if details.game_id == game_id && !details.has_custom_background {
                         details.background_image_path = Some(image_path.clone());
                     }
                 }
@@ -162,6 +162,8 @@ mod tests {
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 0,
+            is_local_game: false,
+            has_custom_background: false,
         };
         let target = dispatch_backend_event_sync(
             BackendEvent::LibrarySynced(vec![card]),
@@ -185,6 +187,8 @@ mod tests {
             install_path: "/games/g1".into(),
             installed_size_bytes: 0,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
         };
         let target = dispatch_backend_event_sync(
             BackendEvent::InstallSelected(details),
@@ -334,6 +338,37 @@ mod tests {
             Some("/tmp/bg.webp")
         );
 
+        // Custom background override must NOT be overwritten by MediaCacheUpdated
+        library.installs[0].has_custom_background = true;
+        library.installs[0].background_image_path = Some("/tmp/custom_bg.png".into());
+        if let Some(d) = library.details.get_mut("game-1") {
+            d.has_custom_background = true;
+            d.background_image_path = Some("/tmp/custom_bg.png".into());
+        }
+        let target = dispatch_backend_event_sync(
+            BackendEvent::MediaCacheUpdated {
+                game_id: "g1".into(),
+                background_image_path: Some("/tmp/cdn_bg.webp".into()),
+            },
+            &mut library,
+            &mut queue,
+            &mut session,
+        );
+        assert_eq!(target, DispatchTarget::Library);
+        assert_eq!(
+            library.installs[0].background_image_path.as_deref(),
+            Some("/tmp/custom_bg.png")
+        );
+        assert_eq!(
+            library
+                .details
+                .get("game-1")
+                .unwrap()
+                .background_image_path
+                .as_deref(),
+            Some("/tmp/custom_bg.png")
+        );
+
         let target = dispatch_backend_event_sync(
             BackendEvent::GamePatchDateUpdated {
                 game_id: "g1".into(),
@@ -378,6 +413,8 @@ mod tests {
             installed_version: "1.0.0".into(),
             latest_version: "1.0.0".into(),
             sort_order: 1,
+            is_local_game: false,
+            has_custom_background: false,
         };
         let target = dispatch_backend_event_sync(
             BackendEvent::LibrarySynced(vec![card2]),
@@ -473,6 +510,8 @@ mod tests {
             install_path: "/games/wuwa".into(),
             installed_size_bytes: 1024,
             selected_optional_packages: vec!["audio_jp".into(), "quality_hd".into()],
+            is_local_game: false,
+            has_custom_background: false,
         };
 
         let target = dispatch_backend_event_sync(

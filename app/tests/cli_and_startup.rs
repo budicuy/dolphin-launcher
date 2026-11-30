@@ -114,6 +114,8 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
             install_path: "/tmp/stale".into(),
             installed_size_bytes: 0,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
         },
     );
 
@@ -180,6 +182,8 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
                 install_path: "/games/fresh-game".into(),
                 installed_size_bytes: 0,
                 selected_optional_packages: Vec::new(),
+                is_local_game: false,
+                has_custom_background: false,
             },
         )]),
         install_settings: HashMap::new(),

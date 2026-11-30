@@ -121,6 +121,8 @@ mod tests {
                     installed_version: "1.0".into(),
                     latest_version: "1.0".into(),
                     sort_order: 0,
+                    is_local_game: false,
+                    has_custom_background: false,
                 },
                 InstallCard {
                     id: "inst-details".into(),
@@ -131,6 +133,8 @@ mod tests {
                     installed_version: "1.0".into(),
                     latest_version: "1.0".into(),
                     sort_order: 1,
+                    is_local_game: false,
+                    has_custom_background: false,
                 },
                 InstallCard {
                     id: "inst-catalog".into(),
@@ -141,6 +145,8 @@ mod tests {
                     installed_version: "1.0".into(),
                     latest_version: "1.0".into(),
                     sort_order: 2,
+                    is_local_game: false,
+                    has_custom_background: false,
                 },
             ],
             details: std::collections::HashMap::from([(
@@ -157,6 +163,8 @@ mod tests {
                     install_path: "/games/g2".into(),
                     installed_size_bytes: 0,
                     selected_optional_packages: Vec::new(),
+                    is_local_game: false,
+                    has_custom_background: false,
                 },
             )]),
             catalog: vec![

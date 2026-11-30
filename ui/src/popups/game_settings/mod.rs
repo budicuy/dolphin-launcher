@@ -85,7 +85,8 @@ impl std::hash::Hash for SettingsFocusTarget {
                     GameSettingTab::Compat => 1,
                     GameSettingTab::Shader => 2,
                     GameSettingTab::Manage => 3,
-                    GameSettingTab::Uninstall => 4,
+                    GameSettingTab::Appearance => 4,
+                    GameSettingTab::Uninstall => 5,
                 };
                 idx.hash(state);
             }
@@ -109,7 +110,7 @@ pub struct GameSettingsModal {
     pub(crate) library: Entity<LibraryEntity>,
     pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) tab_focus_handles: [FocusHandle; 5],
+    pub(crate) tab_focus_handles: [FocusHandle; 6],
     pub(crate) mangohud_toggle_focus: FocusHandle,
     pub(crate) gamemode_toggle_focus: FocusHandle,
     pub(crate) gamescope_toggle_focus: FocusHandle,
@@ -550,6 +551,7 @@ impl GameSettingsModal {
                 self.open_install_dir_focus.clone(),
                 self.open_prefix_dir_focus.clone(),
             ],
+            GameSettingTab::Appearance => Vec::new(),
             GameSettingTab::Uninstall => vec![
                 self.delete_game_files_toggle_focus.clone(),
                 self.delete_prefix_toggle_focus.clone(),
@@ -735,6 +737,7 @@ impl Render for GameSettingsModal {
             GameSettingTab::Compat => self.render_compat_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Shader => self.render_shader_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Manage => self.render_manage_tab(&t, window, cx).into_any_element(),
+            GameSettingTab::Appearance => div().into_any_element(),
             GameSettingTab::Uninstall => self.render_uninstall_tab(&t, window, cx).into_any_element(),
         };
 
@@ -1462,6 +1465,7 @@ impl GameSettingsModal {
                 targets.push(SettingsFocusTarget::OpenInstallDir);
                 targets.push(SettingsFocusTarget::OpenPrefixDir);
             }
+            GameSettingTab::Appearance => {}
             GameSettingTab::Uninstall => {
                 targets.push(SettingsFocusTarget::DeleteGameFiles);
                 targets.push(SettingsFocusTarget::DeletePrefix);
@@ -1496,6 +1500,7 @@ mod tests {
 
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Shader);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Manage);
+        assert_eq!(ctrl.step_tab(false), GameSettingTab::Appearance);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Uninstall);
         assert_eq!(ctrl.step_tab(false), GameSettingTab::Launch);
         assert_eq!(ctrl.step_tab(true), GameSettingTab::Uninstall);

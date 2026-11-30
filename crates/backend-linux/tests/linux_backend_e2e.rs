@@ -858,6 +858,8 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
         executable_path: tmp.path().join("wuwa/Client.exe").to_string_lossy().into_owned(),
         installed_size_bytes: 0,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     fs::create_dir_all(&config.dirs.config_dir).unwrap();
@@ -931,6 +933,8 @@ async fn test_e2e_reorder_and_update_setting_preserve_latest_version_on_cards() 
         executable_path: exe_path.to_string_lossy().into_owned(),
         installed_size_bytes: 3,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     schema.selected_install_id = Some("wuwa".into());
@@ -1029,6 +1033,8 @@ async fn test_e2e_cancel_paused_download_removes_persisted_state_and_skips_orpha
         executable_path: exe_path.to_string_lossy().into_owned(),
         installed_size_bytes: 3,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     fs::write(
@@ -1393,6 +1399,8 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
         executable_path: exe_path.to_string_lossy().into_owned(),
         installed_size_bytes: 0,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     fs::create_dir_all(&config.dirs.config_dir).unwrap();
@@ -1855,6 +1863,7 @@ async fn test_e2e_verify_scope_and_per_pack_manage_lifecycle() {
             skip_hash: false,
             verify_on_import: false,
             selected_optional_packages: Vec::new(),
+            ..Default::default()
         })
         .await
         .expect("add wuwa install");
@@ -2169,6 +2178,8 @@ async fn test_e2e_launch_holds_and_switches_to_update_when_live_cdn_has_newer_ve
         executable_path: exe_path.to_string_lossy().into_owned(),
         installed_size_bytes: 3,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     schema.selected_install_id = Some("wuwa".into());
@@ -2244,6 +2255,8 @@ async fn test_e2e_launch_fails_open_when_live_cdn_is_unreachable() {
         executable_path: exe_path.to_string_lossy().into_owned(),
         installed_size_bytes: 3,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     fs::create_dir_all(&config.dirs.config_dir).unwrap();
@@ -2332,6 +2345,8 @@ async fn test_e2e_check_update_action_fetches_live_cdn_without_local_cache() {
         executable_path: exe_path.to_string_lossy().into_owned(),
         installed_size_bytes: 3,
         selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
         settings: Default::default(),
     });
     schema.selected_install_id = Some("wuwa".into());

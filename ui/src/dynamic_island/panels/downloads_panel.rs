@@ -1080,6 +1080,8 @@ mod tests {
             installed_version: "2.0.0".into(),
             latest_version: "2.0.0".into(),
             sort_order: 0,
+            is_local_game: false,
+            has_custom_background: false,
         });
         library.set_details(InstallDetails {
             id: "genshin-1".into(),
@@ -1093,6 +1095,8 @@ mod tests {
             install_path: "/games/genshin".into(),
             installed_size_bytes: 0,
             selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
         });
 
         let verify_job = QueueJob {

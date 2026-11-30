@@ -141,6 +141,7 @@ async fn get_shader_cache_info_and_clear_shader_cache_update_size_dynamically() 
             skip_hash: true,
             verify_on_import: false,
             selected_optional_packages: Vec::new(),
+            ..Default::default()
         })
         .await
         .expect("add_install");
@@ -206,6 +207,7 @@ async fn uninstall_and_delete_game_data_clean_shader_only_when_slug_unshared() {
             skip_hash: true,
             verify_on_import: false,
             selected_optional_packages: Vec::new(),
+            ..Default::default()
         })
         .await
         .expect("add inst1");
@@ -220,6 +222,7 @@ async fn uninstall_and_delete_game_data_clean_shader_only_when_slug_unshared() {
             skip_hash: true,
             verify_on_import: false,
             selected_optional_packages: Vec::new(),
+            ..Default::default()
         })
         .await
         .expect("add inst2");

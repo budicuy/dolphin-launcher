@@ -101,7 +101,11 @@ impl MediaCacheService {
             if active_image_name.as_deref() == Some(name.as_os_str()) {
                 continue;
             }
-            if name.to_string_lossy().ends_with(".hxpart") {
+            let name_lossy = name.to_string_lossy();
+            if name_lossy.ends_with(".hxpart")
+                || name_lossy.starts_with("custom_icon_")
+                || name_lossy.starts_with("custom_background_")
+            {
                 continue;
             }
             if std::fs::remove_file(entry.path()).is_ok() {
@@ -294,6 +298,37 @@ mod tests {
         let cached = service.read_cached("genshin");
 
         assert_eq!(cached.image_path, Some(game_dir.join("background_image.jpg")));
+
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn prune_stale_files_preserves_custom_artwork_prefixes() {
+        let temp = std::env::temp_dir().join(format!(
+            "hx_media_cache_prune_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let game_dir = temp.join("genshin");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(game_dir.join("media.json"), b"{}").unwrap();
+        std::fs::write(game_dir.join("background_image.webp"), b"bg").unwrap();
+        std::fs::write(game_dir.join("custom_icon_abc123.png"), b"icon").unwrap();
+        std::fs::write(game_dir.join("custom_background_def456.jpg"), b"cbg").unwrap();
+        std::fs::write(game_dir.join("stale_old.tmp"), b"stale").unwrap();
+
+        let service = MediaCacheService::new(temp.clone());
+        let removed = service.prune_stale_files("genshin");
+
+        assert_eq!(removed, 1);
+        assert!(!game_dir.join("stale_old.tmp").exists());
+        assert!(game_dir.join("custom_icon_abc123.png").exists());
+        assert!(game_dir.join("custom_background_def456.jpg").exists());
+        assert!(game_dir.join("background_image.webp").exists());
+        assert!(game_dir.join("media.json").exists());
 
         let _ = std::fs::remove_dir_all(&temp);
     }

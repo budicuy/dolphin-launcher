@@ -4,6 +4,14 @@ pub type GameId = String;
 pub type InstallId = String;
 pub type JobId = String;
 
+/// Top-level main workspace view in the desktop shell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MainView {
+    #[default]
+    GameStage,
+    Library,
+}
+
 /// Active popup modals displayed in `PopupModalHost`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ActivePopup {
@@ -16,6 +24,7 @@ pub enum ActivePopup {
         install_id: InstallId,
         initial_tab: GameSettingTab,
     },
+    AddLocalGame,
 }
 
 /// Tabs within the Linux GameSettings modal.
@@ -26,6 +35,7 @@ pub enum GameSettingTab {
     Compat,
     Shader,
     Manage,
+    Appearance,
     Uninstall,
 }
 

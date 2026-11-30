@@ -389,7 +389,7 @@ impl RootShell {
                             modal.sync_for_install(&iid, tab, cx);
                         });
                     }
-                    ActivePopup::None => {}
+                    ActivePopup::AddLocalGame | ActivePopup::None => {}
                 }
             }
             cx.notify();
@@ -725,7 +725,7 @@ impl RootShell {
                     .download_game_modal
                     .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
             }
-            ActivePopup::None => {}
+            ActivePopup::AddLocalGame | ActivePopup::None => {}
         }
 
         if self.navigation.read(cx).context_menu_open {
@@ -826,7 +826,7 @@ impl RootShell {
                     let editing_text = self.download_game_modal.read(cx).is_editing_text();
                     build_gamepad_hints(GamepadHintContext::DownloadWizard { editing_text })
                 }
-                ActivePopup::None => {
+                ActivePopup::AddLocalGame | ActivePopup::None => {
                     if context_menu_open {
                         build_gamepad_hints(GamepadHintContext::ContextMenu)
                     } else {
@@ -873,7 +873,8 @@ impl RootShell {
                 self.game_settings_modal
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
-            ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
+            ActiveOverlay::Popup(ActivePopup::AddLocalGame | ActivePopup::None)
+            | ActiveOverlay::None => {
                 if self.displayed_gamepad_mode {
                     self.gamepad_shell
                         .read(cx)
@@ -1145,7 +1146,7 @@ impl Render for RootShell {
             ActivePopup::GameSettings { .. } => {
                 root = root.child(self.game_settings_modal.clone());
             }
-            ActivePopup::None => {}
+            ActivePopup::AddLocalGame | ActivePopup::None => {}
         }
 
         // Layer 6: Dialog Overlay

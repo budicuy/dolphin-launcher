@@ -581,6 +581,7 @@ impl GameSettingsModal {
                 rows.push(vec![SettingsFocusTarget::OpenInstallDir]);
                 rows.push(vec![SettingsFocusTarget::OpenPrefixDir]);
             }
+            GameSettingTab::Appearance => {}
             GameSettingTab::Uninstall => {
                 rows.push(vec![SettingsFocusTarget::DeleteGameFiles]);
                 rows.push(vec![SettingsFocusTarget::DeletePrefix]);
