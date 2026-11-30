@@ -40,6 +40,15 @@ pub fn filter_library_items(
     let mut items = Vec::with_capacity(installs.len() + catalog.len());
 
     for card in installs {
+        let is_orphan = !card.is_local_game && card.installed_version == "0.0.0";
+        if is_orphan
+            && (installs.iter().any(|other| {
+                other.game_id == card.game_id
+                    && (other.is_local_game || other.installed_version != "0.0.0")
+            }) || installed_game_ids.contains(card.game_id.as_str()))
+        {
+            continue;
+        }
         installed_game_ids.insert(card.game_id.as_str());
         let icon_path = card
             .icon_path
@@ -61,7 +70,7 @@ pub fn filter_library_items(
             icon_path,
             background_image_path: card.background_image_path.clone(),
             version_label: card.installed_version.clone(),
-            is_installed: true,
+            is_installed: card.is_local_game || card.installed_version != "0.0.0",
             is_local_game: card.is_local_game,
         });
     }

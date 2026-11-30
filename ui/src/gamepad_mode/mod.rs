@@ -71,13 +71,25 @@ enum GamepadCardRef {
 }
 
 fn build_card_refs(lib: &LibraryEntity) -> Vec<GamepadCardRef> {
-    let mut cards: Vec<GamepadCardRef> = lib
-        .installs
-        .iter()
-        .map(|i| GamepadCardRef::Installed(i.id.clone()))
-        .collect();
+    let mut cards: Vec<GamepadCardRef> =
+        Vec::with_capacity(lib.installs.len() + lib.catalog.len());
+    let mut seen_game_ids = std::collections::HashSet::new();
+
+    for install in &lib.installs {
+        let is_orphan = !install.is_local_game && install.installed_version == "0.0.0";
+        if is_orphan
+            && (lib.installs.iter().any(|other| {
+                other.game_id == install.game_id
+                    && (other.is_local_game || other.installed_version != "0.0.0")
+            }) || seen_game_ids.contains(install.game_id.as_str()))
+        {
+            continue;
+        }
+        seen_game_ids.insert(install.game_id.as_str());
+        cards.push(GamepadCardRef::Installed(install.id.clone()));
+    }
     for game in &lib.catalog {
-        if !lib.installs.iter().any(|i| i.game_id == game.id) {
+        if !seen_game_ids.contains(game.id.as_str()) {
             cards.push(GamepadCardRef::Catalog(game.id.clone()));
         }
     }
@@ -1275,7 +1287,7 @@ impl Render for GamepadShell {
                         description: game.map(|g| g.description.clone()).unwrap_or_default(),
                         icon_path: install.icon_path.clone(),
                         poster_image: self.poster_cache.get(key),
-                        is_installed: true,
+                        is_installed: install.is_local_game || install.installed_version != "0.0.0",
                     })
                 }
                 GamepadCardRef::Catalog(game_id) => {

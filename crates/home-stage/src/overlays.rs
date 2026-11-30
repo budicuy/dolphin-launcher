@@ -238,6 +238,18 @@ pub struct ActiveActionState {
     pub is_pausing: bool,
 }
 
+fn job_matches_card_fallback(job: &dolphin_domain::QueueJob, card: &InstallCard) -> bool {
+    if card.installed_version != "0.0.0" {
+        return false;
+    }
+    if job.install_id == card.game_id {
+        return true;
+    }
+    job.install_id
+        .strip_prefix(card.game_id.as_str())
+        .is_some_and(|rest| rest.starts_with('-'))
+}
+
 /// Combines install metadata, user settings, and live queue telemetry into button and progress state.
 pub fn resolve_active_action_state(
     card: &InstallCard,
@@ -250,26 +262,52 @@ pub fn resolve_active_action_state(
         .snapshot
         .running
         .as_ref()
-        .filter(|job| &job.install_id == install_id);
+        .filter(|job| &job.install_id == install_id)
+        .or_else(|| {
+            queue
+                .snapshot
+                .running
+                .as_ref()
+                .filter(|job| job_matches_card_fallback(job, card))
+        });
     let queued_job = queue
         .snapshot
         .queued
         .iter()
-        .find(|job| &job.install_id == install_id);
+        .find(|job| &job.install_id == install_id)
+        .or_else(|| {
+            queue
+                .snapshot
+                .queued
+                .iter()
+                .find(|job| job_matches_card_fallback(job, card))
+        });
     let paused_job = queue
         .snapshot
         .paused_jobs
         .iter()
-        .find(|job| &job.install_id == install_id);
+        .find(|job| &job.install_id == install_id)
+        .or_else(|| {
+            queue
+                .snapshot
+                .paused_jobs
+                .iter()
+                .find(|job| job_matches_card_fallback(job, card))
+        });
 
     let is_downloading = running_job.is_some();
     let is_queued = queued_job.is_some();
     let has_paused = paused_job.is_some();
+    let matched_install_id = running_job
+        .or(queued_job)
+        .or(paused_job)
+        .map(|j| j.install_id.as_str())
+        .unwrap_or(install_id.as_str());
     let is_pausing = queue
         .snapshot
         .pausing_installs
         .iter()
-        .any(|id| id == install_id);
+        .any(|id| id == matched_install_id || id == install_id);
 
     let (active_job_id, active_job_title, progress, bytes_downloaded, total_bytes, speed_bps) =
         if let Some(job) = running_job {
@@ -636,5 +674,74 @@ mod tests {
                 AfterLaunchAction::SystemTray
             ));
         }
+    }
+
+    #[test]
+    fn resolve_active_action_state_matches_fallback_install_ids_for_uninstalled_cards() {
+        let mut queue = QueueState::default();
+        queue.snapshot = QueueSnapshot {
+            running: Some(QueueJob {
+                id: "job-pgr".into(),
+                install_id: "pgr-1".into(),
+                title: "Punishing: Gray Raven 3.0.0".into(),
+                progress: 0.25,
+                bytes_downloaded: 250,
+                total_bytes: 1000,
+                speed_bps: 100,
+            }),
+            queued: vec![QueueJob {
+                id: "job-wuwa".into(),
+                install_id: "wuwa-2".into(),
+                title: "Wuthering Waves".into(),
+                progress: 0.0,
+                bytes_downloaded: 0,
+                total_bytes: 1000,
+                speed_bps: 0,
+            }],
+            paused_jobs: vec![QueueJob {
+                id: "job-zzz".into(),
+                install_id: "zzz".into(),
+                title: "Zenless Zone Zero".into(),
+                progress: 0.5,
+                bytes_downloaded: 500,
+                total_bytes: 1000,
+                speed_bps: 0,
+            }],
+            pausing_installs: vec!["pgr-1".into()],
+            completed: Vec::new(),
+        };
+
+        let synthetic_pgr = make_card("pgr", "Punishing: Gray Raven", "0.0.0", "3.0.0");
+        let pgr_state = resolve_active_action_state(&synthetic_pgr, None, None, &queue);
+        assert_eq!(pgr_state.button_type, ButtonType::Pause);
+        assert_eq!(pgr_state.active_job_id.as_deref(), Some("job-pgr"));
+        assert!(pgr_state.is_pausing);
+
+        let synthetic_wuwa = make_card("wuwa", "Wuthering Waves", "0.0.0", "2.0.0");
+        let wuwa_state = resolve_active_action_state(&synthetic_wuwa, None, None, &queue);
+        assert_eq!(wuwa_state.button_type, ButtonType::Queued);
+        assert_eq!(wuwa_state.active_job_id.as_deref(), Some("job-wuwa"));
+
+        let orphan_zzz = InstallCard {
+            id: "zzz-orphan".into(),
+            game_id: "zzz".into(),
+            display_name: "Zenless Zone Zero".into(),
+            icon_path: None,
+            background_image_path: None,
+            installed_version: "0.0.0".into(),
+            latest_version: "1.0.0".into(),
+            sort_order: 0,
+            is_local_game: false,
+            has_custom_background: false,
+        };
+        let zzz_state = resolve_active_action_state(&orphan_zzz, None, None, &queue);
+        assert_eq!(zzz_state.button_type, ButtonType::Resume);
+        assert_eq!(zzz_state.active_job_id.as_deref(), Some("job-zzz"));
+
+        // An already-installed card with a different install_id must NOT match another instance's job.
+        let installed_pgr = make_card("pgr", "Punishing: Gray Raven", "2.9.0", "3.0.0");
+        let installed_state = resolve_active_action_state(&installed_pgr, None, None, &queue);
+        assert_eq!(installed_state.button_type, ButtonType::Update);
+        assert_eq!(installed_state.active_job_id, None);
     }
 }

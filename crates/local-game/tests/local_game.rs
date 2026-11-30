@@ -656,3 +656,75 @@ fn test_library_filter_all_installed_local_catalog_and_search() {
         .expect("genshin item present");
     assert_eq!(genshin_item.icon_path.as_deref(), Some("assets/genshin.png"));
 }
+
+#[test]
+fn test_library_filter_handles_orphan_0_0_0_and_deduplicates_game_id() {
+    let installs = vec![
+        InstallCard {
+            id: "pgr".into(),
+            game_id: "pgr".into(),
+            display_name: "Punishing: Gray Raven".into(),
+            icon_path: None,
+            background_image_path: None,
+            installed_version: "0.0.0".into(),
+            latest_version: "3.0.0".into(),
+            sort_order: 0,
+            is_local_game: false,
+            has_custom_background: false,
+        },
+        InstallCard {
+            id: "pgr-1".into(),
+            game_id: "pgr".into(),
+            display_name: "Punishing: Gray Raven".into(),
+            icon_path: None,
+            background_image_path: None,
+            installed_version: "3.0.0".into(),
+            latest_version: "3.0.0".into(),
+            sort_order: 1,
+            is_local_game: false,
+            has_custom_background: false,
+        },
+        InstallCard {
+            id: "wuwa".into(),
+            game_id: "wuwa".into(),
+            display_name: "Wuthering Waves".into(),
+            icon_path: None,
+            background_image_path: None,
+            installed_version: "0.0.0".into(),
+            latest_version: "2.0.0".into(),
+            sort_order: 2,
+            is_local_game: false,
+            has_custom_background: false,
+        },
+    ];
+
+    let catalog = vec![GameEntry {
+        id: "pgr".into(),
+        title: "Punishing: Gray Raven".into(),
+        description: String::new(),
+        icon_url: None,
+        background_image_path: None,
+        overview: GameOverviewMetadata::default(),
+        latest_version: "3.0.0".into(),
+        installed: true,
+        download_size_bytes: 0,
+        installed_size_bytes: 0,
+    }];
+
+    // All: pgr-1 (deduped from orphan pgr) + wuwa (0.0.0) = 2 items
+    let all = filter_library_items(&installs, &catalog, LibraryFilter::All, "");
+    assert_eq!(all.len(), 2);
+    let pgr = all.iter().find(|i| i.game_id == "pgr").expect("pgr present");
+    assert_eq!(pgr.id, "pgr-1");
+    assert!(pgr.is_installed);
+    let wuwa = all
+        .iter()
+        .find(|i| i.game_id == "wuwa")
+        .expect("wuwa present");
+    assert!(!wuwa.is_installed);
+
+    // Installed filter must exclude 0.0.0 orphan wuwa
+    let installed = filter_library_items(&installs, &catalog, LibraryFilter::Installed, "");
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].id, "pgr-1");
+}
