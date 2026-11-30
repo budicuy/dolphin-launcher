@@ -1,0 +1,23 @@
+[package]
+name = "dolphin-local-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dolphin_local_game"
+path = "src/lib.rs"
+
+[dependencies]
+dolphin-domain = { workspace = true }
+dolphin-storage = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+image = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

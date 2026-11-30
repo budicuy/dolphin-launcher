@@ -10,6 +10,7 @@ members = [
     "crates/game-downloader",
     "crates/game-import",
     "crates/media-cache",
+    "crates/local-game",
     "crates/wine-prefix",
     "crates/game-launcher",
     "crates/backend-linux",
@@ -49,6 +50,7 @@ dolphin-queue-engine = { path = "crates/queue-engine" }
 dolphin-game-downloader = { path = "crates/game-downloader" }
 dolphin-game-import = { path = "crates/game-import" }
 dolphin-media-cache = { path = "crates/media-cache" }
+dolphin-local-game = { path = "crates/local-game" }
 dolphin-wine-prefix = { path = "crates/wine-prefix" }
 dolphin-game-launcher = { path = "crates/game-launcher" }
 dolphin-backend-linux = { path = "crates/backend-linux" }
