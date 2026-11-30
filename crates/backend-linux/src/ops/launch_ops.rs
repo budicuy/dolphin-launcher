@@ -374,6 +374,9 @@ impl LinuxBackend {
                 dolphin_wine_prefix::shared_prefix_path(&base)
             };
             let wineprefix = resolve_effective_wineprefix(&prefix_dir);
+            if tracked_child_exe.is_some() {
+                let _ = dolphin_wine_prefix::ensure_wine_systray_hidden(&wineprefix);
+            }
 
             let plan = LaunchPlan {
                 executable,

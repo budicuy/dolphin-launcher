@@ -447,3 +447,75 @@ async fn fetch_perfectworld_media_resolves_official_hd_bg_and_falls_back_cleanly
         Some("https://example.com/fallback.jpg")
     );
 }
+
+#[tokio::test]
+async fn sync_runtime_handles_zero_byte_entry_with_non_standard_manifest_checksum() {
+    // Perfect World's AllFiles.xml lists 0-byte `qml/QtQuick/Controls/Styles/Flat/plugins.qmltypes`
+    // with a valid ZipChecksum but a non-empty-input Checksum (`85f70fb2b5d1f801e29d07be949e6d5c`).
+    let empty_zip = make_zip_file("plugins.qmltypes", b"");
+    let empty_zip_md5 = md5_hex(&empty_zip);
+
+    let mut routes: HashMap<String, Vec<u8>> = HashMap::new();
+    routes.insert(
+        "/launcher/1.0.8.1102_4/qml/QtQuick/Controls/Styles/Flat/plugins.qmltypes.zip".to_string(),
+        empty_zip.clone(),
+    );
+    let routes = Arc::new(routes);
+
+    let (base_url, _) = spawn_mock_server(Arc::new(move |path, referer| {
+        if referer != "https://nte.perfectworld.com/" {
+            return Some((403, b"forbidden".to_vec()));
+        }
+        routes.get(path).cloned().map(|b| (200, b))
+    }))
+    .await;
+
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="utf-8"?>
+<AllFiles>
+  <ProductVersion Version="1.0.8.1102_4"/>
+  <Url BaseUrl="{base_url}/launcher"/>
+  <File Path="/qml/QtQuick/Controls/Styles/Flat/plugins.qmltypes" Size="0" Checksum="85f70fb2b5d1f801e29d07be949e6d5c" ZipSize="{}" ZipChecksum="{empty_zip_md5}"/>
+</AllFiles>"#,
+        empty_zip.len()
+    );
+    let manifest = parse_all_files_xml(xml.as_bytes(), &[]).expect("parse xml");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let http = default_http_client();
+
+    // First sync: validates ZipChecksum + 0-byte extracted payload and writes empty file.
+    let outcome1 = sync_nte_launcher_runtime(&http, &manifest, tmp.path(), 2, || false, |_, _| {})
+        .await
+        .expect("first sync should accept zero-byte entry");
+    let NteLauncherSyncOutcome::Completed(rep1) = outcome1 else {
+        panic!("expected Completed");
+    };
+    assert_eq!(rep1.downloaded_files, 1);
+    assert_eq!(rep1.skipped_files, 0);
+    let dest = tmp
+        .path()
+        .join("NTEGlobal/qml/QtQuick/Controls/Styles/Flat/plugins.qmltypes");
+    assert_eq!(std::fs::read(&dest).expect("read empty file"), b"");
+
+    // Second sync: already-present 0-byte file is skipped without redownloading.
+    let outcome2 = sync_nte_launcher_runtime(&http, &manifest, tmp.path(), 2, || false, |_, _| {})
+        .await
+        .expect("second sync should skip valid zero-byte file");
+    let NteLauncherSyncOutcome::Completed(rep2) = outcome2 else {
+        panic!("expected Completed");
+    };
+    assert_eq!(rep2.downloaded_files, 0);
+    assert_eq!(rep2.skipped_files, 1);
+
+    // Corrupt with non-zero bytes -> third sync repairs back to 0 bytes.
+    std::fs::write(&dest, b"junk").expect("corrupt file");
+    let outcome3 = sync_nte_launcher_runtime(&http, &manifest, tmp.path(), 2, || false, |_, _| {})
+        .await
+        .expect("third sync should repair corrupted zero-byte file");
+    let NteLauncherSyncOutcome::Completed(rep3) = outcome3 else {
+        panic!("expected Completed");
+    };
+    assert_eq!(rep3.downloaded_files, 1);
+    assert_eq!(rep3.skipped_files, 0);
+    assert_eq!(std::fs::read(&dest).expect("read repaired file"), b"");
+}
