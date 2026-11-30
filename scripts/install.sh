@@ -1,9 +1,10 @@
 #!/usr/bin/env sh
 set -eu
 
-CHANNEL="${DOLPHIN_CHANNEL:-stable}"
+CHANNEL="${DOLPHIN_CHANNEL:-beta}"
 REPO="${DOLPHIN_REPO:-budicuy/dolphin-launcher}"
 MANIFEST_URL="${DOLPHIN_MANIFEST_URL:-}"
+RELEASES_API_URL="${DOLPHIN_RELEASES_API_URL:-}"
 BUNDLE_PATH="${DOLPHIN_BUNDLE_PATH:-}"
 UNINSTALL=0
 PURGE_DATA=0
@@ -13,14 +14,15 @@ usage() {
 Dolphin Launcher Installer
 
 Usage:
-  install.sh [--channel stable|rolling] [--repo owner/repo] [--manifest-url url]
+  install.sh [--channel beta|stable] [--repo owner/repo] [--manifest-url url]
   install.sh --uninstall [--purge-data]
 
 Environment variables:
-  DOLPHIN_CHANNEL       Release channel: stable (default) or rolling
-  DOLPHIN_REPO          GitHub repository (default: budicuy/dolphin-launcher)
-  DOLPHIN_MANIFEST_URL  Override manifest JSON URL
-  DOLPHIN_BUNDLE_PATH   Install directly from a local .tar.gz bundle
+  DOLPHIN_CHANNEL           Release channel: beta (default) or stable (rolling aliases to beta)
+  DOLPHIN_REPO              GitHub repository (default: budicuy/dolphin-launcher)
+  DOLPHIN_MANIFEST_URL      Override manifest JSON URL
+  DOLPHIN_RELEASES_API_URL  Override GitHub Releases API URL
+  DOLPHIN_BUNDLE_PATH       Install directly from a local .tar.gz bundle
 EOF
 }
 
@@ -154,9 +156,13 @@ if [ "$ARCH_NAME" != "x86_64" ]; then
 fi
 
 case "$CHANNEL" in
-    stable|rolling) ;;
+    rolling)
+        printf 'Note: channel "rolling" is now "beta".\n'
+        CHANNEL="beta"
+        ;;
+    beta|stable) ;;
     *)
-        printf 'Error: invalid channel "%s" (expected "stable" or "rolling").\n' "$CHANNEL" >&2
+        printf 'Error: invalid channel "%s" (expected "beta" or "stable").\n' "$CHANNEL" >&2
         exit 1
         ;;
 esac
@@ -177,6 +183,278 @@ download_file() {
         printf 'Error: either "curl" or "wget" is required.\n' >&2
         exit 1
     fi
+}
+
+download_github_api() {
+    url="$1"
+    dest="$2"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --retry 3 \
+            -H "User-Agent: dolphin-launcher-installer" \
+            -H "Accept: application/vnd.github+json" \
+            "$url" -o "$dest"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -q \
+            --header="User-Agent: dolphin-launcher-installer" \
+            --header="Accept: application/vnd.github+json" \
+            -O "$dest" "$url"
+    else
+        printf 'Error: either "curl" or "wget" is required.\n' >&2
+        exit 1
+    fi
+}
+
+resolve_beta_manifest_url() {
+    releases_file="$1"
+    force_awk="${DOLPHIN_INSTALLER_FORCE_AWK:-0}"
+
+    if [ "$force_awk" != "1" ] && command -v python3 >/dev/null 2>&1; then
+        python3 - "$releases_file" <<'PY'
+import json, re, sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    releases = json.load(f)
+
+if not isinstance(releases, list):
+    sys.exit(1)
+
+def semver_key(tag):
+    raw = (tag or "").lstrip("vV")
+    base, sep, pre = raw.partition("-")
+    parts = base.split(".")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return (0, 0, 0, 0, 0, "")
+    maj, min_, pat = (int(p) for p in parts)
+    return (1, maj, min_, pat, 1 if not sep else 0, pre)
+
+best_key = None
+best_url = ""
+for rel in releases:
+    if not isinstance(rel, dict):
+        continue
+    if rel.get("draft") is True or rel.get("prerelease") is not True:
+        continue
+    beta_url = ""
+    for asset in rel.get("assets") or []:
+        if isinstance(asset, dict) and asset.get("name") == "beta.json":
+            url = asset.get("browser_download_url") or ""
+            if url:
+                beta_url = url
+                break
+    if not beta_url:
+        continue
+    key = (semver_key(rel.get("tag_name") or ""), rel.get("published_at") or "")
+    if best_key is None or key > best_key:
+        best_key = key
+        best_url = beta_url
+
+if best_url:
+    print(best_url)
+PY
+        return 0
+    fi
+
+    if [ "$force_awk" != "1" ] && command -v jq >/dev/null 2>&1; then
+        jq -r '
+            def semver_pad:
+                (.tag_name // "" | ltrimstr("v") | ltrimstr("V")) as $raw
+                | ($raw | split("-")) as $sp
+                | ($sp[0] | split(".")) as $nums
+                | if ($nums | length) == 3 and ($nums | all(test("^[0-9]+$"))) then
+                    [1, ($nums[0] | tonumber), ($nums[1] | tonumber), ($nums[2] | tonumber), (if ($sp | length) == 1 then 1 else 0 end), ($sp[1:] | join("-"))]
+                  else
+                    [0, 0, 0, 0, 0, ""]
+                  end;
+            [
+                .[]
+                | select(.draft == false and .prerelease == true)
+                | . as $rel
+                | (.assets // [] | map(select(.name == "beta.json" and (.browser_download_url // "") != "")) | .[0].browser_download_url) as $url
+                | select($url != null)
+                | { key: [semver_pad, ($rel.published_at // "")], url: $url }
+            ]
+            | sort_by(.key)
+            | last
+            | .url // empty
+        ' "$releases_file"
+        return 0
+    fi
+
+    # POSIX awk fallback for GitHub Releases API JSON array
+    awk '
+        function parse_semver(tag, out,    raw, dash, base, pre, parts) {
+            raw = tag
+            sub(/^[vV]/, "", raw)
+            dash = index(raw, "-")
+            if (dash > 0) {
+                base = substr(raw, 1, dash - 1)
+                pre = substr(raw, dash + 1)
+            } else {
+                base = raw
+                pre = ""
+            }
+            if (split(base, parts, ".") == 3 && parts[1] ~ /^[0-9]+$/ && parts[2] ~ /^[0-9]+$/ && parts[3] ~ /^[0-9]+$/) {
+                out["valid"] = 1
+                out["maj"] = parts[1] + 0
+                out["min"] = parts[2] + 0
+                out["pat"] = parts[3] + 0
+                out["clean"] = (dash == 0 ? 1 : 0)
+                out["pre"] = pre
+            } else {
+                out["valid"] = 0
+                out["maj"] = 0
+                out["min"] = 0
+                out["pat"] = 0
+                out["clean"] = 0
+                out["pre"] = ""
+            }
+        }
+        function is_better(tag, pub, btag, bpub,    a, b) {
+            if (btag == "" && bpub == "") return 1
+            parse_semver(tag, a)
+            parse_semver(btag, b)
+            if (a["valid"] != b["valid"]) return a["valid"] > b["valid"]
+            if (a["maj"] != b["maj"]) return a["maj"] > b["maj"]
+            if (a["min"] != b["min"]) return a["min"] > b["min"]
+            if (a["pat"] != b["pat"]) return a["pat"] > b["pat"]
+            if (a["clean"] != b["clean"]) return a["clean"] > b["clean"]
+            if (a["pre"] != b["pre"]) return a["pre"] > b["pre"]
+            return pub > bpub
+        }
+        function finish_release() {
+            if (cur_draft == "false" && cur_prerelease == "true" && cur_beta_url != "") {
+                if (best_url == "" || is_better(cur_tag, cur_pub, best_tag, best_pub)) {
+                    best_tag = cur_tag
+                    best_pub = cur_pub
+                    best_url = cur_beta_url
+                }
+            }
+        }
+        BEGIN {
+            RS = ""
+            content = ""
+            best_tag = ""
+            best_pub = ""
+            best_url = ""
+        }
+        { content = content "\n" $0 }
+        END {
+            n = length(content)
+            bdepth = 0
+            adepth = 0
+            in_str = 0
+            esc = 0
+            expect_val = 0
+            cur_key = ""
+            in_assets = 0
+            assets_adepth = 0
+            tok = ""
+            in_tok = 0
+
+            for (i = 1; i <= n; i++) {
+                c = substr(content, i, 1)
+                if (in_str) {
+                    if (esc) {
+                        str_val = str_val c
+                        esc = 0
+                    } else if (c == "\\") {
+                        esc = 1
+                    } else if (c == "\"") {
+                        in_str = 0
+                        if (!expect_val) {
+                            cur_key = str_val
+                        } else {
+                            if (bdepth == 1 && !in_assets) {
+                                if (cur_key == "tag_name") cur_tag = str_val
+                                else if (cur_key == "published_at") cur_pub = str_val
+                            } else if (in_assets && bdepth == 2) {
+                                if (cur_key == "name") asset_name = str_val
+                                else if (cur_key == "browser_download_url") asset_url = str_val
+                            }
+                            expect_val = 0
+                            cur_key = ""
+                        }
+                    } else {
+                        str_val = str_val c
+                    }
+                    continue
+                }
+
+                if (in_tok) {
+                    if (c ~ /[a-zA-Z0-9_.-]/) {
+                        tok = tok c
+                        continue
+                    } else {
+                        if (expect_val && bdepth == 1 && !in_assets) {
+                            if (cur_key == "draft") cur_draft = tok
+                            else if (cur_key == "prerelease") cur_prerelease = tok
+                        }
+                        in_tok = 0
+                        tok = ""
+                        expect_val = 0
+                        cur_key = ""
+                    }
+                }
+
+                if (c == "\"") {
+                    in_str = 1
+                    str_val = ""
+                } else if (c == ":") {
+                    expect_val = 1
+                } else if (c == ",") {
+                    expect_val = 0
+                    cur_key = ""
+                } else if (c == "{") {
+                    bdepth++
+                    if (bdepth == 1) {
+                        cur_tag = ""
+                        cur_draft = ""
+                        cur_prerelease = ""
+                        cur_pub = ""
+                        cur_beta_url = ""
+                        in_assets = 0
+                    } else if (in_assets && bdepth == 2) {
+                        asset_name = ""
+                        asset_url = ""
+                    }
+                    expect_val = 0
+                    cur_key = ""
+                } else if (c == "}") {
+                    if (in_assets && bdepth == 2) {
+                        if (asset_name == "beta.json" && asset_url != "" && cur_beta_url == "") {
+                            cur_beta_url = asset_url
+                        }
+                    } else if (bdepth == 1) {
+                        finish_release()
+                    }
+                    bdepth--
+                    expect_val = 0
+                    cur_key = ""
+                } else if (c == "[") {
+                    adepth++
+                    if (bdepth == 1 && expect_val && cur_key == "assets") {
+                        in_assets = 1
+                        assets_adepth = adepth
+                    }
+                    expect_val = 0
+                    cur_key = ""
+                } else if (c == "]") {
+                    if (in_assets && adepth == assets_adepth) {
+                        in_assets = 0
+                        assets_adepth = 0
+                    }
+                    adepth--
+                    expect_val = 0
+                    cur_key = ""
+                } else if (c ~ /[a-zA-Z0-9_-]/ && expect_val) {
+                    in_tok = 1
+                    tok = c
+                }
+            }
+
+            if (best_url != "") print best_url
+        }
+    ' "$releases_file"
 }
 
 compute_sha256() {
@@ -241,7 +519,15 @@ else
         if [ "$CHANNEL" = "stable" ]; then
             MANIFEST_URL="https://github.com/${REPO}/releases/latest/download/latest.json"
         else
-            MANIFEST_URL="https://github.com/${REPO}/releases/download/rolling/rolling.json"
+            API_URL="${RELEASES_API_URL:-https://api.github.com/repos/${REPO}/releases?per_page=20}"
+            printf 'Querying beta releases from %s...\n' "$API_URL"
+            RELEASES_FILE="$temp/releases.json"
+            download_github_api "$API_URL" "$RELEASES_FILE"
+            MANIFEST_URL=$(resolve_beta_manifest_url "$RELEASES_FILE")
+            if [ -z "$MANIFEST_URL" ]; then
+                printf 'Error: no beta release manifest (beta.json) found at %s\n' "$API_URL" >&2
+                exit 1
+            fi
         fi
     fi
 

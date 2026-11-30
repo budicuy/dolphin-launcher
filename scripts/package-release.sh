@@ -9,13 +9,15 @@ CHANNEL="${DOLPHIN_CHANNEL:-}"
 VERSION=""
 TAG=""
 COMMIT=""
+RELEASE_DATE=""
+PUBLISHED_AT=""
 REPO="${DOLPHIN_REPO:-budicuy/dolphin-launcher}"
 NOTES=""
 OUT_DIR=""
 
 usage() {
     cat <<'EOF'
-Usage: package-release.sh --binary <path> --channel <stable|rolling> --version <ver> --tag <tag> --commit <sha> --out-dir <dir> [--repo <owner/repo>] [--notes <text>]
+Usage: package-release.sh --binary <path> --channel <beta|stable> --version <ver> --tag <tag> --commit <sha> --out-dir <dir> [--date <YYYYMMDD>] [--published-at <ISO8601>] [--repo <owner/repo>] [--notes <text>]
 EOF
 }
 
@@ -39,6 +41,14 @@ while [ "$#" -gt 0 ]; do
             ;;
         --commit)
             COMMIT="${2:-}"
+            shift 2
+            ;;
+        --date)
+            RELEASE_DATE="${2:-}"
+            shift 2
+            ;;
+        --published-at)
+            PUBLISHED_AT="${2:-}"
             shift 2
             ;;
         --repo)
@@ -75,12 +85,27 @@ done
 
 case "$CHANNEL" in
     stable) MANIFEST_NAME="latest.json" ;;
-    rolling) MANIFEST_NAME="rolling.json" ;;
+    beta) MANIFEST_NAME="beta.json" ;;
     *)
-        printf 'Invalid --channel: %s (expected stable or rolling)\n' "$CHANNEL" >&2
+        printf 'Invalid --channel: %s (expected beta or stable)\n' "$CHANNEL" >&2
         exit 1
         ;;
 esac
+
+if [ -z "$RELEASE_DATE" ]; then
+    RELEASE_DATE=$(date -u +%Y%m%d)
+fi
+case "$RELEASE_DATE" in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *)
+        printf 'Invalid --date: %s (expected 8-digit YYYYMMDD)\n' "$RELEASE_DATE" >&2
+        exit 1
+        ;;
+esac
+
+if [ -z "$PUBLISHED_AT" ]; then
+    PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+fi
 
 compute_sha256() {
     file="$1"
@@ -142,17 +167,16 @@ for size in 16x16 24x24 32x32 48x48 64x64 128x128 256x256 512x512; do
     cp "$src_icon" "$dst_dir/dolphin-launcher.png"
 done
 
-PUBLISHED_AT=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-
 cat >"$BUNDLE_ROOT/VERSION.txt" <<EOF
 version=$VERSION
 channel=$CHANNEL
 commit=$COMMIT
 tag=$TAG
+release_date=$RELEASE_DATE
 published_at=$PUBLISHED_AT
 EOF
 
-ASSET_NAME="dolphin-launcher-linux-x86_64.tar.gz"
+ASSET_NAME="Dolphin-Launcher-x86_64-${TAG}-${RELEASE_DATE}.tar.gz"
 TARBALL="$OUT_DIR/$ASSET_NAME"
 tar -czf "$TARBALL" -C "$STAGING" dolphin-launcher
 
@@ -160,12 +184,13 @@ SHA256=$(compute_sha256 "$TARBALL" | tr '[:upper:]' '[:lower:]')
 SIZE_BYTES=$(wc -c < "$TARBALL" | tr -d '[:space:]')
 DOWNLOAD_URL="https://github.com/${REPO}/releases/download/${TAG}/${ASSET_NAME}"
 
-printf '%s  %s\n' "$SHA256" "$ASSET_NAME" >"$OUT_DIR/SHA256SUMS"
+printf '%s  %s\n' "$SHA256" "$ASSET_NAME" >"$OUT_DIR/${ASSET_NAME}.sha256"
 
 ESC_CHANNEL=$(json_escape "$CHANNEL")
 ESC_VERSION=$(json_escape "$VERSION")
 ESC_TAG=$(json_escape "$TAG")
 ESC_COMMIT=$(json_escape "$COMMIT")
+ESC_DATE=$(json_escape "$RELEASE_DATE")
 ESC_ASSET=$(json_escape "$ASSET_NAME")
 ESC_URL=$(json_escape "$DOWNLOAD_URL")
 ESC_SHA=$(json_escape "$SHA256")
@@ -179,6 +204,7 @@ cat >"$OUT_DIR/$MANIFEST_NAME" <<EOF
   "version": "$ESC_VERSION",
   "tag": "$ESC_TAG",
   "commit_sha": "$ESC_COMMIT",
+  "release_date": "$ESC_DATE",
   "asset_name": "$ESC_ASSET",
   "download_url": "$ESC_URL",
   "sha256": "$ESC_SHA",
