@@ -196,32 +196,33 @@ impl AfterLaunchAction {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UpdateChannel {
     #[default]
+    Beta,
     Stable,
-    Rolling,
 }
 
 impl UpdateChannel {
     /// Canonical lowercase identifier used in manifests, `meta.json`, and `config.json`.
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Beta => "beta",
             Self::Stable => "stable",
-            Self::Rolling => "rolling",
         }
     }
 
     /// Human-readable display label for UI controls.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Beta => "Beta",
             Self::Stable => "Stable",
-            Self::Rolling => "Rolling",
         }
     }
 
     /// Parses a channel string case-insensitively with whitespace trimming.
+    /// Accepts legacy `"rolling"` as an alias for [`UpdateChannel::Beta`].
     pub fn from_str_lossy(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
+            "beta" | "rolling" => Some(Self::Beta),
             "stable" => Some(Self::Stable),
-            "rolling" => Some(Self::Rolling),
             _ => None,
         }
     }
@@ -302,7 +303,7 @@ impl Default for GlobalSettings {
             gamepad_mode_ui: false,
             ui_sound_effects: true,
             startup_video_enabled: true,
-            update_channel: UpdateChannel::Stable,
+            update_channel: UpdateChannel::Beta,
             auto_check_updates: true,
             steamgriddb_api_key: String::new(),
         }
@@ -472,20 +473,27 @@ mod tests {
 
     #[test]
     fn update_channel_parsing_and_global_defaults() {
+        assert_eq!(UpdateChannel::default(), UpdateChannel::Beta);
+        assert_eq!(
+            UpdateChannel::from_str_lossy("beta"),
+            Some(UpdateChannel::Beta)
+        );
         assert_eq!(
             UpdateChannel::from_str_lossy("rolling"),
-            Some(UpdateChannel::Rolling)
+            Some(UpdateChannel::Beta)
         );
         assert_eq!(
             UpdateChannel::from_str_lossy(" STABLE "),
             Some(UpdateChannel::Stable)
         );
         assert_eq!(UpdateChannel::from_str_lossy("nightly"), None);
+        assert_eq!(UpdateChannel::Beta.as_str(), "beta");
+        assert_eq!(UpdateChannel::Beta.label(), "Beta");
         assert_eq!(UpdateChannel::Stable.as_str(), "stable");
-        assert_eq!(UpdateChannel::Rolling.label(), "Rolling");
+        assert_eq!(UpdateChannel::Stable.label(), "Stable");
 
         let defaults = GlobalSettings::default();
-        assert_eq!(defaults.update_channel, UpdateChannel::Stable);
+        assert_eq!(defaults.update_channel, UpdateChannel::Beta);
         assert!(defaults.auto_check_updates);
     }
 }
