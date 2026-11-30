@@ -10,7 +10,7 @@ use dolphin_domain::RunningState;
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 use dolphin_gamepad_ui_ctrl::{GamepadDetailTab, GamepadSurface};
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
-use dolphin_ui::gamepad_mode::detail_morph::DetailFocusZone;
+use dolphin_ui::gamepad_mode::detail_view::DetailFocusZone;
 use dolphin_ui::gamepad_mode::guide_bar::{GuideIcon, GuidePrompt, guide_prompts};
 use dolphin_ui::gamepad_mode::GamepadShell;
 use dolphin_ui::root_shell::RootShell;
@@ -1765,7 +1765,7 @@ fn pending_download_count_includes_paused_queued_and_running_jobs() {
 
 #[test]
 fn hero_crossfade_alpha_starts_at_zero_and_ends_at_one() {
-    use dolphin_ui::gamepad_mode::detail_morph::hero_crossfade_alpha;
+    use dolphin_ui::gamepad_mode::detail_view::hero_crossfade_alpha;
 
     assert_eq!(hero_crossfade_alpha(0.0), 0.0);
     assert_eq!(hero_crossfade_alpha(0.20), 0.0);

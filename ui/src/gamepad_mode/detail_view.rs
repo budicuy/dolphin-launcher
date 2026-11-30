@@ -25,9 +25,11 @@ pub enum DetailFocusZone {
     EmbeddedTabContent,
 }
 
-/// Computes Layer B (target hero banner) crossfade opacity from morph progress `p` in `[0.0, 1.0]`.
+/// Computes Layer B (target hero banner) crossfade opacity from morph progress `p` in `[0.0, 1.0]`
+/// using a smoothstep S-curve so the poster-to-banner image transition blends without a sudden snap.
 pub fn hero_crossfade_alpha(p: f32) -> f32 {
-    ((p - 0.20) / 0.65).clamp(0.0, 1.0)
+    let t = ((p - 0.20) / 0.65).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 pub(crate) fn has_active_queue_job(button_type: ButtonType) -> bool {
@@ -45,7 +47,7 @@ pub(crate) fn should_show_import_button(is_installed: bool, button_type: ButtonT
     !is_installed && !has_active_queue_job(button_type)
 }
 
-pub struct DetailMorphProps<'a> {
+pub struct DetailViewProps<'a> {
     pub phase: CardMorphPhase,
     pub morph_gen: usize,
     pub origin_rect: CardRect,
@@ -77,8 +79,8 @@ pub struct DetailMorphProps<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn render_detail_morph(
-    props: DetailMorphProps<'_>,
+pub fn render_detail_view(
+    props: DetailViewProps<'_>,
     on_primary_cta: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_check_update: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_import_game: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -288,7 +290,7 @@ pub fn render_detail_morph(
         top_scrim.into_any_element()
     };
 
-    let hero_parallax_base = div()
+    let hero_parallax_el = div()
         .id("gamepad-morph-hero-parallax")
         .absolute()
         .inset_0()
@@ -317,10 +319,10 @@ pub fn render_detail_morph(
                 layer_b_div
                     .with_animation(
                         ("gamepad-morph-hero-xfade", props.morph_gen),
-                        Animation::new(card_morph_dur),
+                        Animation::new(card_morph_dur).with_easing(ease_out_quint()),
                         move |el, delta| {
                             let p = if is_collapsing { 1.0 - delta } else { delta };
-                            el.opacity(hero_crossfade_alpha(p))
+                            el.opacity(p.clamp(0.0, 1.0))
                         },
                     )
                     .into_any_element()
@@ -328,30 +330,6 @@ pub fn render_detail_morph(
                 layer_b_div.opacity(1.0).into_any_element()
             })
         });
-
-    let hero_parallax_el: AnyElement = if is_animating {
-        hero_parallax_base
-            .with_animation(
-                ("gamepad-morph-hero-img", props.morph_gen),
-                Animation::new(card_morph_dur).with_easing(ease_out_quint()),
-                move |el, delta| {
-                    let p = if is_collapsing { 1.0 - delta } else { delta };
-                    let overscan = -0.05 * (1.0 - p);
-                    el.left(relative(overscan))
-                        .right(relative(overscan))
-                        .top(relative(overscan))
-                        .bottom(relative(overscan))
-                },
-            )
-            .into_any_element()
-    } else {
-        hero_parallax_base
-            .left(relative(0.0))
-            .right(relative(0.0))
-            .top(relative(0.0))
-            .bottom(relative(0.0))
-            .into_any_element()
-    };
 
     let hero_banner_base = div()
         .id("gamepad-morph-hero-banner")
