@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gpui::{
     Animation, AnimationExt, ColorExt, Context, ElementId, ImageSource, InteractiveElement,
-    IntoElement, Motion, ObjectFit, ParentElement, Render, Styled, StyledImage, Task, Window, div,
+    IntoElement, ObjectFit, ParentElement, Render, Styled, StyledImage, Task, Window, div,
     ease_out_quint, img, linear_color_stop, linear_gradient, relative,
 };
 use dolphin_components::ThemeExt;
@@ -360,29 +360,7 @@ impl Render for BackgroundStage {
             .overflow_hidden()
             .child(image_layers);
 
-        let ambient_layer = if !self.detail_focus_active && !self.ambient_motion_paused {
-            let ambient_dur = t.motion.bg_ambient_cycle();
-            ambient_base
-                .with_animation(
-                    "bg_ambient_ken_burns_anim",
-                    Animation::new(Motion::new(ambient_dur).alternate())
-                        .repeat()
-                        .with_max_fps(30.0),
-                    |el, delta| {
-                        let ease = 0.5 - 0.5 * (delta * std::f32::consts::PI).cos();
-                        let overscan = 0.03 + 0.03 * ease;
-                        let pan_x = 0.016 * (ease * 2.0 - 1.0);
-                        let pan_y = 0.009 * (delta * std::f32::consts::PI).sin();
-                        el.left(relative(-overscan + pan_x))
-                            .right(relative(-overscan - pan_x))
-                            .top(relative(-overscan + pan_y))
-                            .bottom(relative(-overscan - pan_y))
-                    },
-                )
-                .into_any_element()
-        } else {
-            ambient_base.inset_0().into_any_element()
-        };
+        let ambient_layer = ambient_base.inset_0().into_any_element();
 
         let detail_zoom_base = div()
             .id("bg_detail_zoom")
