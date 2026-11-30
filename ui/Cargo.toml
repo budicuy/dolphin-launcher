@@ -20,6 +20,7 @@ dolphin-setup-wizard = { workspace = true }
 dolphin-launcher-settings = { workspace = true }
 dolphin-dynamic-island = { workspace = true }
 dolphin-home-stage = { workspace = true }
+dolphin-local-game = { workspace = true }
 dolphin-download-wizard = { workspace = true }
 dolphin-game-settings-ctrl = { workspace = true }
 dolphin-wine-prefix = { workspace = true }

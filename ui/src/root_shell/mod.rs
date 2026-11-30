@@ -13,7 +13,7 @@ use gpui::{
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::GamepadHintBar;
 use dolphin_components::tokens::{DesignTokens, ThemeExt};
-use dolphin_domain::{ActivePopup, RunningState};
+use dolphin_domain::{ActivePopup, MainView, RunningState};
 use dolphin_game_focus::GameFocusController;
 use dolphin_gamepad::{
     Direction, GamepadCommand, GamepadFocusGate, GamepadServiceEvent, InputMode,
@@ -33,7 +33,8 @@ use crate::gamepad::{
 };
 use crate::gamepad_mode::GamepadShell;
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
-use crate::popups::{DialogOverlay, DownloadGameModal, GameSettingsModal};
+use crate::library_view::LibraryView;
+use crate::popups::{AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal};
 use crate::setup_screen::SetupScreen;
 use video_overlay::VideoOverlayHost;
 
@@ -56,10 +57,12 @@ pub struct RootShell {
     background_stage: Entity<BackgroundStage>,
     notification_island: Entity<NotificationIsland>,
     home_overlays: Entity<HomeOverlaysView>,
+    library_view: Entity<LibraryView>,
     sidebar: Entity<Sidebar>,
     install_context_menu: Entity<InstallContextMenu>,
     download_game_modal: Entity<DownloadGameModal>,
     game_settings_modal: Entity<GameSettingsModal>,
+    add_local_game_modal: Entity<AddLocalGameModal>,
     dialog_overlay: Entity<DialogOverlay>,
     setup_screen: Entity<SetupScreen>,
     gamepad_shell: Entity<GamepadShell>,
@@ -204,7 +207,7 @@ impl RootShell {
             )
         });
 
-        // Layer 1: HomeStage HUD Overlays
+        // Layer 1: HomeStage & LibraryView
         let home_overlays = cx.new(|cx| {
             HomeOverlaysView::new(
                 Arc::clone(&backend),
@@ -212,6 +215,14 @@ impl RootShell {
                 library.clone(),
                 queue.clone(),
                 session.clone(),
+                cx,
+            )
+        });
+        let library_view = cx.new(|cx| {
+            LibraryView::new(
+                Arc::clone(&backend),
+                library.clone(),
+                navigation.clone(),
                 cx,
             )
         });
@@ -233,6 +244,15 @@ impl RootShell {
                 navigation.clone(),
                 session.clone(),
                 library.clone(),
+                cx,
+            )
+        });
+
+        let add_local_game_modal = cx.new(|cx| {
+            AddLocalGameModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
                 cx,
             )
         });
@@ -285,16 +305,37 @@ impl RootShell {
             stage.set_background_image(initial_image_path, cx);
         });
 
+        if library.read(cx).installs.is_empty() {
+            navigation.update(cx, |nav, cx| {
+                nav.open_library();
+                cx.notify();
+            });
+        }
+
         let bg_stage_for_lib = background_stage.clone();
+        let nav_for_lib = navigation.clone();
+        let mut prev_had_installs = !library.read(cx).installs.is_empty();
         cx.observe(&library, move |_this, lib_entity, cx| {
-            let lib = lib_entity.read(cx);
-            let active_card = lib.active_install();
-            let image_path = active_card
-                .and_then(|c| c.background_image_path.clone())
-                .or_else(|| {
-                    lib.active_catalog_entry()
-                        .and_then(|e| e.background_image_path.clone())
+            let (image_path, has_installs) = {
+                let lib = lib_entity.read(cx);
+                let active_card = lib.active_install();
+                let image_path = active_card
+                    .and_then(|c| c.background_image_path.clone())
+                    .or_else(|| {
+                        lib.active_catalog_entry()
+                            .and_then(|e| e.background_image_path.clone())
+                    });
+                (image_path, !lib.installs.is_empty())
+            };
+            if prev_had_installs && !has_installs {
+                nav_for_lib.update(cx, |nav, cx| {
+                    if nav.main_view != MainView::Library {
+                        nav.open_library();
+                        cx.notify();
+                    }
                 });
+            }
+            prev_had_installs = has_installs;
             bg_stage_for_lib.update(cx, |stage, cx| {
                 stage.set_background_image(image_path, cx);
             });
@@ -362,6 +403,7 @@ impl RootShell {
         // 2. Observe navigation state for reactive layer dismissals, popup syncing, and route switching
         let dl_modal_for_nav = download_game_modal.clone();
         let gs_modal_for_nav = game_settings_modal.clone();
+        let add_local_modal_for_nav = add_local_game_modal.clone();
         let sess_for_nav = session.clone();
         let mut last_popup = navigation.read(cx).popup.clone();
 
@@ -389,7 +431,12 @@ impl RootShell {
                             modal.sync_for_install(&iid, tab, cx);
                         });
                     }
-                    ActivePopup::AddLocalGame | ActivePopup::None => {}
+                    ActivePopup::AddLocalGame => {
+                        add_local_modal_for_nav.update(cx, |modal, cx| {
+                            modal.reset(cx);
+                        });
+                    }
+                    ActivePopup::None => {}
                 }
             }
             cx.notify();
@@ -469,10 +516,12 @@ impl RootShell {
             background_stage,
             notification_island,
             home_overlays,
+            library_view,
             sidebar,
             install_context_menu,
             download_game_modal,
             game_settings_modal,
+            add_local_game_modal,
             dialog_overlay,
             setup_screen,
             gamepad_shell,
@@ -873,8 +922,11 @@ impl RootShell {
                 self.game_settings_modal
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
-            ActiveOverlay::Popup(ActivePopup::AddLocalGame | ActivePopup::None)
-            | ActiveOverlay::None => {
+            ActiveOverlay::Popup(ActivePopup::AddLocalGame) => {
+                self.add_local_game_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
                 if self.displayed_gamepad_mode {
                     self.gamepad_shell
                         .read(cx)
@@ -1075,10 +1127,29 @@ impl Render for RootShell {
                             return;
                         }
                     }
-                    this.navigation.update(cx, |nav, cx| {
-                        nav.dismiss_top_layer();
-                        cx.notify();
+                    let dismissed = this.navigation.update(cx, |nav, cx| {
+                        let changed = nav.dismiss_top_layer();
+                        if changed {
+                            cx.notify();
+                        }
+                        changed
                     });
+                    if !dismissed {
+                        let can_show_stage = {
+                            let lib = this._library.read(cx);
+                            !lib.installs.is_empty()
+                                || lib.active_install_id.is_some()
+                                || lib.selected_catalog_game_id.is_some()
+                        };
+                        if can_show_stage {
+                            this.navigation.update(cx, |nav, cx| {
+                                if nav.main_view == MainView::Library {
+                                    nav.show_game_stage();
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }
                 }
             }));
 
@@ -1120,14 +1191,20 @@ impl Render for RootShell {
             return root.into_any_element();
         }
 
-        // Layer 1: HomeStage
+        // Layer 1: HomeStage or LibraryView
+        let main_view = self.navigation.read(cx).main_view;
+        let home_stage_child = if main_view == MainView::Library {
+            self.library_view.clone().into_any_element()
+        } else {
+            self.home_overlays.clone().into_any_element()
+        };
         let home_stage = div()
             .id("home_stage_layer")
             .size_full()
             .absolute()
             .inset_0()
             .pl(t.scale.sidebar_width())
-            .child(self.home_overlays.clone());
+            .child(home_stage_child);
         root = root.child(home_stage);
 
         // Layer 2: Persistent Sidebar Dock Rail
@@ -1146,7 +1223,10 @@ impl Render for RootShell {
             ActivePopup::GameSettings { .. } => {
                 root = root.child(self.game_settings_modal.clone());
             }
-            ActivePopup::AddLocalGame | ActivePopup::None => {}
+            ActivePopup::AddLocalGame => {
+                root = root.child(self.add_local_game_modal.clone());
+            }
+            ActivePopup::None => {}
         }
 
         // Layer 6: Dialog Overlay

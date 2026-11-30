@@ -1,7 +1,5 @@
 //! Pure sidebar installation reordering and dock entry list projection.
 
-use std::collections::HashSet;
-
 use dolphin_app_state::LibraryState;
 use dolphin_domain::InstallId;
 
@@ -28,33 +26,18 @@ pub fn compute_reordered_ids(ids: &[InstallId], from_idx: usize, to_idx: usize) 
     result
 }
 
-/// Builds ordered sidebar dock entries: installed games first, followed by uninstalled catalog games.
+/// Builds ordered sidebar dock entries for installed games and local games only.
 pub fn build_sidebar_dock_entries(library: &LibraryState) -> Vec<SidebarDockEntry> {
-    let mut items = Vec::new();
-    let mut installed_gids = HashSet::new();
-
-    for card in &library.installs {
-        installed_gids.insert(card.game_id.clone());
-        items.push(SidebarDockEntry {
+    library
+        .installs
+        .iter()
+        .map(|card| SidebarDockEntry {
             dock_key: format!("inst:{}", card.id),
             game_id: card.game_id.clone(),
             install_id: Some(card.id.clone()),
             tooltip_label: card.display_name.clone(),
-        });
-    }
-
-    for entry in &library.catalog {
-        if !installed_gids.contains(&entry.id) {
-            items.push(SidebarDockEntry {
-                dock_key: format!("cat:{}", entry.id),
-                game_id: entry.id.clone(),
-                install_id: None,
-                tooltip_label: format!("{} (Not Installed)", entry.title),
-            });
-        }
-    }
-
-    items
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -197,11 +180,11 @@ mod tests {
         };
 
         let entries = build_sidebar_dock_entries(&lib);
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), 3);
         assert_eq!(entries[0].dock_key, "inst:inst-card");
-        assert_eq!(entries[3].dock_key, "cat:g4");
-        assert_eq!(entries[3].install_id, None);
-        assert_eq!(entries[3].tooltip_label, "Game 4 (Not Installed)");
+        assert_eq!(entries[1].dock_key, "inst:inst-details");
+        assert_eq!(entries[2].dock_key, "inst:inst-catalog");
+        assert!(!entries.iter().any(|e| e.game_id == "g4"));
 
         assert_eq!(
             pick_game_icon_path([None, Some("   "), Some(" game_icons/genshin.png ")]),

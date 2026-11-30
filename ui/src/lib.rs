@@ -6,6 +6,7 @@ pub mod entities;
 pub mod gamepad;
 pub mod gamepad_mode;
 pub mod home_stage;
+pub mod library_view;
 pub mod notifications;
 pub mod popups;
 pub mod root_shell;
@@ -59,7 +60,12 @@ pub fn render_game_icon_with_grayscale(
     } else {
         // GPUI overflow_hidden() clips only to an axis-aligned rectangle, so rounded corners
         // must be applied directly on img() to match the outer bordered frame.
-        img(resolved.to_string())
+        let image = if std::path::Path::new(resolved).is_absolute() {
+            img(std::path::PathBuf::from(resolved))
+        } else {
+            img(resolved.to_string())
+        };
+        image
             .size_full()
             .rounded(corner_radius.max(Pixels::ZERO))
             .object_fit(ObjectFit::Cover)
@@ -149,6 +155,25 @@ mod tests {
             t.radius.md,
             t.scale.icon_sm(),
             t.colors.bg_surface_elevated,
+            &t,
+        );
+    }
+
+    #[test]
+    fn render_game_icon_with_grayscale_supports_absolute_filesystem_paths() {
+        let t = DesignTokens::default();
+        let _abs_icon = render_game_icon_with_grayscale(
+            Some("/tmp/dolphin-test-media/local-game/custom_icon_1234abcd.png"),
+            t.scale.icon_lg(),
+            t.radius.md,
+            false,
+            &t,
+        );
+        let _rel_icon = render_game_icon_with_grayscale(
+            Some("game_icons/genshin.png"),
+            t.scale.icon_lg(),
+            t.radius.md,
+            false,
             &t,
         );
     }

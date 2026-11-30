@@ -7,11 +7,11 @@ use std::collections::HashMap;
 
 use gpui::{AppContext, AssetSource, Entity};
 use dolphin_backend_linux::LinuxBackend;
-use dolphin_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings};
+use dolphin_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings, MainView};
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
-    LibraryEntity, LibraryState, QueueState, QueueUiEntity, SessionEntity, SessionFileLogger,
-    SessionState, UserProfileStore,
+    LibraryEntity, LibraryState, NavigationState, QueueState, QueueUiEntity, SessionEntity,
+    SessionFileLogger, SessionState, UserProfileStore,
 };
 
 /// Initializes runtime session state with a disk file logger and persisted user profile store.
@@ -170,5 +170,48 @@ pub fn hydrate_initial_bootstrap_blocking(
                 cx.notify();
             });
         }
+    }
+}
+
+/// Synchronizes initial [`MainView`] from the hydrated library state: opens `MainView::Library`
+/// when no games are installed yet, or `MainView::GameStage` when at least one install exists.
+pub fn sync_initial_main_view(library: &LibraryState, navigation: &mut NavigationState) {
+    if library.installs.is_empty() {
+        navigation.set_main_view(MainView::Library);
+    } else {
+        navigation.set_main_view(MainView::GameStage);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dolphin_domain::InstallCard;
+
+    use super::*;
+
+    #[test]
+    fn sync_initial_main_view_opens_library_when_installs_empty() {
+        let empty = LibraryState::default();
+        let mut nav = NavigationState::default();
+        sync_initial_main_view(&empty, &mut nav);
+        assert_eq!(nav.main_view, MainView::Library);
+
+        let with_install = LibraryState {
+            installs: vec![InstallCard {
+                id: "local-test".into(),
+                game_id: "local-test".into(),
+                display_name: "Test".into(),
+                icon_path: None,
+                background_image_path: None,
+                installed_version: "Local".into(),
+                latest_version: String::new(),
+                sort_order: 0,
+                is_local_game: true,
+                has_custom_background: false,
+            }],
+            ..Default::default()
+        };
+        sync_initial_main_view(&with_install, &mut nav);
+        assert_eq!(nav.main_view, MainView::GameStage);
     }
 }
