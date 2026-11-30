@@ -66,6 +66,20 @@ pub fn pending_download_count(snapshot: &QueueSnapshot) -> usize {
     snapshot.queued.len() + snapshot.paused_jobs.len() + usize::from(snapshot.running.is_some())
 }
 
+fn compute_download_ring_progress(queue: &dolphin_app_state::QueueState) -> Option<f32> {
+    if queue.snapshot.running.is_none() && queue.snapshot.queued.is_empty() {
+        return None;
+    }
+    let progress = queue
+        .snapshot
+        .running
+        .as_ref()
+        .map(|j| queue.live_progress_for(&j.id, j.progress))
+        .unwrap_or(0.0)
+        .clamp(0.0, 1.0);
+    Some(progress)
+}
+
 fn catalog_synthetic_card(game: &GameEntry) -> InstallCard {
     InstallCard {
         id: game.id.clone(),
@@ -88,10 +102,11 @@ enum GamepadCardRef {
     Catalog(GameId),
 }
 
-fn build_card_refs(lib: &LibraryEntity) -> Vec<GamepadCardRef> {
+fn build_card_refs(lib: &dolphin_app_state::LibraryState) -> Vec<GamepadCardRef> {
     let mut cards: Vec<GamepadCardRef> =
         Vec::with_capacity(lib.installs.len() + lib.catalog.len());
     let mut seen_game_ids = std::collections::HashSet::new();
+    let mut installed: Vec<&InstallCard> = Vec::with_capacity(lib.installs.len());
 
     for install in &lib.installs {
         let is_orphan = !install.is_local_game && install.installed_version == "0.0.0";
@@ -104,6 +119,17 @@ fn build_card_refs(lib: &LibraryEntity) -> Vec<GamepadCardRef> {
             continue;
         }
         seen_game_ids.insert(install.game_id.as_str());
+        installed.push(install);
+    }
+
+    installed.sort_by(|a, b| {
+        std::cmp::Reverse(a.last_played_at)
+            .cmp(&std::cmp::Reverse(b.last_played_at))
+            .then_with(|| a.sort_order.cmp(&b.sort_order))
+            .then_with(|| a.display_name.cmp(&b.display_name))
+    });
+
+    for install in installed {
         cards.push(GamepadCardRef::Installed(install.id.clone()));
     }
     for game in &lib.catalog {
@@ -112,6 +138,27 @@ fn build_card_refs(lib: &LibraryEntity) -> Vec<GamepadCardRef> {
         }
     }
     cards
+}
+
+fn resolve_focused_index_for_library(
+    cards: &[GamepadCardRef],
+    lib: &dolphin_app_state::LibraryState,
+) -> Option<usize> {
+    if let Some(active_id) = lib.active_install_id.as_deref()
+        && let Some(idx) = cards
+            .iter()
+            .position(|c| matches!(c, GamepadCardRef::Installed(id) if id == active_id))
+    {
+        return Some(idx);
+    }
+    if let Some(catalog_id) = lib.selected_catalog_game_id.as_deref()
+        && let Some(idx) = cards
+            .iter()
+            .position(|c| matches!(c, GamepadCardRef::Catalog(id) if id == catalog_id))
+    {
+        return Some(idx);
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,6 +277,8 @@ impl GamepadShell {
                 opened_exists = true;
             }
             this.controller.sync_game_count(game_count, opened_exists);
+            let lib_snapshot = library.read(cx).0.clone();
+            this.sync_focused_index_from_library(&lib_snapshot);
             if !opened_exists {
                 this.opened_target = None;
                 this.morph_timer_task = None;
@@ -266,6 +315,19 @@ impl GamepadShell {
             }
         });
 
+        let mut controller = GamepadUiController::new();
+        {
+            let initial_lib = library.read(cx);
+            let initial_cards = build_card_refs(initial_lib);
+            if !initial_cards.is_empty() {
+                controller.sync_game_count(initial_cards.len(), false);
+                if let Some(idx) = resolve_focused_index_for_library(&initial_cards, initial_lib) {
+                    controller.set_focused_index(idx, initial_cards.len());
+                }
+            }
+        }
+        let initial_focused_index = controller.focused_index();
+
         Self {
             backend,
             navigation,
@@ -273,14 +335,14 @@ impl GamepadShell {
             queue,
             session,
             sfx,
-            controller: GamepadUiController::new(),
+            controller,
             poster_cache: PosterCache::new(64),
             opened_target: None,
             detail_focus: DetailFocusZone::Tab(GamepadDetailTab::Overview),
             is_launch_pending: false,
             is_checking_update: false,
             checking_update_install_id: None,
-            prev_focused_index: 0,
+            prev_focused_index: initial_focused_index,
             focus_anim_gen: 0,
             morph_gen: 0,
             morph_timer_task: None,
@@ -365,6 +427,8 @@ impl GamepadShell {
         self.is_checking_update = false;
         self.checking_update_install_id = None;
         self.prev_focused_index = 0;
+        let lib_snapshot = self.library.read(cx).0.clone();
+        self.sync_focused_index_from_library(&lib_snapshot);
         self.morph_timer_task = None;
         self.closing_drawer = None;
         self.drawer_timer_task = None;
@@ -372,6 +436,18 @@ impl GamepadShell {
             stage.update(cx, |s, cx| s.set_detail_focus(false, cx));
         }
         cx.notify();
+    }
+
+    fn sync_focused_index_from_library(&mut self, lib: &dolphin_app_state::LibraryState) {
+        let cards = build_card_refs(lib);
+        if cards.is_empty() {
+            self.prev_focused_index = 0;
+            return;
+        }
+        if let Some(idx) = resolve_focused_index_for_library(&cards, lib) {
+            self.controller.set_focused_index(idx, cards.len());
+            self.prev_focused_index = self.controller.focused_index();
+        }
     }
 
     fn note_focus_changed(&mut self, prev: usize, next: usize) {
@@ -501,6 +577,7 @@ impl GamepadShell {
             }
             GamepadUiEffect::EnterDetail { card_idx } => {
                 if let Some(card) = cards.get(card_idx).cloned() {
+                    self.prev_focused_index = self.controller.focused_index();
                     self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
                     self.scroll_overview_to_top();
                     self.game_settings_modal
@@ -1388,6 +1465,7 @@ impl Render for GamepadShell {
         let running_state = sess.running_state;
         let after_launch = sess.global_settings.after_launch;
         let active_download_count = pending_download_count(&queue.snapshot);
+        let download_progress = compute_download_ring_progress(queue);
         let notification_count = sess.notification_history().len();
 
         let cards: Vec<CarouselCardItem> = card_refs
@@ -1774,7 +1852,10 @@ impl Render for GamepadShell {
                 .child(render_top_bar(
                     show_home_brand_logo,
                     active_download_count,
+                    download_progress,
                     notification_count,
+                    morph_phase,
+                    self.morph_gen,
                     move |_, cx| {
                         downloads_btn_entity.update(cx, |this, cx| {
                             if this.is_morphing() {
@@ -2094,5 +2175,110 @@ mod tests {
         assert_eq!(with_ver.version_label, "1.0.5");
         assert_eq!(with_ver.overview_installed_version, "1.0.5");
         assert_eq!(with_ver.size_label, "\u{2014}");
+    }
+
+    fn make_install(
+        id: &str,
+        display_name: &str,
+        sort_order: u16,
+        last_played_at: Option<u64>,
+    ) -> InstallCard {
+        InstallCard {
+            id: id.to_string(),
+            game_id: format!("game-{id}"),
+            display_name: display_name.to_string(),
+            icon_path: None,
+            background_image_path: None,
+            installed_version: "1.0.0".to_string(),
+            latest_version: "1.0.0".to_string(),
+            sort_order,
+            is_local_game: false,
+            has_custom_background: false,
+            last_played_at,
+        }
+    }
+
+    fn make_catalog_entry(id: &str, title: &str) -> GameEntry {
+        GameEntry {
+            id: id.to_string(),
+            title: title.to_string(),
+            description: String::new(),
+            icon_url: None,
+            background_image_path: None,
+            overview: dolphin_domain::GameOverviewMetadata::default(),
+            latest_version: "1.0.0".to_string(),
+            installed: false,
+            download_size_bytes: 0,
+            installed_size_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn build_card_refs_sorts_installed_by_last_played_descending_then_sort_order() {
+        let mut lib = LibraryEntity::new();
+        lib.installs = vec![
+            make_install("A", "Alpha", 0, None),
+            make_install("B", "Beta", 2, Some(1000)),
+            make_install("C", "Gamma", 1, Some(2000)),
+        ];
+        lib.catalog = vec![make_catalog_entry("D", "Delta")];
+
+        let refs = build_card_refs(&lib);
+        assert_eq!(
+            refs,
+            vec![
+                GamepadCardRef::Installed("C".to_string()),
+                GamepadCardRef::Installed("B".to_string()),
+                GamepadCardRef::Installed("A".to_string()),
+                GamepadCardRef::Catalog("D".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_focused_index_for_library_matches_active_install_and_catalog() {
+        let mut lib = LibraryEntity::new();
+        lib.installs = vec![
+            make_install("A", "Alpha", 0, None),
+            make_install("B", "Beta", 2, Some(1000)),
+            make_install("C", "Gamma", 1, Some(2000)),
+        ];
+        lib.catalog = vec![make_catalog_entry("D", "Delta")];
+        let cards = build_card_refs(&lib);
+
+        lib.active_install_id = Some("B".to_string());
+        assert_eq!(resolve_focused_index_for_library(&cards, &lib), Some(1));
+
+        lib.active_install_id = None;
+        lib.selected_catalog_game_id = Some("D".to_string());
+        assert_eq!(resolve_focused_index_for_library(&cards, &lib), Some(3));
+    }
+
+    #[test]
+    fn compute_download_ring_progress_returns_live_progress_when_running_or_queued() {
+        let mut queue = dolphin_app_state::QueueState::default();
+        assert_eq!(compute_download_ring_progress(&queue), None);
+
+        queue.snapshot.queued.push(dolphin_domain::QueueJob {
+            id: "job-q".to_string(),
+            install_id: "inst-1".to_string(),
+            title: "Queued".to_string(),
+            progress: 0.0,
+            bytes_downloaded: 0,
+            total_bytes: 100,
+            speed_bps: 0,
+        });
+        assert_eq!(compute_download_ring_progress(&queue), Some(0.0));
+
+        queue.snapshot.running = Some(dolphin_domain::QueueJob {
+            id: "job-r".to_string(),
+            install_id: "inst-2".to_string(),
+            title: "Running".to_string(),
+            progress: 0.42,
+            bytes_downloaded: 42,
+            total_bytes: 100,
+            speed_bps: 10,
+        });
+        assert_eq!(compute_download_ring_progress(&queue), Some(0.42));
     }
 }

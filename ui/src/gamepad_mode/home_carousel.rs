@@ -105,18 +105,11 @@ pub fn render_home_carousel(
     let focused_w = f32::from(t.scale.gamepad_card_focused_width());
     let focused_h = f32::from(t.scale.gamepad_card_focused_height());
 
+    let morph_active = detail_morph_phase != CardMorphPhase::Closed;
     let prev_track_offset = carousel_track_offset(prev_focused_index, t);
     let next_track_offset = carousel_track_offset(focused_index, t);
     let track_should_slide =
-        focus_anim_gen > 0 && (prev_track_offset - next_track_offset).abs() > 0.5;
-
-    let focus_shadow = vec![BoxShadow {
-        color: t.colors.accent_glow.into(),
-        offset: point(t.scale.pixels(0.0), t.scale.pixels(4.0)),
-        blur_radius: t.scale.space_xl(),
-        spread_radius: t.scale.border_focus(),
-        inset: false,
-    }];
+        !morph_active && focus_anim_gen > 0 && (prev_track_offset - next_track_offset).abs() > 0.5;
 
     let card_shadow_idle = vec![BoxShadow {
         color: t.colors.bg_overlay_dim.into(),
@@ -147,7 +140,8 @@ pub fn render_home_carousel(
             let to_w = if is_focused { focused_w } else { unfocused_w };
             let from_h = if was_focused { focused_h } else { unfocused_h };
             let to_h = if is_focused { focused_h } else { unfocused_h };
-            let should_animate = focus_anim_gen > 0 && (is_focused != was_focused);
+            let should_animate =
+                !morph_active && focus_anim_gen > 0 && (is_focused != was_focused);
 
             let icon_size = if is_focused {
                 t.scale.gamepad_card_icon_focused()
@@ -155,10 +149,13 @@ pub fn render_home_carousel(
                 t.scale.gamepad_card_icon()
             };
 
+            let hide_card_for_morph = morph_hidden_card_idx == Some(idx)
+                && detail_morph_phase != CardMorphPhase::Collapsing;
+
             let card = div()
                 .id(("gamepad-carousel-card", idx))
                 .cursor_pointer()
-                .when(morph_hidden_card_idx == Some(idx), |d| d.opacity(0.0))
+                .when(hide_card_for_morph, |d| d.opacity(0.0))
                 .w(t.scale.pixels(to_w))
                 .h(t.scale.pixels(to_h))
                 .flex_shrink_0()
@@ -176,11 +173,7 @@ pub fn render_home_carousel(
                 } else {
                     t.colors.border_subtle
                 })
-                .shadow(if is_focused {
-                    focus_shadow.clone()
-                } else {
-                    card_shadow_idle.clone()
-                })
+                .shadow(card_shadow_idle.clone())
                 .on_click(move |_, window, cx| on_select(idx, window, cx))
                 .when_some(item.poster_image.clone(), |this, handle| {
                     this.child(
@@ -278,9 +271,6 @@ pub fn render_home_carousel(
         .flex()
         .flex_col()
         .justify_end()
-        .when(detail_morph_phase == CardMorphPhase::Open, |this| {
-            this.opacity(0.0)
-        })
         // Cinematic bottom vignette scrim behind Hero Caption & Carousel
         .child(
             div()
@@ -308,35 +298,39 @@ pub fn render_home_carousel(
                 .child(div().px(t.scale.space_xxl()).child(render_hero_caption(
                     focused_item,
                     focus_anim_gen,
+                    !morph_active,
                     t,
                 )))
                 // Full-bleed carousel viewport allowing cards to slide smoothly off left/right screen edges
                 .child(div().w_full().overflow_hidden().child(track_el)),
         );
 
-    if matches!(
-        detail_morph_phase,
-        CardMorphPhase::Expanding | CardMorphPhase::Collapsing
-    ) {
-        let is_collapsing = detail_morph_phase == CardMorphPhase::Collapsing;
-        content
-            .with_animation(
-                ("gp-home-detail-fade", morph_gen),
-                Animation::new(t.motion.card_morph()).with_easing(ease_out_quint()),
-                move |this, delta| {
-                    let p = if is_collapsing { 1.0 - delta } else { delta };
-                    this.opacity((1.0 - p).clamp(0.0, 1.0))
-                },
-            )
-            .into_any_element()
+    let fade_dur = if morph_active {
+        t.motion.card_morph()
     } else {
-        content.into_any_element()
-    }
+        std::time::Duration::ZERO
+    };
+    content
+        .with_animation(
+            ("gp-home-detail-fade", morph_gen),
+            Animation::new(fade_dur).with_easing(ease_out_quint()),
+            move |this, delta| {
+                let opacity = match detail_morph_phase {
+                    CardMorphPhase::Closed => 1.0,
+                    CardMorphPhase::Open => 0.0,
+                    CardMorphPhase::Expanding => (1.0 - delta).clamp(0.0, 1.0),
+                    CardMorphPhase::Collapsing => delta.clamp(0.0, 1.0),
+                };
+                this.opacity(opacity)
+            },
+        )
+        .into_any_element()
 }
 
 fn render_hero_caption(
     item: Option<&CarouselCardItem>,
     focus_anim_gen: usize,
+    animate_caption: bool,
     t: &DesignTokens,
 ) -> AnyElement {
     let Some(item) = item else {
@@ -406,7 +400,7 @@ fn render_hero_caption(
                 }),
         );
 
-    if focus_anim_gen > 0 {
+    if animate_caption && focus_anim_gen > 0 {
         let dur = t.motion.card_focus();
         caption
             .with_animation(
