@@ -337,30 +337,58 @@ impl LinuxBackend {
             {
                 return resume_job_with_preempt(&inner, job_id, install_id);
             }
-            let cancel_without_worker_install_id = match &cmd {
-                QueueCommand::Cancel(job_id) if !inner.queue.has_control(job_id) => {
-                    job_id.strip_prefix("game:").map(ToOwned::to_owned)
-                }
-                _ => None,
-            };
+            if let QueueCommand::Prioritize(ref job_id) = cmd
+                && let Some(install_id) = job_id.strip_prefix("game:")
+                && !inner.queue.has_control(job_id)
+                && inner.queue.is_active(job_id)
+            {
+                resume_job_with_preempt(&inner, job_id, install_id)?;
+                let res = inner
+                    .queue
+                    .handle_command(QueueCommand::Prioritize(job_id.clone()), &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
+                return res;
+            }
+            if let QueueCommand::Cancel(ref job_id) = cmd {
+                return cancel_queue_job(&inner, job_id);
+            }
             let notify_slots = matches!(
                 cmd,
-                QueueCommand::Pause(_) | QueueCommand::Cancel(_) | QueueCommand::Prioritize(_)
+                QueueCommand::Pause(_)
+                    | QueueCommand::Prioritize(_)
+                    | QueueCommand::Reorder(_)
             );
             let res = inner
                 .queue
                 .handle_command(cmd, &|ev| inner.emit(ev));
-            if res.is_ok()
-                && let Some(install_id) = cancel_without_worker_install_id
-            {
-                cleanup_cancelled_install(&inner, &install_id, false);
-            }
             if notify_slots {
                 inner.download_slots.notify.notify_waiters();
             }
             res
         })
     }
+}
+
+pub(crate) fn cancel_queue_job(
+    inner: &Arc<LinuxBackendInner>,
+    job_id: &str,
+) -> Result<(), BackendError> {
+    let job_id_owned = job_id.to_string();
+    let cancel_without_worker_install_id = if !inner.queue.has_control(&job_id_owned) {
+        job_id.strip_prefix("game:").map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    let res = inner
+        .queue
+        .handle_command(QueueCommand::Cancel(job_id_owned), &|ev| inner.emit(ev));
+    if res.is_ok()
+        && let Some(install_id) = cancel_without_worker_install_id
+    {
+        cleanup_cancelled_install(inner, &install_id, false);
+    }
+    inner.download_slots.notify.notify_waiters();
+    res
 }
 
 pub(crate) fn highest_wuwa_quality_in(packages: &[String]) -> String {
@@ -635,9 +663,21 @@ fn spawn_game_download_task_with_control(
     selected_components: Vec<String>,
     ctrl: Arc<queue::JobControl>,
 ) {
+    let job_id: JobId = format!("game:{install_id}");
+    let title = format!("{} ({})", spec.title, mode.label());
+    let qjob = QueueJob {
+        id: job_id.clone(),
+        install_id: install_id.clone(),
+        title,
+        progress: 0.0,
+        bytes_downloaded: 0,
+        total_bytes: 0,
+        speed_bps: 0,
+    };
+    inner.queue.enqueue(vec![qjob.clone()], &|ev| inner.emit(ev));
+
     let handle = inner.handle.clone();
     handle.spawn(async move {
-        let job_id: JobId = format!("game:{install_id}");
         struct CtrlDrop {
             q: Arc<QueueCoordinator>,
             id: JobId,
@@ -651,18 +691,6 @@ fn spawn_game_download_task_with_control(
             q: Arc::clone(&inner.queue),
             id: job_id.clone(),
         };
-
-        let title = format!("{} ({})", spec.title, mode.label());
-        let qjob = QueueJob {
-            id: job_id.clone(),
-            install_id: install_id.clone(),
-            title,
-            progress: 0.0,
-            bytes_downloaded: 0,
-            total_bytes: 0,
-            speed_bps: 0,
-        };
-        inner.queue.enqueue(vec![qjob.clone()], &|ev| inner.emit(ev));
 
         let is_fresh = mode == game_downloader::GameDownloadMode::FreshInstall;
         loop {
@@ -707,8 +735,18 @@ fn spawn_game_download_task_with_control(
                 continue;
             }
 
-            let Ok(_exec_permit) = inner.download_slots.execution_gate.clone().acquire_owned().await
-            else {
+            let exec_permit_res = tokio::select! {
+                _ = ctrl.cancelled() => {
+                    cleanup_cancelled_install(&inner, &install_id, is_fresh);
+                    inner
+                        .queue
+                        .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                    inner.download_slots.notify.notify_waiters();
+                    return;
+                }
+                permit = inner.download_slots.execution_gate.clone().acquire_owned() => permit,
+            };
+            let Ok(_exec_permit) = exec_permit_res else {
                 inner
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
@@ -729,6 +767,7 @@ fn spawn_game_download_task_with_control(
                 if inner.queue.take_requeue_on_pause(&job_id) {
                     ctrl.set_paused(false);
                 }
+                inner.download_slots.notify.notify_waiters();
                 continue;
             }
 

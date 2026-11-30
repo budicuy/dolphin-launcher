@@ -89,9 +89,7 @@ impl LinuxBackend {
             if action == GameAction::Cancel {
                 let job_id = format!("game:{install_id}");
                 if inner.queue.is_active(&job_id) {
-                    return inner
-                        .queue
-                        .handle_command(QueueCommand::Cancel(job_id), &|ev| inner.emit(ev));
+                    return crate::ops::download_ops::cancel_queue_job(&inner, &job_id);
                 }
                 let active_session = inner
                     .active_launch_handle
