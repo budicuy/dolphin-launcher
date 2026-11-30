@@ -1187,24 +1187,9 @@ pub fn init_design_system(cx: &mut App) {
     }
 }
 
-/// Returns a theme-colored glowing `BoxShadow` stack for active D-Pad / keyboard focus rings.
-pub fn focus_glow_shadow(t: &DesignTokens) -> Vec<gpui::BoxShadow> {
-    vec![
-        gpui::BoxShadow {
-            color: t.colors.border_focus.into(),
-            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
-            blur_radius: t.scale.space_sm(),
-            spread_radius: t.scale.border_thin(),
-            inset: false,
-        },
-        gpui::BoxShadow {
-            color: t.colors.accent_glow.into(),
-            offset: gpui::point(t.scale.pixels(0.0), t.scale.pixels(0.0)),
-            blur_radius: t.scale.space_xl(),
-            spread_radius: t.scale.border_focus(),
-            inset: false,
-        },
-    ]
+/// Returns an empty `BoxShadow` stack for active D-Pad / keyboard focus rings (outer glow disabled).
+pub fn focus_glow_shadow(_t: &DesignTokens) -> Vec<gpui::BoxShadow> {
+    Vec::new()
 }
 
 #[cfg(test)]
@@ -1234,6 +1219,12 @@ mod tests {
         let scale = ScaleTokens::default();
         assert_eq!(scale.tooltip_max_width_px, 280.0);
         assert_eq!(scale.tooltip_max_width(), gpui::px(280.0));
+    }
+
+    #[test]
+    fn focus_glow_shadow_returns_empty_without_outer_glow() {
+        let t = DesignTokens::default();
+        assert!(focus_glow_shadow(&t).is_empty());
     }
 
     #[test]
@@ -1361,6 +1352,6 @@ mod tests {
         assert_eq!(t.scale.drawer_backdrop_blur(), px(16.0));
         assert_eq!(t.scale.detail_backdrop_blur(), px(16.0));
         assert_eq!(t.motion.bg_ambient_cycle(), Duration::from_secs(24));
-        assert_eq!(focus_glow_shadow(&t).len(), 2);
+        assert!(focus_glow_shadow(&t).is_empty());
     }
 }
