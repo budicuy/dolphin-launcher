@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-01
+
 ### Added
 - Added a circular progress ring around the top-right Downloads icon in Gamepad Mode when downloads are queued or running.
 - Added zoom and blur animations to the top-left brand logo when opening or closing a game detail view in Gamepad Mode.
@@ -79,7 +81,8 @@ First public beta release of Dolphin Launcher, a native Linux desktop and gamepa
 - Vulkan-capable GPU
 - Wayland or X11 desktop session
 
-[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.0...v0.1.1
