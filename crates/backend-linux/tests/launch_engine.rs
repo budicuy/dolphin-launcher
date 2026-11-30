@@ -35,6 +35,7 @@ async fn test_terminate_kills_detached_session_and_recovers_on_restart() {
         wineprefix: tmp.path().join("pfx"),
         proton_path: std::path::PathBuf::new(),
         executable: std::path::PathBuf::from("/tmp/StarRail.exe"),
+        tracked_child_exe: None,
     };
     info.save_to_file(&session_file);
     assert!(is_session_alive(&info));

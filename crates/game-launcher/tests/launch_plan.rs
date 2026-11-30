@@ -8,8 +8,9 @@ use dolphin_game_launcher::{
     collect_descendants, environ_matches_session, find_primary_session_pid,
     is_pid_alive_non_zombie, is_session_alive, parse_env_vars, parse_launch_args,
     prepare_launch_plan, probe_dolphin_proton, resolve_dolphin_proton_root_with_candidates,
-    spawn_and_track_game, spawn_and_track_game_to_log, spawn_and_track_game_with_options,
-    terminate_session_processes, LaunchPlan, PersistedSessionInfo,
+    session_has_matching_process, spawn_and_track_game, spawn_and_track_game_to_log,
+    spawn_and_track_game_with_options, terminate_session_processes, LaunchPlan,
+    PersistedSessionInfo, TrackedChildExitMonitor,
 };
 use dolphin_storage::LinuxDirs;
 
@@ -313,6 +314,7 @@ exit 0
             ("WINEDLLOVERRIDES".to_string(), "d3d11=n,b".to_string()),
         ],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let (tx, rx) = async_channel::unbounded();
@@ -400,6 +402,7 @@ exit 0
         args: vec!["--fail".to_string()],
         env_pairs: vec![],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let (tx, rx) = async_channel::unbounded();
@@ -480,6 +483,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
         args: vec![],
         env_pairs: vec![],
         exit_after_launch: true,
+        tracked_child_exe: None,
     };
 
     let (tx, rx) = async_channel::unbounded();
@@ -540,6 +544,7 @@ async fn test_terminate_running_process_session() {
         args: Vec::new(),
         env_pairs: Vec::new(),
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let (tx, rx) = async_channel::unbounded();
@@ -603,6 +608,7 @@ fn test_collect_descendants_and_environ_matching() {
         wineprefix: PathBuf::from("/tmp/pfx/hsr"),
         proton_path: PathBuf::from("/tmp/proton"),
         executable: PathBuf::from("/tmp/StarRail.exe"),
+        tracked_child_exe: None,
     };
 
     assert!(environ_matches_session(
@@ -643,6 +649,7 @@ async fn test_drop_running_session_terminates_process_group() {
         args: vec![],
         env_pairs: vec![],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let session_file = base.join("active-session.json");
@@ -692,6 +699,7 @@ async fn test_detached_exit_after_launch_survives_terminate_if_attached() {
         args: vec![],
         env_pairs: vec![],
         exit_after_launch: true,
+        tracked_child_exe: None,
     };
 
     let session_file = base.join("active-session.json");
@@ -764,6 +772,7 @@ done
             marker_file.to_string_lossy().to_string(),
         )],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
@@ -841,6 +850,7 @@ fn test_primary_session_pid_and_o1_alive_check() {
         wineprefix: PathBuf::new(),
         proton_path: PathBuf::new(),
         executable: PathBuf::new(),
+        tracked_child_exe: None,
     };
 
     let primary_pid = find_primary_session_pid(&info).expect("primary session pid must exist");
@@ -918,6 +928,7 @@ echo "stderr diagnostic line" >&2
             fd_marker.to_string_lossy().to_string(),
         )],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let session_file = base.join("active-session.json");
@@ -954,6 +965,7 @@ echo "stderr diagnostic line" >&2
         args: vec![],
         env_pairs: vec![],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
     let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
     let events_cb = Arc::clone(&events);
@@ -1013,6 +1025,7 @@ exit 0
         args: vec![],
         env_pairs: vec![],
         exit_after_launch: false,
+        tracked_child_exe: None,
     };
 
     let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
@@ -1074,5 +1087,167 @@ fn persisted_session_info_json_round_trip_with_string_paths() {
     assert_eq!(
         reserialized["executable"],
         "/games/zzz/ZenlessZoneZero.exe"
+    );
+}
+
+#[test]
+fn session_has_matching_process_is_case_insensitive() {
+    assert!(session_has_matching_process(
+        &[r"Z:\games\nte\HT\Binaries\Win64\htgame.exe /Game/Map".to_string()],
+        "HTGame.exe"
+    ));
+    assert!(!session_has_matching_process(
+        &["NTEGlobalGame.exe /launcher".to_string()],
+        "HTGame.exe"
+    ));
+    assert!(!session_has_matching_process(
+        &["HTGame.exe".to_string()],
+        ""
+    ));
+    assert!(!session_has_matching_process(
+        &["HTGame.exe".to_string()],
+        "   "
+    ));
+}
+
+#[test]
+fn tracked_child_exit_monitor_state_machine_requires_seen_and_consecutive_absences() {
+    let mut mon = TrackedChildExitMonitor::new("HTGame.exe", 2);
+
+    // 5x false before ever seen -> never teardown before child spawns
+    for _ in 0..5 {
+        assert!(!mon.record_observation(false));
+    }
+
+    // Child appears
+    assert!(!mon.record_observation(true));
+
+    // 1x miss/glitch -> not enough
+    assert!(!mon.record_observation(false));
+
+    // Child reappears -> resets absent_streak
+    assert!(!mon.record_observation(true));
+
+    // 1x miss -> still not enough
+    assert!(!mon.record_observation(false));
+
+    // 2nd consecutive miss -> teardown!
+    assert!(mon.record_observation(false));
+}
+
+#[test]
+fn persisted_session_info_backward_compatible_without_tracked_child_exe() {
+    let legacy_json = r#"{
+        "install_id": "nte",
+        "session_token": "hx-legacy",
+        "pgid": 1234,
+        "wineprefix": "/tmp/pfx/nte",
+        "proton_path": "/opt/dolphin-proton",
+        "executable": "/games/nte/HTGame.exe"
+    }"#;
+
+    let legacy: PersistedSessionInfo =
+        serde_json::from_str(legacy_json).expect("deserialize legacy session without tracked_child_exe");
+    assert_eq!(legacy.tracked_child_exe, None);
+
+    let with_tracked = PersistedSessionInfo {
+        install_id: "nte".to_string(),
+        session_token: "hx-nte".to_string(),
+        pgid: Some(5678),
+        wineprefix: PathBuf::from("/tmp/pfx/nte"),
+        proton_path: PathBuf::from("/opt/dolphin-proton"),
+        executable: PathBuf::from("/runtime/nte-launcher/NTEGlobal/NTEGlobalGame.exe"),
+        tracked_child_exe: Some("HTGame.exe".to_string()),
+    };
+    let json = serde_json::to_string(&with_tracked).expect("serialize");
+    let round_trip: PersistedSessionInfo = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(round_trip.tracked_child_exe.as_deref(), Some("HTGame.exe"));
+}
+
+#[tokio::test]
+async fn spawn_and_track_game_auto_teardowns_background_launcher_without_error_toast() {
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
+    let script = r#"#!/bin/sh
+# Spawn a child with HTGame.exe in argv that lives long enough (>1.5s) for the 1500ms monitor to observe it,
+# while parent stays alive 30s (simulating NTEGlobalGame.exe remaining in background).
+sh -c 'sleep 2.0; true' HTGame.exe &
+sleep 30
+exit 0
+"#;
+    create_mock_dolphin_proton(&proton_path, "1.0", script);
+
+    let game_dir = base.join("nte_runtime");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("NTEGlobalGame.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+    let wineprefix = base.join("my_prefix");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    let session_file = base.join("active-session.json");
+    let plan = LaunchPlan {
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix,
+        proton_path,
+        args: vec![
+            "/launcher".to_string(),
+            "/directly".to_string(),
+            "/autoplay".to_string(),
+        ],
+        env_pairs: vec![],
+        exit_after_launch: false,
+        tracked_child_exe: Some("HTGame.exe".to_string()),
+    };
+
+    let events = Arc::new(Mutex::new(Vec::<BackendEvent>::new()));
+    let events_cb = Arc::clone(&events);
+    let started = Instant::now();
+    let session = spawn_and_track_game_with_options(
+        "nte".to_string(),
+        session_file.clone(),
+        plan,
+        ConnectivityStatus::Online,
+        true,
+        move |ev| events_cb.lock().unwrap().push(ev),
+    )
+    .expect("spawn_and_track_game_with_options should spawn");
+
+    tokio::time::timeout(Duration::from_secs(8), session.handle)
+        .await
+        .expect("session should auto-teardown within 8 seconds")
+        .expect("session task should not panic");
+
+    assert!(
+        started.elapsed() < Duration::from_secs(8),
+        "auto-teardown took too long"
+    );
+    assert!(
+        !session_file.exists(),
+        "active-session.json must be removed after auto-teardown"
+    );
+
+    let recorded = events.lock().unwrap();
+    assert!(
+        matches!(
+            recorded.last(),
+            Some(BackendEvent::SessionChanged {
+                running: RunningState::Idle,
+                ..
+            })
+        ),
+        "last session event should be RunningState::Idle, got: {:?}",
+        recorded
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|ev| matches!(ev, BackendEvent::Toast { is_error: true, .. })),
+        "auto-teardown must not emit any error toast, got: {:?}",
+        recorded
     );
 }

@@ -359,6 +359,7 @@ impl LinuxBackend {
                 args,
                 env_pairs,
                 exit_after_launch,
+                tracked_child_exe: None,
             };
 
             if !allow_downloads_while_playing

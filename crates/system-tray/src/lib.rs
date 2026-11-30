@@ -9,7 +9,7 @@ use std::time::Duration;
 use dolphin_domain::{AfterLaunchAction, RunningState};
 use dolphin_game_launcher::{
     find_primary_session_pid, is_pid_alive_non_zombie, is_session_alive,
-    terminate_session_processes, PersistedSessionInfo,
+    terminate_session_processes, PersistedSessionInfo, TrackedChildExitMonitor,
 };
 use dolphin_storage::LinuxDirs;
 use ksni::blocking::TrayMethods;
@@ -379,6 +379,36 @@ fn spawn_ui_child(
     cmd.spawn()
 }
 
+fn check_tray_session_active(
+    session_file: &Path,
+    initial_info: &PersistedSessionInfo,
+    tracked_pid: &mut Option<u32>,
+    child_monitor: &mut Option<TrackedChildExitMonitor>,
+) -> bool {
+    if !session_file.exists() {
+        return false;
+    }
+    let session_alive = if tracked_pid.is_some_and(is_pid_alive_non_zombie) {
+        true
+    } else {
+        let Some(info) = PersistedSessionInfo::load_from_file(session_file) else {
+            return false;
+        };
+        *tracked_pid = find_primary_session_pid(&info);
+        tracked_pid.is_some()
+    };
+    if !session_alive {
+        return false;
+    }
+    if let Some(mon) = child_monitor.as_mut()
+        && mon.poll_session(initial_info)
+    {
+        terminate_session_processes(initial_info);
+        return false;
+    }
+    true
+}
+
 fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
     let Some(initial_info) = PersistedSessionInfo::load_from_file(session_file) else {
         return TrayStandbyOutcome::RespawnUi { skip_token: None };
@@ -399,19 +429,19 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
         }
     };
 
+    let mut child_monitor = initial_info
+        .tracked_child_exe
+        .as_deref()
+        .map(|exe| TrackedChildExitMonitor::new(exe, 3));
+
     let poll_interval = Duration::from_millis(1000);
     let mut is_active_tick = || -> bool {
-        if !session_file.exists() {
-            return false;
-        }
-        if tracked_pid.is_some_and(is_pid_alive_non_zombie) {
-            return true;
-        }
-        let Some(info) = PersistedSessionInfo::load_from_file(session_file) else {
-            return false;
-        };
-        tracked_pid = find_primary_session_pid(&info);
-        tracked_pid.is_some()
+        check_tray_session_active(
+            session_file,
+            &initial_info,
+            &mut tracked_pid,
+            &mut child_monitor,
+        )
     };
 
     let outcome = loop {
@@ -869,5 +899,72 @@ mod tests {
         assert!(envs.contains(&(OsStr::new(ENV_UI_CHILD), None)));
         assert!(envs.contains(&(OsStr::new(ENV_TRAY_REOPEN), None)));
         assert!(envs.contains(&(OsStr::new(ENV_SKIP_TRAY_SESSION_TOKEN), None)));
+    }
+
+    #[test]
+    fn check_tray_session_active_tears_down_background_parent_after_tracked_child_exits() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "dolphin-tray-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&test_dir).expect("create test_dir");
+        let session_file = test_dir.join("active-session.json");
+
+        // Parent stays alive (simulating NTEGlobalGame.exe), child with HTGame.exe exits quickly.
+        // Pass HTGame.exe via env var so parent's own cmdline does not contain "HTGame.exe".
+        let mut parent = Command::new("sh")
+            .env("DOLPHIN_TEST_CHILD_EXE", "HTGame.exe")
+            .args([
+                "-c",
+                r#"sh -c 'sleep 0.35; true' "$DOLPHIN_TEST_CHILD_EXE" & sleep 30"#,
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn parent");
+
+        let info = PersistedSessionInfo {
+            install_id: "nte".to_string(),
+            session_token: "hx-tray-test".to_string(),
+            pgid: Some(parent.id()),
+            wineprefix: test_dir.join("pfx"),
+            proton_path: PathBuf::new(),
+            executable: PathBuf::from("/runtime/nte-launcher/NTEGlobal/NTEGlobalGame.exe"),
+            tracked_child_exe: Some("HTGame.exe".to_string()),
+        };
+        info.save_to_file(&session_file);
+
+        let mut tracked_pid = Some(parent.id());
+        let mut child_monitor = info
+            .tracked_child_exe
+            .as_deref()
+            .map(|exe| TrackedChildExitMonitor::new(exe, 3));
+
+        // Give child a moment to spawn and be observed, then poll until teardown triggers.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut torn_down = false;
+        while Instant::now() < deadline {
+            if !check_tray_session_active(
+                &session_file,
+                &info,
+                &mut tracked_pid,
+                &mut child_monitor,
+            ) {
+                torn_down = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        let _ = parent.kill();
+        let _ = parent.wait();
+        let _ = std::fs::remove_dir_all(&test_dir);
+        assert!(
+            torn_down,
+            "tray active tick should tear down background parent after tracked child exits"
+        );
     }
 }
