@@ -50,6 +50,7 @@ pub struct IslandDownloadsPanel {
     focus_bounds: FocusBoundsMap<DownloadsFocusTarget>,
     scroll_handle: ScrollHandle,
     pending_scroll_to_focus: bool,
+    pending_queue_cmd: bool,
 }
 
 impl IslandDownloadsPanel {
@@ -61,7 +62,11 @@ impl IslandDownloadsPanel {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&queue, |_, _, cx| cx.notify()).detach();
+        cx.observe(&queue, |this, _, cx| {
+            this.pending_queue_cmd = false;
+            cx.notify();
+        })
+        .detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
@@ -75,6 +80,7 @@ impl IslandDownloadsPanel {
             focus_bounds: new_focus_bounds_map(),
             scroll_handle: ScrollHandle::new(),
             pending_scroll_to_focus: false,
+            pending_queue_cmd: false,
         }
     }
 
@@ -283,22 +289,37 @@ impl IslandDownloadsPanel {
     }
 
     /// Dispatches a `QueueCommand` asynchronously to the launcher backend.
-    pub fn send_queue_command(&self, cmd: QueueCommand, cx: &mut App) {
+    pub fn send_queue_command(&mut self, cmd: QueueCommand, cx: &mut Context<Self>) {
+        if self.pending_queue_cmd {
+            return;
+        }
+        self.pending_queue_cmd = true;
+        cx.notify();
+
         let backend = Arc::clone(&self.backend);
         let session = self.session.clone();
-        cx.spawn(async move |cx| {
+        cx.spawn(async move |weak_self, cx| {
             if let Err(err) = backend.queue_command(cmd).await {
                 session.update(cx, |sess, cx| {
-                    sess.push_notification("Queue action failed", true, Some(err.to_string()), "ui::queue");
+                    sess.push_notification(
+                        "Queue action failed",
+                        true,
+                        Some(err.to_string()),
+                        "ui::queue",
+                    );
                     cx.notify();
                 });
             }
+            let _ = weak_self.update(cx, |this, cx| {
+                this.pending_queue_cmd = false;
+                cx.notify();
+            });
         })
         .detach();
     }
 
     /// Removes a completed job entry using `QueueCommand::RemoveCompleted`.
-    pub fn remove_completed_job(&self, job_id: JobId, cx: &mut App) {
+    pub fn remove_completed_job(&mut self, job_id: JobId, cx: &mut Context<Self>) {
         self.send_queue_command(QueueCommand::RemoveCompleted(job_id), cx);
     }
 
@@ -563,6 +584,7 @@ impl Render for IslandDownloadsPanel {
                                                 .id(("island_dl_pause_running", idx))
                                                 .tone(ButtonTone::Secondary)
                                                 .size(ButtonSize::Sm)
+                                                .disabled(self.pending_queue_cmd)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.send_queue_command(
                                                         QueueCommand::Pause(pause_id.clone()),
@@ -580,6 +602,7 @@ impl Render for IslandDownloadsPanel {
                                             .id(("island_dl_cancel_running", idx))
                                             .tone(ButtonTone::Danger)
                                             .size(ButtonSize::Sm)
+                                            .disabled(self.pending_queue_cmd)
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.send_queue_command(
                                                     QueueCommand::Cancel(cancel_id.clone()),
@@ -698,6 +721,7 @@ impl Render for IslandDownloadsPanel {
                                         .id(("island_dl_resume", idx))
                                         .tone(ButtonTone::Primary)
                                         .size(ButtonSize::Sm)
+                                        .disabled(self.pending_queue_cmd)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.send_queue_command(
                                                 QueueCommand::Resume(resume_id.clone()),
@@ -717,6 +741,7 @@ impl Render for IslandDownloadsPanel {
                                         .id(("island_dl_cancel_paused", idx))
                                         .tone(ButtonTone::Danger)
                                         .size(ButtonSize::Sm)
+                                        .disabled(self.pending_queue_cmd)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.send_queue_command(
                                                 QueueCommand::Cancel(cancel_id.clone()),
@@ -917,7 +942,7 @@ impl IslandDownloadsPanel {
                             .id(("island_dl_up", idx))
                             .tone(ButtonTone::Ghost)
                             .size(ButtonSize::Sm)
-                            .disabled(!can_up)
+                            .disabled(!can_up || self.pending_queue_cmd)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(QueueCommand::Reorder(up_ids.clone()), cx);
                             })),
@@ -929,7 +954,7 @@ impl IslandDownloadsPanel {
                             .id(("island_dl_down", idx))
                             .tone(ButtonTone::Ghost)
                             .size(ButtonSize::Sm)
-                            .disabled(!can_down)
+                            .disabled(!can_down || self.pending_queue_cmd)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(
                                     QueueCommand::Reorder(down_ids.clone()),
@@ -944,6 +969,7 @@ impl IslandDownloadsPanel {
                             .id(("island_dl_prio", idx))
                             .tone(ButtonTone::Primary)
                             .size(ButtonSize::Sm)
+                            .disabled(self.pending_queue_cmd)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(
                                     QueueCommand::Prioritize(prio_id.clone()),
@@ -958,6 +984,7 @@ impl IslandDownloadsPanel {
                             .id(("island_dl_pause_q", idx))
                             .tone(ButtonTone::Ghost)
                             .size(ButtonSize::Sm)
+                            .disabled(self.pending_queue_cmd)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(QueueCommand::Pause(pause_id.clone()), cx);
                             })),
@@ -969,6 +996,7 @@ impl IslandDownloadsPanel {
                             .id(("island_dl_cancel_q", idx))
                             .tone(ButtonTone::Danger)
                             .size(ButtonSize::Sm)
+                            .disabled(self.pending_queue_cmd)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.send_queue_command(
                                     QueueCommand::Cancel(cancel_id.clone()),

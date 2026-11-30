@@ -816,6 +816,19 @@ impl HomeOverlaysView {
         cx: &mut Context<Self>,
     ) {
         match (action, job_id_opt) {
+            (GameAction::Download, _) => {
+                let lib = self.library.read(cx);
+                let game_id = lib
+                    .installs
+                    .iter()
+                    .find(|i| &i.id == install_id)
+                    .map(|i| i.game_id.clone())
+                    .or_else(|| lib.selected_catalog_game_id.clone())
+                    .unwrap_or_else(|| install_id.clone());
+                self.update_navigation(cx, |nav| {
+                    nav.open_popup(ActivePopup::DownloadGame { game_id });
+                });
+            }
             (GameAction::Launch, _) => {
                 if self.is_launch_pending || self.is_checking_update {
                     return;
