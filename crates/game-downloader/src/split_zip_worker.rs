@@ -357,6 +357,10 @@ pub(super) async fn run_split_zip_job(
         return Ok(None);
     }
 
+    if release.unpacked_size_bytes > 0 {
+        tracker.reset_phase(release.unpacked_size_bytes);
+    }
+
     let install_dir_c = install_dir.to_path_buf();
     let ctrl_c = Arc::clone(ctrl);
     let tracker_c = Arc::clone(tracker);

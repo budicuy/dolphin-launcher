@@ -1525,18 +1525,22 @@ impl Render for GamepadShell {
                             running_state,
                             after_launch,
                         );
-                        let size_bytes = lib
+                        let is_installed =
+                            install.is_local_game || install.installed_version.trim() != "0.0.0";
+                        let disk_size_bytes = lib
                             .details
                             .get(&install.id)
                             .map(|d| d.installed_size_bytes)
-                            .filter(|&b| b > 0)
-                            .or_else(|| {
-                                game.map(|g| g.installed_size_bytes)
-                                    .filter(|&b| b > 0)
-                            });
-                        let size_str = size_bytes
-                            .map(format_bytes)
-                            .unwrap_or_else(|| "\u{2014}".to_string());
+                            .unwrap_or(0);
+                        let resolved = resolve_detail_version_and_size(
+                            is_installed,
+                            install.is_local_game,
+                            &install.installed_version,
+                            game.map(|g| g.latest_version.as_str()),
+                            disk_size_bytes,
+                            game.map(|g| g.installed_size_bytes).unwrap_or(0),
+                            game.map(|g| g.download_size_bytes).unwrap_or(0),
+                        );
                         let status_str = match (btn_type, effective_running) {
                             (ButtonType::Launch, RunningState::Running) => "Running",
                             (ButtonType::Launch, RunningState::Launching) => "Launching...",
@@ -1549,12 +1553,15 @@ impl Render for GamepadShell {
                         };
 
                         let overview_vm = if install.is_local_game {
-                            OverviewViewModel::for_local_game(&install.installed_version, &size_str)
+                            OverviewViewModel::for_local_game(
+                                &install.installed_version,
+                                &resolved.size_label,
+                            )
                         } else {
                             OverviewViewModel::from_metadata(
                                 game.map(|g| &g.overview),
-                                &install.installed_version,
-                                &size_str,
+                                &resolved.overview_installed_version,
+                                &resolved.size_label,
                             )
                         };
                         let desc = if install.is_local_game && game.is_none() {
@@ -1588,15 +1595,14 @@ impl Render for GamepadShell {
                                 hero_image,
                                 poster_image,
                                 button_type: btn_type,
-                                is_installed: install.is_local_game
-                                    || install.installed_version != "0.0.0",
+                                is_installed,
                                 is_local_game: install.is_local_game,
                                 cta_presentation,
                                 is_checking_update: is_checking_this,
                                 check_update_disabled,
                                 show_hide_to_tray,
-                                version_label: &install.installed_version,
-                                size_label: &size_str,
+                                version_label: &resolved.version_label,
+                                size_label: &resolved.size_label,
                                 status_label: status_str,
                                 active_tab: active_detail_tab,
                                 focused_zone: Some(self.detail_focus),
@@ -1686,15 +1692,19 @@ impl Render for GamepadShell {
                             ButtonType::Queued => "Queued",
                             _ => "Not Installed",
                         };
-                        let size_str = if game.download_size_bytes > 0 {
-                            format_bytes(game.download_size_bytes)
-                        } else {
-                            "\u{2014}".to_string()
-                        };
+                        let resolved = resolve_detail_version_and_size(
+                            false,
+                            false,
+                            "",
+                            Some(&game.latest_version),
+                            0,
+                            game.installed_size_bytes,
+                            game.download_size_bytes,
+                        );
                         let overview_vm = OverviewViewModel::from_metadata(
                             Some(&game.overview),
-                            &game.latest_version,
-                            &size_str,
+                            &resolved.overview_installed_version,
+                            &resolved.size_label,
                         );
                         let import_gid = game.id.clone();
 
@@ -1717,8 +1727,8 @@ impl Render for GamepadShell {
                                 is_checking_update: false,
                                 check_update_disabled: true,
                                 show_hide_to_tray: false,
-                                version_label: &game.latest_version,
-                                size_label: &size_str,
+                                version_label: &resolved.version_label,
+                                size_label: &resolved.size_label,
                                 status_label: status_str,
                                 active_tab: active_detail_tab,
                                 focused_zone: Some(self.detail_focus),
@@ -1924,6 +1934,72 @@ impl Render for GamepadShell {
     }
 }
 
+struct ResolvedDetailVersionAndSize {
+    version_label: String,
+    overview_installed_version: String,
+    size_label: String,
+}
+
+/// Resolves the detail header `VERSION`, Overview `INSTALLED VERSION`, and `INSTALL SIZE`
+/// consistently across both Catalog and Installed card branches.
+fn resolve_detail_version_and_size(
+    is_installed: bool,
+    is_local_game: bool,
+    installed_version: &str,
+    latest_version: Option<&str>,
+    installed_disk_size_bytes: u64,
+    catalog_installed_size_bytes: u64,
+    catalog_download_size_bytes: u64,
+) -> ResolvedDetailVersionAndSize {
+    let trimmed_installed = installed_version.trim();
+    let installed_display = if trimmed_installed.is_empty() {
+        if is_local_game {
+            "Local"
+        } else {
+            "\u{2014}"
+        }
+    } else {
+        trimmed_installed
+    };
+
+    let version_label = if is_installed {
+        installed_display.to_string()
+    } else {
+        latest_version
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "0.0.0")
+            .unwrap_or("Not Installed")
+            .to_string()
+    };
+
+    let overview_installed_version = if is_installed {
+        installed_display.to_string()
+    } else {
+        "Not Installed".to_string()
+    };
+
+    let effective_disk_size_bytes = if is_installed {
+        installed_disk_size_bytes
+    } else {
+        0
+    };
+    let size_label = [
+        effective_disk_size_bytes,
+        catalog_installed_size_bytes,
+        catalog_download_size_bytes,
+    ]
+    .into_iter()
+    .find(|&b| b > 0)
+    .map(format_bytes)
+    .unwrap_or_else(|| "\u{2014}".to_string());
+
+    ResolvedDetailVersionAndSize {
+        version_label,
+        overview_installed_version,
+        size_label,
+    }
+}
+
 fn map_detail_tab_to_game_setting_tab(tab: GamepadDetailTab) -> Option<GameSettingTab> {
     match tab {
         GamepadDetailTab::Overview => None,
@@ -1932,5 +2008,90 @@ fn map_detail_tab_to_game_setting_tab(tab: GamepadDetailTab) -> Option<GameSetti
         GamepadDetailTab::Shader => Some(GameSettingTab::Shader),
         GamepadDetailTab::Manage => Some(GameSettingTab::Manage),
         GamepadDetailTab::Uninstall => Some(GameSettingTab::Uninstall),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GB: u64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn resolve_detail_version_and_size_catalog_not_installed() {
+        let resolved = resolve_detail_version_and_size(
+            false,
+            false,
+            "",
+            Some("1.7.2"),
+            0,
+            68 * GB,
+            62 * GB,
+        );
+        assert_eq!(resolved.version_label, "1.7.2");
+        assert_eq!(resolved.overview_installed_version, "Not Installed");
+        assert_eq!(resolved.size_label, format_bytes(68 * GB));
+    }
+
+    #[test]
+    fn resolve_detail_version_and_size_fresh_install_queued_or_downloading_sentinel() {
+        let resolved = resolve_detail_version_and_size(
+            false,
+            false,
+            "0.0.0",
+            Some("1.7.2"),
+            0,
+            68 * GB,
+            62 * GB,
+        );
+        assert_eq!(resolved.version_label, "1.7.2");
+        assert_ne!(resolved.version_label, "0.0.0");
+        assert_eq!(resolved.overview_installed_version, "Not Installed");
+        assert_eq!(resolved.size_label, format_bytes(68 * GB));
+    }
+
+    #[test]
+    fn resolve_detail_version_and_size_fresh_install_ignores_partial_disk_size() {
+        let resolved = resolve_detail_version_and_size(
+            false,
+            false,
+            "0.0.0",
+            Some("1.7.2"),
+            15 * GB,
+            68 * GB,
+            62 * GB,
+        );
+        assert_eq!(resolved.version_label, "1.7.2");
+        assert_eq!(resolved.overview_installed_version, "Not Installed");
+        assert_eq!(resolved.size_label, format_bytes(68 * GB));
+    }
+
+    #[test]
+    fn resolve_detail_version_and_size_installed_with_real_disk_size() {
+        let resolved = resolve_detail_version_and_size(
+            true,
+            false,
+            "1.7.2",
+            Some("1.7.3"),
+            71 * GB,
+            68 * GB,
+            62 * GB,
+        );
+        assert_eq!(resolved.version_label, "1.7.2");
+        assert_eq!(resolved.overview_installed_version, "1.7.2");
+        assert_eq!(resolved.size_label, format_bytes(71 * GB));
+    }
+
+    #[test]
+    fn resolve_detail_version_and_size_local_game() {
+        let empty_ver = resolve_detail_version_and_size(true, true, "  ", None, 25 * GB, 0, 0);
+        assert_eq!(empty_ver.version_label, "Local");
+        assert_eq!(empty_ver.overview_installed_version, "Local");
+        assert_eq!(empty_ver.size_label, format_bytes(25 * GB));
+
+        let with_ver = resolve_detail_version_and_size(true, true, "1.0.5", None, 0, 0, 0);
+        assert_eq!(with_ver.version_label, "1.0.5");
+        assert_eq!(with_ver.overview_installed_version, "1.0.5");
+        assert_eq!(with_ver.size_label, "\u{2014}");
     }
 }

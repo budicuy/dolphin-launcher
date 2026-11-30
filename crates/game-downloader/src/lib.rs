@@ -69,7 +69,13 @@ impl DownloadPlan {
         match self {
             Self::Sophon(r) => r.required_disk_bytes.max(r.download_size_bytes),
             Self::DirectFiles(r) => r.total_size_bytes,
-            Self::SplitZip(r) => r.download_size_bytes.saturating_add(r.unpacked_size_bytes),
+            Self::SplitZip(r) => {
+                if r.download_size_bytes > 0 {
+                    r.download_size_bytes
+                } else {
+                    r.unpacked_size_bytes
+                }
+            }
         }
     }
 }
@@ -166,7 +172,7 @@ struct ProgressMeter {
 /// throughput rates separated across job progress (`speed_bps`), network (`net_bps`), and disk (`disk_bps`).
 pub(crate) struct ProgressTracker {
     job_id: JobId,
-    total_bytes: u64,
+    total_bytes: AtomicU64,
     total_done: AtomicU64,
     cum_done_active: AtomicU64,
     cum_net: AtomicU64,
@@ -194,7 +200,7 @@ impl ProgressTracker {
         });
         Self {
             job_id,
-            total_bytes,
+            total_bytes: AtomicU64::new(total_bytes),
             total_done: AtomicU64::new(0),
             cum_done_active: AtomicU64::new(0),
             cum_net: AtomicU64::new(0),
@@ -325,6 +331,28 @@ impl ProgressTracker {
         Some((downloaded, speed_bps, net_bps, disk_bps))
     }
 
+    /// Resets progress counters and updates the phase total when transitioning between
+    /// multi-phase operations (e.g. SplitZip download -> extract), keeping throughput anchors aligned.
+    pub(crate) fn reset_phase(&self, new_total_bytes: u64) {
+        let now = Instant::now();
+        {
+            let mut meter = self.meter.lock().unwrap_or_else(|p| p.into_inner());
+            self.total_done.store(0, Ordering::Relaxed);
+            self.cum_done_active.store(0, Ordering::Relaxed);
+            self.total_bytes.store(new_total_bytes, Ordering::Relaxed);
+            let net = self.cum_net.load(Ordering::Relaxed);
+            let disk = self.cum_disk.load(Ordering::Relaxed);
+            meter.checkpoints.clear();
+            meter.checkpoints.push_back(MeterCheckpoint {
+                at: now,
+                active_done: 0,
+                net,
+                disk,
+            });
+        }
+        self.maybe_emit(true);
+    }
+
     pub(crate) fn maybe_emit(&self, force: bool) {
         let now = Instant::now();
         let Some((downloaded, speed_bps, net_bps, disk_bps)) =
@@ -332,16 +360,17 @@ impl ProgressTracker {
         else {
             return;
         };
-        let progress = if self.total_bytes == 0 {
+        let total_bytes = self.total_bytes.load(Ordering::Relaxed);
+        let progress = if total_bytes == 0 {
             0.0
         } else {
-            (downloaded as f64 / self.total_bytes as f64).clamp(0.0, 1.0) as f32
+            (downloaded as f64 / total_bytes as f64).clamp(0.0, 1.0) as f32
         };
         (self.on_event)(BackendEvent::JobProgress(JobProgressSample {
             job_id: self.job_id.clone(),
             progress,
             bytes_downloaded: downloaded,
-            total_bytes: self.total_bytes.max(downloaded),
+            total_bytes: total_bytes.max(downloaded),
             speed_bps,
             net_bps,
             disk_bps,
@@ -350,14 +379,15 @@ impl ProgressTracker {
 
     pub(crate) fn emit_completed(&self) {
         let now = Instant::now();
+        let total_bytes = self.total_bytes.load(Ordering::Relaxed);
         let (_, speed_bps, net_bps, disk_bps) = self
             .compute_rates_and_snapshot(now, true)
-            .unwrap_or((self.total_bytes, 0, 0, 0));
+            .unwrap_or((total_bytes, 0, 0, 0));
         (self.on_event)(BackendEvent::JobProgress(JobProgressSample {
             job_id: self.job_id.clone(),
             progress: 1.0,
-            bytes_downloaded: self.total_bytes,
-            total_bytes: self.total_bytes,
+            bytes_downloaded: total_bytes,
+            total_bytes,
             speed_bps,
             net_bps,
             disk_bps,

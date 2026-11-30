@@ -3,7 +3,7 @@ use std::io::{Cursor, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dolphin_domain::BackendError;
+use dolphin_domain::{BackendError, BackendEvent, JobProgressSample};
 use dolphin_game_cdn::{SplitZipPart, SplitZipRelease};
 use dolphin_game_downloader::{
     DownloadJobOutcome, DownloadPlan, GameDownloadMode, load_managed_manifest,
@@ -444,4 +444,99 @@ async fn test_split_zip_verify_detects_size_mismatch_and_repairs() {
         std::fs::read(install_dir.join("Endfield.exe")).unwrap(),
         b"MZ_VALID_ENDFIELD"
     );
+}
+
+#[tokio::test]
+async fn test_split_zip_two_phase_progress() {
+    let payload = vec![b'X'; 128 * 1024];
+    let zip_bytes = build_test_zip(&[("Endfield.exe", &payload, None)]);
+    let mut routes = HashMap::new();
+    let rel_tmp = make_release("http://dummy", &zip_bytes, "1.0.0");
+    let mut offset = 0usize;
+    for p in &rel_tmp.parts {
+        let end = offset + p.size as usize;
+        routes.insert(format!("/{}", p.filename), zip_bytes[offset..end].to_vec());
+        offset = end;
+    }
+
+    let base_url = spawn_split_zip_server(routes, Arc::new(AtomicUsize::new(0)), 0).await;
+    let mut release = make_release(&base_url, &zip_bytes, "1.0.0");
+    release.unpacked_size_bytes = payload.len() as u64;
+    release.required_disk_bytes = release.download_size_bytes + release.unpacked_size_bytes;
+
+    let download_total = release.download_size_bytes;
+    let unpacked_total = release.unpacked_size_bytes;
+    assert_ne!(download_total, unpacked_total);
+
+    let plan = DownloadPlan::SplitZip(release);
+    assert_eq!(plan.total_bytes(), download_total);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state_dir = tmp.path().join("state");
+    let install_dir = tmp.path().join("install");
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::create_dir_all(&install_dir).unwrap();
+
+    let samples: Arc<std::sync::Mutex<Vec<JobProgressSample>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let samples_cb = Arc::clone(&samples);
+
+    let outcome = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::FreshInstall,
+        "inst-progress",
+        "endfield",
+        &[],
+        &install_dir,
+        "job-progress",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let BackendEvent::JobProgress(sample) = ev {
+                samples_cb.lock().unwrap().push(sample);
+            }
+        },
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+
+    let recorded = samples.lock().unwrap();
+    assert!(!recorded.is_empty(), "expected JobProgress events");
+
+    let combined = download_total + unpacked_total;
+    assert!(
+        recorded.iter().all(|s| s.total_bytes != combined),
+        "total_bytes must never be download + unpacked ({combined}): {recorded:?}"
+    );
+
+    let first_extract_idx = recorded
+        .iter()
+        .position(|s| s.total_bytes == unpacked_total)
+        .expect("expected transition to unpacked_size_bytes during extract phase");
+
+    assert!(
+        first_extract_idx > 0,
+        "expected at least one download-phase progress event before extract phase"
+    );
+    assert!(
+        recorded[..first_extract_idx]
+            .iter()
+            .all(|s| s.total_bytes == download_total),
+        "all download-phase events must have total_bytes == download_size_bytes"
+    );
+    assert!(
+        recorded[first_extract_idx..]
+            .iter()
+            .all(|s| s.total_bytes == unpacked_total),
+        "all extract-phase events must have total_bytes == unpacked_size_bytes"
+    );
+
+    let last = recorded.last().unwrap();
+    assert_eq!(last.total_bytes, unpacked_total);
+    assert!((last.progress - 1.0).abs() < f32::EPSILON);
 }
