@@ -12,6 +12,7 @@ pub struct JobControl {
     paused: AtomicBool,
     cancelled: AtomicBool,
     started: AtomicBool,
+    shutting_down: AtomicBool,
     notify: tokio::sync::Notify,
 }
 
@@ -26,6 +27,14 @@ impl JobControl {
 
     pub fn is_started(&self) -> bool {
         self.started.load(Ordering::Acquire)
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub fn set_shutting_down(&self) {
+        self.shutting_down.store(true, Ordering::Release);
     }
 
     pub fn mark_started(&self) {
@@ -168,6 +177,18 @@ impl QueueCoordinator {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         for ctrl in controls.values() {
             ctrl.cancel();
+        }
+    }
+
+    /// Pauses all currently registered `JobControl` handles for graceful shutdown without cancelling them.
+    pub fn pause_all_for_shutdown(&self) {
+        let controls = self
+            .controls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for ctrl in controls.values() {
+            ctrl.set_shutting_down();
+            ctrl.set_paused(true);
         }
     }
 
@@ -398,7 +419,9 @@ impl QueueCoordinator {
             let mut job = guard.running.take()?;
             job.speed_bps = 0;
             let pid = job.id.clone();
-            guard.queued.push(job);
+            if !guard.queued.iter().any(|q| q.id == pid) {
+                guard.queued.push(job);
+            }
             (pid, guard.clone())
         };
         self.requeue_on_pause
@@ -490,9 +513,37 @@ impl QueueCoordinator {
                     guard.completed.clear();
                 }
                 QueueCommand::Prioritize(job_id) => {
-                    if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
+                    if guard.running.as_ref().is_some_and(|r| r.id == job_id) {
+                        return Ok(());
+                    }
+                    let moved = if let Some(pos) = guard.queued.iter().position(|j| j.id == job_id) {
                         let job = guard.queued.remove(pos);
                         guard.queued.insert(0, job);
+                        true
+                    } else if let Some(pos) = guard.paused_jobs.iter().position(|j| j.id == job_id) {
+                        let job = guard.paused_jobs.remove(pos);
+                        guard.queued.insert(0, job);
+                        if let Some(ctrl) = self.get_control(&job_id) {
+                            ctrl.set_paused(false);
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if moved && let Some(mut old_running) = guard.running.take() {
+                        old_running.speed_bps = 0;
+                        let pid = old_running.id.clone();
+                        if !guard.queued.iter().any(|q| q.id == pid) {
+                            let insert_at = usize::from(!guard.queued.is_empty());
+                            guard.queued.insert(insert_at, old_running);
+                        }
+                        self.requeue_on_pause
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .insert(pid.clone());
+                        if let Some(ctrl) = self.get_control(&pid) {
+                            ctrl.set_paused(true);
+                        }
                     }
                 }
                 QueueCommand::Reorder(order) => {
@@ -789,5 +840,83 @@ mod tests {
         tokio::task::yield_now().await;
         ctrl.cancel();
         assert!(!handle2.await.unwrap());
+    }
+
+    #[test]
+    fn test_pause_all_for_shutdown_sets_paused_without_cancel() {
+        let coord = QueueCoordinator::new();
+        let emit = |_: BackendEvent| {};
+        let j1 = sample_job("job-1", "One");
+        let j2 = sample_job("job-2", "Two");
+        let c1 = coord.register_control(&j1.id);
+        let c2 = coord.register_control(&j2.id);
+        coord.start(j1, &emit);
+        coord.enqueue(vec![j2], &emit);
+
+        coord.pause_all_for_shutdown();
+        assert!(c1.is_paused());
+        assert!(c1.is_shutting_down());
+        assert!(!c1.is_cancelled());
+        assert!(c2.is_paused());
+        assert!(c2.is_shutting_down());
+        assert!(!c2.is_cancelled());
+    }
+
+    #[test]
+    fn test_spam_prioritize_and_stale_reorder_never_drop_queued_jobs() {
+        let coord = QueueCoordinator::new();
+        let emit = |_: BackendEvent| {};
+
+        let j1 = sample_job("job-1", "One");
+        let j2 = sample_job("job-2", "Two");
+        let j3 = sample_job("job-3", "Three");
+        let c1 = coord.register_control(&j1.id);
+        let c2 = coord.register_control(&j2.id);
+        let c3 = coord.register_control(&j3.id);
+
+        coord.enqueue(vec![j1.clone(), j2.clone(), j3.clone()], &emit);
+        assert!(coord.try_acquire_slot_for_job(&j1.id, &j1, &emit));
+        assert_eq!(coord.snapshot().running.as_ref().unwrap().id, "job-1");
+
+        // Spam Prioritize on already-running job-1 -> must be a no-op
+        coord
+            .handle_command(QueueCommand::Prioritize("job-1".into()), &emit)
+            .expect("prioritize running job-1");
+        assert_eq!(coord.snapshot().running.as_ref().unwrap().id, "job-1");
+        assert!(!c1.is_paused());
+
+        // Spam Prioritize on job-3 -> job-3 moves to queued[0], job-1 is preempted to queued[1]
+        coord
+            .handle_command(QueueCommand::Prioritize("job-3".into()), &emit)
+            .expect("prioritize job-3");
+        assert!(c1.is_paused());
+        assert!(coord.take_requeue_on_pause(&j1.id));
+        let snap = coord.snapshot();
+        assert!(snap.running.is_none());
+        let ids: Vec<_> = snap.queued.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, vec!["job-3", "job-1", "job-2"]);
+
+        // Pause job-2, then Prioritize paused job-2 -> moves from paused_jobs to queued[0]
+        coord
+            .handle_command(QueueCommand::Pause("job-2".into()), &emit)
+            .expect("pause job-2");
+        assert!(c2.is_paused());
+        coord
+            .handle_command(QueueCommand::Prioritize("job-2".into()), &emit)
+            .expect("prioritize paused job-2");
+        assert!(!c2.is_paused());
+        let snap = coord.snapshot();
+        assert!(snap.paused_jobs.is_empty());
+        let ids: Vec<_> = snap.queued.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, vec!["job-2", "job-3", "job-1"]);
+
+        // Stale UI Reorder with only ["job-3"] must NOT drop job-2 or job-1
+        coord
+            .handle_command(QueueCommand::Reorder(vec!["job-3".into()]), &emit)
+            .expect("stale reorder");
+        let snap = coord.snapshot();
+        let ids: Vec<_> = snap.queued.iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, vec!["job-3", "job-2", "job-1"]);
+        assert!(!c3.is_cancelled());
     }
 }

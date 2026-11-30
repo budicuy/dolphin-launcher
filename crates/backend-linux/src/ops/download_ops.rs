@@ -337,11 +337,6 @@ impl LinuxBackend {
             {
                 return resume_job_with_preempt(&inner, job_id, install_id);
             }
-            if let QueueCommand::Prioritize(ref job_id) = cmd {
-                inner
-                    .queue
-                    .preempt_running_to_queued(job_id, &|ev| inner.emit(ev));
-            }
             let cancel_without_worker_install_id = match &cmd {
                 QueueCommand::Cancel(job_id) if !inner.queue.has_control(job_id) => {
                     job_id.strip_prefix("game:").map(ToOwned::to_owned)
@@ -358,10 +353,7 @@ impl LinuxBackend {
             if res.is_ok()
                 && let Some(install_id) = cancel_without_worker_install_id
             {
-                game_downloader::remove_download_state(
-                    &inner.config.dirs.downloads_state_dir(),
-                    &install_id,
-                );
+                cleanup_cancelled_install(&inner, &install_id, false);
             }
             if notify_slots {
                 inner.download_slots.notify.notify_waiters();
@@ -594,6 +586,47 @@ pub(crate) fn spawn_game_download_task(
     );
 }
 
+fn cleanup_cancelled_install(
+    inner: &Arc<LinuxBackendInner>,
+    install_id: &str,
+    force_remove_fresh: bool,
+) {
+    game_downloader::cleanup_persisted_state_on_cancel(
+        &inner.config.dirs.downloads_state_dir(),
+        install_id,
+    );
+    let removed = {
+        let mut guard = inner
+            .schema
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let should_remove = guard
+            .installs
+            .iter()
+            .find(|i| i.id == install_id)
+            .is_some_and(|inst| force_remove_fresh || inst.installed_version == "0.0.0");
+        if should_remove {
+            guard.installs.retain(|i| i.id != install_id);
+            if guard.selected_install_id.as_deref() == Some(install_id) {
+                guard.selected_install_id = guard.installs.first().map(|i| i.id.clone());
+            }
+            let _ = inner.store.save_atomic(&guard);
+            let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
+            Some((cards, selected_details))
+        } else {
+            None
+        }
+    };
+    if let Some((cards, selected_details)) = removed {
+        let catalog = inner.build_catalog(&cards);
+        inner.emit(BackendEvent::LibrarySynced(cards));
+        inner.emit(BackendEvent::CatalogSynced(catalog));
+        if let Some(details) = selected_details {
+            inner.emit(BackendEvent::InstallSelected(details));
+        }
+    }
+}
+
 fn spawn_game_download_task_with_control(
     inner: Arc<LinuxBackendInner>,
     install_id: String,
@@ -631,11 +664,14 @@ fn spawn_game_download_task_with_control(
         };
         inner.queue.enqueue(vec![qjob.clone()], &|ev| inner.emit(ev));
 
+        let is_fresh = mode == game_downloader::GameDownloadMode::FreshInstall;
         loop {
             if !ctrl.wait_if_paused().await {
+                cleanup_cancelled_install(&inner, &install_id, is_fresh);
                 inner
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
                 return;
             }
             loop {
@@ -643,9 +679,11 @@ fn spawn_game_download_task_with_control(
                 tokio::pin!(notified);
                 notified.as_mut().enable();
                 if ctrl.is_cancelled() {
+                    cleanup_cancelled_install(&inner, &install_id, is_fresh);
                     inner
                         .queue
                         .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                    inner.download_slots.notify.notify_waiters();
                     return;
                 }
                 if ctrl.is_paused() {
@@ -660,6 +698,34 @@ fn spawn_game_download_task_with_control(
                 notified.await;
             }
             if ctrl.is_paused() {
+                if ctrl.is_shutting_down() {
+                    break;
+                }
+                if inner.queue.take_requeue_on_pause(&job_id) {
+                    ctrl.set_paused(false);
+                }
+                continue;
+            }
+
+            let Ok(_exec_permit) = inner.download_slots.execution_gate.clone().acquire_owned().await
+            else {
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                return;
+            };
+            if ctrl.is_cancelled() {
+                cleanup_cancelled_install(&inner, &install_id, is_fresh);
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
+                return;
+            }
+            if ctrl.is_paused() {
+                if ctrl.is_shutting_down() {
+                    break;
+                }
                 if inner.queue.take_requeue_on_pause(&job_id) {
                     ctrl.set_paused(false);
                 }
@@ -679,23 +745,54 @@ fn spawn_game_download_task_with_control(
                     .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id))
             };
 
-            let plan_res = match mode {
-                game_downloader::GameDownloadMode::PackInstall
-                | game_downloader::GameDownloadMode::PackRepair => {
-                    let pkg = selected_components.first().map(String::as_str).unwrap_or("");
-                    crate::game_cdn::resolve_pack_only(&inner.http, &spec, pkg)
-                        .await
-                        .map(game_downloader::DownloadPlan::from_unified)
+            let plan_res = tokio::select! {
+                _ = ctrl.cancelled() => {
+                    cleanup_cancelled_install(&inner, &install_id, is_fresh);
+                    inner
+                        .queue
+                        .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                    inner.download_slots.notify.notify_waiters();
+                    return;
                 }
-                game_downloader::GameDownloadMode::VerifyCoreOnly => {
-                    crate::game_cdn::resolve_release(&inner.http, &spec, &[])
-                        .await
-                        .map(game_downloader::DownloadPlan::from_unified)
-                }
-                _ => crate::game_cdn::resolve_release(&inner.http, &spec, &selected_components)
-                    .await
-                    .map(game_downloader::DownloadPlan::from_unified),
+                res = async {
+                    match mode {
+                        game_downloader::GameDownloadMode::PackInstall
+                        | game_downloader::GameDownloadMode::PackRepair => {
+                            let pkg = selected_components.first().map(String::as_str).unwrap_or("");
+                            crate::game_cdn::resolve_pack_only(&inner.http, &spec, pkg)
+                                .await
+                                .map(game_downloader::DownloadPlan::from_unified)
+                        }
+                        game_downloader::GameDownloadMode::VerifyCoreOnly => {
+                            crate::game_cdn::resolve_release(&inner.http, &spec, &[])
+                                .await
+                                .map(game_downloader::DownloadPlan::from_unified)
+                        }
+                        _ => crate::game_cdn::resolve_release(&inner.http, &spec, &selected_components)
+                            .await
+                            .map(game_downloader::DownloadPlan::from_unified),
+                    }
+                } => res,
             };
+
+            if ctrl.is_cancelled() {
+                cleanup_cancelled_install(&inner, &install_id, is_fresh);
+                inner
+                    .queue
+                    .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                inner.download_slots.notify.notify_waiters();
+                return;
+            }
+            if ctrl.is_paused() {
+                if ctrl.is_shutting_down() {
+                    break;
+                }
+                if inner.queue.take_requeue_on_pause(&job_id) {
+                    ctrl.set_paused(false);
+                }
+                inner.download_slots.notify.notify_waiters();
+                continue;
+            }
 
             let plan = match plan_res {
                 Ok(p) => p,
@@ -829,6 +926,9 @@ fn spawn_game_download_task_with_control(
                 break;
             }
             Ok(game_downloader::DownloadJobOutcome::Paused) => {
+                if ctrl.is_shutting_down() {
+                    break;
+                }
                 if inner.queue.take_requeue_on_pause(&job_id) {
                     ctrl.set_paused(false);
                 }
@@ -840,28 +940,7 @@ fn spawn_game_download_task_with_control(
                     .queue
                     .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
                 inner.download_slots.notify.notify_waiters();
-                if mode == game_downloader::GameDownloadMode::FreshInstall {
-                    let cards = {
-                        let mut guard = inner
-                            .schema
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
-                        guard.installs.retain(|i| i.id != install_id);
-                        if guard.selected_install_id.as_deref() == Some(&install_id) {
-                            guard.selected_install_id =
-                                guard.installs.first().map(|i| i.id.clone());
-                        }
-                        let _ = inner.store.save_atomic(&guard);
-                        guard
-                            .installs
-                            .iter()
-                            .map(|i| i.to_card(&i.installed_version))
-                            .collect::<Vec<_>>()
-                    };
-                    let catalog = inner.build_catalog(&cards);
-                    inner.emit(BackendEvent::LibrarySynced(cards));
-                    inner.emit(BackendEvent::CatalogSynced(catalog));
-                }
+                cleanup_cancelled_install(&inner, &install_id, is_fresh);
                 inner.emit(BackendEvent::info_toast(format!(
                     "Cancelled download for {}",
                     spec.title

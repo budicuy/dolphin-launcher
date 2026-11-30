@@ -44,7 +44,15 @@ pub struct LinuxBackend {
 
 impl Drop for LinuxBackend {
     fn drop(&mut self) {
-        self.inner.queue.cancel_all();
+        let running_id = self.inner.queue.snapshot().running.map(|r| r.id);
+        self.inner.queue.pause_all_for_shutdown();
+        self.inner.download_slots.notify.notify_waiters();
+        if let Some(ref rid) = running_id {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            while self.inner.queue.has_control(rid) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
         if let Some(mut session) = self
             .inner
             .active_launch_handle

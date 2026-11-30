@@ -8,12 +8,14 @@ use crate::*;
 /// Internal shared state of [`LinuxBackend`].
 pub(crate) struct DownloadSlotCoordinator {
     pub(crate) notify: tokio::sync::Notify,
+    pub(crate) execution_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl DownloadSlotCoordinator {
     pub(crate) fn new() -> Self {
         Self {
             notify: tokio::sync::Notify::new(),
+            execution_gate: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 }

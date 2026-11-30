@@ -137,6 +137,18 @@ pub(crate) fn cleanup_on_cancel(
     let _ = std::fs::remove_file(state_file_path(state_dir, &state.install_id));
 }
 
+/// Cleans up partial/created files, temp directories, and persisted state for a cancelled `install_id`.
+pub fn cleanup_persisted_state_on_cancel(state_dir: &Path, install_id: &str) {
+    let path = state_file_path(state_dir, install_id);
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(st) = serde_json::from_str::<PersistedDownloadState>(&raw)
+    {
+        cleanup_on_cancel(state_dir, &st.install_dir, &st);
+    } else {
+        remove_download_state(state_dir, install_id);
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct MeterCheckpoint {
     at: Instant,
@@ -447,6 +459,9 @@ pub async fn run_game_download_job_with_shared(
         });
 
     save_state(state_dir, &initial_state)?;
+    if ctrl.is_paused() || ctrl.is_shutting_down() {
+        return Ok(DownloadJobOutcome::Paused);
+    }
     let state = Arc::new(Mutex::new(initial_state));
     let rate_limiter = Some(rate_limiter);
     let total_bytes = plan.total_bytes();
@@ -568,13 +583,13 @@ pub async fn run_game_download_job_with_shared(
         }
     }
 
-    if ctrl.is_cancelled() {
+    if ctrl.is_cancelled() && !ctrl.is_shutting_down() {
         let snapshot = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
         cleanup_on_cancel(state_dir, install_dir, &snapshot);
         return Ok(DownloadJobOutcome::Cancelled);
     }
 
-    if ctrl.is_paused() {
+    if ctrl.is_paused() || ctrl.is_shutting_down() {
         let snapshot = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
         save_state(state_dir, &snapshot)?;
         return Ok(DownloadJobOutcome::Paused);
