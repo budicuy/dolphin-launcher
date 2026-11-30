@@ -11,7 +11,7 @@
   "endpoint": "https://ntecdn1.perfectworld.com/clientRes",
   "fallback_endpoint": "https://ntecdn2.perfectworld.com/clientRes",
   "media": {
-    "image": "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/4508340/0a349b617ad41d2569419e62bc3d3f8192fe6a31/header.jpg"
+    "image": "https://ntecdn2.perfectworld.com/hd/publish_PC/launcher/1.0.8.1102_4/ResFilesM/3000001/bgimgs/bg_0.png.zip"
   },
   "overview": {
     "publisher": "Perfect World Games / Hotta Studio",

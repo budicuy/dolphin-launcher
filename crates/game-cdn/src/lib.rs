@@ -5,6 +5,7 @@ pub mod http;
 pub mod kuro;
 pub mod patcher_xml0;
 pub mod perfectworld;
+pub mod perfectworld_launcher;
 pub mod sophon;
 
 use std::path::Path;
@@ -13,6 +14,12 @@ use dolphin_domain::{
     BackendError, GameManifestSpec, ManifestProviderKind, MediaAssetInfo, OptionalPackageInfo,
 };
 
+pub use perfectworld_launcher::{
+    DEFAULT_NTE_LAUNCHER_VERSION_URLS, NteLauncherFileEntry, NteLauncherManifest,
+    NteLauncherSyncOutcome, NteLauncherSyncReport, derive_launcher_version_urls,
+    parse_all_files_xml, parse_version_ini, resolve_nte_launcher_background_url,
+    resolve_nte_launcher_manifest, sync_nte_launcher_runtime,
+};
 pub use sophon::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
