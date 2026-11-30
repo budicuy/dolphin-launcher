@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use dolphin_domain::{BackendError, PrefixEntryInfo};
 use dolphin_storage::{
-    calculate_dir_size_bytes, is_safe_user_subdir_for_removal, normalize_path, ConfigFileSchema,
-    LinuxDirs,
+    atomic_write_bytes, calculate_dir_size_bytes, is_safe_user_subdir_for_removal, normalize_path,
+    ConfigFileSchema, LinuxDirs,
 };
 
 /// Zero-sized facade exposing Wine/Proton prefix operations.
@@ -314,9 +314,112 @@ pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
     }
 }
 
+fn upsert_wine_reg_dword(content: &str, section: &str, key: &str, value: u32) -> String {
+    let section_bracket = format!("[{section}]");
+    let section_lower = section_bracket.to_ascii_lowercase();
+    let key_prefix = format!("\"{key}\"=");
+    let key_prefix_lower = key_prefix.to_ascii_lowercase();
+    let desired_line = format!("\"{key}\"=dword:{value:08x}");
+
+    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
+    let mut section_start: Option<usize> = None;
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == section_lower
+            || lower
+                .strip_prefix(&section_lower)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+        {
+            section_start = Some(idx);
+            break;
+        }
+    }
+
+    if let Some(start) = section_start {
+        let mut end = lines.len();
+        for (idx, line) in lines.iter().enumerate().skip(start + 1) {
+            if line.trim_start().starts_with('[') {
+                end = idx;
+                break;
+            }
+        }
+        for line in &mut lines[start + 1..end] {
+            if line.trim_start().to_ascii_lowercase().starts_with(&key_prefix_lower) {
+                *line = desired_line;
+                let mut out = lines.join("\n");
+                if content.ends_with('\n') {
+                    out.push('\n');
+                }
+                return out;
+            }
+        }
+        let mut insert_at = end;
+        while insert_at > start + 1 && lines[insert_at - 1].trim().is_empty() {
+            insert_at -= 1;
+        }
+        lines.insert(insert_at, desired_line);
+        let mut out = lines.join("\n");
+        if content.ends_with('\n') {
+            out.push('\n');
+        }
+        return out;
+    }
+
+    let mut out = content.to_string();
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.is_empty() && !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str(&section_bracket);
+    out.push('\n');
+    out.push_str(&desired_line);
+    out.push('\n');
+    out
+}
+
+/// Ensures Wine's `explorer.exe` does not show the floating Win32 system tray fallback bar
+/// for background launcher processes (e.g. NTE's `NTEGlobalGame.exe`) by setting standard
+/// Windows/Wine registry policy values in `<wineprefix>/user.reg`.
+///
+/// Returns `Ok(true)` if `user.reg` was updated, or `Ok(false)` if already configured or
+/// `user.reg` has not been created yet.
+pub fn ensure_wine_systray_hidden(wineprefix: &Path) -> Result<bool, BackendError> {
+    let user_reg = wineprefix.join("user.reg");
+    if !user_reg.is_file() {
+        return Ok(false);
+    }
+    let original = fs::read_to_string(&user_reg).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to read Wine user.reg at {}: {e}",
+            user_reg.display()
+        ))
+    })?;
+    let updated = upsert_wine_reg_dword(
+        &original,
+        r"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+        "NoTrayItemsDisplay",
+        1,
+    );
+    let updated = upsert_wine_reg_dword(&updated, r"Software\\Wine\\Explorer", "ShowSystray", 0);
+    if updated == original {
+        return Ok(false);
+    }
+    atomic_write_bytes(&user_reg, updated.as_bytes()).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to write Wine user.reg at {}: {e}",
+            user_reg.display()
+        ))
+    })?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::game_appdata_subpaths;
+    use super::{ensure_wine_systray_hidden, game_appdata_subpaths};
 
     #[test]
     fn nte_appdata_subpaths_include_nteglobalgame() {
@@ -324,5 +427,38 @@ mod tests {
         assert!(paths.contains(&"AppData/Local/HT"));
         assert!(paths.contains(&"AppData/Local/Temp/HT"));
         assert!(paths.contains(&"AppData/Local/NTEGlobalGame"));
+    }
+
+    #[test]
+    fn ensure_wine_systray_hidden_appends_updates_and_is_idempotent() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        // Missing user.reg -> safe no-op.
+        assert!(!ensure_wine_systray_hidden(tmp.path()).expect("missing user.reg"));
+
+        let user_reg = tmp.path().join("user.reg");
+        let initial = concat!(
+            "WINE REGISTRY Version 2\n",
+            "\n",
+            "[Software\\\\Wine\\\\Explorer] 1796017810\n",
+            "#time=1dd7c6dad41c064\n",
+            "\"ShowSystray\"=dword:00000001\n",
+            "\n",
+            "[Volatile Environment] 1795563839\n",
+            "\"USERNAME\"=\"steamuser\"\n",
+        );
+        std::fs::write(&user_reg, initial).expect("write user.reg");
+
+        // First call updates existing ShowSystray and appends Policies\\Explorer section.
+        assert!(ensure_wine_systray_hidden(tmp.path()).expect("first apply"));
+        let updated = std::fs::read_to_string(&user_reg).expect("read updated user.reg");
+        assert!(updated.contains("\"ShowSystray\"=dword:00000000"));
+        assert!(!updated.contains("\"ShowSystray\"=dword:00000001"));
+        assert!(updated.contains("[Software\\\\Microsoft\\\\Windows\\\\CurrentVersion\\\\Policies\\\\Explorer]"));
+        assert!(updated.contains("\"NoTrayItemsDisplay\"=dword:00000001"));
+        assert!(updated.contains("\"USERNAME\"=\"steamuser\""));
+
+        // Second call is a no-op (idempotent).
+        assert!(!ensure_wine_systray_hidden(tmp.path()).expect("second apply"));
     }
 }

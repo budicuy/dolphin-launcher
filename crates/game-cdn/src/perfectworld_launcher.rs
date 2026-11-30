@@ -441,7 +441,7 @@ fn file_matches_entry(path: &Path, entry: &NteLauncherFileEntry) -> Result<bool,
     if !meta.is_file() || meta.len() != entry.size {
         return Ok(false);
     }
-    if entry.md5.is_empty() {
+    if entry.size == 0 || entry.md5.is_empty() {
         return Ok(true);
     }
     let bytes = fs::read(path).map_err(|e| {
@@ -662,7 +662,16 @@ where
                     &entry_for_extract.rel_path,
                     entry_for_extract.size,
                 )?;
-                if !entry_for_extract.md5.is_empty()
+                if extracted.len() as u64 != entry_for_extract.size {
+                    return Err(BackendError::Validation(format!(
+                        "Extracted size mismatch for {} (expected {} bytes, got {})",
+                        entry_for_extract.rel_path,
+                        entry_for_extract.size,
+                        extracted.len()
+                    )));
+                }
+                if entry_for_extract.size > 0
+                    && !entry_for_extract.md5.is_empty()
                     && md5_hex(&extracted) != entry_for_extract.md5
                 {
                     return Err(BackendError::Validation(format!(
