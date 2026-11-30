@@ -322,6 +322,8 @@ async fn sync_media_staged_extracts_zipped_png_and_prunes_old_jpg() {
         .into_iter()
         .find(|s| s.game_id == "nte")
         .unwrap();
+    spec.endpoint_url = base.clone();
+    spec.secondary_endpoint_url = None;
     spec.media_endpoint_url = None;
     spec.media_image_url = Some(format!("{base}/bg_0.png.zip"));
 
@@ -394,6 +396,8 @@ async fn sync_media_staged_rejects_corrupt_zip_without_overwriting_existing_cach
         .into_iter()
         .find(|s| s.game_id == "nte")
         .unwrap();
+    spec.endpoint_url = base.clone();
+    spec.secondary_endpoint_url = None;
     spec.media_endpoint_url = None;
     spec.media_image_url = Some(format!("{base}/bad.png.zip"));
 

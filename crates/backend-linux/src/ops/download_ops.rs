@@ -878,11 +878,8 @@ fn spawn_game_download_task_with_control(
                 match sync_res {
                     Ok(crate::game_cdn::perfectworld_launcher::NteLauncherSyncOutcome::Completed(_)) => {}
                     Ok(crate::game_cdn::perfectworld_launcher::NteLauncherSyncOutcome::Interrupted) => {
-                        inner
-                            .queue
-                            .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
                         inner.download_slots.notify.notify_waiters();
-                        return;
+                        continue;
                     }
                     Err(err) => {
                         inner
