@@ -1,4 +1,4 @@
-pub mod detail_morph;
+pub mod detail_view;
 pub mod drawers;
 pub mod guide_bar;
 pub mod home_carousel;
@@ -45,8 +45,8 @@ use crate::home_stage::BackgroundStage;
 use crate::popups::download_wizard::DownloadGameModal;
 use crate::popups::game_settings::{EmbeddedNavOutcome, GameSettingsModal};
 
-use self::detail_morph::{
-    DetailFocusZone, DetailMorphProps, render_detail_morph, should_show_import_button,
+use self::detail_view::{
+    DetailFocusZone, DetailViewProps, render_detail_view, should_show_import_button,
 };
 use self::drawers::{
     render_downloads_drawer, render_notifications_drawer, render_settings_drawer,
@@ -159,6 +159,10 @@ fn resolve_focused_index_for_library(
         return Some(idx);
     }
     None
+}
+
+fn should_snap_focus_from_library(current_idx: usize, resolved_idx: usize) -> bool {
+    current_idx != resolved_idx
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,9 +430,9 @@ impl GamepadShell {
         self.is_launch_pending = false;
         self.is_checking_update = false;
         self.checking_update_install_id = None;
-        self.prev_focused_index = 0;
         let lib_snapshot = self.library.read(cx).0.clone();
         self.sync_focused_index_from_library(&lib_snapshot);
+        self.prev_focused_index = self.controller.focused_index();
         self.morph_timer_task = None;
         self.closing_drawer = None;
         self.drawer_timer_task = None;
@@ -444,7 +448,9 @@ impl GamepadShell {
             self.prev_focused_index = 0;
             return;
         }
-        if let Some(idx) = resolve_focused_index_for_library(&cards, lib) {
+        if let Some(idx) = resolve_focused_index_for_library(&cards, lib)
+            && should_snap_focus_from_library(self.controller.focused_index(), idx)
+        {
             self.controller.set_focused_index(idx, cards.len());
             self.prev_focused_index = self.controller.focused_index();
         }
@@ -1661,8 +1667,8 @@ impl Render for GamepadShell {
 
                         let import_gid_installed = install.game_id.clone();
 
-                        root = root.child(render_detail_morph(
-                            DetailMorphProps {
+                        root = root.child(render_detail_view(
+                            DetailViewProps {
                                 phase: morph_phase,
                                 morph_gen: self.morph_gen,
                                 origin_rect,
@@ -1787,8 +1793,8 @@ impl Render for GamepadShell {
                         );
                         let import_gid = game.id.clone();
 
-                        root = root.child(render_detail_morph(
-                            DetailMorphProps {
+                        root = root.child(render_detail_view(
+                            DetailViewProps {
                                 phase: morph_phase,
                                 morph_gen: self.morph_gen,
                                 origin_rect,
@@ -2280,5 +2286,11 @@ mod tests {
             speed_bps: 10,
         });
         assert_eq!(compute_download_ring_progress(&queue), Some(0.42));
+    }
+
+    #[test]
+    fn library_sync_does_not_clobber_active_carousel_slide_when_index_matches() {
+        assert!(!should_snap_focus_from_library(1, 1));
+        assert!(should_snap_focus_from_library(0, 2));
     }
 }

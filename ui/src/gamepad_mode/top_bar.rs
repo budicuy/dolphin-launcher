@@ -67,13 +67,6 @@ pub fn render_top_bar(
                                             .object_fit(ObjectFit::Contain),
                                     ),
                             )
-                            // Separate blur overlay node without `.opacity(...)` on the blur node itself.
-                            .child(
-                                div()
-                                    .absolute()
-                                    .inset_0()
-                                    .backdrop_blur(gpui::Pixels::from(12.0 * p)),
-                            )
                         },
                     )
                     .into_any_element(),
