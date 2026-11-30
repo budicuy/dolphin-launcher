@@ -664,7 +664,14 @@ impl HomeOverlaysView {
                 });
             }));
         buttons_row = buttons_row.child(settings_gear_btn);
-        buttons_row = buttons_row.child(self.check_update_tooltip.clone());
+        let is_local_game = self
+            .library
+            .read(cx)
+            .active_install()
+            .is_some_and(|card| card.is_local_game);
+        if !is_local_game {
+            buttons_row = buttons_row.child(self.check_update_tooltip.clone());
+        }
 
         let icon_color = if presentation.disabled {
             t.colors.text_muted

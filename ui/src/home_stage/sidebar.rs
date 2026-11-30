@@ -10,7 +10,7 @@ use gpui::{
     Styled, Window, div,
 };
 use dolphin_backend_api::LauncherBackend;
-use dolphin_domain::InstallId;
+use dolphin_domain::{ActivePopup, InstallId, MainView};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::ThemeExt;
@@ -57,6 +57,8 @@ pub struct Sidebar {
     library: Entity<LibraryEntity>,
     navigation: Entity<NavigationEntity>,
     install_context_menu: Entity<InstallContextMenu>,
+    library_btn_tooltip: Entity<TooltipWrapper>,
+    add_local_btn_tooltip: Entity<TooltipWrapper>,
     card_tooltips: HashMap<String, Entity<TooltipWrapper>>,
 }
 
@@ -69,11 +71,150 @@ impl Sidebar {
         install_context_menu: Entity<InstallContextMenu>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let nav_for_lib_btn = navigation.clone();
+        let lib_for_lib_btn = library.clone();
+        let library_btn_tooltip = cx.new(|_| {
+            TooltipWrapper::new(
+                move |_, cx| {
+                    let t = *cx.tokens();
+                    let is_active = nav_for_lib_btn.read(cx).main_view == MainView::Library;
+                    let cell_size = t.scale.pixels(7.0);
+                    let cell_gap = t.scale.pixels(3.0);
+                    let cell_color = if is_active {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.text_primary
+                    };
+
+                    let mut btn = div()
+                        .id("sidebar_library_btn")
+                        .size(t.scale.sidebar_item_size())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(t.radius.md)
+                        .cursor_pointer();
+
+                    if is_active {
+                        btn = btn
+                            .bg(t.colors.bg_surface_elevated)
+                            .border_2()
+                            .border_color(t.colors.accent_primary);
+                    } else {
+                        btn = btn
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .hover(|s| {
+                                s.bg(t.colors.bg_surface_hover)
+                                    .border_color(t.colors.border_focus)
+                            });
+                    }
+
+                    let grid_icon = div()
+                        .flex()
+                        .flex_col()
+                        .gap(cell_gap)
+                        .child(
+                            div()
+                                .flex()
+                                .gap(cell_gap)
+                                .child(div().size(cell_size).rounded(t.radius.xs).bg(cell_color))
+                                .child(div().size(cell_size).rounded(t.radius.xs).bg(cell_color)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap(cell_gap)
+                                .child(div().size(cell_size).rounded(t.radius.xs).bg(cell_color))
+                                .child(div().size(cell_size).rounded(t.radius.xs).bg(cell_color)),
+                        );
+
+                    let nav_click = nav_for_lib_btn.clone();
+                    let lib_click = lib_for_lib_btn.clone();
+                    btn.child(grid_icon).on_click(move |_, _, cx| {
+                        let can_show_stage = {
+                            let lib = lib_click.read(cx);
+                            !lib.installs.is_empty()
+                                || lib.active_install_id.is_some()
+                                || lib.selected_catalog_game_id.is_some()
+                        };
+                        NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
+                            if nav.main_view == MainView::Library && can_show_stage {
+                                nav.show_game_stage();
+                            } else {
+                                nav.open_library();
+                            }
+                        });
+                    })
+                },
+                "Library",
+            )
+            .placement(TooltipPlacement::Right)
+        });
+
+        let nav_for_add_btn = navigation.clone();
+        let add_local_btn_tooltip = cx.new(|_| {
+            TooltipWrapper::new(
+                move |_, cx| {
+                    let t = *cx.tokens();
+                    let nav_click = nav_for_add_btn.clone();
+                    div()
+                        .id("sidebar_add_local_game_btn")
+                        .size(t.scale.sidebar_item_size())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(t.radius.md)
+                        .bg(t.colors.bg_surface)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .cursor_pointer()
+                        .hover(|s| {
+                            s.bg(t.colors.bg_surface_hover)
+                                .border_color(t.colors.border_focus)
+                        })
+                        .child(
+                            div()
+                                .relative()
+                                .size(t.scale.icon_md())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .w(t.scale.icon_md())
+                                        .h(t.scale.pixels(2.0))
+                                        .rounded(t.radius.full)
+                                        .bg(t.colors.text_primary),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .w(t.scale.pixels(2.0))
+                                        .h(t.scale.icon_md())
+                                        .rounded(t.radius.full)
+                                        .bg(t.colors.text_primary),
+                                ),
+                        )
+                        .on_click(move |_, _, cx| {
+                            NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
+                                nav.open_popup(ActivePopup::AddLocalGame);
+                            });
+                        })
+                },
+                "Add Local Game",
+            )
+            .placement(TooltipPlacement::Right)
+        });
+
         let mut sidebar = Self {
             backend,
             library: library.clone(),
             navigation: navigation.clone(),
             install_context_menu,
+            library_btn_tooltip,
+            add_local_btn_tooltip,
             card_tooltips: HashMap::new(),
         };
 
@@ -85,12 +226,18 @@ impl Sidebar {
         })
         .detach();
 
-        cx.observe(&navigation, |_, _, cx| {
+        cx.observe(&navigation, |this, _, cx| {
+            this.library_btn_tooltip.update(cx, |_, cx| cx.notify());
+            for tip in this.card_tooltips.values() {
+                tip.update(cx, |_, cx| cx.notify());
+            }
             cx.notify();
         })
         .detach();
 
         cx.observe_global::<DesignTokens>(|this, cx| {
+            this.library_btn_tooltip.update(cx, |_, cx| cx.notify());
+            this.add_local_btn_tooltip.update(cx, |_, cx| cx.notify());
             for tip in this.card_tooltips.values() {
                 tip.update(cx, |_, cx| cx.notify());
             }
@@ -128,7 +275,10 @@ impl Sidebar {
                     let (is_installed, is_active, display_name, drag_idx, icon_path, active_iid) =
                         if let Some(pos) = resolved_install {
                             let card = &lib_read.installs[pos];
-                            let active = lib_read.active_install_id.as_ref() == Some(&card.id);
+                            let in_game_stage =
+                                navigation.read(cx).main_view == MainView::GameStage;
+                            let active =
+                                in_game_stage && lib_read.active_install_id.as_ref() == Some(&card.id);
                             let icon = lib_read.icon_for_install(&card.id);
                             (
                                 true,
@@ -140,7 +290,10 @@ impl Sidebar {
                             )
                         } else {
                             let cat = lib_read.catalog.iter().find(|g| g.id == game_id);
-                            let active = lib_read.active_install_id.is_none()
+                            let in_game_stage =
+                                navigation.read(cx).main_view == MainView::GameStage;
+                            let active = in_game_stage
+                                && lib_read.active_install_id.is_none()
                                 && lib_read.selected_catalog_game_id.as_deref()
                                     == Some(game_id.as_str());
                             let icon = pick_game_icon_path([cat.and_then(|g| g.icon_url.as_deref())]);
@@ -196,9 +349,13 @@ impl Sidebar {
                     // Left Click -> Switch directly to game page (installed or uninstalled)
                     let backend_click = Arc::clone(&backend);
                     let lib_click = library.clone();
+                    let nav_click = navigation.clone();
                     let gid_click = game_id.clone();
                     let iid_click = active_iid.clone();
                     card_item = card_item.on_click(move |_, _, cx| {
+                        NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
+                            nav.show_game_stage();
+                        });
                         if let Some(id) = iid_click.clone() {
                             let b = Arc::clone(&backend_click);
                             cx.spawn(async move |_cx| {
@@ -293,31 +450,18 @@ impl Sidebar {
 
     fn dock_entries(&self, cx: &Context<Self>) -> Vec<(String, String, Option<InstallId>, String)> {
         let lib_read = self.library.read(cx);
-        let mut items = Vec::new();
-        let mut installed_gids = HashSet::new();
-
-        for card in &lib_read.installs {
-            installed_gids.insert(card.game_id.clone());
-            items.push((
-                format!("inst:{}", card.id),
-                card.game_id.clone(),
-                Some(card.id.clone()),
-                card.display_name.clone(),
-            ));
-        }
-
-        for entry in &lib_read.catalog {
-            if !installed_gids.contains(&entry.id) {
-                items.push((
-                    format!("cat:{}", entry.id),
-                    entry.id.clone(),
-                    None,
-                    format!("{} (Not Installed)", entry.title),
-                ));
-            }
-        }
-
-        items
+        lib_read
+            .installs
+            .iter()
+            .map(|card| {
+                (
+                    format!("inst:{}", card.id),
+                    card.game_id.clone(),
+                    Some(card.id.clone()),
+                    card.display_name.clone(),
+                )
+            })
+            .collect()
     }
 
     /// Selects the adjacent game in the sidebar dock (installed games followed by uninstalled catalog games).
@@ -399,10 +543,23 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .items_center()
+            .gap(t.scale.space_xs())
             .py(t.scale.space_sm())
             .bg(t.colors.bg_sidebar)
             .border_r_1()
             .border_color(t.colors.border_divider);
+
+        let top_divider = div()
+            .w(t.scale.sidebar_item_size())
+            .h(t.scale.border_thin())
+            .flex_shrink_0()
+            .bg(t.colors.border_divider);
+
+        let bottom_divider = div()
+            .w(t.scale.sidebar_item_size())
+            .h(t.scale.border_thin())
+            .flex_shrink_0()
+            .bg(t.colors.border_divider);
 
         let mut cards_container = div()
             .id("sidebar_game_list")
@@ -424,7 +581,11 @@ impl Render for Sidebar {
             }
         }
 
-        rail.child(cards_container)
+        rail.child(self.library_btn_tooltip.clone())
+            .child(top_divider)
+            .child(cards_container)
+            .child(bottom_divider)
+            .child(self.add_local_btn_tooltip.clone())
     }
 }
 

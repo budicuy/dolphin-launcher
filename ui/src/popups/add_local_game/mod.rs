@@ -1,0 +1,981 @@
+//! Modal dialog for adding a local `.exe` game with autocomplete metadata and artwork selection.
+
+pub mod state;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::{
+    App, AppContext, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement,
+    Styled, StyledImage, Window, div, img,
+};
+use dolphin_backend_api::LauncherBackend;
+use dolphin_components::ThemeExt;
+use dolphin_components::button::{Button, ButtonSize};
+use dolphin_components::modal::{ModalBackdrop, PopupFrame};
+use dolphin_components::text_input::{PathInput, TextInput};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::{
+    ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind, ArtworkSource,
+};
+
+use crate::entities::{NavigationEntity, SessionEntity};
+use state::AddLocalGameFormState;
+
+const AUTOCOMPLETE_DEBOUNCE: Duration = Duration::from_millis(400);
+const ALLOWED_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "ico"];
+
+/// Modal popup for importing an external `.exe` game as a Local Game.
+pub struct AddLocalGameModal {
+    backend: Arc<dyn LauncherBackend>,
+    navigation: Entity<NavigationEntity>,
+    session: Entity<SessionEntity>,
+    exe_path_input: Entity<PathInput>,
+    title_input: Entity<TextInput>,
+    image_search_input: Entity<TextInput>,
+    form_state: AddLocalGameFormState,
+    recommendations: Vec<ArtworkCandidate>,
+    recommendation_thumbnails: HashMap<String, String>,
+    is_searching_recommendations: bool,
+    show_recommendations: bool,
+    search_generation: u64,
+    active_image_search: Option<ArtworkSearchKind>,
+    image_search_results: Vec<ArtworkImageOption>,
+    image_search_thumbnails: HashMap<String, String>,
+    is_searching_images: bool,
+    image_search_generation: u64,
+    is_submitting: bool,
+    submit_error: Option<String>,
+    suppress_title_observer: bool,
+    suppress_exe_observer: bool,
+    focus_handle: FocusHandle,
+}
+
+impl AddLocalGameModal {
+    /// Creates a new `AddLocalGameModal`.
+    pub fn new(
+        backend: Arc<dyn LauncherBackend>,
+        navigation: Entity<NavigationEntity>,
+        session: Entity<SessionEntity>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let exe_path_input = cx.new(|cx| PathInput::new(false, cx));
+        let title_input = cx.new(|cx| TextInput::new(cx).placeholder("Game title..."));
+        let image_search_input =
+            cx.new(|cx| TextInput::new(cx).placeholder("Search artwork keyword..."));
+        let focus_handle = cx.focus_handle();
+
+        cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
+            .detach();
+
+        cx.observe(&exe_path_input, |this, input, cx| {
+            if this.suppress_exe_observer {
+                return;
+            }
+            let raw = input.read(cx).path(cx).to_string();
+            if raw == this.form_state.exe_path {
+                return;
+            }
+            this.submit_error = None;
+            if let Some(derived_title) = this.form_state.set_exe_path(&raw) {
+                this.suppress_title_observer = true;
+                this.title_input.update(cx, |ti, cx| {
+                    ti.set_text(derived_title.clone(), cx);
+                });
+                this.suppress_title_observer = false;
+                this.schedule_recommendation_search(derived_title, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+
+        cx.observe(&title_input, |this, input, cx| {
+            if this.suppress_title_observer {
+                return;
+            }
+            let raw = input.read(cx).text().to_string();
+            if raw == this.form_state.title {
+                return;
+            }
+            this.form_state.set_title(&raw, true);
+            this.schedule_recommendation_search(raw, cx);
+            cx.notify();
+        })
+        .detach();
+
+        Self {
+            backend,
+            navigation,
+            session,
+            exe_path_input,
+            title_input,
+            image_search_input,
+            form_state: AddLocalGameFormState::default(),
+            recommendations: Vec::new(),
+            recommendation_thumbnails: HashMap::new(),
+            is_searching_recommendations: false,
+            show_recommendations: false,
+            search_generation: 0,
+            active_image_search: None,
+            image_search_results: Vec::new(),
+            image_search_thumbnails: HashMap::new(),
+            is_searching_images: false,
+            image_search_generation: 0,
+            is_submitting: false,
+            submit_error: None,
+            suppress_title_observer: false,
+            suppress_exe_observer: false,
+            focus_handle,
+        }
+    }
+
+    /// Resets all form inputs and transient search results.
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        self.form_state = AddLocalGameFormState::default();
+        self.recommendations.clear();
+        self.recommendation_thumbnails.clear();
+        self.is_searching_recommendations = false;
+        self.show_recommendations = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.active_image_search = None;
+        self.image_search_results.clear();
+        self.image_search_thumbnails.clear();
+        self.is_searching_images = false;
+        self.image_search_generation = self.image_search_generation.wrapping_add(1);
+        self.is_submitting = false;
+        self.submit_error = None;
+
+        self.suppress_exe_observer = true;
+        self.exe_path_input.update(cx, |pi, cx| pi.set_path("", cx));
+        self.suppress_exe_observer = false;
+
+        self.suppress_title_observer = true;
+        self.title_input.update(cx, |ti, cx| ti.set_text("", cx));
+        self.suppress_title_observer = false;
+
+        self.image_search_input
+            .update(cx, |ti, cx| ti.set_text("", cx));
+        cx.notify();
+    }
+
+    /// Focuses the modal's title input or root handle when opened.
+    pub fn focus_initial(&self, window: &mut Window, cx: &mut App) {
+        self.title_input.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
+    /// Returns `true` when any text field inside the modal is focused.
+    pub fn is_editing_text(&self, window: &Window, cx: &App) -> bool {
+        self.title_input.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .image_search_input
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window)
+    }
+
+    fn close_modal(&self, cx: &mut Context<Self>) {
+        NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
+            nav.close_popup();
+        });
+    }
+
+    fn schedule_recommendation_search(&mut self, query: String, cx: &mut Context<Self>) {
+        self.search_generation = self.search_generation.wrapping_add(1);
+        let generation = self.search_generation;
+        let trimmed = query.trim().to_string();
+
+        if trimmed.chars().count() < 2 {
+            self.recommendations.clear();
+            self.is_searching_recommendations = false;
+            self.show_recommendations = false;
+            return;
+        }
+
+        self.is_searching_recommendations = true;
+        self.show_recommendations = true;
+
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |weak_self, cx| {
+            cx.background_executor().timer(AUTOCOMPLETE_DEBOUNCE).await;
+
+            let still_current = weak_self
+                .update(cx, |this, _| this.search_generation == generation)
+                .unwrap_or(false);
+            if !still_current {
+                return;
+            }
+
+            let candidates = backend.search_game_artwork(&trimmed).await.unwrap_or_default();
+
+            let urls: Vec<String> = candidates
+                .iter()
+                .filter_map(|c| {
+                    c.thumbnail_url
+                        .clone()
+                        .or_else(|| c.icon_url.clone())
+                        .or_else(|| c.background_url.clone())
+                })
+                .collect();
+
+            let updated = weak_self
+                .update(cx, |this, cx| {
+                    if this.search_generation != generation {
+                        return false;
+                    }
+                    this.is_searching_recommendations = false;
+                    this.recommendations = candidates;
+                    this.show_recommendations = !this.recommendations.is_empty();
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+
+            if !updated {
+                return;
+            }
+
+            for url in urls {
+                let b = Arc::clone(&backend);
+                if let Ok(local_path) = b.fetch_artwork_preview(&url).await {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        if this.search_generation == generation {
+                            this.recommendation_thumbnails.insert(url, local_path);
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_candidate(&mut self, candidate: ArtworkCandidate, cx: &mut Context<Self>) {
+        self.form_state.apply_candidate(&candidate);
+        self.suppress_title_observer = true;
+        self.title_input.update(cx, |ti, cx| {
+            ti.set_text(self.form_state.title.clone(), cx);
+        });
+        self.suppress_title_observer = false;
+        self.show_recommendations = false;
+        self.is_searching_recommendations = false;
+
+        if let Some(ArtworkSource::RemoteUrl(url)) = self.form_state.icon_source.clone() {
+            self.fetch_slot_preview(ArtworkSearchKind::Icon, url, cx);
+        }
+        if let Some(ArtworkSource::RemoteUrl(url)) = self.form_state.background_source.clone() {
+            self.fetch_slot_preview(ArtworkSearchKind::Background, url, cx);
+        }
+        cx.notify();
+    }
+
+    fn fetch_slot_preview(
+        &self,
+        kind: ArtworkSearchKind,
+        url: String,
+        cx: &mut Context<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |weak_self, cx| {
+            if let Ok(local_path) = backend.fetch_artwork_preview(&url).await {
+                let _ = weak_self.update(cx, |this, cx| {
+                    match kind {
+                        ArtworkSearchKind::Icon => {
+                            if this.form_state.icon_source.as_ref()
+                                == Some(&ArtworkSource::RemoteUrl(url.clone()))
+                            {
+                                this.form_state.icon_preview_path = Some(local_path);
+                            }
+                        }
+                        ArtworkSearchKind::Background => {
+                            if this.form_state.background_source.as_ref()
+                                == Some(&ArtworkSource::RemoteUrl(url.clone()))
+                            {
+                                this.form_state.background_preview_path = Some(local_path);
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn open_image_search(&mut self, kind: ArtworkSearchKind, cx: &mut Context<Self>) {
+        self.active_image_search = Some(kind);
+        let initial_query = self.form_state.title.trim().to_string();
+        self.image_search_input.update(cx, |ti, cx| {
+            ti.set_text(initial_query.clone(), cx);
+        });
+        self.image_search_results.clear();
+        self.image_search_thumbnails.clear();
+        if !initial_query.is_empty() {
+            self.run_image_search(initial_query, kind, cx);
+        }
+        cx.notify();
+    }
+
+    fn run_image_search(
+        &mut self,
+        query: String,
+        kind: ArtworkSearchKind,
+        cx: &mut Context<Self>,
+    ) {
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.image_search_generation = self.image_search_generation.wrapping_add(1);
+        let generation = self.image_search_generation;
+        self.is_searching_images = true;
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |weak_self, cx| {
+            let results = backend
+                .search_artwork_images(&trimmed, kind)
+                .await
+                .unwrap_or_default();
+            let thumbs: Vec<String> = results.iter().map(|r| r.thumbnail_url.clone()).collect();
+
+            let active = weak_self
+                .update(cx, |this, cx| {
+                    if this.image_search_generation != generation {
+                        return false;
+                    }
+                    this.is_searching_images = false;
+                    this.image_search_results = results;
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+
+            if !active {
+                return;
+            }
+
+            for thumb_url in thumbs {
+                let b = Arc::clone(&backend);
+                if let Ok(local_path) = b.fetch_artwork_preview(&thumb_url).await {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        if this.image_search_generation == generation {
+                            this.image_search_thumbnails.insert(thumb_url, local_path);
+                            cx.notify();
+                        }
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn import_local_image(&mut self, kind: ArtworkSearchKind, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Select Image".into()),
+        });
+        let session = self.session.clone();
+        cx.spawn(async move |weak_self, cx| {
+            let Some(path) = rx
+                .await
+                .ok()
+                .and_then(|res| res.ok())
+                .flatten()
+                .and_then(|paths| paths.into_iter().next())
+            else {
+                return;
+            };
+
+            let ext_ok = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| {
+                    ALLOWED_IMAGE_EXTENSIONS
+                        .iter()
+                        .any(|allowed| e.eq_ignore_ascii_case(allowed))
+                });
+
+            if !ext_ok || !path.is_file() {
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(
+                        "Unsupported image file. Use png, jpg, jpeg, webp, or ico.".to_string(),
+                        true,
+                    );
+                    cx.notify();
+                });
+                return;
+            }
+
+            let path_str = path.to_string_lossy().to_string();
+            let _ = weak_self.update(cx, |this, cx| {
+                let source = ArtworkSource::LocalFile(path_str.clone());
+                match kind {
+                    ArtworkSearchKind::Icon => {
+                        this.form_state.set_custom_icon(source, Some(path_str));
+                    }
+                    ArtworkSearchKind::Background => {
+                        this.form_state
+                            .set_custom_background(source, Some(path_str));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        if self.is_submitting {
+            return;
+        }
+        let req = match self.form_state.build_create_request() {
+            Ok(req) => req,
+            Err(err) => {
+                self.submit_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+
+        self.is_submitting = true;
+        self.submit_error = None;
+        cx.notify();
+
+        let backend = Arc::clone(&self.backend);
+        let navigation = self.navigation.clone();
+        let session = self.session.clone();
+        cx.spawn(async move |weak_self, cx| {
+            let result = backend.add_install(req).await;
+            let _ = weak_self.update(cx, |this, cx| {
+                this.is_submitting = false;
+                match result {
+                    Ok(_) => {
+                        this.reset(cx);
+                        NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                            nav.close_popup();
+                            nav.show_game_stage();
+                        });
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        this.submit_error = Some(msg.clone());
+                        session.update(cx, |sess, cx| {
+                            sess.push_toast(msg, true);
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn render_artwork_card(
+        &self,
+        kind: ArtworkSearchKind,
+        label: &str,
+        preview_path: Option<&str>,
+        has_selection: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let t = *cx.tokens();
+        let is_icon = kind == ArtworkSearchKind::Icon;
+        let preview_box = if is_icon {
+            div()
+                .size(t.scale.pixels(88.0))
+                .rounded(t.radius.md)
+                .overflow_hidden()
+                .bg(t.colors.bg_canvas)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .flex()
+                .items_center()
+                .justify_center()
+        } else {
+            div()
+                .w(t.scale.pixels(156.0))
+                .h(t.scale.pixels(88.0))
+                .rounded(t.radius.md)
+                .overflow_hidden()
+                .bg(t.colors.bg_canvas)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .flex()
+                .items_center()
+                .justify_center()
+        };
+
+        let preview_content = match preview_path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(path) => {
+                let image = if Path::new(path).is_absolute() {
+                    img(PathBuf::from(path))
+                } else {
+                    img(path.to_string())
+                };
+                image
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            }
+            None => div()
+                .text_size(t.typography.xs())
+                .text_color(t.colors.text_muted)
+                .child(if has_selection {
+                    "Loading..."
+                } else {
+                    "No artwork"
+                })
+                .into_any_element(),
+        };
+
+        let id_prefix = if is_icon { "icon" } else { "bg" };
+
+        div()
+            .flex_1()
+            .min_w(t.scale.pixels(220.0))
+            .p(t.scale.space_md())
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .rounded(t.radius.md)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_secondary)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(preview_box.child(preview_content)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        Button::secondary("Search")
+                            .id(ElementId::Name(format!("add_local_{id_prefix}_search").into()))
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_image_search(kind, cx);
+                            })),
+                    )
+                    .child(
+                        Button::secondary("Import File")
+                            .id(ElementId::Name(format!("add_local_{id_prefix}_import").into()))
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.import_local_image(kind, cx);
+                            })),
+                    )
+                    .child(
+                        Button::secondary("Clear")
+                            .id(ElementId::Name(format!("add_local_{id_prefix}_clear").into()))
+                            .size(ButtonSize::Sm)
+                            .disabled(!has_selection)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match kind {
+                                    ArtworkSearchKind::Icon => this.form_state.clear_icon(),
+                                    ArtworkSearchKind::Background => {
+                                        this.form_state.clear_background()
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+}
+
+impl Focusable for AddLocalGameModal {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for AddLocalGameModal {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = *cx.tokens();
+        let can_submit = self.form_state.can_submit() && !self.is_submitting;
+
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_md())
+            .w_full();
+
+        // 1. Executable (.exe)
+        let mut exe_section = div()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xxs())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_secondary)
+                    .child("Executable (.exe) *"),
+            )
+            .child(self.exe_path_input.clone());
+
+        if let Some(err) = &self.form_state.exe_error {
+            exe_section = exe_section.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.danger)
+                    .child(err.clone()),
+            );
+        }
+        body = body.child(exe_section);
+
+        // 2. Game Title + Autocomplete dropdown
+        let mut title_section = div()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xxs())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_secondary)
+                    .child("Game Title"),
+            )
+            .child(self.title_input.clone());
+
+        if self.show_recommendations {
+            let mut dropdown = div()
+                .id("add_local_recommendations_dropdown")
+                .mt(t.scale.space_xxs())
+                .max_h(t.scale.pixels(180.0))
+                .overflow_y_scroll()
+                .bg(t.colors.bg_surface_elevated)
+                .border_1()
+                .border_color(t.colors.border_strong)
+                .rounded(t.radius.md)
+                .p(t.scale.space_xs())
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs());
+
+            if self.is_searching_recommendations {
+                dropdown = dropdown.child(
+                    div()
+                        .px(t.scale.space_sm())
+                        .py(t.scale.space_xs())
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child("Searching game metadata..."),
+                );
+            } else {
+                for (idx, candidate) in self.recommendations.iter().cloned().enumerate() {
+                    let thumb_url = candidate
+                        .thumbnail_url
+                        .as_deref()
+                        .or(candidate.icon_url.as_deref())
+                        .or(candidate.background_url.as_deref());
+                    let local_thumb = thumb_url
+                        .and_then(|u| self.recommendation_thumbnails.get(u))
+                        .cloned();
+
+                    let source_badge = match candidate.source {
+                        ArtworkProviderKind::SteamStore => "Steam",
+                        ArtworkProviderKind::SteamGridDb => "SGDB",
+                    };
+
+                    let thumb_el = match local_thumb {
+                        Some(path) => img(PathBuf::from(path))
+                            .size(t.scale.control_height_sm())
+                            .rounded(t.radius.sm)
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element(),
+                        None => div()
+                            .size(t.scale.control_height_sm())
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.bg_surface)
+                            .into_any_element(),
+                    };
+
+                    let cand_for_click = candidate.clone();
+                    dropdown = dropdown.child(
+                        div()
+                            .id(ElementId::Name(format!("add_local_cand_{idx}").into()))
+                            .px(t.scale.space_sm())
+                            .py(t.scale.space_xs())
+                            .rounded(t.radius.sm)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(t.scale.space_sm())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.colors.bg_surface_hover))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_sm())
+                                    .min_w_0()
+                                    .child(thumb_el)
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.sm())
+                                            .text_color(t.colors.text_primary)
+                                            .child(candidate.title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(t.scale.space_xs())
+                                    .py(t.scale.pixels(2.0))
+                                    .rounded(t.radius.xs)
+                                    .bg(t.colors.accent_soft)
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.accent_primary)
+                                    .child(source_badge),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.apply_candidate(cand_for_click.clone(), cx);
+                            })),
+                    );
+                }
+            }
+            title_section = title_section.child(dropdown);
+        }
+
+        body = body.child(title_section);
+
+        // 3. Side-by-side Icon & Background preview cards
+        let artwork_row = div()
+            .flex()
+            .flex_wrap()
+            .gap(t.scale.space_md())
+            .child(self.render_artwork_card(
+                ArtworkSearchKind::Icon,
+                "Icon (1:1)",
+                self.form_state.icon_preview_path.as_deref(),
+                self.form_state.icon_source.is_some(),
+                cx,
+            ))
+            .child(self.render_artwork_card(
+                ArtworkSearchKind::Background,
+                "Background (16:9)",
+                self.form_state.background_preview_path.as_deref(),
+                self.form_state.background_source.is_some(),
+                cx,
+            ));
+
+        body = body.child(artwork_row);
+
+        // 4. Optional inline artwork image search sub-panel
+        if let Some(kind) = self.active_image_search {
+            let kind_label = match kind {
+                ArtworkSearchKind::Icon => "Search Icon Artwork",
+                ArtworkSearchKind::Background => "Search Background Artwork",
+            };
+            let mut panel = div()
+                .id("add_local_image_search_panel")
+                .p(t.scale.space_md())
+                .bg(t.colors.bg_surface_elevated)
+                .border_1()
+                .border_color(t.colors.border_strong)
+                .rounded(t.radius.md)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_sm())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(t.typography.sm())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(kind_label),
+                        )
+                        .child(
+                            Button::secondary("Close")
+                                .id("add_local_img_search_close")
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_image_search = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_xs())
+                        .child(div().flex_1().child(self.image_search_input.clone()))
+                        .child(
+                            Button::primary("Search")
+                                .id("add_local_img_search_go")
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let q = this.image_search_input.read(cx).text().to_string();
+                                    this.run_image_search(q, kind, cx);
+                                })),
+                        ),
+                );
+
+            if self.is_searching_images {
+                panel = panel.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child("Searching artwork..."),
+                );
+            } else if self.image_search_results.is_empty() {
+                panel = panel.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child("No artwork results yet. Enter a keyword and click Search."),
+                );
+            } else {
+                let mut grid = div()
+                    .id("add_local_img_grid")
+                    .flex()
+                    .flex_wrap()
+                    .gap(t.scale.space_xs())
+                    .max_h(t.scale.pixels(180.0))
+                    .overflow_y_scroll();
+
+                for (idx, opt) in self.image_search_results.iter().cloned().enumerate() {
+                    let thumb_local = self
+                        .image_search_thumbnails
+                        .get(&opt.thumbnail_url)
+                        .cloned();
+                    let (w, h) = if kind == ArtworkSearchKind::Icon {
+                        (t.scale.pixels(64.0), t.scale.pixels(64.0))
+                    } else {
+                        (t.scale.pixels(128.0), t.scale.pixels(72.0))
+                    };
+                    let thumb = match thumb_local {
+                        Some(path) => img(PathBuf::from(path))
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .into_any_element(),
+                        None => div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child(opt.label.clone())
+                            .into_any_element(),
+                    };
+                    let chosen_url = opt.image_url.clone();
+                    grid = grid.child(
+                        div()
+                            .id(ElementId::Name(format!("add_local_img_opt_{idx}").into()))
+                            .w(w)
+                            .h(h)
+                            .rounded(t.radius.sm)
+                            .overflow_hidden()
+                            .bg(t.colors.bg_surface)
+                            .border_1()
+                            .border_color(t.colors.border_subtle)
+                            .cursor_pointer()
+                            .hover(|s| s.border_color(t.colors.accent_primary))
+                            .child(thumb)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let source = ArtworkSource::RemoteUrl(chosen_url.clone());
+                                match kind {
+                                    ArtworkSearchKind::Icon => {
+                                        this.form_state.set_custom_icon(source, None);
+                                    }
+                                    ArtworkSearchKind::Background => {
+                                        this.form_state.set_custom_background(source, None);
+                                    }
+                                }
+                                this.fetch_slot_preview(kind, chosen_url.clone(), cx);
+                                this.active_image_search = None;
+                                cx.notify();
+                            })),
+                    );
+                }
+                panel = panel.child(grid);
+            }
+
+            body = body.child(panel);
+        }
+
+        if let Some(err) = &self.submit_error {
+            body = body.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.danger)
+                    .child(err.clone()),
+            );
+        }
+
+        let footer = div()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_sm())
+            .child(
+                Button::secondary("Cancel")
+                    .id("add_local_cancel_btn")
+                    .size(ButtonSize::Md)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.reset(cx);
+                        this.close_modal(cx);
+                    })),
+            )
+            .child(
+                Button::primary(if self.is_submitting {
+                    "Adding..."
+                } else {
+                    "Add Local Game"
+                })
+                .id("add_local_submit_btn")
+                .size(ButtonSize::Md)
+                .disabled(!can_submit)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.submit(cx);
+                })),
+            );
+
+        let frame = PopupFrame::new("Add Local Game", body)
+            .max_width(t.scale.pixels(640.0))
+            .footer(footer)
+            .on_close({
+                let nav = self.navigation.clone();
+                move |_, cx| {
+                    NavigationEntity::update_and_notify(&nav, cx, |nav| {
+                        nav.close_popup();
+                    });
+                }
+            });
+
+        ModalBackdrop::new(frame)
+            .id("add_local_game_backdrop")
+            .on_close({
+                let nav = self.navigation.clone();
+                move |_, cx| {
+                    NavigationEntity::update_and_notify(&nav, cx, |nav| {
+                        nav.close_popup();
+                    });
+                }
+            })
+    }
+}

@@ -1,5 +1,6 @@
 //! Modal popups, dialog overlay, and GPUI focus-scoping helpers.
 
+pub mod add_local_game;
 pub mod dialog_overlay;
 pub mod download_wizard;
 pub mod game_settings;
@@ -14,6 +15,7 @@ use dolphin_components::button::Button;
 use dolphin_components::toggle_switch::ToggleSwitch;
 use dolphin_components::tokens::ThemeExt;
 
+pub use add_local_game::AddLocalGameModal;
 pub use dialog_overlay::DialogOverlay;
 pub use download_wizard::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
