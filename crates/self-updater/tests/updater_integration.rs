@@ -553,6 +553,99 @@ async fn fetch_manifest_beta_uses_releases_api_with_headers_and_rejects_non_http
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
+async fn github_releases_api_handles_null_published_at_on_draft_releases() {
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+
+    let mut manifest = dummy_manifest("beta", "0.1.0", "deadbeef1234");
+    manifest.release_date = "20261201".to_string();
+    manifest.download_url = format!("{base_url}/dolphin.tar.gz");
+    let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+
+    let api_json = serde_json::json!([
+        {
+            "tag_name": "v0.2.0",
+            "draft": true,
+            "prerelease": true,
+            "published_at": null,
+            "assets": [
+                {
+                    "name": null,
+                    "browser_download_url": null
+                }
+            ]
+        },
+        {
+            "tag_name": "v0.1.0",
+            "draft": false,
+            "prerelease": true,
+            "published_at": "2026-12-01T01:00:00Z",
+            "assets": [
+                {
+                    "name": "beta.json",
+                    "browser_download_url": format!("{base_url}/beta.json")
+                }
+            ]
+        }
+    ]);
+    let api_str = serde_json::to_string(&api_json).unwrap();
+    let parsed: Vec<GitHubRelease> = serde_json::from_str(&api_str).unwrap();
+    assert_eq!(parsed.len(), 2);
+    assert_eq!(parsed[0].published_at, "");
+    assert_eq!(
+        select_latest_beta_manifest_url(&parsed).as_deref(),
+        Some(format!("{base_url}/beta.json").as_str())
+    );
+
+    let api_bytes = api_str.into_bytes();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let api_bytes = api_bytes.clone();
+            let manifest_bytes = manifest_bytes.clone();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let Ok(n) = socket.read(&mut buf).await else {
+                    return;
+                };
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                let (status, body): (&str, Vec<u8>) = match path {
+                    "/releases" => ("200 OK", api_bytes),
+                    "/beta.json" => ("200 OK", manifest_bytes),
+                    _ => ("404 Not Found", Vec::new()),
+                };
+                let header = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            });
+        }
+    });
+
+    let client = reqwest::Client::new();
+    let api_url = format!("{base_url}/releases");
+    let _guard = EnvGuard::set(&[
+        ("DOLPHIN_UPDATE_MANIFEST_URL", None),
+        ("DOLPHIN_UPDATE_RELEASES_API_URL", Some(&api_url)),
+    ]);
+    let fetched = fetch_manifest(&client, UpdateChannel::Beta).await.unwrap();
+    assert_eq!(fetched.version, "0.1.0");
+    assert_eq!(fetched.release_date, "20261201");
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn rejects_non_https_manifest_and_download_urls_unless_localhost_override() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp = tempfile::tempdir().unwrap();

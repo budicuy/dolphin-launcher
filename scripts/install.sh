@@ -210,7 +210,7 @@ resolve_beta_manifest_url() {
 
     if [ "$force_awk" != "1" ] && command -v python3 >/dev/null 2>&1; then
         python3 - "$releases_file" <<'PY'
-import json, re, sys
+import json, sys
 
 with open(sys.argv[1], "r", encoding="utf-8") as f:
     releases = json.load(f)
@@ -510,16 +510,40 @@ mkdir -p "$STAGING_DIR"
 VERSION="unknown"
 COMMIT_SHA="unknown"
 
+validate_url() {
+    url="$1"
+    label="$2"
+    override_active="$3"
+    case "$url" in
+        https://*)
+            return 0
+            ;;
+        http://127.0.0.1*|http://localhost*)
+            if [ "$override_active" -eq 1 ]; then
+                return 0
+            fi
+            ;;
+    esac
+    printf 'Error: %s must use https:// (got: %s)\n' "$label" "$url" >&2
+    exit 1
+}
+
 if [ -n "$BUNDLE_PATH" ]; then
     [ -f "$BUNDLE_PATH" ] || { printf 'Error: bundle not found at %s\n' "$BUNDLE_PATH" >&2; exit 1; }
     printf 'Installing from local bundle: %s\n' "$BUNDLE_PATH"
     tar -xzf "$BUNDLE_PATH" -C "$STAGING_DIR"
 else
+    LOCAL_OVERRIDE=0
+    if [ -n "$MANIFEST_URL" ] || [ -n "$RELEASES_API_URL" ]; then
+        LOCAL_OVERRIDE=1
+    fi
+
     if [ -z "$MANIFEST_URL" ]; then
         if [ "$CHANNEL" = "stable" ]; then
             MANIFEST_URL="https://github.com/${REPO}/releases/latest/download/latest.json"
         else
             API_URL="${RELEASES_API_URL:-https://api.github.com/repos/${REPO}/releases?per_page=20}"
+            validate_url "$API_URL" "Releases API URL" "$LOCAL_OVERRIDE"
             printf 'Querying beta releases from %s...\n' "$API_URL"
             RELEASES_FILE="$temp/releases.json"
             download_github_api "$API_URL" "$RELEASES_FILE"
@@ -531,6 +555,7 @@ else
         fi
     fi
 
+    validate_url "$MANIFEST_URL" "Manifest URL" "$LOCAL_OVERRIDE"
     printf 'Fetching manifest from %s...\n' "$MANIFEST_URL"
     MANIFEST_FILE="$temp/manifest.json"
     download_file "$MANIFEST_URL" "$MANIFEST_FILE"
@@ -542,6 +567,7 @@ else
 
     [ -n "$DOWNLOAD_URL" ] || { printf 'Error: manifest missing download_url.\n' >&2; exit 1; }
     [ -n "$EXPECTED_SHA" ] || { printf 'Error: manifest missing sha256.\n' >&2; exit 1; }
+    validate_url "$DOWNLOAD_URL" "Download URL" "$LOCAL_OVERRIDE"
 
     TARBALL="$temp/dolphin-launcher.tar.gz"
     printf 'Downloading Dolphin Launcher %s...\n' "${VERSION:-release}"

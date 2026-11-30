@@ -1,7 +1,15 @@
 use dolphin_domain::{BackendError, UpdateChannel};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 
 use crate::version::{BuildInfo, SemVer};
+
+fn deserialize_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
 
 pub const DEFAULT_RELEASE_REPO: &str = "budicuy/dolphin-launcher";
 
@@ -29,20 +37,23 @@ pub struct ReleaseManifest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubReleaseAsset {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub name: String,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub browser_download_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitHubRelease {
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub tag_name: String,
     #[serde(default)]
     pub draft: bool,
     #[serde(default)]
     pub prerelease: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub published_at: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub assets: Vec<GitHubReleaseAsset>,
 }
 

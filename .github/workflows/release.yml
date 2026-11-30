@@ -80,7 +80,8 @@ jobs:
             /^\[workspace\.package\]/ { in_ws = 1; next }
             /^\[/ { in_ws = 0 }
             in_ws && /^version[[:space:]]*=/ {
-              gsub(/.*"|".*/, "")
+              sub(/^[^"]*"/, "")
+              sub(/".*$/, "")
               print
               exit
             }
@@ -214,11 +215,9 @@ jobs:
           if [ "$CHANNEL" = "beta" ]; then
             MANIFEST_FILE="dist/beta.json"
             RELEASE_TITLE="Dolphin Launcher ${TAG} (Beta)"
-            CHANNEL_FLAG="--prerelease"
           else
             MANIFEST_FILE="dist/latest.json"
             RELEASE_TITLE="Dolphin Launcher ${TAG}"
-            CHANNEL_FLAG="--latest"
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -228,17 +227,34 @@ jobs:
             fi
             git tag -f "$TAG" "${GITHUB_SHA}"
             git push --force origin "refs/tags/$TAG"
-            for asset in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
-              gh release delete-asset "$TAG" "$asset" --yes
+            gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
+              [ -n "$asset" ] && gh release delete-asset "$TAG" "$asset" --yes
             done
             gh release upload "$TAG" "$ASSET_TAR" "$ASSET_SHA" "$MANIFEST_FILE"
-            gh release edit "$TAG" \
-              --title "$RELEASE_TITLE" \
-              --notes-file dist/RELEASE_NOTES.md \
-              "$CHANNEL_FLAG"
+            if [ "$CHANNEL" = "beta" ]; then
+              gh release edit "$TAG" \
+                --title "$RELEASE_TITLE" \
+                --notes-file dist/RELEASE_NOTES.md \
+                --prerelease
+            else
+              gh release edit "$TAG" \
+                --title "$RELEASE_TITLE" \
+                --notes-file dist/RELEASE_NOTES.md \
+                --prerelease=false \
+                --latest
+            fi
           else
-            gh release create "$TAG" "$ASSET_TAR" "$ASSET_SHA" "$MANIFEST_FILE" \
-              --title "$RELEASE_TITLE" \
-              --notes-file dist/RELEASE_NOTES.md \
-              "$CHANNEL_FLAG"
+            if [ "$CHANNEL" = "beta" ]; then
+              gh release create "$TAG" "$ASSET_TAR" "$ASSET_SHA" "$MANIFEST_FILE" \
+                --target "${GITHUB_SHA}" \
+                --title "$RELEASE_TITLE" \
+                --notes-file dist/RELEASE_NOTES.md \
+                --prerelease
+            else
+              gh release create "$TAG" "$ASSET_TAR" "$ASSET_SHA" "$MANIFEST_FILE" \
+                --target "${GITHUB_SHA}" \
+                --title "$RELEASE_TITLE" \
+                --notes-file dist/RELEASE_NOTES.md \
+                --latest
+            fi
           fi
