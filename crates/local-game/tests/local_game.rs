@@ -319,9 +319,22 @@ async fn test_steamgriddb_merges_and_degrades_gracefully_without_leaking_key() {
     assert!(merged
         .iter()
         .any(|c| c.source == ArtworkProviderKind::SteamStore));
-    assert!(merged
+    let sgdb_candidate = merged
         .iter()
-        .any(|c| c.source == ArtworkProviderKind::SteamGridDb && c.title == "Hades (SGDB)"));
+        .find(|c| c.source == ArtworkProviderKind::SteamGridDb && c.title == "Hades (SGDB)")
+        .expect("SteamGridDB candidate must be present");
+    assert_eq!(
+        sgdb_candidate.icon_url.as_deref(),
+        Some("https://sgdb.example/icon.png")
+    );
+    assert_eq!(
+        sgdb_candidate.background_url.as_deref(),
+        Some("https://sgdb.example/hero.png")
+    );
+    assert_eq!(
+        sgdb_candidate.thumbnail_url.as_deref(),
+        Some("https://sgdb.example/icon_thumb.png")
+    );
 
     let icons = search_artwork_images(
         &http,
@@ -635,4 +648,11 @@ fn test_library_filter_all_installed_local_catalog_and_search() {
     let search = filter_library_items(&installs, &catalog, LibraryFilter::All, "eLdEn");
     assert_eq!(search.len(), 1);
     assert_eq!(search[0].title, "Elden Ring");
+
+    // Installed catalog game with None icon_path falls back to catalog icon_url
+    let genshin_item = all
+        .iter()
+        .find(|i| i.game_id == "genshin")
+        .expect("genshin item present");
+    assert_eq!(genshin_item.icon_path.as_deref(), Some("assets/genshin.png"));
 }

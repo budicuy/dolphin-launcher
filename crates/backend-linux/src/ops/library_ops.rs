@@ -682,7 +682,14 @@ impl LinuxBackend {
                     }
                 }
                 if let Some(icon_opt) = new_icon_path {
-                    inst.icon_path = icon_opt;
+                    inst.icon_path = if icon_opt.is_none() && !inst.is_local_game {
+                        builtin_catalog_entries()
+                            .into_iter()
+                            .find(|e| e.id == inst.game_id)
+                            .and_then(|e| e.icon_url)
+                    } else {
+                        icon_opt
+                    };
                 }
                 if let Some(bg_opt) = new_bg_path {
                     inst.background_image_path = bg_opt;

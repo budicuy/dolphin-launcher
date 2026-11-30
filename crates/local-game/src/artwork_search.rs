@@ -114,13 +114,33 @@ pub async fn search_game_artwork(
         && let Some(sgdb_games) = fetch_sgdb_autocomplete(http, trimmed, key, endpoints).await
     {
         for game in sgdb_games.into_iter().take(MAX_SGDB_CANDIDATES) {
+            let (icons_opt, heroes_opt) = tokio::join!(
+                fetch_sgdb_media(http, game.id, ArtworkSearchKind::Icon, key, endpoints),
+                fetch_sgdb_media(http, game.id, ArtworkSearchKind::Background, key, endpoints),
+            );
+            let first_icon = icons_opt.as_deref().and_then(|v| v.first());
+            let first_hero = heroes_opt.as_deref().and_then(|v| v.first());
+
+            let icon_url = first_icon
+                .map(|m| m.url.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let background_url = first_hero
+                .map(|m| m.url.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let thumbnail_url = first_icon
+                .and_then(|m| m.thumb.as_deref())
+                .or_else(|| first_hero.and_then(|m| m.thumb.as_deref()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+
             candidates.push(ArtworkCandidate {
                 source: ArtworkProviderKind::SteamGridDb,
                 external_id: game.id.to_string(),
                 title: game.name,
-                icon_url: None,
-                background_url: None,
-                thumbnail_url: None,
+                icon_url,
+                background_url,
+                thumbnail_url,
             });
         }
     }

@@ -201,7 +201,7 @@ impl GameSettingsModal {
         );
         let appearance_patch = super::tabs::appearance_tab::build_appearance_patch(
             &self.appearance_initial_display_name,
-            &self.appearance_display_name_input.read(cx).text(),
+            self.appearance_display_name_input.read(cx).text(),
             &self.appearance_pending_icon,
             &self.appearance_pending_bg,
         );
@@ -553,6 +553,22 @@ impl GameSettingsModal {
             .unwrap_or_default()
     }
 
+    pub(crate) fn is_active_local_game(&self, cx: &App) -> bool {
+        let lib_read = self.library.read(cx);
+        let install_id = &self.ctrl.install_id;
+        lib_read
+            .details
+            .get(install_id)
+            .map(|d| d.is_local_game)
+            .unwrap_or_else(|| {
+                lib_read
+                    .installs
+                    .iter()
+                    .find(|c| &c.id == install_id)
+                    .is_some_and(|c| c.is_local_game)
+            })
+    }
+
     pub fn focus_rows_for_active_tab(&self, cx: &App) -> Vec<Vec<SettingsFocusTarget>> {
         let mut rows = Vec::new();
         if !self.embedded_mode {
@@ -619,7 +635,9 @@ impl GameSettingsModal {
             }
             GameSettingTab::Appearance => {}
             GameSettingTab::Uninstall => {
-                rows.push(vec![SettingsFocusTarget::DeleteGameFiles]);
+                if !self.is_active_local_game(cx) {
+                    rows.push(vec![SettingsFocusTarget::DeleteGameFiles]);
+                }
                 rows.push(vec![SettingsFocusTarget::DeletePrefix]);
                 rows.push(vec![SettingsFocusTarget::AckToggle]);
                 rows.push(vec![SettingsFocusTarget::ConfirmUninstall]);

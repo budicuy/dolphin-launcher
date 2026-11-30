@@ -286,3 +286,68 @@ async fn persist_steamgriddb_api_key_in_global_settings() {
     let snap = backend.bootstrap().await.expect("bootstrap");
     assert_eq!(snap.global_settings.steamgriddb_api_key, "sgdb-test-key-123");
 }
+
+#[tokio::test]
+async fn reset_catalog_game_icon_restores_default_catalog_icon() {
+    let tmp = tempdir().expect("tempdir");
+    let (backend, _dirs) = make_test_backend(tmp.path());
+
+    let game_dir = tmp.path().join("Genshin");
+    std::fs::create_dir_all(&game_dir).expect("create game_dir");
+    std::fs::write(game_dir.join("GenshinImpact.exe"), b"MZ").expect("write exe");
+
+    let expected_default_icon = dolphin_domain::builtin_catalog_entries()
+        .into_iter()
+        .find(|e| e.id == "genshin")
+        .and_then(|e| e.icon_url)
+        .expect("genshin default catalog icon");
+
+    let id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "genshin".into(),
+            install_dir: game_dir.to_string_lossy().into_owned(),
+            executable_path: "GenshinImpact.exe".into(),
+            existing_install: true,
+            skip_hash: true,
+            ..Default::default()
+        })
+        .await
+        .expect("add catalog install");
+
+    let custom_icon = tmp.path().join("custom.png");
+    std::fs::write(&custom_icon, PNG_1X1_RED).expect("write custom icon");
+    backend
+        .update_install_setting(
+            &id,
+            InstallSettingPatch {
+                custom_icon: Some(Some(ArtworkSource::LocalFile(
+                    custom_icon.to_string_lossy().into_owned(),
+                ))),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("set custom icon");
+
+    let with_custom = backend.select_install(&id).await.expect("select custom");
+    assert!(
+        with_custom
+            .icon_url
+            .as_deref()
+            .is_some_and(|p| p.contains("custom_icon_"))
+    );
+
+    backend
+        .update_install_setting(
+            &id,
+            InstallSettingPatch {
+                custom_icon: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("reset custom icon");
+
+    let restored = backend.select_install(&id).await.expect("select restored");
+    assert_eq!(restored.icon_url.as_deref(), Some(expected_default_icon.as_str()));
+}
