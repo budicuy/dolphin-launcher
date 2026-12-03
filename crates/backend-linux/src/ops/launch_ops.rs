@@ -129,7 +129,7 @@ impl LinuxBackend {
                 ));
             }
             if action == GameAction::CheckUpdate {
-                let inst = {
+                let mut inst = {
                     let guard = inner
                         .schema
                         .lock()
@@ -148,6 +148,24 @@ impl LinuxBackend {
                         "Update check is not supported for this game.".to_string(),
                     )
                 })?;
+
+                // Re-scan local disk version marker (e.g. config.ini) before comparing.
+                if let Some(detected_ver) =
+                    crate::game_cdn::detect_local_version(Some(&spec), Path::new(&inst.install_path))
+                    && !detected_ver.trim().is_empty()
+                    && detected_ver != inst.installed_version
+                {
+                    inst.installed_version = detected_ver.clone();
+                    let mut guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    if let Some(target) = guard.installs.iter_mut().find(|i| i.id == install_id) {
+                        target.installed_version = detected_ver;
+                        let _ = inner.store.save_atomic(&guard);
+                    }
+                }
+
                 let live_ver = resolve_live_version_with_timeout(
                     &inner.http,
                     &spec,
@@ -165,16 +183,30 @@ impl LinuxBackend {
                         .unwrap_or_else(|p| p.into_inner());
                     lv.insert(inst.game_id.clone(), live_ver.clone());
                 }
-                let (cards, selected_details) = {
+                let (cards, selected_details, target_details_opt) = {
                     let guard = inner
                         .schema
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
-                    inner.sync_cards_and_selected_details(&guard)
+                    let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
+                    let is_selected = guard.selected_install_id.as_deref() == Some(install_id.as_str());
+                    let target_details = if is_selected {
+                        None
+                    } else {
+                        guard.installs.iter().find(|i| i.id == install_id).map(|i| {
+                            let mut d = i.to_details(Some(live_ver.clone()));
+                            crate::state::apply_cached_media_to_details(&mut d, &inner.media_cache);
+                            d
+                        })
+                    };
+                    (cards, selected_details, target_details)
                 };
                 inner.emit(BackendEvent::LibrarySynced(cards));
                 if let Some(details) = selected_details {
                     inner.emit(BackendEvent::InstallSelected(details));
+                }
+                if let Some(details) = target_details_opt {
+                    inner.emit(BackendEvent::InstallDetailsUpdated(details));
                 }
                 if !dolphin_domain::is_update_available(&inst.installed_version, &live_ver) {
                     inner.emit(BackendEvent::info_toast(format!(

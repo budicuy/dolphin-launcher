@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-04
+
+### Added
+- Added periodic background game version checks (every 15 minutes while idle) alongside startup checks so newly released patches are detected automatically without restarting Dolphin Launcher.
+- Added anti-cache HTTP headers (`Cache-Control: no-cache, no-store, max-age=0` and `Pragma: no-cache`) across all game CDN resolvers (`sophon`, `kuro`, `gryphline`, `perfectworld`) to prevent stale edge-cached version responses.
+
+### Changed
+- Removed static `manifests/*.json` files and migrated all 8 official game API endpoint definitions into a pure Rust built-in registry (`crates/game-manifest`) with no hardcoded version strings, ensuring every update check queries the live official game API directly.
+- Optimized HoYoverse Sophon live version checks to use a single lightweight `getGameBranches` request instead of a two-step preflight request, and increased the startup version check timeout from 5 seconds to 10 seconds.
+- Updated Wuthering Waves live version resolution to query Kuro Games's dynamic `index.json` endpoint while preserving multi-pack `SD`/`HD`/`UHD` quality pack support and preventing false downgrades.
+- Manual **Check Update** now re-scans local game version markers on disk (such as `config.ini`) before comparing against the live API version.
+
+### Fixed
+- Fixed the **Update** button and version badge failing to appear on the game detail view after clicking **Check Update** or after background sync, caused by `LibraryState::update_installs` not syncing cached `details.latest_version` when `LibrarySynced` arrived.
+- Fixed non-selected games not updating their detail view after **Check Update** or background refresh by emitting `BackendEvent::InstallDetailsUpdated` for the checked installation.
+- Fixed a race condition in Desktop Mode where clicking **Check Update** could briefly display a false "Up to Date" button state before the asynchronous `LibrarySynced` event was applied.
+- Fixed Gamepad Mode detail views reading an empty catalog `latest_version` instead of the installed game's resolved live `latest_version`.
+
+### Removed
+- Removed the `manifests/` directory (`genshin.json`, `hsr.json`, `zzz.json`, `wuwa.json`, `hi3.json`, `pgr.json`, `endfield.json`, `nte.json`) and unused `serde`/`serde_json` dependencies from `crates/game-manifest`.
+
 ## [0.1.5] - 2026-12-01
 
 ### Changed
@@ -90,7 +111,8 @@ First public beta release of Dolphin Launcher, a native Linux desktop and gamepa
 - Vulkan-capable GPU
 - Wayland or X11 desktop session
 
-[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/budicuy/dolphin-launcher/compare/v0.1.2...v0.1.3

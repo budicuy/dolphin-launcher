@@ -15,6 +15,83 @@ use crate::ops::download_ops::{
 use crate::state::{apply_cached_media_to_card, apply_cached_media_to_details};
 use crate::*;
 
+
+fn spawn_background_version_checks(
+    inner_bg: Arc<LinuxBackendInner>,
+    installs_to_check: Vec<PersistedInstall>,
+) {
+    let mut seen_games = std::collections::HashSet::new();
+    for inst in installs_to_check {
+        if !seen_games.insert(inst.game_id.clone()) {
+            continue;
+        }
+        let Some(spec) = inner_bg.manifest_registry.get(&inst.game_id).cloned() else {
+            continue;
+        };
+        let inner_ver = Arc::clone(&inner_bg);
+        let game_id = spec.game_id.clone();
+        let installed_ver = inst.installed_version.clone();
+        inner_bg.handle.spawn(async move {
+            match crate::ops::download_ops::resolve_live_version_with_timeout(
+                &inner_ver.http,
+                &spec,
+                crate::ops::download_ops::LIVE_VERSION_CHECK_TIMEOUT,
+            )
+            .await
+            {
+                Ok(live_ver) => {
+                    let changed = {
+                        let mut lv = inner_ver
+                            .latest_versions
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        let prev = lv.get(&game_id).cloned();
+                        lv.insert(game_id.clone(), live_ver.clone());
+                        prev.as_deref() != Some(live_ver.as_str())
+                    };
+                    if changed
+                        && dolphin_domain::is_update_available(&installed_ver, &live_ver)
+                    {
+                        let (cards, selected_details, non_selected_updates) = {
+                            let guard = inner_ver
+                                .schema
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            let (cards, selected_details) =
+                                inner_ver.sync_cards_and_selected_details(&guard);
+                            let selected_id = guard.selected_install_id.as_deref();
+                            let non_selected: Vec<InstallDetails> = guard
+                                .installs
+                                .iter()
+                                .filter(|i| {
+                                    i.game_id == game_id
+                                        && selected_id != Some(i.id.as_str())
+                                })
+                                .map(|i| {
+                                    let mut d = i.to_details(Some(live_ver.clone()));
+                                    apply_cached_media_to_details(&mut d, &inner_ver.media_cache);
+                                    d
+                                })
+                                .collect();
+                            (cards, selected_details, non_selected)
+                        };
+                        inner_ver.emit(BackendEvent::LibrarySynced(cards));
+                        if let Some(details) = selected_details {
+                            inner_ver.emit(BackendEvent::InstallSelected(details));
+                        }
+                        for details in non_selected_updates {
+                            inner_ver.emit(BackendEvent::InstallDetailsUpdated(details));
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[dolphin-backend] background version check failed for {game_id}: {err}");
+                }
+            }
+        });
+    }
+}
+
 impl LinuxBackend {
     pub(crate) fn bootstrap_impl(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
         self.bridge(move |inner| async move {
@@ -263,51 +340,37 @@ impl LinuxBackend {
                 }
 
                 // (a3) Background latest_versions refresh for installed games (non-blocking)
-                let mut seen_games = std::collections::HashSet::new();
-                for inst in installs_to_check {
-                    if !seen_games.insert(inst.game_id.clone()) {
-                        continue;
-                    }
-                    let Some(spec) = inner_bg.manifest_registry.get(&inst.game_id).cloned() else {
-                        continue;
-                    };
-                    let inner_ver = Arc::clone(&inner_bg);
-                    let installed_ver = inst.installed_version.clone();
-                    inner_bg.handle.spawn(async move {
-                        if let Ok(live_ver) = crate::ops::download_ops::resolve_live_version_with_timeout(
-                            &inner_ver.http,
-                            &spec,
-                            crate::ops::download_ops::LIVE_VERSION_CHECK_TIMEOUT,
-                        )
-                        .await
-                        {
-                            let changed = {
-                                let mut lv = inner_ver
-                                    .latest_versions
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner());
-                                let prev = lv.get(&spec.game_id).cloned();
-                                lv.insert(spec.game_id.clone(), live_ver.clone());
-                                prev.as_deref() != Some(live_ver.as_str())
-                            };
-                            if changed
-                                && dolphin_domain::is_update_available(&installed_ver, &live_ver)
-                            {
-                                let (cards, selected_details) = {
-                                    let guard = inner_ver
-                                        .schema
-                                        .lock()
-                                        .unwrap_or_else(|p| p.into_inner());
-                                    inner_ver.sync_cards_and_selected_details(&guard)
-                                };
-                                inner_ver.emit(BackendEvent::LibrarySynced(cards));
-                                if let Some(details) = selected_details {
-                                    inner_ver.emit(BackendEvent::InstallSelected(details));
-                                }
-                            }
+                spawn_background_version_checks(Arc::clone(&inner_bg), installs_to_check);
+
+                // (a4) Periodic background version refresh while idle
+                let inner_periodic = Arc::clone(&inner_bg);
+                inner_bg.handle.spawn(async move {
+                    let mut interval = tokio::time::interval(
+                        crate::ops::download_ops::PERIODIC_VERSION_CHECK_INTERVAL,
+                    );
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    // First tick fires immediately; skip it because startup refresh already ran.
+                    interval.tick().await;
+                    loop {
+                        interval.tick().await;
+                        let is_idle = *inner_periodic
+                            .running_state
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            == dolphin_domain::RunningState::Idle;
+                        if !is_idle {
+                            continue;
                         }
-                    });
-                }
+                        let installs = {
+                            let guard = inner_periodic
+                                .schema
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner());
+                            guard.installs.clone()
+                        };
+                        spawn_background_version_checks(Arc::clone(&inner_periodic), installs);
+                    }
+                });
             });
 
             Ok(snapshot)

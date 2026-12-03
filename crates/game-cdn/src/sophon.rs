@@ -430,6 +430,47 @@ fn build_preflight_from_data(
 }
 
 /// Resolves latest version, minimal core size, and optional voice-over sizes without downloading `.zstd` manifests.
+/// Lightweight 1-request live version check for HoYoverse titles using `getGameBranches` only.
+pub async fn resolve_sophon_latest_version(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+) -> Result<String, BackendError> {
+    let launcher_id = spec.launcher_id.as_deref().unwrap_or("VYTpXlbWo8");
+    let branches_url = format!(
+        "{}?launcher_id={}&game_ids[]={}",
+        spec.endpoint_url.trim_end_matches('?'),
+        launcher_id,
+        spec.global_app_id
+    );
+    let branches: HypBranchesResponse =
+        fetch_json_with_retry(http, &branches_url, None, "HYP getGameBranches").await?;
+
+    if branches.retcode != 0 {
+        return Err(BackendError::Network(format!(
+            "HYP getGameBranches returned error {}: {}",
+            branches.retcode, branches.message
+        )));
+    }
+
+    let tag = branches
+        .data
+        .and_then(|d| {
+            d.game_branches
+                .into_iter()
+                .find(|b| b.game.id == spec.global_app_id)
+        })
+        .and_then(|b| b.main)
+        .map(|m| m.tag.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            BackendError::NotFound(format!(
+                "Main branch version tag not found for HoYoverse game '{}'",
+                spec.global_app_id
+            ))
+        })?;
+    Ok(tag)
+}
+
 pub async fn resolve_sophon_preflight(
     http: &reqwest::Client,
     spec: &GameManifestSpec,
@@ -596,7 +637,10 @@ async fn fetch_bytes_with_retry(
 ) -> Result<Vec<u8>, BackendError> {
     let mut last_err = None;
     for attempt in 1..=3u64 {
-        let mut req = http.get(url);
+        let mut req = http
+            .get(url)
+            .header(reqwest::header::CACHE_CONTROL, crate::http::CACHE_CONTROL_NO_CACHE)
+            .header(reqwest::header::PRAGMA, crate::http::PRAGMA_NO_CACHE);
         if let Some(q) = query {
             req = req.query(q);
         }

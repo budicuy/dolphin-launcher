@@ -2,9 +2,17 @@ use dolphin_domain::ManifestProviderKind;
 use dolphin_game_manifest::{builtin_game_manifests, GameManifestRegistry};
 
 #[test]
-fn test_builtin_manifests_cover_8_global_games() {
+fn test_builtin_manifests_cover_8_global_games_without_static_versions() {
     let specs = builtin_game_manifests();
     assert_eq!(specs.len(), 8);
+
+    for spec in &specs {
+        assert!(
+            spec.latest_version.is_none(),
+            "{} must resolve live version from API, not static version",
+            spec.game_id
+        );
+    }
 
     let reg = GameManifestRegistry::from_builtin();
 
@@ -30,6 +38,16 @@ fn test_builtin_manifests_cover_8_global_games() {
         wuwa.executable_rel_path,
         "Client/Binaries/Win64/Client-Win64-Shipping.exe"
     );
+    assert!(
+        wuwa.secondary_endpoint_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("/index.json")),
+        "wuwa must have dynamic Kuro index.json secondary endpoint for live version checks"
+    );
+    assert!(
+        !wuwa.pack_index_urls.is_empty(),
+        "wuwa must preserve pack_index_urls for SD/HD/UHD quality packs"
+    );
 
     let hi3 = reg.get("hi3").expect("hi3 manifest");
     assert_eq!(hi3.provider, ManifestProviderKind::HoyoverseSophon);
@@ -42,9 +60,12 @@ fn test_builtin_manifests_cover_8_global_games() {
     assert_eq!(pgr.executable_rel_path, "PGR.exe");
 
     let endfield = reg.get("endfield").expect("endfield manifest missing");
+    assert_eq!(endfield.provider, ManifestProviderKind::GryphlineCdn);
     assert_eq!(endfield.global_app_id, "YDUTE5gscDZ229CW");
     assert_eq!(endfield.executable_rel_path, "Endfield.exe");
+
     let nte = reg.get("nte").expect("nte manifest missing");
+    assert_eq!(nte.provider, ManifestProviderKind::PerfectWorldCdn);
     assert_eq!(nte.global_app_id, "3000001");
     assert_eq!(
         nte.executable_rel_path,

@@ -1,170 +1,461 @@
-//! Stable game manifest configuration and built-in seeds for 4 Global titles.
+//! Pure built-in game API endpoint registry for all 8 supported Global titles.
+//!
+//! No local `manifests/*.json` files or static version strings are stored here;
+//! live versions are always resolved directly from each official game API.
 
 use std::collections::HashMap;
 
 use dolphin_domain::{
-    BackendError, GameManifestSpec, GameOfficialLinks, GameOverviewMetadata, ManifestProviderKind,
+    GameManifestSpec, GameOfficialLinks, GameOverviewMetadata, ManifestProviderKind,
 };
-use serde::{Deserialize, Serialize};
 
-const EMBEDDED_GAME_FILES: &[(&str, &str)] = &[
-    ("genshin.json", include_str!("../../../manifests/genshin.json")),
-    ("hsr.json", include_str!("../../../manifests/hsr.json")),
-    ("zzz.json", include_str!("../../../manifests/zzz.json")),
-    ("wuwa.json", include_str!("../../../manifests/wuwa.json")),
-    ("hi3.json", include_str!("../../../manifests/hi3.json")),
-    ("pgr.json", include_str!("../../../manifests/pgr.json")),
-    ("endfield.json", include_str!("../../../manifests/endfield.json")),
-    ("nte.json", include_str!("../../../manifests/nte.json")),
-];
+const KURO_WUWA_DYNAMIC_INDEX_URL: &str = "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G153/50004_obOHXFrFanqsaIEOmuKroCcbZkQRBC7c/index.json";
 
-/// Optional media URLs inside a simple local `<game>.json` manifest file.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct LocalManifestMedia {
-    #[serde(default)]
-    pub image: Option<String>,
+fn str_vec(items: &[&str]) -> Vec<String> {
+    items.iter().map(|s| (*s).to_string()).collect()
 }
 
-/// Official external links inside a local `<game>.json` manifest file.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct LocalManifestLinks {
-    #[serde(default)]
-    pub website: Option<String>,
-    #[serde(default)]
-    pub youtube: Option<String>,
-    #[serde(default)]
-    pub discord: Option<String>,
-    #[serde(default)]
-    pub instagram: Option<String>,
-}
-
-/// Optional overview metadata inside a local `<game>.json` manifest file.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-struct LocalManifestOverview {
-    #[serde(default)]
-    pub publisher: Option<String>,
-    #[serde(default)]
-    pub release_date: Option<String>,
-    #[serde(default)]
-    pub latest_update: Option<String>,
-    #[serde(default)]
-    pub text_languages: Vec<String>,
-    #[serde(default)]
-    pub audio_languages: Vec<String>,
-    #[serde(default)]
-    pub links: LocalManifestLinks,
-}
-
-/// Simple, human-editable local JSON manifest format stored in `manifests/<game>.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct LocalManifestFile {
-    pub id: String,
-    pub title: String,
-    #[serde(default)]
-    pub description: Option<String>,
-    /// `"sophon"` or `"kuro"`.
-    pub provider: String,
-    pub app_id: String,
-    #[serde(default)]
-    pub launcher_id: Option<String>,
-    #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub version: Option<String>,
-    pub executable: String,
-    #[serde(default)]
-    pub preset: String,
-    pub endpoint: String,
-    #[serde(default)]
-    pub sophon_build: Option<String>,
-    #[serde(default)]
-    pub fallback_endpoint: Option<String>,
-    #[serde(default)]
-    pub media_api: Option<String>,
-    #[serde(default)]
-    pub version_file: Option<String>,
-    #[serde(default)]
-    pub minimal_components: Vec<String>,
-    #[serde(default)]
-    pub packs: Vec<String>,
-    #[serde(default)]
-    pub media: Option<LocalManifestMedia>,
-    #[serde(default)]
-    pub overview: Option<LocalManifestOverview>,
-}
-
-impl TryFrom<LocalManifestFile> for GameManifestSpec {
-    type Error = BackendError;
-
-    fn try_from(m: LocalManifestFile) -> Result<Self, Self::Error> {
-        let provider = match m.provider.trim().to_ascii_lowercase().as_str() {
-            "hoyoverse_sophon" | "hoyoverse" | "sophon" => ManifestProviderKind::HoyoverseSophon,
-            "kuro_cdn" | "kuro" => ManifestProviderKind::KuroCdn,
-            "gryphline" | "gryphline_cdn" => ManifestProviderKind::GryphlineCdn,
-            "perfectworld" | "perfect_world" | "pw_sdk" => ManifestProviderKind::PerfectWorldCdn,
-            other => {
-                return Err(BackendError::Validation(format!(
-                    "Unsupported manifest provider '{other}' for game '{}'",
-                    m.id
-                )))
-            }
-        };
-        let media_image_url = m.media.and_then(|media| media.image);
-        let preset_id = if m.preset.trim().is_empty() {
-            m.id.clone()
-        } else {
-            m.preset
-        };
-        Ok(Self {
-            game_id: m.id,
-            title: m.title,
-            description: m.description,
-            icon_url: None,
-            provider,
-            global_app_id: m.app_id,
-            launcher_id: m.launcher_id,
-            endpoint_url: m.endpoint,
-            secondary_endpoint_url: m.sophon_build.or(m.fallback_endpoint),
-            media_endpoint_url: m.media_api,
-            extra_id: m.branch,
-            executable_rel_path: m.executable,
-            default_preset_id: preset_id,
-            minimal_components: m.minimal_components,
-            exclude_prefixes: Vec::new(),
-            version_marker_file: m.version_file,
-            latest_version: m.version,
-            pack_index_urls: m.packs,
-            media_image_url,
-            overview: match m.overview {
-                Some(ov) => GameOverviewMetadata {
-                    publisher: ov.publisher,
-                    release_date: ov.release_date,
-                    latest_update: ov.latest_update,
-                    text_languages: ov.text_languages,
-                    audio_languages: ov.audio_languages,
-                    links: GameOfficialLinks {
-                        website: ov.links.website,
-                        youtube: ov.links.youtube,
-                        discord: ov.links.discord,
-                        instagram: ov.links.instagram,
-                    },
-                },
-                None => GameOverviewMetadata::default(),
-            },
-        })
-    }
-}
-
-/// Loads the built-in game manifests directly from the embedded `manifests/*.json` files.
+/// Returns the pure Rust built-in API endpoint specs for all 8 supported Global games.
+///
+/// Every spec intentionally sets `latest_version: None` so update checks always
+/// query the official live API instead of falling back to stale hardcoded versions.
 pub fn builtin_game_manifests() -> Vec<GameManifestSpec> {
-    EMBEDDED_GAME_FILES
-        .iter()
-        .filter_map(|(_, raw)| serde_json::from_str::<LocalManifestFile>(raw).ok())
-        .filter_map(|m| GameManifestSpec::try_from(m).ok())
-        .collect()
+    vec![
+        GameManifestSpec {
+            game_id: "genshin".to_string(),
+            title: "Genshin Impact".to_string(),
+            description: None,
+            icon_url: None,
+            provider: ManifestProviderKind::HoyoverseSophon,
+            global_app_id: "gopR6Cufr3".to_string(),
+            launcher_id: Some("VYTpXlbWo8".to_string()),
+            endpoint_url: "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches"
+                .to_string(),
+            secondary_endpoint_url: Some(
+                "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
+                    .to_string(),
+            ),
+            media_endpoint_url: Some(
+                "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo"
+                    .to_string(),
+            ),
+            extra_id: Some("main".to_string()),
+            executable_rel_path: "GenshinImpact.exe".to_string(),
+            default_preset_id: "genshin".to_string(),
+            minimal_components: str_vec(&["game"]),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: Some("config.ini".to_string()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: None,
+            overview: GameOverviewMetadata {
+                publisher: Some("HoYoverse".to_string()),
+                release_date: Some("2020-09-28".to_string()),
+                latest_update: Some("2026-10-23".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Indonesian",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "Spanish",
+                    "French",
+                    "German",
+                    "Portuguese",
+                    "Russian",
+                    "Thai",
+                    "Vietnamese",
+                    "Italian",
+                    "Turkish",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Korean", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://genshin.hoyoverse.com".to_string()),
+                    youtube: Some("https://www.youtube.com/@GenshinImpact".to_string()),
+                    discord: Some("https://discord.com/invite/genshinimpact".to_string()),
+                    instagram: Some("https://www.instagram.com/genshinimpact".to_string()),
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "hsr".to_string(),
+            title: "Honkai: Star Rail".to_string(),
+            description: None,
+            icon_url: None,
+            provider: ManifestProviderKind::HoyoverseSophon,
+            global_app_id: "4ziysqXOQ8".to_string(),
+            launcher_id: Some("VYTpXlbWo8".to_string()),
+            endpoint_url: "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches"
+                .to_string(),
+            secondary_endpoint_url: Some(
+                "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
+                    .to_string(),
+            ),
+            media_endpoint_url: Some(
+                "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo"
+                    .to_string(),
+            ),
+            extra_id: Some("main".to_string()),
+            executable_rel_path: "StarRail.exe".to_string(),
+            default_preset_id: "hsr".to_string(),
+            minimal_components: str_vec(&["game"]),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: Some("config.ini".to_string()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: None,
+            overview: GameOverviewMetadata {
+                publisher: Some("HoYoverse".to_string()),
+                release_date: Some("2023-04-26".to_string()),
+                latest_update: Some("2026-10-29".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Indonesian",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "Spanish",
+                    "French",
+                    "German",
+                    "Portuguese",
+                    "Russian",
+                    "Thai",
+                    "Vietnamese",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Korean", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://hsr.hoyoverse.com".to_string()),
+                    youtube: Some("https://www.youtube.com/@HonkaiStarRail".to_string()),
+                    discord: Some("https://discord.com/invite/honkaistarrail".to_string()),
+                    instagram: Some("https://www.instagram.com/honkaistarrail".to_string()),
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "zzz".to_string(),
+            title: "Zenless Zone Zero".to_string(),
+            description: None,
+            icon_url: None,
+            provider: ManifestProviderKind::HoyoverseSophon,
+            global_app_id: "U5hbdsT9W7".to_string(),
+            launcher_id: Some("VYTpXlbWo8".to_string()),
+            endpoint_url: "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches"
+                .to_string(),
+            secondary_endpoint_url: Some(
+                "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
+                    .to_string(),
+            ),
+            media_endpoint_url: Some(
+                "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo"
+                    .to_string(),
+            ),
+            extra_id: Some("main".to_string()),
+            executable_rel_path: "ZenlessZoneZero.exe".to_string(),
+            default_preset_id: "zzz".to_string(),
+            minimal_components: str_vec(&["game"]),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: Some("config.ini".to_string()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: None,
+            overview: GameOverviewMetadata {
+                publisher: Some("HoYoverse".to_string()),
+                release_date: Some("2024-07-04".to_string()),
+                latest_update: Some("2026-09-28".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Indonesian",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "Spanish",
+                    "French",
+                    "German",
+                    "Portuguese",
+                    "Russian",
+                    "Thai",
+                    "Vietnamese",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Korean", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://zenless.hoyoverse.com".to_string()),
+                    youtube: Some("https://www.youtube.com/@ZZZ_Official".to_string()),
+                    discord: Some("https://discord.com/invite/zenlesszonezero".to_string()),
+                    instagram: Some("https://www.instagram.com/zzz.official.en".to_string()),
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "wuwa".to_string(),
+            title: "Wuthering Waves".to_string(),
+            description: None,
+            icon_url: None,
+            provider: ManifestProviderKind::KuroCdn,
+            global_app_id: "G153".to_string(),
+            launcher_id: None,
+            endpoint_url: "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/zip"
+                .to_string(),
+            secondary_endpoint_url: Some(KURO_WUWA_DYNAMIC_INDEX_URL.to_string()),
+            media_endpoint_url: None,
+            extra_id: None,
+            executable_rel_path: "Client/Binaries/Win64/Client-Win64-Shipping.exe".to_string(),
+            default_preset_id: "wuwa".to_string(),
+            minimal_components: Vec::new(),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: None,
+            latest_version: None,
+            pack_index_urls: str_vec(&[
+                "https://hw-pcdownload-aws.aki-game.net/launcher/game/G153/50004/3.8.0/e79ed48f23f548028517adf8749ba73d/common/indexFile.json",
+            ]),
+            media_image_url: Some(
+                "https://hw-pcdownload-qcloud.aki-game.net/launcher/game/50019/G153/steam/assets/background/20261106/bbaf7234687942a09b65cd69a2667ce6.webp"
+                    .to_string(),
+            ),
+            overview: GameOverviewMetadata {
+                publisher: Some("Kuro Games".to_string()),
+                release_date: Some("2024-05-23".to_string()),
+                latest_update: Some("2026-10-16".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "Spanish",
+                    "French",
+                    "German",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Korean", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://wutheringwaves.kurogames.com".to_string()),
+                    youtube: Some("https://www.youtube.com/@WutheringWaves".to_string()),
+                    discord: Some("https://discord.com/invite/wutheringwaves".to_string()),
+                    instagram: Some("https://www.instagram.com/wuthering_waves".to_string()),
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "hi3".to_string(),
+            title: "Honkai Impact 3rd".to_string(),
+            description: None,
+            icon_url: None,
+            provider: ManifestProviderKind::HoyoverseSophon,
+            global_app_id: "5TIVvvcwtM".to_string(),
+            launcher_id: Some("VYTpXlbWo8".to_string()),
+            endpoint_url: "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getGameBranches"
+                .to_string(),
+            secondary_endpoint_url: Some(
+                "https://sg-public-api.hoyoverse.com/downloader/sophon_chunk/api/getBuild"
+                    .to_string(),
+            ),
+            media_endpoint_url: Some(
+                "https://sg-hyp-api.hoyoverse.com/hyp/hyp-connect/api/getAllGameBasicInfo"
+                    .to_string(),
+            ),
+            extra_id: Some("main".to_string()),
+            executable_rel_path: "BH3.exe".to_string(),
+            default_preset_id: "hi3".to_string(),
+            minimal_components: str_vec(&["game", "asb"]),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: Some("config.ini".to_string()),
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: Some(
+                "https://launcher-webstatic.hoyoverse.com/launcher-public/2026/10/19/3109441a7f86bd6d0421dd9617292ac7_3664536778922094228.webp"
+                    .to_string(),
+            ),
+            overview: GameOverviewMetadata {
+                publisher: Some("HoYoverse".to_string()),
+                release_date: Some("2016-10-14".to_string()),
+                latest_update: Some("2026-10-19".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Indonesian",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "French",
+                    "German",
+                    "Thai",
+                    "Vietnamese",
+                ]),
+                audio_languages: str_vec(&["Japanese", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://honkaiimpact3.hoyoverse.com".to_string()),
+                    youtube: Some("https://www.youtube.com/@HonkaiImpact3rd".to_string()),
+                    discord: Some("https://discord.com/invite/hi3".to_string()),
+                    instagram: Some("https://www.instagram.com/honkaiimpact3rd".to_string()),
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "pgr".to_string(),
+            title: "Punishing: Gray Raven".to_string(),
+            description: None,
+            icon_url: None,
+            provider: ManifestProviderKind::KuroCdn,
+            global_app_id: "G143".to_string(),
+            launcher_id: None,
+            endpoint_url: "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/G143/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ/index.json"
+                .to_string(),
+            secondary_endpoint_url: None,
+            media_endpoint_url: Some(
+                "https://prod-alicdn-gamestarter.kurogame.com/launcher/launcher/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ/G143/index.json"
+                    .to_string(),
+            ),
+            extra_id: Some("50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ".to_string()),
+            executable_rel_path: "PGR.exe".to_string(),
+            default_preset_id: "pgr".to_string(),
+            minimal_components: Vec::new(),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: None,
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: Some(
+                "https://zspms-alicdn-gamestarter.kurogame.net/launcher/clientUpload/pwzxiysqkrm93ow6h4.webp"
+                    .to_string(),
+            ),
+            overview: GameOverviewMetadata {
+                publisher: Some("Kuro Games".to_string()),
+                release_date: Some("2021-07-16".to_string()),
+                latest_update: Some("2026-10-15".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://pgr.kurogame.net".to_string()),
+                    youtube: Some("https://www.youtube.com/@PunishingGrayRaven".to_string()),
+                    discord: Some("https://discord.com/invite/pgr".to_string()),
+                    instagram: None,
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "endfield".to_string(),
+            title: "Arknights: Endfield".to_string(),
+            description: Some(
+                "3D real-time strategy RPG set on the frontier moon of Talos-II, combining squad combat with automated industrial base building."
+                    .to_string(),
+            ),
+            icon_url: None,
+            provider: ManifestProviderKind::GryphlineCdn,
+            global_app_id: "YDUTE5gscDZ229CW".to_string(),
+            launcher_id: None,
+            endpoint_url: "https://launcher.gryphline.com/api/game/get_latest?appcode=YDUTE5gscDZ229CW&channel=6&sub_channel=6"
+                .to_string(),
+            secondary_endpoint_url: None,
+            media_endpoint_url: Some(
+                "https://launcher.gryphline.com/api/proxy/web/batch_proxy".to_string(),
+            ),
+            extra_id: None,
+            executable_rel_path: "Endfield.exe".to_string(),
+            default_preset_id: "endfield".to_string(),
+            minimal_components: Vec::new(),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: None,
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: Some(
+                "https://gl-utils-public.hg-cdn.com/hg-utils/prod/eppcsuwqpaueijqk/YDUTE5gscDZ229CW/b7/c2/b7c23b1626958a976a6140fe27a3621b.webp"
+                    .to_string(),
+            ),
+            overview: GameOverviewMetadata {
+                publisher: Some("GRYPHLINE".to_string()),
+                release_date: Some("2026-01-22".to_string()),
+                latest_update: Some("2026-11-18".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "Spanish",
+                    "French",
+                    "German",
+                    "Portuguese",
+                    "Russian",
+                    "Indonesian",
+                    "Thai",
+                    "Vietnamese",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Korean", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://endfield.gryphline.com/".to_string()),
+                    youtube: Some("https://www.youtube.com/@ArknightsEndfield".to_string()),
+                    discord: Some("https://discord.gg/akendfield".to_string()),
+                    instagram: None,
+                },
+            },
+        },
+        GameManifestSpec {
+            game_id: "nte".to_string(),
+            title: "Neverness to Everness".to_string(),
+            description: Some(
+                "Supernatural urban open-world RPG set in Hethereau, blending anomaly investigations with fast-paced Esper combat."
+                    .to_string(),
+            ),
+            icon_url: None,
+            provider: ManifestProviderKind::PerfectWorldCdn,
+            global_app_id: "3000001".to_string(),
+            launcher_id: None,
+            endpoint_url: "https://ntecdn1.perfectworld.com/clientRes".to_string(),
+            secondary_endpoint_url: Some(
+                "https://ntecdn2.perfectworld.com/clientRes".to_string(),
+            ),
+            media_endpoint_url: None,
+            extra_id: Some("PC_140".to_string()),
+            executable_rel_path: "Client/WindowsNoEditor/HT/Binaries/Win64/HTGame.exe".to_string(),
+            default_preset_id: "nte".to_string(),
+            minimal_components: Vec::new(),
+            exclude_prefixes: Vec::new(),
+            version_marker_file: None,
+            latest_version: None,
+            pack_index_urls: Vec::new(),
+            media_image_url: Some(
+                "https://ntecdn2.perfectworld.com/hd/publish_PC/launcher/1.0.8.1102_4/ResFilesM/3000001/bgimgs/bg_0.png.zip"
+                    .to_string(),
+            ),
+            overview: GameOverviewMetadata {
+                publisher: Some("Perfect World Games / Hotta Studio".to_string()),
+                release_date: Some("2026-04-29".to_string()),
+                latest_update: Some("2026-11-20".to_string()),
+                text_languages: str_vec(&[
+                    "English",
+                    "Japanese",
+                    "Korean",
+                    "Chinese (Simplified)",
+                    "Chinese (Traditional)",
+                    "Spanish",
+                    "French",
+                    "German",
+                    "Portuguese",
+                    "Russian",
+                    "Indonesian",
+                    "Thai",
+                    "Vietnamese",
+                ]),
+                audio_languages: str_vec(&["English", "Japanese", "Korean", "Chinese"]),
+                links: GameOfficialLinks {
+                    website: Some("https://nte.perfectworld.com/".to_string()),
+                    youtube: Some("https://www.youtube.com/@NevernesstoEverness".to_string()),
+                    discord: Some("https://discord.com/invite/ntegame".to_string()),
+                    instagram: None,
+                },
+            },
+        },
+    ]
 }
 
-/// Registry of built-in and local directory game manifests.
+/// Registry of built-in and custom game API endpoint specifications.
 #[derive(Debug, Clone, Default)]
 pub struct GameManifestRegistry {
     specs: HashMap<String, GameManifestSpec>,
@@ -212,100 +503,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_builtin_manifests_include_overview_metadata() {
+    fn test_builtin_manifests_include_overview_metadata_and_no_static_versions() {
         let manifests = builtin_game_manifests();
-        for id in ["genshin", "hsr", "zzz", "wuwa"] {
-            let spec = manifests
-                .iter()
-                .find(|m| m.game_id == id)
-                .unwrap_or_else(|| panic!("missing builtin manifest for {id}"));
+        assert_eq!(manifests.len(), 8);
+        for spec in &manifests {
+            assert!(
+                spec.latest_version.is_none(),
+                "{} must not hardcode static latest_version",
+                spec.game_id
+            );
             assert!(
                 spec.overview.publisher.is_some(),
-                "{id} missing overview.publisher"
+                "{} missing overview.publisher",
+                spec.game_id
             );
             assert!(
                 spec.overview.release_date.is_some(),
-                "{id} missing overview.release_date"
+                "{} missing overview.release_date",
+                spec.game_id
             );
             assert!(
                 !spec.overview.text_languages.is_empty(),
-                "{id} missing overview.text_languages"
+                "{} missing overview.text_languages",
+                spec.game_id
             );
             assert!(
                 !spec.overview.audio_languages.is_empty(),
-                "{id} missing overview.audio_languages"
+                "{} missing overview.audio_languages",
+                spec.game_id
             );
             assert!(
                 spec.overview.links.website.is_some(),
-                "{id} missing overview.links.website"
+                "{} missing overview.links.website",
+                spec.game_id
             );
         }
-
-        let minimal_json = r#"{
-            "id": "custom_test",
-            "title": "Custom Test",
-            "provider": "sophon",
-            "app_id": "test_app",
-            "executable": "test.exe",
-            "endpoint": "https://example.invalid"
-        }"#;
-        let parsed: LocalManifestFile =
-            serde_json::from_str(minimal_json).expect("minimal manifest without overview");
-        let spec = GameManifestSpec::try_from(parsed).expect("try_from minimal manifest");
-        assert_eq!(spec.overview, dolphin_domain::GameOverviewMetadata::default());
-
-        // Legacy manifest with extra unknown keys in `media` must still parse cleanly.
-        let legacy_media_json = r#"{
-            "id": "legacy_test",
-            "title": "Legacy Test",
-            "provider": "kuro",
-            "app_id": "G153",
-            "executable": "game.exe",
-            "endpoint": "https://example.invalid",
-            "media": {
-                "image": "https://example.invalid/bg.webp",
-                "legacy_extra": "https://example.invalid/old.mp4"
-            }
-        }"#;
-        let legacy_parsed: LocalManifestFile =
-            serde_json::from_str(legacy_media_json).expect("legacy manifest with extra media key");
-        let legacy_spec =
-            GameManifestSpec::try_from(legacy_parsed).expect("try_from legacy manifest");
-        assert_eq!(
-            legacy_spec.media_image_url.as_deref(),
-            Some("https://example.invalid/bg.webp")
-        );
-    }
-
-    #[test]
-    fn parses_gryphline_and_perfectworld_providers_with_fallback_endpoint() {
-        let gryphline_json = r#"{
-            "id": "endfield",
-            "title": "Arknights: Endfield",
-            "provider": "gryphline",
-            "app_id": "ef_global",
-            "executable": "Endfield.exe",
-            "endpoint": "https://launcher.gryphline.com/api",
-            "fallback_endpoint": "https://fallback.gryphline.com/api"
-        }"#;
-        let parsed: LocalManifestFile = serde_json::from_str(gryphline_json).unwrap();
-        let spec = GameManifestSpec::try_from(parsed).unwrap();
-        assert_eq!(spec.provider, ManifestProviderKind::GryphlineCdn);
-        assert_eq!(
-            spec.secondary_endpoint_url.as_deref(),
-            Some("https://fallback.gryphline.com/api")
-        );
-
-        let pw_json = r#"{
-            "id": "nte",
-            "title": "Neverness to Everness",
-            "provider": "perfectworld",
-            "app_id": "nte_global",
-            "executable": "NTE.exe",
-            "endpoint": "https://pw.example.invalid/config.xml"
-        }"#;
-        let parsed_pw: LocalManifestFile = serde_json::from_str(pw_json).unwrap();
-        let spec_pw = GameManifestSpec::try_from(parsed_pw).unwrap();
-        assert_eq!(spec_pw.provider, ManifestProviderKind::PerfectWorldCdn);
     }
 }

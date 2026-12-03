@@ -182,7 +182,7 @@ pub async fn resolve_latest_version(
 ) -> Result<String, BackendError> {
     match spec.provider {
         ManifestProviderKind::HoyoverseSophon => {
-            Ok(sophon::resolve_sophon_preflight(http, spec).await?.latest_version)
+            sophon::resolve_sophon_latest_version(http, spec).await
         }
         ManifestProviderKind::KuroCdn => kuro::resolve_kuro_latest_version(http, spec).await,
         ManifestProviderKind::GryphlineCdn => {

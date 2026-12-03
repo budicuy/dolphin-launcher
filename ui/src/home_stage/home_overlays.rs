@@ -59,7 +59,21 @@ impl HomeOverlaysView {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&library, |this, _, cx| {
+        cx.observe(&library, |this, lib, cx| {
+            if let Some(ref up_id) = this.up_to_date_install_id {
+                let now_has_update = lib
+                    .read(cx)
+                    .installs
+                    .iter()
+                    .find(|c| &c.id == up_id)
+                    .is_some_and(|c| {
+                        dolphin_domain::is_update_available(&c.installed_version, &c.latest_version)
+                    });
+                if now_has_update {
+                    this.up_to_date_install_id = None;
+                    this.up_to_date_reset_task = None;
+                }
+            }
             this.check_update_tooltip.update(cx, |_, cx| cx.notify());
             cx.notify();
         })

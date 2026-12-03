@@ -438,6 +438,7 @@ async fn test_kuro_multipack_index_files_combines_common_and_hd() {
         .unwrap();
     spec.latest_version = Some("3.8.0".into());
     spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.secondary_endpoint_url = None;
     spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
 
     let http = default_http_client();
@@ -859,6 +860,7 @@ async fn test_kuro_latest_version_multipack_probes_pack_index_not_zip_endpoint()
         .unwrap();
     spec.latest_version = Some("3.8.0".into());
     spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.secondary_endpoint_url = None;
     spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
 
     let http = default_http_client();
@@ -1026,4 +1028,112 @@ async fn test_kuro_single_index_normalizes_leading_slash_and_rejects_missing_med
     assert!(matches!(err, dolphin_domain::BackendError::Validation(_)));
 
     srv.abort();
+}
+
+
+#[tokio::test]
+async fn test_kuro_latest_version_prefers_dynamic_secondary_index_with_no_cache_headers() {
+    use std::sync::Mutex;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let captured_req = Arc::new(Mutex::new(String::new()));
+    let captured_srv = Arc::clone(&captured_req);
+    let index_json = Arc::new(
+        serde_json::to_vec(&serde_json::json!({
+            "default": {
+                "version": "3.9.0",
+                "cdnList": [{ "url": base }],
+                "resourcesBasePath": "res",
+                "config": { "indexFile": "indexFile.json", "size": 1234 }
+            }
+        }))
+        .unwrap(),
+    );
+
+    let srv = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let n = sock.read(&mut buf).await.unwrap();
+        *captured_srv.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+        let hdr = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            index_json.len()
+        );
+        let _ = sock.write_all(hdr.as_bytes()).await;
+        let _ = sock.write_all(&index_json).await;
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "wuwa")
+        .unwrap();
+    spec.latest_version = Some("3.8.0".into());
+    spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.secondary_endpoint_url = Some(format!("{base}/dynamic/index.json"));
+    spec.pack_index_urls = vec![format!("{base}/common/indexFile.json")];
+
+    let http = default_http_client();
+    let ver = dolphin_game_cdn::kuro::resolve_kuro_latest_version(&http, &spec)
+        .await
+        .expect("dynamic secondary index check must succeed");
+    assert_eq!(ver, "3.9.0");
+    srv.await.unwrap();
+
+    let raw = captured_req.lock().unwrap().clone();
+    assert!(
+        raw.contains("cache-control: no-cache, no-store, max-age=0"),
+        "expected no-cache Cache-Control header, got: {raw}"
+    );
+    assert!(
+        raw.contains("pragma: no-cache"),
+        "expected Pragma: no-cache header, got: {raw}"
+    );
+}
+
+#[tokio::test]
+async fn test_kuro_latest_version_never_downgrades_when_secondary_index_is_older_than_pack_url() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = sock.read(&mut buf).await.unwrap();
+        let body = serde_json::json!({
+            "default": {
+                "version": "3.7.1",
+                "resourcesBasePath": "zip",
+                "cdnList": [],
+                "config": { "indexFile": "indexFile.json", "size": 100 }
+            }
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        sock.write_all(resp.as_bytes()).await.unwrap();
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|m| m.game_id == "wuwa")
+        .unwrap();
+    spec.latest_version = None;
+    spec.endpoint_url = format!("{base}/launcher/game/G153/50004/3.8.0/hash/zip");
+    spec.pack_index_urls = vec![format!("{base}/launcher/game/G153/50004/3.8.0/hash/common/indexFile.json")];
+    spec.secondary_endpoint_url = Some(format!("{base}/dynamic/index.json"));
+
+    let http = reqwest::Client::new();
+    let ver = dolphin_game_cdn::kuro::resolve_kuro_latest_version(&http, &spec)
+        .await
+        .expect("resolve_kuro_latest_version should succeed");
+    assert_eq!(ver, "3.8.0", "must not downgrade to older 3.7.1 when pack URL is 3.8.0");
+    server.await.unwrap();
 }
