@@ -2494,3 +2494,225 @@ async fn test_e2e_startup_prunes_stale_media_within_24h_ttl_without_cdn_requests
 
 
 
+
+#[tokio::test]
+async fn test_e2e_check_update_emits_install_details_updated_for_non_selected_install() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| {
+        let mut map = HashMap::new();
+        map.insert(
+            "/hyp/getGameBranches?launcher_id=VYTpXlbWo8&game_ids[]=U5hbdsT9W7".to_string(),
+            (
+                "application/json".to_string(),
+                serde_json::to_vec(&serde_json::json!({
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "game_branches": [
+                            {
+                                "game": { "id": "U5hbdsT9W7", "biz": "nap_global" },
+                                "main": {
+                                    "package_id": "pkg",
+                                    "branch": "main",
+                                    "password": "pw",
+                                    "tag": "3.4.0"
+                                }
+                            }
+                        ]
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        map
+    })
+    .await;
+
+    let config = create_test_config(&tmp, &server.base_url);
+    let genshin_dir = tmp.path().join("Genshin");
+    let zzz_dir = tmp.path().join("ZZZ");
+    fs::create_dir_all(&genshin_dir).unwrap();
+    fs::create_dir_all(&zzz_dir).unwrap();
+    fs::write(genshin_dir.join("GenshinImpact.exe"), b"EXE").unwrap();
+    fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"EXE").unwrap();
+    fs::write(zzz_dir.join("config.ini"), "[General]\ngame_version=3.3.0\n").unwrap();
+
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
+        id: "genshin".into(),
+        game_id: "genshin".into(),
+        display_name: "Genshin Impact".into(),
+        icon_path: None,
+        installed_version: "7.2.0".into(),
+        sort_order: 0,
+        install_path: genshin_dir.to_string_lossy().into_owned(),
+        executable_path: genshin_dir.join("GenshinImpact.exe").to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
+        last_played_at: None,
+        settings: Default::default(),
+    });
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
+        id: "zzz".into(),
+        game_id: "zzz".into(),
+        display_name: "Zenless Zone Zero".into(),
+        icon_path: None,
+        installed_version: "3.3.0".into(),
+        sort_order: 1,
+        install_path: zzz_dir.to_string_lossy().into_owned(),
+        executable_path: zzz_dir.join("ZenlessZoneZero.exe").to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
+        last_played_at: None,
+        settings: Default::default(),
+    });
+    // genshin is selected, while CheckUpdate targets non-selected zzz
+    schema.selected_install_id = Some("genshin".into());
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    let mut zzz_spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("zzz")
+        .cloned()
+        .unwrap();
+    zzz_spec.endpoint_url = format!("{}/hyp/getGameBranches", server.base_url);
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![zzz_spec]),
+    )
+    .expect("init backend");
+    let rx = backend.subscribe_events();
+
+    backend
+        .trigger_game_action("zzz", GameAction::CheckUpdate)
+        .await
+        .expect("check update should succeed");
+
+    let mut synced_zzz_latest = None;
+    let mut details_updated_zzz = None;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            BackendEvent::LibrarySynced(cards) => {
+                if let Some(c) = cards.into_iter().find(|c| c.id == "zzz") {
+                    synced_zzz_latest = Some(c.latest_version);
+                }
+            }
+            BackendEvent::InstallDetailsUpdated(details) if details.id == "zzz" => {
+                details_updated_zzz = Some(details);
+            }
+            _ => {}
+        }
+    }
+
+    assert_eq!(synced_zzz_latest.as_deref(), Some("3.4.0"));
+    let details = details_updated_zzz.expect("InstallDetailsUpdated must be emitted for non-selected zzz");
+    assert_eq!(details.version, "3.3.0");
+    assert_eq!(details.latest_version.as_deref(), Some("3.4.0"));
+}
+
+#[tokio::test]
+async fn test_e2e_check_update_rescans_local_disk_version_before_comparing() {
+    let tmp = tempdir().expect("tempdir");
+    let server = start_mock_server(|_| {
+        let mut map = HashMap::new();
+        map.insert(
+            "/hyp/getGameBranches?launcher_id=VYTpXlbWo8&game_ids[]=U5hbdsT9W7".to_string(),
+            (
+                "application/json".to_string(),
+                serde_json::to_vec(&serde_json::json!({
+                    "retcode": 0,
+                    "message": "OK",
+                    "data": {
+                        "game_branches": [
+                            {
+                                "game": { "id": "U5hbdsT9W7", "biz": "nap_global" },
+                                "main": {
+                                    "package_id": "pkg",
+                                    "branch": "main",
+                                    "password": "pw",
+                                    "tag": "3.4.0"
+                                }
+                            }
+                        ]
+                    }
+                }))
+                .unwrap(),
+            ),
+        );
+        map
+    })
+    .await;
+
+    let config = create_test_config(&tmp, &server.base_url);
+    let zzz_dir = tmp.path().join("ZZZRescan");
+    fs::create_dir_all(&zzz_dir).unwrap();
+    fs::write(zzz_dir.join("ZenlessZoneZero.exe"), b"EXE").unwrap();
+    // Disk config.ini is actually 3.3.0 while config.json falsely says 3.4.0
+    fs::write(zzz_dir.join("config.ini"), "[General]\ngame_version=3.3.0\n").unwrap();
+
+    let mut schema = dolphin_backend_linux::ConfigFileSchema::for_dirs(&config.dirs);
+    schema.installs.push(dolphin_backend_linux::PersistedInstall {
+        id: "zzz".into(),
+        game_id: "zzz".into(),
+        display_name: "Zenless Zone Zero".into(),
+        icon_path: None,
+        installed_version: "3.4.0".into(),
+        sort_order: 0,
+        install_path: zzz_dir.to_string_lossy().into_owned(),
+        executable_path: zzz_dir.join("ZenlessZoneZero.exe").to_string_lossy().into_owned(),
+        installed_size_bytes: 3,
+        selected_optional_packages: Vec::new(),
+        is_local_game: false,
+        background_image_path: None,
+        last_played_at: None,
+        settings: Default::default(),
+    });
+    schema.selected_install_id = Some("zzz".into());
+    fs::create_dir_all(&config.dirs.config_dir).unwrap();
+    fs::write(
+        config.dirs.config_dir.join("config.json"),
+        serde_json::to_vec(&schema).unwrap(),
+    )
+    .unwrap();
+
+    let mut zzz_spec = dolphin_backend_linux::game_manifest::GameManifestRegistry::from_builtin()
+        .get("zzz")
+        .cloned()
+        .unwrap();
+    zzz_spec.endpoint_url = format!("{}/hyp/getGameBranches", server.base_url);
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config,
+        dolphin_backend_linux::game_manifest::GameManifestRegistry::from_specs(vec![zzz_spec]),
+    )
+    .expect("init backend");
+    let rx = backend.subscribe_events();
+
+    backend
+        .trigger_game_action("zzz", GameAction::CheckUpdate)
+        .await
+        .expect("check update should succeed");
+
+    let mut card_ver = None;
+    let mut card_latest = None;
+    while let Ok(ev) = rx.try_recv() {
+        if let BackendEvent::LibrarySynced(cards) = ev
+            && let Some(c) = cards.into_iter().find(|c| c.id == "zzz")
+        {
+            card_ver = Some(c.installed_version);
+            card_latest = Some(c.latest_version);
+        }
+    }
+
+    assert_eq!(card_ver.as_deref(), Some("3.3.0"), "must re-scan config.ini from disk");
+    assert_eq!(card_latest.as_deref(), Some("3.4.0"));
+}

@@ -10,5 +10,3 @@ path = "src/lib.rs"
 
 [dependencies]
 dolphin-domain = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }

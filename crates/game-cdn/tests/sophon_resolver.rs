@@ -723,3 +723,103 @@ async fn test_sophon_dedups_overlapping_minimal_components_and_handles_missing_a
 
     srv.abort();
 }
+
+
+#[tokio::test]
+async fn test_sophon_latest_version_uses_single_branches_request_with_no_cache_headers() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+
+    let branches_hits = Arc::new(AtomicUsize::new(0));
+    let build_hits = Arc::new(AtomicUsize::new(0));
+    let captured_req = Arc::new(Mutex::new(String::new()));
+
+    let b_hits = Arc::clone(&branches_hits);
+    let g_hits = Arc::clone(&build_hits);
+    let cap_srv = Arc::clone(&captured_req);
+
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let b_hits = Arc::clone(&b_hits);
+            let g_hits = Arc::clone(&g_hits);
+            let cap_srv = Arc::clone(&cap_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_str = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req_str.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("");
+                if path.starts_with("/getGameBranches") {
+                    b_hits.fetch_add(1, Ordering::SeqCst);
+                    *cap_srv.lock().unwrap() = req_str.to_ascii_lowercase();
+                    let body = serde_json::to_vec(&serde_json::json!({
+                        "retcode": 0,
+                        "message": "OK",
+                        "data": {
+                            "game_branches": [{
+                                "game": { "id": "U5hbdsT9W7" },
+                                "main": {
+                                    "package_id": "pkg1",
+                                    "branch": "main",
+                                    "password": "pw",
+                                    "tag": "3.4.0"
+                                }
+                            }]
+                        }
+                    }))
+                    .unwrap();
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&body).await;
+                } else if path.starts_with("/getBuild") {
+                    g_hits.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .await;
+                }
+            });
+        }
+    });
+
+    let mut spec = builtin_game_manifests()
+        .into_iter()
+        .find(|s| s.game_id == "zzz")
+        .unwrap();
+    spec.endpoint_url = format!("{base}/getGameBranches");
+    spec.secondary_endpoint_url = Some(format!("{base}/getBuild"));
+
+    let http = reqwest::Client::new();
+    let ver = dolphin_game_cdn::resolve_latest_version(&http, &spec)
+        .await
+        .expect("sophon live version check must succeed");
+    assert_eq!(ver, "3.4.0");
+    assert_eq!(branches_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        build_hits.load(Ordering::SeqCst),
+        0,
+        "resolve_latest_version must not call getBuild"
+    );
+
+    let raw = captured_req.lock().unwrap().clone();
+    assert!(
+        raw.contains("cache-control: no-cache, no-store, max-age=0"),
+        "expected no-cache Cache-Control header, got: {raw}"
+    );
+    assert!(
+        raw.contains("pragma: no-cache"),
+        "expected Pragma: no-cache header, got: {raw}"
+    );
+
+    srv.abort();
+}

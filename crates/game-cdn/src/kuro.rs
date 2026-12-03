@@ -105,7 +105,13 @@ async fn fetch_json_maybe_gzip<T: serde::de::DeserializeOwned>(
     let mut bytes = None;
 
     for attempt in 1..=3u64 {
-        let resp = match http.get(url).send().await {
+        let resp = match http
+            .get(url)
+            .header(reqwest::header::CACHE_CONTROL, crate::http::CACHE_CONTROL_NO_CACHE)
+            .header(reqwest::header::PRAGMA, crate::http::PRAGMA_NO_CACHE)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) => {
                 last_err = Some(BackendError::Network(format!(
@@ -294,6 +300,18 @@ fn append_kuro_resources(
     Ok(())
 }
 
+fn extract_version_from_kuro_pack_url(url: &str) -> Option<String> {
+    url.split('/').find_map(|seg| {
+        let trimmed = seg.trim();
+        let parts: Vec<&str> = trimmed.split('.').collect();
+        if parts.len() >= 3 && parts.iter().all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit())) {
+            Some(trimmed.to_string())
+        } else {
+            None
+        }
+    })
+}
+
 /// Lightweight live version check for Kuro CDN that avoids downloading full multi-pack
 /// `indexFile.json` payloads when only the version string is needed.
 pub async fn resolve_kuro_latest_version(
@@ -301,12 +319,42 @@ pub async fn resolve_kuro_latest_version(
     spec: &GameManifestSpec,
 ) -> Result<String, BackendError> {
     if !spec.pack_index_urls.is_empty() {
+        if let Some(dynamic_url) = spec
+            .secondary_endpoint_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            let index: KuroIndexResponse = fetch_json_maybe_gzip(http, dynamic_url).await?;
+            let live_ver = index.default.version.trim();
+            if !live_ver.is_empty() {
+                let pack_ver = spec
+                    .latest_version
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| extract_version_from_kuro_pack_url(&spec.pack_index_urls[0]))
+                    .or_else(|| extract_version_from_kuro_pack_url(&spec.endpoint_url));
+                if let Some(pv) = pack_ver
+                    && dolphin_domain::is_update_available(live_ver, &pv)
+                {
+                    return Ok(pv);
+                }
+                return Ok(live_ver.to_string());
+            }
+        }
         let probe_url = &spec.pack_index_urls[0];
         let mut last_err: Option<BackendError> = None;
         let mut reachable = false;
 
         for attempt in 1..=3u64 {
-            let head_res = http.head(probe_url).send().await;
+            let head_res = http
+                .head(probe_url)
+                .header(reqwest::header::CACHE_CONTROL, crate::http::CACHE_CONTROL_NO_CACHE)
+                .header(reqwest::header::PRAGMA, crate::http::PRAGMA_NO_CACHE)
+                .send()
+                .await;
             let resp = match head_res {
                 Ok(r)
                     if r.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED

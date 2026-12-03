@@ -1621,7 +1621,7 @@ impl Render for GamepadShell {
                             is_installed,
                             install.is_local_game,
                             &install.installed_version,
-                            game.map(|g| g.latest_version.as_str()),
+                            Some(install.latest_version.as_str()),
                             disk_size_bytes,
                             game.map(|g| g.installed_size_bytes).unwrap_or(0),
                             game.map(|g| g.download_size_bytes).unwrap_or(0),

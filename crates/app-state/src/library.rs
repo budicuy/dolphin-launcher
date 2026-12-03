@@ -115,6 +115,12 @@ impl LibraryState {
         let valid_ids: HashSet<&str> =
             self.installs.iter().map(|card| card.id.as_str()).collect();
         self.details.retain(|id, _| valid_ids.contains(id.as_str()));
+        for card in &self.installs {
+            if let Some(details) = self.details.get_mut(&card.id) {
+                details.version = card.installed_version.clone();
+                details.latest_version = Some(card.latest_version.clone());
+            }
+        }
         self.settings
             .retain(|id, _| valid_ids.contains(id.as_str()));
 
@@ -259,4 +265,38 @@ mod tests {
         assert_eq!(lib.details, install_details);
         assert_eq!(lib.active_details().map(|d| d.id.as_str()), Some("i1"));
     }
+
+    #[test]
+    fn update_installs_syncs_cached_details_latest_and_installed_version() {
+        let mut lib = LibraryState::default();
+        lib.set_details(InstallDetails {
+            id: "zzz".into(),
+            game_id: "zzz".into(),
+            display_name: "Zenless Zone Zero".into(),
+            version: "3.3.0".into(),
+            latest_version: Some("3.3.0".into()),
+            icon_url: None,
+            background_image_path: None,
+            version_synced: true,
+            install_path: "/games/zzz".into(),
+            installed_size_bytes: 1000,
+            selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
+        });
+
+        let mut updated_card = make_card("zzz", "zzz", 0, None);
+        updated_card.installed_version = "3.3.0".into();
+        updated_card.latest_version = "3.4.0".into();
+        lib.update_installs(vec![updated_card]);
+
+        let details = lib.details.get("zzz").expect("details retained");
+        assert_eq!(details.version, "3.3.0");
+        assert_eq!(details.latest_version.as_deref(), Some("3.4.0"));
+        assert!(dolphin_domain::is_update_available(
+            &details.version,
+            details.latest_version.as_deref().unwrap_or("")
+        ));
+    }
+
 }

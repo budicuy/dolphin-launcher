@@ -1062,7 +1062,9 @@ pub(crate) fn prune_empty_parent_dirs(file_path: &Path, stop_at: &Path) {
     }
 }
 
-pub(crate) const LIVE_VERSION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+pub(crate) const LIVE_VERSION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const PERIODIC_VERSION_CHECK_INTERVAL: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
 pub(crate) const LIVE_MANUAL_VERSION_CHECK_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(15);
 

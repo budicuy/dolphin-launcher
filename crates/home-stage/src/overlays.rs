@@ -746,4 +746,32 @@ mod tests {
         assert_eq!(installed_state.button_type, ButtonType::Update);
         assert_eq!(installed_state.active_job_id, None);
     }
+
+    #[test]
+    fn resolve_active_action_state_returns_update_after_library_sync_updates_details() {
+        let mut library = dolphin_app_state::LibraryState::default();
+        library.set_details(InstallDetails {
+            id: "zzz".into(),
+            game_id: "zzz".into(),
+            display_name: "Zenless Zone Zero".into(),
+            version: "3.3.0".into(),
+            latest_version: Some("3.3.0".into()),
+            icon_url: None,
+            background_image_path: None,
+            version_synced: true,
+            install_path: "/games/zzz".into(),
+            installed_size_bytes: 100,
+            selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            has_custom_background: false,
+        });
+        let updated_card = make_card("zzz", "Zenless Zone Zero", "3.3.0", "3.4.0");
+        library.update_installs(vec![updated_card.clone()]);
+
+        let details = library.details.get("zzz");
+        let queue = QueueState::default();
+        let state = resolve_active_action_state(&updated_card, details, None, &queue);
+        assert_eq!(state.button_type, ButtonType::Update);
+    }
+
 }
