@@ -182,8 +182,9 @@ pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
             "AppData/Local/Temp/miHoYo/Honkai Impact 3rd",
         ],
         "pgr" => &[
-            "AppData/LocalLow/KuroGame/Punishing Gray Raven",
-            "AppData/Local/Temp/KuroGame/Punishing Gray Raven",
+            "AppData/LocalLow/kurogame/PGR",
+            "AppData/Local/Temp/kurogame/PGR",
+            "AppData/Roaming/KR_G143",
         ],
         "nte" => &[
             "AppData/Local/HT",

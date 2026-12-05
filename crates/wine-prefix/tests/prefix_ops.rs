@@ -70,6 +70,26 @@ fn test_game_appdata_subpaths_and_detection_including_wuwa_kr_g153() {
     )
     .expect("create alt user wuwa appdata");
     assert!(has_game_appdata_in_prefix(&alt_user_wuwa, "wuwa"));
+
+    // Punishing: Gray Raven uses Unity companyName/productName "kurogame/PGR" + Kuro SDK "KR_G143"
+    assert!(!has_game_appdata_in_prefix(&pfx_dir, "pgr"));
+    let pgr_unity = pfx_dir
+        .join("pfx/drive_c/users/steamuser")
+        .join("AppData/LocalLow/kurogame/PGR");
+    let pgr_sdk = pfx_dir
+        .join("pfx/drive_c/users/steamuser")
+        .join("AppData/Roaming/KR_G143");
+    fs::create_dir_all(&pgr_unity).expect("create pgr unity appdata");
+    fs::create_dir_all(&pgr_sdk).expect("create pgr KR_G143 appdata");
+    assert!(has_game_appdata_in_prefix(&pfx_dir, "pgr"));
+    assert_eq!(resolve_game_prefix_data_path(&pfx_dir, "pgr"), pgr_unity);
+
+    let removed_pgr = remove_game_data_in_prefix(&pfx_dir, "pgr").expect("remove pgr data");
+    assert!(removed_pgr);
+    assert!(!pgr_unity.exists());
+    assert!(!pgr_sdk.exists());
+    assert!(!has_game_appdata_in_prefix(&pfx_dir, "pgr"));
+    assert!(has_game_appdata_in_prefix(&pfx_dir, "hsr"));
 }
 
 #[test]
