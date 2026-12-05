@@ -7,7 +7,29 @@ use gpui::{
 };
 use dolphin_components::CircularProgressRing;
 use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::{AppUpdateOperationState, AppUpdateStatus, NativeProtonStatus};
 use dolphin_gamepad_ui_ctrl::CardMorphPhase;
+
+/// Returns `1` when a newer Dolphin Proton build is available, otherwise `0`.
+pub fn proton_update_badge_count(proton: &NativeProtonStatus) -> usize {
+    usize::from(proton.update_available)
+}
+
+/// Returns `1` when a Dolphin Launcher update is available or ready to restart, otherwise `0`.
+pub fn app_update_badge_count(app_update: &AppUpdateStatus) -> usize {
+    usize::from(
+        app_update.update_available
+            || app_update.operation == AppUpdateOperationState::ReadyToRestart,
+    )
+}
+
+/// Returns the combined update badge count (`0`, `1`, or `2`) for the Gamepad Mode top-bar Settings chip.
+pub fn total_settings_update_badge_count(
+    proton: &NativeProtonStatus,
+    app_update: &AppUpdateStatus,
+) -> usize {
+    proton_update_badge_count(proton) + app_update_badge_count(app_update)
+}
 
 /// Formats a local timestamp as a clean 12-hour AM/PM clock string (e.g. `"8:05 AM"`, `"1:30 PM"`).
 pub fn format_clock_12h(dt: chrono::DateTime<Local>) -> String {
@@ -15,16 +37,18 @@ pub fn format_clock_12h(dt: chrono::DateTime<Local>) -> String {
 }
 
 /// Renders the top status bar for Gamepad Mode with a subtle top black shadow gradient scrim.
-/// Top-left displays the transparent horizontal brand logo on Home; top-right holds icon-only Downloads & Notifications buttons and a 12h AM/PM clock.
+/// Top-left displays the transparent horizontal brand logo on Home; top-right holds icon-only Downloads, Settings & Notifications buttons and a 12h AM/PM clock.
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_bar(
     show_brand_logo: bool,
     active_download_count: usize,
     download_progress: Option<f32>,
+    settings_update_count: usize,
     notification_count: usize,
     morph_phase: CardMorphPhase,
     morph_gen: usize,
     on_toggle_downloads: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_toggle_settings: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_toggle_notifications: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
@@ -120,6 +144,14 @@ pub fn render_top_bar(
                             active_download_count,
                             download_progress,
                             on_toggle_downloads,
+                            t,
+                        ))
+                        .child(render_top_icon_chip(
+                            "gamepad-top-settings-chip",
+                            "icons/settings.svg",
+                            settings_update_count,
+                            None,
+                            on_toggle_settings,
                             t,
                         ))
                         .child(render_top_icon_chip(
@@ -230,8 +262,12 @@ fn render_top_icon_chip(
 
 #[cfg(test)]
 mod tests {
-    use super::format_clock_12h;
+    use super::{
+        app_update_badge_count, format_clock_12h, proton_update_badge_count,
+        total_settings_update_badge_count,
+    };
     use chrono::{Local, TimeZone};
+    use dolphin_domain::{AppUpdateOperationState, AppUpdateStatus, NativeProtonStatus};
 
     #[test]
     fn format_clock_12h_formats_am_pm_cleanly() {
@@ -244,5 +280,54 @@ mod tests {
         assert_eq!(format_clock_12h(noon), "12:00 PM");
         assert_eq!(format_clock_12h(afternoon), "1:30 PM");
         assert_eq!(format_clock_12h(midnight), "12:05 AM");
+    }
+
+    #[test]
+    fn update_badge_counters_cover_proton_app_and_ready_to_restart_combinations() {
+        let proton_none = NativeProtonStatus::default();
+        let proton_available = NativeProtonStatus {
+            update_available: true,
+            ..NativeProtonStatus::default()
+        };
+
+        let app_none = AppUpdateStatus::default();
+        let app_available = AppUpdateStatus {
+            update_available: true,
+            ..AppUpdateStatus::default()
+        };
+        let app_ready_to_restart = AppUpdateStatus {
+            update_available: false,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..AppUpdateStatus::default()
+        };
+
+        assert_eq!(proton_update_badge_count(&proton_none), 0);
+        assert_eq!(proton_update_badge_count(&proton_available), 1);
+
+        assert_eq!(app_update_badge_count(&app_none), 0);
+        assert_eq!(app_update_badge_count(&app_available), 1);
+        assert_eq!(app_update_badge_count(&app_ready_to_restart), 1);
+
+        assert_eq!(total_settings_update_badge_count(&proton_none, &app_none), 0);
+        assert_eq!(
+            total_settings_update_badge_count(&proton_available, &app_none),
+            1
+        );
+        assert_eq!(
+            total_settings_update_badge_count(&proton_none, &app_available),
+            1
+        );
+        assert_eq!(
+            total_settings_update_badge_count(&proton_none, &app_ready_to_restart),
+            1
+        );
+        assert_eq!(
+            total_settings_update_badge_count(&proton_available, &app_available),
+            2
+        );
+        assert_eq!(
+            total_settings_update_badge_count(&proton_available, &app_ready_to_restart),
+            2
+        );
     }
 }

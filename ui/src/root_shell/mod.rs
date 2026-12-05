@@ -72,7 +72,6 @@ pub struct RootShell {
     displayed_gamepad_mode: bool,
     video_transitions_enabled: bool,
     video_overlay: VideoOverlayHost,
-    startup_update_checked: bool,
 }
 
 impl RootShell {
@@ -466,45 +465,6 @@ impl RootShell {
             video_overlay.start_startup();
         }
 
-        let mut startup_update_checked = false;
-        let (auto_check_updates, connectivity) = {
-            let sess = session.read(cx);
-            (sess.global_settings.auto_check_updates, sess.connectivity)
-        };
-        if !startup_update_checked
-            && auto_check_updates
-            && connectivity != dolphin_domain::ConnectivityStatus::Offline
-        {
-            startup_update_checked = true;
-            let update_backend = Arc::clone(&backend);
-            let update_session = session.clone();
-            cx.spawn(async move |_, cx| {
-                if let Ok(status) = update_backend.check_app_update().await {
-                    update_session.update(cx, |sess, cx| {
-                        let available = status.update_available;
-                        let target_label = status
-                            .latest_version
-                            .as_deref()
-                            .filter(|v| !v.is_empty())
-                            .or(status.latest_commit.as_deref())
-                            .unwrap_or("new version")
-                            .to_string();
-                        sess.set_app_update(status);
-                        if available {
-                            sess.push_toast(
-                                format!(
-                                    "Dolphin Launcher {target_label} is available. Open Settings to update."
-                                ),
-                                false,
-                            );
-                        }
-                        cx.notify();
-                    });
-                }
-            })
-            .detach();
-        }
-
         Self {
             _backend: backend,
             navigation,
@@ -531,18 +491,12 @@ impl RootShell {
             displayed_gamepad_mode,
             video_transitions_enabled,
             video_overlay,
-            startup_update_checked,
         }
     }
 
     /// Accessor for the active background stage entity.
     pub fn background_stage(&self) -> &Entity<BackgroundStage> {
         &self.background_stage
-    }
-
-    /// Returns `true` if the once-per-session startup update check was dispatched.
-    pub fn startup_update_checked(&self) -> bool {
-        self.startup_update_checked
     }
 
     /// Accessor for the HomeStage HUD overlays entity.

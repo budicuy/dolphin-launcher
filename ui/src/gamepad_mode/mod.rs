@@ -59,7 +59,7 @@ use self::notifications_panel::GamepadNotificationsPanel;
 use self::overview_tab::OverviewViewModel;
 use self::poster_cache::{PosterCache, load_poster_blocking};
 use self::settings_panel::GamepadSettingsPanel;
-use self::top_bar::render_top_bar;
+use self::top_bar::{render_top_bar, total_settings_update_badge_count};
 
 /// Returns total pending downloads including queued, paused, and running jobs.
 pub fn pending_download_count(snapshot: &QueueSnapshot) -> usize {
@@ -1472,6 +1472,8 @@ impl Render for GamepadShell {
         let after_launch = sess.global_settings.after_launch;
         let active_download_count = pending_download_count(&queue.snapshot);
         let download_progress = compute_download_ring_progress(queue);
+        let settings_update_count =
+            total_settings_update_badge_count(&sess.native_proton, &sess.app_update);
         let notification_count = sess.notification_history().len();
 
         let cards: Vec<CarouselCardItem> = card_refs
@@ -1514,6 +1516,7 @@ impl Render for GamepadShell {
         let show_focus_ring = should_show_focus_ring(cx);
 
         let downloads_btn_entity = cx.entity().clone();
+        let settings_btn_entity = cx.entity().clone();
         let notifications_btn_entity = cx.entity().clone();
         let carousel_entity = cx.entity().clone();
 
@@ -1859,6 +1862,7 @@ impl Render for GamepadShell {
                     show_home_brand_logo,
                     active_download_count,
                     download_progress,
+                    settings_update_count,
                     notification_count,
                     morph_phase,
                     self.morph_gen,
@@ -1875,6 +1879,29 @@ impl Render for GamepadShell {
                                 }
                                 GamepadUiEffect::CloseDownloadsDrawer => {
                                     this.close_drawer_anim(ClosingDrawer::Downloads, cx);
+                                }
+                                _ => {}
+                            }
+                            this.play_sfx(res.sfx);
+                            cx.notify();
+                        });
+                    },
+                    move |window, cx| {
+                        settings_btn_entity.update(cx, |this, cx| {
+                            if this.is_morphing() {
+                                return;
+                            }
+                            let open = this.controller.surface() != GamepadSurface::SettingsDrawer;
+                            let res = this.controller.toggle_settings_drawer(open);
+                            match res.effect {
+                                GamepadUiEffect::OpenSettingsDrawer => {
+                                    this.settings_panel
+                                        .update(cx, |p, cx| p.on_drawer_opened(cx));
+                                    this.open_drawer_anim();
+                                }
+                                GamepadUiEffect::CloseSettingsDrawer => {
+                                    this.close_drawer_anim(ClosingDrawer::Settings, cx);
+                                    this.focus_handle.focus(window, cx);
                                 }
                                 _ => {}
                             }
