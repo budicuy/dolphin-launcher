@@ -592,6 +592,7 @@ impl SettingsPanel {
             self.active_category = category;
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
+            self.text_edit.reset();
             self.state.cancel_delete_prefix();
             self.state.cancel_delete_game_in_prefix();
             self.confirm_choice_confirm = false;
@@ -613,6 +614,7 @@ impl SettingsPanel {
             self.active_category = next_cat;
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
+            self.text_edit.reset();
             self.reset_content_scroll();
             cx.notify();
         }
@@ -1701,8 +1703,9 @@ impl SettingsPanel {
                                     .id("global_settings_sgdb_clear")
                                     .tone(ButtonTone::Ghost)
                                     .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_steamgriddb_api_key(true, cx);
+                                        this.exit_text_edit(window, cx);
                                     })),
                             )
                             .child(
@@ -1710,8 +1713,9 @@ impl SettingsPanel {
                                     .id("global_settings_sgdb_save")
                                     .tone(ButtonTone::Secondary)
                                     .size(ButtonSize::Sm)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.save_steamgriddb_api_key(false, cx);
+                                        this.exit_text_edit(window, cx);
                                     })),
                             ),
                     ),
@@ -3055,12 +3059,15 @@ impl SettingsPanel {
 
 impl Render for SettingsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self
-            .steamgriddb_api_key_input
-            .focus_handle(cx)
-            .is_focused(window)
-        {
+        let input_focused = self.active_category == SettingsCategory::General
+            && self
+                .steamgriddb_api_key_input
+                .focus_handle(cx)
+                .is_focused(window);
+        if input_focused {
             self.text_edit.enter();
+        } else {
+            self.text_edit.exit();
         }
         if self.pending_scroll_to_focus {
             if self.active_zone == SettingsFocusZone::Content
@@ -3263,6 +3270,11 @@ impl Render for SettingsPanel {
 }
 
 #[cfg(test)]
+pub(super) fn test_mock_backend() -> Arc<dyn LauncherBackend> {
+    Arc::new(tests::MockSettingsBackend::new())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
@@ -3322,7 +3334,7 @@ mod tests {
         }
     }
 
-    struct MockSettingsBackend {
+    pub(super) struct MockSettingsBackend {
         patches: Mutex<Vec<GlobalSettingsPatch>>,
         check_app_update_calls: Mutex<usize>,
         install_app_update_calls: Mutex<usize>,
@@ -3333,7 +3345,7 @@ mod tests {
     }
 
     impl MockSettingsBackend {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 patches: Mutex::new(Vec::new()),
                 check_app_update_calls: Mutex::new(0),
@@ -4301,6 +4313,70 @@ mod tests {
                         .any(|p| p.steamgriddb_api_key.as_deref() == Some("")),
                     "expected cleared steamgriddb_api_key patch, got {patches:?}"
                 );
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn steamgriddb_text_edit_resets_on_category_switch_and_save_clear_exit() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let (win, _session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        // Enter SteamGridDbApiKey two-stage edit mode
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+
+                        // Switching category via select_category resets text_edit immediately
+                        panel.select_category(SettingsCategory::Downloads, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert!(!panel.is_editing_text());
+
+                        // Return to General, re-enter text edit, then step_category resets it too
+                        panel.select_category(SettingsCategory::General, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+
+                        panel.step_category(1, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert!(!panel.is_editing_text());
+
+                        // Return to General, enter text edit, save + exit_text_edit exits cleanly
+                        panel.select_category(SettingsCategory::General, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+
+                        panel.steamgriddb_api_key_input.update(cx, |ti, cx| {
+                            ti.set_text("key-123", cx);
+                        });
+                        panel.save_steamgriddb_api_key(false, cx);
+                        assert!(panel.exit_text_edit(window, cx));
+                        assert!(!panel.is_editing_text());
+
+                        // Re-enter text edit, clear + exit_text_edit exits cleanly
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+                        panel.save_steamgriddb_api_key(true, cx);
+                        assert!(panel.exit_text_edit(window, cx));
+                        assert!(!panel.is_editing_text());
+                    })
+                    .expect("panel update succeeds");
+                });
 
                 cx.update(|cx| cx.quit());
             })
