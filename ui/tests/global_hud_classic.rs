@@ -1,0 +1,615 @@
+//! Headless GPUI integration tests for Classic Mode Global HUD, Esc/modal Z-order priority,
+//! SettingsPanel SteamGridDB API Key editing, SetupScreen without profile, and UiSfxGlobal sync.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::StubBackend;
+use dolphin_backend_api::{BackendFuture, LauncherBackend};
+use dolphin_components::tokens::DesignTokens;
+use dolphin_domain::{
+    ActivePopup, BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest,
+    DialogRequest, ExternalTarget, GameAction, GamePreflightInfo, GameSettingTab,
+    GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch, NativeProtonStatus,
+    OptionalPackAction, QueueCommand, ShaderCacheInfo, UninstallOptions, VerifyScope,
+};
+use dolphin_gamepad::{Direction, GamepadCommand};
+use dolphin_ui::UiSfxGlobal;
+use dolphin_ui::assets::DolphinAssetSource;
+use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
+use dolphin_ui::global_hud::{GlobalDrawer, SettingsCategory, SettingsFocusZone, SettingsRow};
+use dolphin_ui::root_shell::RootShell;
+use gpui::{AnyWindowHandle, App, AppContext, Keystroke, QuitMode, WindowOptions};
+
+/// Thin wrapper over [`StubBackend`] that records `update_global_settings` patches.
+struct RecordingBackend {
+    inner: StubBackend,
+    global_patches: Mutex<Vec<GlobalSettingsPatch>>,
+}
+
+impl RecordingBackend {
+    fn new() -> Self {
+        Self {
+            inner: StubBackend::new(),
+            global_patches: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn recorded_patches(&self) -> Vec<GlobalSettingsPatch> {
+        self.global_patches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+impl LauncherBackend for RecordingBackend {
+    fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
+        self.inner.bootstrap()
+    }
+
+    fn select_install(&self, id: &str) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        self.inner.select_install(id)
+    }
+
+    fn add_install(
+        &self,
+        req: CreateInstallRequest,
+    ) -> BackendFuture<Result<InstallId, BackendError>> {
+        self.inner.add_install(req)
+    }
+
+    fn reorder_installs(
+        &self,
+        ordered_ids: Vec<InstallId>,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.reorder_installs(ordered_ids)
+    }
+
+    fn update_install_setting(
+        &self,
+        id: &str,
+        patch: InstallSettingPatch,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.update_install_setting(id, patch)
+    }
+
+    fn remove_install(
+        &self,
+        id: &str,
+        opts: UninstallOptions,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.remove_install(id, opts)
+    }
+
+    fn resolve_game_preflight(
+        &self,
+        game_id: &str,
+        install_dir: &str,
+    ) -> BackendFuture<Result<GamePreflightInfo, BackendError>> {
+        self.inner.resolve_game_preflight(game_id, install_dir)
+    }
+
+    fn verify_install(
+        &self,
+        install_id: &str,
+        scope: VerifyScope,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.verify_install(install_id, scope)
+    }
+
+    fn manage_optional_package(
+        &self,
+        install_id: &str,
+        package_id: &str,
+        action: OptionalPackAction,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner
+            .manage_optional_package(install_id, package_id, action)
+    }
+
+    fn trigger_game_action(
+        &self,
+        install_id: &str,
+        action: GameAction,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.trigger_game_action(install_id, action)
+    }
+
+    fn queue_command(&self, cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.queue_command(cmd)
+    }
+
+    fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.delete_prefix(prefix_name)
+    }
+
+    fn delete_game_data_in_prefix(
+        &self,
+        prefix_name: &str,
+        install_id: &str,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.inner
+            .delete_game_data_in_prefix(prefix_name, install_id)
+    }
+
+    fn update_global_settings(
+        &self,
+        patch: GlobalSettingsPatch,
+    ) -> BackendFuture<Result<(), BackendError>> {
+        self.global_patches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(patch.clone());
+        self.inner.update_global_settings(patch)
+    }
+
+    fn open_external(&self, target: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.open_external(target)
+    }
+
+    fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+        self.inner.check_proton_update()
+    }
+
+    fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+        self.inner.install_or_update_proton()
+    }
+
+    fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+        self.inner.repair_proton()
+    }
+
+    fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
+        self.inner.subscribe_events()
+    }
+
+    fn get_shader_cache_info(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+        self.inner.get_shader_cache_info(install_id)
+    }
+
+    fn open_shader_cache_dir(&self, install_id: &str) -> BackendFuture<Result<(), BackendError>> {
+        self.inner.open_shader_cache_dir(install_id)
+    }
+
+    fn clear_shader_cache(
+        &self,
+        install_id: &str,
+    ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+        self.inner.clear_shader_cache(install_id)
+    }
+}
+
+fn draw_window(window: AnyWindowHandle, cx: &mut App) {
+    let arena = cx
+        .update_window(window, |_, win, app| win.draw(app))
+        .expect("headless window draw succeeds");
+    arena.clear(cx);
+}
+
+fn open_classic_root_shell(
+    backend: Arc<dyn LauncherBackend>,
+    snapshot: &BootstrapSnapshot,
+    setup_completed: bool,
+    ui_sound_effects: bool,
+    cx: &mut App,
+) -> (
+    gpui::WindowHandle<RootShell>,
+    gpui::Entity<NavigationEntity>,
+    gpui::Entity<SessionEntity>,
+) {
+    cx.set_global(DesignTokens::default());
+    let navigation = cx.new(|_| NavigationEntity::default());
+    let library = cx.new(|_| {
+        let mut lib = LibraryEntity::default();
+        lib.apply_bootstrap(snapshot);
+        lib
+    });
+    let queue = cx.new(|_| QueueUiEntity::default());
+    let session = cx.new(|_| {
+        let mut s = SessionEntity::default();
+        s.global_settings.setup_completed = setup_completed;
+        s.global_settings.gamepad_mode_ui = false;
+        s.global_settings.startup_video_enabled = false;
+        s.global_settings.ui_sound_effects = ui_sound_effects;
+        s
+    });
+
+    let nav_w = navigation.clone();
+    let lib_w = library.clone();
+    let queue_w = queue.clone();
+    let sess_w = session.clone();
+
+    let root_window = cx
+        .open_window(WindowOptions::default(), move |_window, cx| {
+            cx.new(|cx| RootShell::new(backend, nav_w, lib_w, queue_w, sess_w, cx))
+        })
+        .expect("headless RootShell window opens");
+
+    (root_window, navigation, session)
+}
+
+#[test]
+fn classic_mode_global_hud_opens_and_closes_all_three_drawers() {
+    let backend = Arc::new(RecordingBackend::new());
+    let backend_dyn: Arc<dyn LauncherBackend> = backend;
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let snapshot = backend_dyn.bootstrap().await.expect("bootstrap succeeds");
+                let (root_window, _nav, session) = cx.update(|cx| {
+                    open_classic_root_shell(Arc::clone(&backend_dyn), &snapshot, true, false, cx)
+                });
+                let any_root: AnyWindowHandle = root_window.into();
+
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    assert!(
+                        !root_entity.read(cx).displayed_gamepad_mode(),
+                        "RootShell must start in Classic Mode"
+                    );
+
+                    // Push an unread error notification so opening Notifications drawer marks it read.
+                    session.update(cx, |s, cx| {
+                        s.push_toast("Classic HUD check", true);
+                        cx.notify();
+                    });
+                    assert_eq!(session.read(cx).unread_count(), 1);
+
+                    let hud = root_entity.read(cx).global_hud().clone();
+                    assert_eq!(hud.read(cx).active_drawer(), None);
+                    assert!(!hud.read(cx).is_drawer_open());
+                    draw_window(any_root, cx);
+
+                    for drawer in [
+                        GlobalDrawer::Settings,
+                        GlobalDrawer::Downloads,
+                        GlobalDrawer::Notifications,
+                    ] {
+                        hud.update(cx, |h, cx| h.open_drawer(drawer, cx));
+                        assert_eq!(hud.read(cx).active_drawer(), Some(drawer));
+                        assert!(hud.read(cx).is_drawer_open());
+                        draw_window(any_root, cx);
+
+                        hud.update(cx, |h, cx| h.close_drawer(cx));
+                        assert_eq!(hud.read(cx).active_drawer(), None);
+                        assert!(!hud.read(cx).is_drawer_open());
+                        draw_window(any_root, cx);
+                    }
+
+                    // Opening Notifications drawer must mark notifications as read.
+                    assert_eq!(session.read(cx).unread_count(), 0);
+
+                    // Toggle opens and closes cleanly as well.
+                    hud.update(cx, |h, cx| h.toggle_drawer(GlobalDrawer::Settings, cx));
+                    assert_eq!(hud.read(cx).active_drawer(), Some(GlobalDrawer::Settings));
+                    hud.update(cx, |h, cx| h.toggle_drawer(GlobalDrawer::Settings, cx));
+                    assert_eq!(hud.read(cx).active_drawer(), None);
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn escape_closes_blocking_modal_and_dialog_before_global_drawer() {
+    let backend = Arc::new(RecordingBackend::new());
+    let backend_dyn: Arc<dyn LauncherBackend> = backend;
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let snapshot = backend_dyn.bootstrap().await.expect("bootstrap succeeds");
+                let (root_window, navigation, _session) = cx.update(|cx| {
+                    open_classic_root_shell(Arc::clone(&backend_dyn), &snapshot, true, false, cx)
+                });
+                let any_root: AnyWindowHandle = root_window.into();
+
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
+
+                    // 1. Open Settings drawer, then open GameSettingsModal on top of it.
+                    hud.update(cx, |h, cx| h.open_drawer(GlobalDrawer::Settings, cx));
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.open_popup(ActivePopup::GameSettings {
+                            install_id: "genshin".to_string(),
+                            initial_tab: GameSettingTab::Launch,
+                        });
+                    });
+                    draw_window(any_root, cx);
+
+                    assert_eq!(hud.read(cx).active_drawer(), Some(GlobalDrawer::Settings));
+                    assert!(matches!(
+                        navigation.read(cx).popup,
+                        ActivePopup::GameSettings { .. }
+                    ));
+
+                    // First Esc closes GameSettingsModal while keeping Settings drawer open.
+                    cx.update_window(any_root, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .expect("dispatch Esc for modal");
+                    draw_window(any_root, cx);
+
+                    assert_eq!(
+                        navigation.read(cx).popup,
+                        ActivePopup::None,
+                        "Esc must close blocking GameSettingsModal before GlobalDrawer"
+                    );
+                    assert_eq!(
+                        hud.read(cx).active_drawer(),
+                        Some(GlobalDrawer::Settings),
+                        "Settings drawer must remain open after closing modal"
+                    );
+
+                    // 2. Push DialogOverlay on top of the still-open Settings drawer.
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.push_dialog(DialogRequest::confirm("Confirm Action", "Proceed?"));
+                    });
+                    draw_window(any_root, cx);
+                    assert_eq!(navigation.read(cx).dialog_queue.len(), 1);
+
+                    // Esc closes DialogOverlay before closing Settings drawer.
+                    cx.update_window(any_root, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .expect("dispatch Esc for dialog");
+                    draw_window(any_root, cx);
+
+                    assert!(
+                        navigation.read(cx).dialog_queue.is_empty(),
+                        "Esc must close DialogOverlay before GlobalDrawer"
+                    );
+                    assert_eq!(
+                        hud.read(cx).active_drawer(),
+                        Some(GlobalDrawer::Settings),
+                        "Settings drawer must remain open after closing DialogOverlay"
+                    );
+
+                    // 3. Next Esc (no modal, no dialog) closes the Settings drawer.
+                    cx.update_window(any_root, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .expect("dispatch Esc for drawer");
+                    draw_window(any_root, cx);
+
+                    assert_eq!(
+                        hud.read(cx).active_drawer(),
+                        None,
+                        "Esc must close GlobalDrawer once no modal or dialog is open"
+                    );
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn settings_panel_steamgriddb_api_key_save_clear_and_escape_exits_text_edit() {
+    let backend = Arc::new(RecordingBackend::new());
+    let backend_dyn: Arc<dyn LauncherBackend> = Arc::clone(&backend) as Arc<dyn LauncherBackend>;
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let snapshot = backend_dyn.bootstrap().await.expect("bootstrap succeeds");
+                let (root_window, _nav, session) = cx.update(|cx| {
+                    open_classic_root_shell(Arc::clone(&backend_dyn), &snapshot, true, false, cx)
+                });
+                let any_root: AnyWindowHandle = root_window.into();
+
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+                    let hud = root_entity.read(cx).global_hud().clone();
+                    let settings_panel = hud.read(cx).settings_panel().clone();
+
+                    hud.update(cx, |h, cx| h.open_drawer(GlobalDrawer::Settings, cx));
+                    draw_window(any_root, cx);
+
+                    // Verify General category contains SteamGridDbApiKey row.
+                    assert_eq!(
+                        settings_panel.read(cx).active_category(),
+                        SettingsCategory::General
+                    );
+                    assert!(
+                        settings_panel
+                            .read(cx)
+                            .focus_rows(cx)
+                            .contains(&SettingsRow::SteamGridDbApiKey)
+                    );
+
+                    // Navigate into Content zone and down to SteamGridDbApiKey, then Confirm to enter text edit mode.
+                    let row_idx = settings_panel
+                        .read(cx)
+                        .focus_rows(cx)
+                        .iter()
+                        .position(|r| matches!(r, SettingsRow::SteamGridDbApiKey))
+                        .expect("SteamGridDbApiKey row present");
+
+                    cx.update_window(any_root, |_, win, app| {
+                        settings_panel.update(app, |panel, cx| {
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Right),
+                                win,
+                                cx
+                            ));
+                            assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                            for _ in 0..row_idx {
+                                assert!(panel.handle_gamepad_command(
+                                    GamepadCommand::Navigate(Direction::Down),
+                                    win,
+                                    cx
+                                ));
+                            }
+                            assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, win, cx));
+                            assert!(panel.is_editing_text());
+                        });
+                    })
+                    .expect("enter text edit mode");
+
+                    assert!(hud.read(cx).is_editing_text(cx));
+
+                    // Type a key into the focused TextInput via window keystrokes.
+                    cx.update_window(any_root, |_, win, app| {
+                        for ch in ["a", "b", "c", "1", "2", "3"] {
+                            win.dispatch_keystroke(Keystroke::parse(ch).unwrap(), app);
+                        }
+                    })
+                    .expect("type SteamGridDB key");
+
+                    // Pressing Esc while editing text must exit text edit mode WITHOUT closing Settings drawer.
+                    cx.update_window(any_root, |_, win, app| {
+                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                    })
+                    .expect("dispatch Esc while editing text");
+                    draw_window(any_root, cx);
+
+                    assert!(
+                        !settings_panel.read(cx).is_editing_text(),
+                        "Esc must exit text edit mode"
+                    );
+                    assert_eq!(
+                        hud.read(cx).active_drawer(),
+                        Some(GlobalDrawer::Settings),
+                        "Esc while editing text must NOT close Settings drawer"
+                    );
+
+                    // Save persists the typed key to session and backend.
+                    settings_panel.update(cx, |panel, cx| {
+                        panel.save_steamgriddb_api_key(false, cx);
+                    });
+                    assert_eq!(
+                        session.read(cx).global_settings.steamgriddb_api_key,
+                        "abc123"
+                    );
+
+                    // Clear resets the key to empty string.
+                    settings_panel.update(cx, |panel, cx| {
+                        panel.save_steamgriddb_api_key(true, cx);
+                    });
+                    assert_eq!(session.read(cx).global_settings.steamgriddb_api_key, "");
+                });
+
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.steamgriddb_api_key.as_deref() == Some("abc123")),
+                    "expected saved steamgriddb_api_key patch, got {patches:?}"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.steamgriddb_api_key.as_deref() == Some("")),
+                    "expected cleared steamgriddb_api_key patch, got {patches:?}"
+                );
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn setup_wizard_completes_without_profile_and_ui_sfx_global_syncs_toggle() {
+    let backend = Arc::new(RecordingBackend::new());
+    let backend_dyn: Arc<dyn LauncherBackend> = Arc::clone(&backend) as Arc<dyn LauncherBackend>;
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let snapshot = backend_dyn.bootstrap().await.expect("bootstrap succeeds");
+                let (root_window, _nav, session) = cx.update(|cx| {
+                    open_classic_root_shell(Arc::clone(&backend_dyn), &snapshot, false, true, cx)
+                });
+                let any_root: AnyWindowHandle = root_window.into();
+
+                cx.update(|cx| {
+                    draw_window(any_root, cx);
+
+                    // 1. UiSfxGlobal must be installed by RootShell and match initial ui_sound_effects = true.
+                    assert!(
+                        cx.has_global::<UiSfxGlobal>(),
+                        "RootShell must install UiSfxGlobal"
+                    );
+                    assert!(
+                        cx.global::<UiSfxGlobal>().0.is_enabled(),
+                        "UiSfxGlobal must start enabled when ui_sound_effects is true"
+                    );
+
+                    // Toggle ui_sound_effects -> false and verify UiSfxGlobal syncs.
+                    session.update(cx, |s, cx| {
+                        s.global_settings.ui_sound_effects = false;
+                        cx.notify();
+                    });
+                });
+
+                cx.update(|cx| {
+                    assert!(
+                        !cx.global::<UiSfxGlobal>().0.is_enabled(),
+                        "UiSfxGlobal must disable when session.global_settings.ui_sound_effects becomes false"
+                    );
+
+                    // Toggle back to true and verify UiSfxGlobal re-enables.
+                    session.update(cx, |s, cx| {
+                        s.global_settings.ui_sound_effects = true;
+                        cx.notify();
+                    });
+                });
+
+                cx.update(|cx| {
+                    assert!(
+                        cx.global::<UiSfxGlobal>().0.is_enabled(),
+                        "UiSfxGlobal must re-enable when session.global_settings.ui_sound_effects becomes true"
+                    );
+
+                    // 2. Complete SetupScreen without any profile input via GamepadCommand::Submit.
+                    root_window
+                        .update(cx, |shell, win, app| {
+                            assert!(shell.dispatch_gamepad_command(
+                                GamepadCommand::Submit,
+                                win,
+                                app
+                            ));
+                        })
+                        .expect("submit setup wizard succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches.iter().any(|p| p.setup_completed == Some(true)),
+                    "SetupScreen must complete setup without profile and emit setup_completed = Some(true), got {patches:?}"
+                );
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+}

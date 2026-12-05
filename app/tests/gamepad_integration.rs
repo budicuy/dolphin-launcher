@@ -177,16 +177,16 @@ fn root_shell_syncs_replaced_focus_gate_and_dispatches_z_stack() {
                 cx.update(|cx| {
                     assert!(service_gate.is_input_allowed());
 
-                    // Z-stack dispatch: PrevTab opens Dynamic Island, Back closes it
+                    // Z-stack dispatch: PrevTab opens GlobalHud Downloads drawer, Back closes it
                     let _ = window.update(cx, |shell, window, cx| {
                         assert!(shell.dispatch_gamepad_command(
                             GamepadCommand::PrevTab,
                             window,
                             cx
                         ));
-                        assert!(shell.notification_island().read(cx).is_expanded(cx));
+                        assert!(shell.global_hud().read(cx).is_drawer_open());
                         assert!(shell.dispatch_gamepad_command(GamepadCommand::Back, window, cx));
-                        assert!(!shell.notification_island().read(cx).is_expanded(cx));
+                        assert!(!shell.global_hud().read(cx).is_drawer_open());
                     });
 
                     drop(tx);

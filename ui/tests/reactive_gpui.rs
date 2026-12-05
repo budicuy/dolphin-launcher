@@ -25,7 +25,7 @@ use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tokens::{DesignTokens, RootPalette, ThemeExt};
 use dolphin_components::tooltip::TooltipWrapper;
 use dolphin_ui::assets::DolphinAssetSource;
-use dolphin_ui::dynamic_island::IslandMenuTab;
+use dolphin_ui::global_hud::GlobalDrawer;
 use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity,
 };
@@ -246,9 +246,9 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
 
                     let root_read = root_entity.read(cx);
                     let sidebar = root_read.sidebar().clone();
-                    let island_read = root_read.notification_island().read(cx);
-                    let settings_panel = island_read.settings_panel().expect("settings panel").clone();
-                    let downloads_panel = island_read.downloads_panel().expect("downloads panel").clone();
+                    let hud_read = root_read.global_hud().read(cx);
+                    let settings_panel = hud_read.settings_panel().clone();
+                    let downloads_panel = hud_read.downloads_panel().clone();
                     let dialog_overlay = root_read.dialog_overlay().clone();
                     let dl_modal = root_read.download_game_modal().clone();
                     let gs_modal = root_read.game_settings_modal().clone();
@@ -447,11 +447,11 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 assert!(sidebar_hits.get() > s_before, "Sidebar must observe DesignTokens");
                 assert!(
                     settings_panel_hits.get() > sp_before,
-                    "IslandSettingsPanel must observe DesignTokens"
+                    "SettingsPanel must observe DesignTokens"
                 );
                 assert!(
                     downloads_panel_hits.get() > dp_before,
-                    "IslandDownloadsPanel must observe DesignTokens"
+                    "DownloadsPanel must observe DesignTokens"
                 );
                 assert!(
                     dialog_hits.get() > dlg_before,
@@ -811,9 +811,9 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                     });
                 cx.update(|cx| draw_window(icon_win, cx));
 
-                // Render IslandDownloadsPanel inside MenuExpanded(Downloads) with active/queued/paused/completed jobs + icons + history actions
+                // Render DownloadsPanel inside GlobalDrawer::Downloads with active/queued/paused/completed jobs + icons
                 let dp_lib_before = downloads_panel_hits.get();
-                let island = cx.update(|cx| root_entity.read(cx).notification_island().clone());
+                let global_hud = cx.update(|cx| root_entity.read(cx).global_hud().clone());
                 cx.update(|cx| {
                     queue.update(cx, |q, cx| {
                         q.update_snapshot(QueueSnapshot {
@@ -866,7 +866,9 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         });
                         cx.notify();
                     });
-                    island.update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Downloads), cx));
+                    global_hud.update(cx, |hud, cx| {
+                        hud.open_drawer(GlobalDrawer::Downloads, cx);
+                    });
                     session.update(cx, |sess, cx| {
                         sess.push_toast("Completed test job", false);
                         cx.notify();
@@ -878,28 +880,16 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 cx.update(|cx| draw_window(any_root, cx));
                 assert!(
                     downloads_panel_hits.get() > dp_lib_before,
-                    "IslandDownloadsPanel must observe QueueUiEntity and LibraryEntity"
+                    "DownloadsPanel must observe QueueUiEntity and LibraryEntity"
                 );
 
-                // Verify Layer 7 Dynamic Island mount, error detail propagation, and Esc priority over open modal
+                // Verify BackendEvent::Toast propagates error detail to notification history and unread_has_error
                 cx.update(|cx| {
-                    island.update(cx, |i, cx| {
-                        i.collapse_if_expanded(cx);
+                    global_hud.update(cx, |hud, cx| {
+                        hud.reset_drawer_immediate(cx);
                     });
                     session.update(cx, |sess, cx| {
-                        sess.clear_active_toasts();
                         sess.mark_all_read();
-                        cx.notify();
-                    });
-                    draw_window(any_root, cx);
-                    assert_eq!(
-                        island.read(cx).mode(cx),
-                        dolphin_ui::dynamic_island::IslandMode::IdlePill
-                    );
-                });
-
-                cx.update(|cx| {
-                    session.update(cx, |sess, cx| {
                         let (mut lib, mut q) = Default::default();
                         dolphin_ui::entities::dispatch_backend_event_sync(
                             BackendEvent::Toast {
@@ -914,117 +904,12 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                         cx.notify();
                     });
                     draw_window(any_root, cx);
-                    assert_eq!(
-                        island.read(cx).mode(cx),
-                        dolphin_ui::dynamic_island::IslandMode::ActiveToasts
-                    );
                     let sess = session.read(cx);
                     assert_eq!(
-                        sess.active_toasts()[0].detail_log.as_deref(),
+                        sess.notification_history()[0].detail_log.as_deref(),
                         Some("stacktrace: wine exit code 1")
                     );
                     assert!(sess.unread_has_error());
-                });
-
-                cx.update(|cx| {
-                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
-                        nav.open_popup(ActivePopup::GameSettings {
-                            install_id: first_install_id.clone(),
-                            initial_tab: GameSettingTab::Launch,
-                        });
-                    });
-                    draw_window(any_root, cx);
-                    island.update(cx, |island, cx| island.open_history(cx));
-                    draw_window(any_root, cx);
-                    assert_eq!(
-                        island.read(cx).mode(cx),
-                        dolphin_ui::dynamic_island::IslandMode::HistoryExpanded
-                    );
-                    assert!(matches!(
-                        navigation.read(cx).popup,
-                        ActivePopup::GameSettings { .. }
-                    ));
-
-                    cx.update_window(any_root, |_, win, app| {
-                        assert!(
-                            win.focused(app).is_some(),
-                            "Window must keep focus inside RootShell while modal + island are open"
-                        );
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert_ne!(
-                        island.read(cx).mode(cx),
-                        dolphin_ui::dynamic_island::IslandMode::HistoryExpanded,
-                        "First Esc must collapse expanded Dynamic Island panel"
-                    );
-                    assert!(
-                        matches!(
-                            navigation.read(cx).popup,
-                            ActivePopup::GameSettings { .. }
-                        ),
-                        "First Esc must NOT dismiss underlying GameSettings modal"
-                    );
-
-                    cx.update_window(any_root, |_, win, app| {
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert_eq!(
-                        navigation.read(cx).popup,
-                        ActivePopup::None,
-                        "Second Esc must dismiss underlying GameSettings modal"
-                    );
-
-                    // Even when ProfileExpanded's TextInput owns focus, closing via Esc must restore focus cleanly
-                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
-                        nav.open_popup(ActivePopup::GameSettings {
-                            install_id: first_install_id.clone(),
-                            initial_tab: GameSettingTab::Launch,
-                        });
-                    });
-                    draw_window(any_root, cx);
-                    island.update(cx, |island, cx| island.open_profile(cx));
-                    draw_window(any_root, cx);
-                    let name_input = island.read(cx).profile_name_input().clone();
-                    cx.update_window(any_root, |_, win, app| {
-                        name_input.focus_handle(app).focus(win, app);
-                        assert!(name_input.focus_handle(app).is_focused(win));
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert_ne!(
-                        island.read(cx).mode(cx),
-                        dolphin_ui::dynamic_island::IslandMode::ProfileExpanded,
-                        "Esc inside ProfileExpanded input must collapse ProfileExpanded first"
-                    );
-                    cx.update_window(any_root, |_, win, app| {
-                        assert!(
-                            win.focused(app).is_some(),
-                            "Collapsing ProfileExpanded must restore window focus rather than dropping to None"
-                        );
-                        win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
-                    })
-                    .unwrap();
-                    draw_window(any_root, cx);
-                    assert_eq!(
-                        navigation.read(cx).popup,
-                        ActivePopup::None,
-                        "Subsequent Esc after ProfileExpanded collapse must dismiss GameSettings modal"
-                    );
-
-                    session.update(cx, |sess, cx| {
-                        sess.clear_active_toasts();
-                        cx.notify();
-                    });
-                    draw_window(any_root, cx);
-                    assert_eq!(
-                        island.read(cx).mode(cx),
-                        dolphin_ui::dynamic_island::IslandMode::IdlePill
-                    );
                 });
 
                 // Verify full-width stretching and inter-row gap in uniform_list layout
