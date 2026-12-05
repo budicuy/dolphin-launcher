@@ -681,3 +681,113 @@ async fn relative_internal_symlinks_succeed_while_escaping_symlinks_are_rejected
         "expected path traversal error, got: {err}"
     );
 }
+
+#[tokio::test]
+async fn periodic_proton_check_respects_15m_ttl_blocks_when_running_and_skips_unhealthy() {
+    let _lock = ENV_LOCK.lock().await;
+    let remote_ver = "dolphin-proton-11.0-20261210";
+    let (archive, sha) = build_mock_proton_tar_zst(remote_ver);
+    let server = start_mock_proton_server(remote_ver, archive, Some(sha)).await;
+
+    let tmp = tempdir().unwrap();
+    let config = create_test_config(&tmp);
+    config.dirs.ensure_base_directories().unwrap();
+
+    // Mark setup_completed = true
+    let mut schema = dolphin_storage::ConfigFileSchema::default();
+    schema.global.setup_completed = true;
+    schema.global.default_install_dir = config.dirs.games_dir().to_string_lossy().into_owned();
+    schema.global.default_prefix_dir = config.dirs.prefixes_dir().to_string_lossy().into_owned();
+    dolphin_storage::LinuxConfigStore::from_dirs(&config.dirs)
+        .save_atomic(&schema)
+        .unwrap();
+
+    let proton_current = config.dirs.runners_dir().join("Dolphin-Proton/current");
+    create_local_proton_fixture(&proton_current, "dolphin-proton-11.0-20261201");
+
+    let manifest_url = format!("{}/latest.json", server.base_url);
+    let _env = EnvGuard::set(&[
+        ("DOLPHIN_PROTON_MANIFEST_URL", Some(&manifest_url)),
+        ("DOLPHIN_PROTON_PATH", None),
+        ("DOLPHIN_PROTON_NO_AUTO_DOWNLOAD", None),
+    ]);
+
+    // 1. Healthy + expired cache + Idle -> 1 HTTP fetch, saves cache, 0 Toast
+    let backend = LinuxBackend::with_config(config.clone()).unwrap();
+    let rx = backend.subscribe_events();
+    backend.test_run_periodic_proton_update_check().await;
+    assert_eq!(server.manifest_hits.load(Ordering::SeqCst), 1);
+
+    let mut saw_update = false;
+    let mut saw_toast = false;
+    while let Ok(ev) = rx.try_recv() {
+        match ev {
+            BackendEvent::NativeProtonUpdated(st) if st.update_available => saw_update = true,
+            BackendEvent::Toast { .. } => saw_toast = true,
+            _ => {}
+        }
+    }
+    assert!(saw_update, "periodic check should emit NativeProtonUpdated");
+    assert!(!saw_toast, "periodic check must emit 0 Toast events");
+
+    // 2. Second call within < 15 minutes -> 0 additional HTTP requests (cache hit)
+    backend.test_run_periodic_proton_update_check().await;
+    assert_eq!(
+        server.manifest_hits.load(Ordering::SeqCst),
+        1,
+        "periodic proton check within 15m TTL must not hit network"
+    );
+
+    // Expire cache (>= 15 minutes)
+    let now = StartupSyncCache::now_epoch_secs();
+    let expired_ts = now.saturating_sub(dolphin_storage::fast_startup::UPDATE_CHECK_CACHE_TTL_SECS + 10);
+    let mut cache_exp = StartupSyncCache::load(&config.dirs.cache_dir);
+    cache_exp.mark_proton_synced(expired_ts, Some(remote_ver.to_string()), None);
+    cache_exp.save().unwrap();
+
+    // 3. Expired cache + RunningState::Running -> 0 HTTP requests
+    drop(backend);
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let session_info = dolphin_backend_linux::PersistedSessionInfo {
+        install_id: "hsr".to_string(),
+        session_token: "hx-test-periodic-proton-running".to_string(),
+        pgid: Some(child.id()),
+        wineprefix: tmp.path().join("pfx"),
+        proton_path: Path::new("").to_path_buf(),
+        executable: Path::new("/tmp/Game.exe").to_path_buf(),
+        tracked_child_exe: None,
+    };
+    session_info.save_to_file(&config.dirs.active_session_file());
+
+    let backend_running = LinuxBackend::with_config(config.clone()).unwrap();
+    backend_running.test_run_periodic_proton_update_check().await;
+    assert_eq!(
+        server.manifest_hits.load(Ordering::SeqCst),
+        1,
+        "periodic proton check must make 0 HTTP requests while game is running"
+    );
+    drop(backend_running);
+    let _ = child.kill();
+    let _ = child.wait();
+    dolphin_backend_linux::PersistedSessionInfo::remove_file(&config.dirs.active_session_file());
+
+    // 4. ProtonHealth::NotInstalled -> 0 HTTP requests & 0 Toast
+    fs::remove_dir_all(&proton_current).unwrap();
+    let backend_unhealthy = LinuxBackend::with_config(config.clone()).unwrap();
+    let rx_unhealthy = backend_unhealthy.subscribe_events();
+    backend_unhealthy.test_run_periodic_proton_update_check().await;
+    assert_eq!(
+        server.manifest_hits.load(Ordering::SeqCst),
+        1,
+        "periodic proton check must skip NotInstalled without HTTP request"
+    );
+    while let Ok(ev) = rx_unhealthy.try_recv() {
+        assert!(
+            !matches!(ev, BackendEvent::Toast { .. }),
+            "periodic proton check must not spam Toast when NotInstalled"
+        );
+    }
+}

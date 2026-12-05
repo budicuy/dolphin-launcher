@@ -488,3 +488,265 @@ async fn check_app_update_preserves_ready_to_restart_state() {
 
     backend.request_restart_for_update().await.unwrap();
 }
+
+async fn start_counting_mock_update_server(
+    channel: &str,
+    version: &str,
+    commit_sha: &str,
+    archive_bytes: Vec<u8>,
+    sha256: String,
+) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://127.0.0.1:{}", addr.port());
+
+    let manifest_json = serde_json::json!({
+        "schema_version": 1,
+        "channel": channel,
+        "version": version,
+        "tag": format!("v{version}"),
+        "commit_sha": commit_sha,
+        "asset_name": "dolphin-launcher.tar.gz",
+        "download_url": format!("{base_url}/release.tar.gz"),
+        "sha256": sha256,
+        "size_bytes": archive_bytes.len(),
+        "min_glibc": "2.35",
+        "published_at": "2026-11-29T00:00:00Z",
+        "release_notes": "Bug fixes and improvements"
+    });
+    let manifest_body = Arc::new(serde_json::to_vec(&manifest_json).unwrap());
+    let archive_body = Arc::new(archive_bytes);
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                break;
+            };
+            let manifest_body = Arc::clone(&manifest_body);
+            let archive_body = Arc::clone(&archive_body);
+            let hits_srv = Arc::clone(&hits_srv);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let (content_type, body) = if first_line.contains("/release.tar.gz") {
+                    ("application/octet-stream", archive_body.as_slice())
+                } else {
+                    hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    ("application/json", manifest_body.as_slice())
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes()).await;
+                let _ = stream.write_all(body).await;
+            });
+        }
+    });
+
+    (format!("{base_url}/latest.json"), hits)
+}
+
+#[tokio::test]
+async fn background_app_update_uses_15m_cache_blocks_when_running_and_manual_bypasses_cache() {
+    use std::sync::atomic::Ordering;
+
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let layout = setup_managed_install(&tmp);
+    let new_binary = b"#!/bin/sh\necho new-dolphin-99.0.0\n";
+    let (archive_bytes, sha256) = build_mock_release_tar_gz(new_binary);
+    let (manifest_url, hits) = start_counting_mock_update_server(
+        "stable",
+        "99.0.0",
+        "deadbeef1234",
+        archive_bytes,
+        sha256,
+    )
+    .await;
+
+    let _env = EnvGuard::set(&[
+        ("XDG_DATA_HOME", Some(layout.data_home.to_str().unwrap())),
+        ("HOME", Some(tmp.path().to_str().unwrap())),
+        ("FLATPAK_ID", None),
+        ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", Some("1")),
+        ("DOLPHIN_UPDATE_MANIFEST_URL", Some(&manifest_url)),
+    ]);
+
+    let cfg = create_test_config(&tmp);
+    let backend = LinuxBackend::with_config(cfg.clone()).unwrap();
+    let rx = backend.subscribe_events();
+
+    // 1. First background sync -> 1 HTTP request, emits AppUpdateUpdated, 0 Toast, persists cache
+    backend.test_run_background_app_update_sync().await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let events1 = drain_events(&rx).await;
+    assert!(events1
+        .iter()
+        .any(|ev| matches!(ev, BackendEvent::AppUpdateUpdated(st) if st.update_available)));
+    assert!(
+        !events1
+            .iter()
+            .any(|ev| matches!(ev, BackendEvent::Toast { .. })),
+        "background app update sync must emit 0 Toast events"
+    );
+
+    let build = dolphin_self_updater::BuildInfo::current();
+    let now = dolphin_storage::StartupSyncCache::now_epoch_secs();
+    let active_channel = events1
+        .iter()
+        .find_map(|ev| match ev {
+            BackendEvent::AppUpdateUpdated(st) => Some(st.channel.as_str()),
+            _ => None,
+        })
+        .expect("expected AppUpdateUpdated event");
+    let cache = dolphin_storage::StartupSyncCache::load(&cfg.dirs.cache_dir);
+    assert!(
+        !cache.should_sync_app_update(active_channel, build.version, build.commit, now),
+        "cache must be fresh immediately after background sync"
+    );
+
+    // 2. Second background sync within < 15 minutes -> 0 additional HTTP requests, still emits AppUpdateUpdated
+    backend.test_run_background_app_update_sync().await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "cache hit within 15m must not perform network fetch"
+    );
+    let events2 = drain_events(&rx).await;
+    assert!(events2
+        .iter()
+        .any(|ev| matches!(ev, BackendEvent::AppUpdateUpdated(st) if st.update_available)));
+
+    // 3. Manual check_app_update within < 15 minutes -> +1 HTTP request (bypasses cache 100%)
+    let manual = backend.check_app_update().await.unwrap();
+    assert!(manual.update_available);
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "manual check_app_update must bypass 15m cache"
+    );
+
+    // Expire cache (>= 15 minutes)
+    let expired_ts = now.saturating_sub(dolphin_storage::fast_startup::UPDATE_CHECK_CACHE_TTL_SECS + 10);
+    let mut cache_exp = dolphin_storage::StartupSyncCache::load(&cfg.dirs.cache_dir);
+    cache_exp.mark_app_update_synced(
+        expired_ts,
+        dolphin_storage::fast_startup::CachedAppUpdateEntry {
+            channel: active_channel.to_string(),
+            current_version: build.version.to_string(),
+            current_commit: build.commit.to_string(),
+            latest_version: Some("99.0.0".to_string()),
+            latest_commit: Some("deadbeef1234".to_string()),
+            release_notes: Some("Notes".to_string()),
+            published_at: Some("2026-11-29T00:00:00Z".to_string()),
+            update_available: true,
+            is_channel_switch: false,
+        },
+    );
+    cache_exp.save().unwrap();
+
+    // 4. Expired cache + RunningState::Running -> 0 HTTP requests
+    drop(backend);
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let session_info = PersistedSessionInfo {
+        install_id: "hsr".to_string(),
+        session_token: "hx-test-bg-app-running".to_string(),
+        pgid: Some(child.id()),
+        wineprefix: tmp.path().join("pfx"),
+        proton_path: Path::new("").to_path_buf(),
+        executable: Path::new("/tmp/Game.exe").to_path_buf(),
+        tracked_child_exe: None,
+    };
+    session_info.save_to_file(&cfg.dirs.active_session_file());
+
+    let backend_running = LinuxBackend::with_config(cfg.clone()).unwrap();
+    backend_running.test_run_background_app_update_sync().await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "background app update sync must make 0 HTTP requests while game is running"
+    );
+    drop(backend_running);
+    let _ = child.kill();
+    let _ = child.wait();
+    PersistedSessionInfo::remove_file(&cfg.dirs.active_session_file());
+
+    // 5. Expired cache + auto_check_updates == false -> 0 HTTP requests
+    let backend_disabled = LinuxBackend::with_config(cfg).unwrap();
+    backend_disabled
+        .update_global_settings(GlobalSettingsPatch {
+            auto_check_updates: Some(false),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    backend_disabled.test_run_background_app_update_sync().await;
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        2,
+        "background app update sync must make 0 HTTP requests when auto_check_updates is false"
+    );
+}
+
+#[tokio::test]
+async fn background_app_update_does_not_overwrite_ready_to_restart_or_active_operation() {
+    use std::sync::atomic::Ordering;
+
+    let _lock = ENV_LOCK.lock().await;
+    let tmp = tempdir().unwrap();
+    let layout = setup_managed_install(&tmp);
+    let new_binary = b"#!/bin/sh\necho new-dolphin-99.0.0\n";
+    let (archive_bytes, sha256) = build_mock_release_tar_gz(new_binary);
+    let (manifest_url, hits) = start_counting_mock_update_server(
+        "stable",
+        "99.0.0",
+        "deadbeef1234",
+        archive_bytes,
+        sha256,
+    )
+    .await;
+
+    let _env = EnvGuard::set(&[
+        ("XDG_DATA_HOME", Some(layout.data_home.to_str().unwrap())),
+        ("HOME", Some(tmp.path().to_str().unwrap())),
+        ("FLATPAK_ID", None),
+        ("DOLPHIN_SELF_UPDATE_ALLOW_CUSTOM_PATH", Some("1")),
+        ("DOLPHIN_UPDATE_MANIFEST_URL", Some(&manifest_url)),
+    ]);
+
+    let backend = LinuxBackend::with_config(create_test_config(&tmp)).unwrap();
+    backend.check_app_update().await.unwrap();
+    let installed = backend.install_app_update().await.unwrap();
+    assert_eq!(installed.operation, AppUpdateOperationState::ReadyToRestart);
+
+    let hits_before = hits.load(Ordering::SeqCst);
+    let rx = backend.subscribe_events();
+    backend.test_run_background_app_update_sync().await;
+
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        hits_before,
+        "background sync must not fetch HTTP when ReadyToRestart"
+    );
+    let events = drain_events(&rx).await;
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, BackendEvent::AppUpdateUpdated(_))),
+        "background sync must not overwrite ReadyToRestart state"
+    );
+    let snap = backend.bootstrap().await.unwrap();
+    assert_eq!(
+        snap.app_update.operation,
+        AppUpdateOperationState::ReadyToRestart
+    );
+}
