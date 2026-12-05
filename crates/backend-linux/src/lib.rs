@@ -87,6 +87,19 @@ impl LinuxBackend {
         config: LinuxBackendConfig,
         manifest_registry: game_manifest::GameManifestRegistry,
     ) -> Result<Self, BackendError> {
+        Self::with_config_registry_and_endfield_sources(
+            config,
+            manifest_registry,
+            game_cdn::endfield_launcher::EndfieldRuntimeSources::default(),
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn with_config_registry_and_endfield_sources(
+        config: LinuxBackendConfig,
+        manifest_registry: game_manifest::GameManifestRegistry,
+        endfield_runtime_sources: game_cdn::endfield_launcher::EndfieldRuntimeSources,
+    ) -> Result<Self, BackendError> {
         // 1. Ensure mandatory directory layout
         config
             .dirs
@@ -197,6 +210,8 @@ impl LinuxBackend {
             app_update_op_in_progress: std::sync::atomic::AtomicBool::new(false),
             app_update_status: std::sync::Mutex::new(initial_app_update),
             cached_app_manifest: std::sync::Mutex::new(None),
+            endfield_runtime_lock: tokio::sync::Mutex::new(()),
+            endfield_runtime_sources,
         });
 
         if let Some(info) = recovered_session {
@@ -521,5 +536,38 @@ impl LauncherBackend for LinuxBackend {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         subs.push(tx);
         rx
+    }
+}
+
+#[cfg(test)]
+mod endfield_state_tests {
+    use super::*;
+
+    #[test]
+    fn with_config_registry_and_endfield_sources_stores_custom_sources_and_unlocked_mutex() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let config = LinuxBackendConfig { dirs };
+        let custom_url = "http://127.0.0.1:18999/hgshim.json".to_string();
+        let sources = game_cdn::endfield_launcher::EndfieldRuntimeSources {
+            hgshim_manifest_url: custom_url.clone(),
+        };
+
+        let backend = LinuxBackend::with_config_registry_and_endfield_sources(
+            config,
+            game_manifest::GameManifestRegistry::from_builtin(),
+            sources,
+        )
+        .expect("construct LinuxBackend with custom endfield sources");
+
+        assert_eq!(
+            backend.inner.endfield_runtime_sources.hgshim_manifest_url,
+            custom_url
+        );
+        assert!(backend.inner.endfield_runtime_lock.try_lock().is_ok());
     }
 }
