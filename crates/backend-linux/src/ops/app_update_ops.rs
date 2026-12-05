@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use dolphin_backend_api::BackendFuture;
 use dolphin_domain::{
@@ -8,6 +9,7 @@ use dolphin_domain::{
 use dolphin_self_updater::{
     download_and_apply_update, evaluate_update, fetch_manifest, BuildInfo, InstallLayout,
 };
+use dolphin_storage::fast_startup::{CachedAppUpdateEntry, StartupSyncCache};
 
 use crate::{LinuxBackend, LinuxBackendInner};
 
@@ -48,6 +50,122 @@ fn current_update_channel(inner: &LinuxBackendInner) -> UpdateChannel {
         .update_channel
 }
 
+pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>) {
+    if inner.app_update_op_in_progress.load(Ordering::Acquire) {
+        return;
+    }
+
+    let current_status = inner
+        .app_update_status
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if current_status.operation != AppUpdateOperationState::Idle {
+        return;
+    }
+
+    let (channel, auto_check_updates) = {
+        let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+        let domain = guard.global.to_domain();
+        (domain.update_channel, domain.auto_check_updates)
+    };
+    let channel_str = channel.as_str();
+    let build = BuildInfo::current();
+    let now_s = StartupSyncCache::now_epoch_secs();
+
+    let (should_sync, cached_entry) = inner.read_sync_cache(|cache| {
+        (
+            cache.should_sync_app_update(channel_str, build.version, build.commit, now_s),
+            cache.cached_app_update(channel_str, build.version, build.commit),
+        )
+    });
+
+    if !should_sync {
+        if let Some(entry) = cached_entry {
+            let mut status = current_status;
+            status.channel = channel;
+            status.latest_version = entry.latest_version;
+            status.latest_commit = entry.latest_commit;
+            status.release_notes = entry.release_notes;
+            status.published_at = entry.published_at;
+            status.update_available = entry.update_available;
+            status.is_channel_switch = entry.is_channel_switch;
+            status.operation = AppUpdateOperationState::Idle;
+            emit_app_update_status(&inner, status);
+        }
+        return;
+    }
+
+    if !auto_check_updates || !crate::ops::proton_ops::is_backend_idle(&inner) {
+        return;
+    }
+
+    let Some(_guard) = AtomicFlagGuard::try_acquire(&inner.app_update_op_in_progress) else {
+        return;
+    };
+    if !crate::ops::proton_ops::is_backend_idle(&inner) {
+        return;
+    }
+
+    let mut status = inner
+        .app_update_status
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    if status.operation != AppUpdateOperationState::Idle {
+        return;
+    }
+
+    match fetch_manifest(&inner.http, channel).await {
+        Ok(manifest) => {
+            let eval = evaluate_update(&build, channel, &manifest);
+            *inner
+                .cached_app_manifest
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(manifest.clone());
+
+            let latest_version = Some(manifest.version.clone());
+            let latest_commit = (!manifest.commit_sha.trim().is_empty())
+                .then(|| manifest.commit_sha.clone());
+            let release_notes = (!manifest.release_notes.trim().is_empty())
+                .then(|| manifest.release_notes.clone());
+            let published_at = (!manifest.published_at.trim().is_empty())
+                .then(|| manifest.published_at.clone());
+
+            let now_after = StartupSyncCache::now_epoch_secs();
+            inner.update_sync_cache(|cache| {
+                cache.mark_app_update_synced(
+                    now_after,
+                    CachedAppUpdateEntry {
+                        channel: channel_str.to_string(),
+                        current_version: build.version.to_string(),
+                        current_commit: build.commit.to_string(),
+                        latest_version: latest_version.clone(),
+                        latest_commit: latest_commit.clone(),
+                        release_notes: release_notes.clone(),
+                        published_at: published_at.clone(),
+                        update_available: eval.update_available,
+                        is_channel_switch: eval.is_channel_switch,
+                    },
+                );
+            });
+
+            status.channel = channel;
+            status.latest_version = latest_version;
+            status.latest_commit = latest_commit;
+            status.update_available = eval.update_available;
+            status.is_channel_switch = eval.is_channel_switch;
+            status.release_notes = release_notes;
+            status.published_at = published_at;
+            status.operation = AppUpdateOperationState::Idle;
+            emit_app_update_status(&inner, status);
+        }
+        Err(err) => {
+            eprintln!("[app_update_ops] background app update check failed: {err}");
+        }
+    }
+}
+
 impl LinuxBackend {
     pub(crate) fn check_app_update_impl(
         &self,
@@ -82,16 +200,39 @@ impl LinuxBackend {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner()) = Some(manifest.clone());
 
-                    status.channel = channel;
-                    status.latest_version = Some(manifest.version.clone());
-                    status.latest_commit = (!manifest.commit_sha.trim().is_empty())
+                    let latest_version = Some(manifest.version.clone());
+                    let latest_commit = (!manifest.commit_sha.trim().is_empty())
                         .then(|| manifest.commit_sha.clone());
+                    let release_notes = (!manifest.release_notes.trim().is_empty())
+                        .then(|| manifest.release_notes.clone());
+                    let published_at = (!manifest.published_at.trim().is_empty())
+                        .then(|| manifest.published_at.clone());
+
+                    let now_after = StartupSyncCache::now_epoch_secs();
+                    inner.update_sync_cache(|cache| {
+                        cache.mark_app_update_synced(
+                            now_after,
+                            CachedAppUpdateEntry {
+                                channel: channel.as_str().to_string(),
+                                current_version: build.version.to_string(),
+                                current_commit: build.commit.to_string(),
+                                latest_version: latest_version.clone(),
+                                latest_commit: latest_commit.clone(),
+                                release_notes: release_notes.clone(),
+                                published_at: published_at.clone(),
+                                update_available: eval.update_available,
+                                is_channel_switch: eval.is_channel_switch,
+                            },
+                        );
+                    });
+
+                    status.channel = channel;
+                    status.latest_version = latest_version;
+                    status.latest_commit = latest_commit;
                     status.update_available = eval.update_available;
                     status.is_channel_switch = eval.is_channel_switch;
-                    status.release_notes = (!manifest.release_notes.trim().is_empty())
-                        .then(|| manifest.release_notes.clone());
-                    status.published_at = (!manifest.published_at.trim().is_empty())
-                        .then(|| manifest.published_at.clone());
+                    status.release_notes = release_notes;
+                    status.published_at = published_at;
                     status.operation = AppUpdateOperationState::Idle;
                     emit_app_update_status(&inner, status.clone());
                     Ok(status)
@@ -224,6 +365,17 @@ impl LinuxBackend {
 
             inner.emit(BackendEvent::RestartForUpdateRequested);
             Ok(())
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn test_run_background_app_update_sync(&self) -> BackendFuture<()> {
+        let inner = Arc::clone(&self.inner);
+        let jh = self.inner.handle.spawn(async move {
+            run_background_app_update_sync(inner).await;
+        });
+        Box::pin(async move {
+            let _ = jh.await;
         })
     }
 }

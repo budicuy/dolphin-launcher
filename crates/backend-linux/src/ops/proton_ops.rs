@@ -545,9 +545,23 @@ async fn download_with_resume(
     Err(last_err)
 }
 
+pub(crate) fn is_backend_idle(inner: &LinuxBackendInner) -> bool {
+    *inner
+        .running_state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        == RunningState::Idle
+}
+
 pub(crate) async fn run_check_proton_update(
     inner: &LinuxBackendInner,
 ) -> Result<NativeProtonStatus, BackendError> {
+    let Some(_op_guard) = AtomicFlagGuard::try_acquire(&inner.proton_op_in_progress) else {
+        return Err(BackendError::Validation(
+            "Another Dolphin Proton operation is already in progress.".to_string(),
+        ));
+    };
+
     let default_prefix_dir = current_default_prefix_dir(inner);
     let exe_dir = current_exe_dir();
     let local = probe_dolphin_proton_for_settings(
@@ -562,14 +576,14 @@ pub(crate) async fn run_check_proton_update(
 
     match fetch_manifest_with_retry(&inner.http).await {
         Ok(manifest) => {
-            let mut sync_cache = StartupSyncCache::load(&inner.config.dirs.cache_dir);
             let now_s = StartupSyncCache::now_epoch_secs();
-            sync_cache.mark_proton_synced(
-                now_s,
-                Some(manifest.version.clone()),
-                Some(manifest.release_notes.clone()),
-            );
-            let _ = sync_cache.save();
+            inner.update_sync_cache(|sync_cache| {
+                sync_cache.mark_proton_synced(
+                    now_s,
+                    Some(manifest.version.clone()),
+                    Some(manifest.release_notes.clone()),
+                );
+            });
 
             let mut final_status = local;
             final_status.update_available =
@@ -711,14 +725,14 @@ pub(crate) async fn run_proton_install(
 
     let _ = std::fs::remove_file(&part_path);
 
-    let mut sync_cache = StartupSyncCache::load(&inner.config.dirs.cache_dir);
     let now_s = StartupSyncCache::now_epoch_secs();
-    sync_cache.mark_proton_synced(
-        now_s,
-        Some(manifest.version.clone()),
-        Some(manifest.release_notes.clone()),
-    );
-    let _ = sync_cache.save();
+    inner.update_sync_cache(|sync_cache| {
+        sync_cache.mark_proton_synced(
+            now_s,
+            Some(manifest.version.clone()),
+            Some(manifest.release_notes.clone()),
+        );
+    });
 
     let mut final_status = probe_dolphin_proton_for_settings(
         &inner.config.dirs,
@@ -740,6 +754,10 @@ pub(crate) async fn run_proton_install(
 }
 
 pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
+    if inner.proton_op_in_progress.load(Ordering::Acquire) {
+        return;
+    }
+
     let (setup_completed, default_prefix_dir) = {
         let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
         (
@@ -762,7 +780,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
 
     match local.health {
         ProtonHealth::NotInstalled => {
-            if !local.externally_managed && !no_auto {
+            if !local.externally_managed && !no_auto && is_backend_idle(&inner) {
                 inner.emit(BackendEvent::info_toast(
                     "Downloading Dolphin Proton automatically...",
                 ));
@@ -780,30 +798,51 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
             ));
         }
         ProtonHealth::Healthy => {
-            let mut sync_cache = StartupSyncCache::load(&inner.config.dirs.cache_dir);
             let now_s = StartupSyncCache::now_epoch_secs();
+            let (should_sync, cached_ver, cached_notes) = inner.read_sync_cache(|sync_cache| {
+                let (v, n) = sync_cache.cached_proton_latest();
+                (
+                    sync_cache.should_sync_proton(now_s),
+                    v.map(str::to_string),
+                    n.map(str::to_string),
+                )
+            });
 
-            if sync_cache.should_sync_proton(now_s) {
-                if no_auto {
+            if should_sync {
+                if no_auto || !is_backend_idle(&inner) {
+                    return;
+                }
+                let Some(_op_guard) = AtomicFlagGuard::try_acquire(&inner.proton_op_in_progress)
+                else {
+                    return;
+                };
+                if !is_backend_idle(&inner) {
                     return;
                 }
                 if let Ok(manifest) = fetch_manifest_with_retry(&inner.http).await {
-                    sync_cache.mark_proton_synced(
-                        now_s,
-                        Some(manifest.version.clone()),
-                        Some(manifest.release_notes.clone()),
-                    );
-
                     let update_avail = compute_update_available(&local, &manifest.version);
-                    if update_avail && sync_cache.should_notify_proton_update(&manifest.version) {
-                        sync_cache.mark_proton_notified(&manifest.version);
+                    let now_after = StartupSyncCache::now_epoch_secs();
+                    let should_log = inner.update_sync_cache(|sync_cache| {
+                        sync_cache.mark_proton_synced(
+                            now_after,
+                            Some(manifest.version.clone()),
+                            Some(manifest.release_notes.clone()),
+                        );
+                        if update_avail && sync_cache.should_notify_proton_update(&manifest.version)
+                        {
+                            sync_cache.mark_proton_notified(&manifest.version);
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                    if should_log {
                         eprintln!(
                             "[proton_ops] Dolphin Proton update available: {} -> {}",
                             local.version.as_deref().unwrap_or("-"),
                             manifest.version
                         );
                     }
-                    let _ = sync_cache.save();
 
                     let mut updated = local;
                     updated.latest_version = Some(manifest.version);
@@ -811,18 +850,75 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                     updated.update_available = update_avail;
                     emit_proton_status(&inner, updated);
                 }
-            } else {
-                let (cached_ver, cached_notes) = sync_cache.cached_proton_latest();
-                if let Some(latest) = cached_ver {
-                    let update_avail = compute_update_available(&local, latest);
-                    let mut updated = local;
-                    updated.latest_version = Some(latest.to_string());
-                    updated.release_notes = cached_notes.map(|s| s.to_string());
-                    updated.update_available = update_avail;
-                    emit_proton_status(&inner, updated);
-                }
+            } else if let Some(latest) = cached_ver {
+                let update_avail = compute_update_available(&local, &latest);
+                let mut updated = local;
+                updated.latest_version = Some(latest);
+                updated.release_notes = cached_notes;
+                updated.update_available = update_avail;
+                emit_proton_status(&inner, updated);
             }
         }
+    }
+}
+
+pub(crate) async fn run_periodic_proton_update_check(inner: Arc<LinuxBackendInner>) {
+    let (setup_completed, default_prefix_dir) = {
+        let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+        (
+            guard.global.setup_completed,
+            guard.global.default_prefix_dir.clone(),
+        )
+    };
+
+    if !setup_completed
+        || is_auto_download_disabled()
+        || !is_backend_idle(&inner)
+        || inner.proton_op_in_progress.load(Ordering::Acquire)
+    {
+        return;
+    }
+
+    let exe_dir = current_exe_dir();
+    let local = probe_dolphin_proton_for_settings(
+        &inner.config.dirs,
+        &default_prefix_dir,
+        exe_dir.as_deref(),
+    );
+    if local.health != ProtonHealth::Healthy {
+        return;
+    }
+
+    let now_s = StartupSyncCache::now_epoch_secs();
+    let should_sync = inner.read_sync_cache(|sync_cache| sync_cache.should_sync_proton(now_s));
+    if !should_sync {
+        return;
+    }
+
+    let Some(_op_guard) = AtomicFlagGuard::try_acquire(&inner.proton_op_in_progress) else {
+        return;
+    };
+    if !is_backend_idle(&inner) {
+        return;
+    }
+
+    if let Ok(manifest) = fetch_manifest_with_retry(&inner.http).await {
+        let update_avail = compute_update_available(&local, &manifest.version);
+        let now_after = StartupSyncCache::now_epoch_secs();
+        inner.update_sync_cache(|sync_cache| {
+            sync_cache.mark_proton_synced(
+                now_after,
+                Some(manifest.version.clone()),
+                Some(manifest.release_notes.clone()),
+            );
+        });
+
+        let mut updated = local;
+        updated.latest_version = Some(manifest.version);
+        updated.release_notes = Some(manifest.release_notes);
+        updated.update_available = update_avail;
+        updated.operation = ProtonOperationState::Idle;
+        emit_proton_status(&inner, updated);
     }
 }
 
@@ -843,5 +939,43 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
         self.bridge(move |inner| async move { run_proton_install(inner, true).await })
+    }
+
+    #[doc(hidden)]
+    pub fn test_run_periodic_proton_update_check(&self) -> BackendFuture<()> {
+        let inner = Arc::clone(&self.inner);
+        let jh = self.inner.handle.spawn(async move {
+            run_periodic_proton_update_check(inner).await;
+        });
+        Box::pin(async move {
+            let _ = jh.await;
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{LinuxBackendConfig, LinuxDirs};
+
+    #[test]
+    fn is_backend_idle_reflects_running_state() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("backend");
+        assert!(is_backend_idle(&backend.inner));
+
+        *backend.inner.running_state.lock().unwrap() = RunningState::Preparing;
+        assert!(!is_backend_idle(&backend.inner));
+
+        *backend.inner.running_state.lock().unwrap() = RunningState::Running;
+        assert!(!is_backend_idle(&backend.inner));
+
+        *backend.inner.running_state.lock().unwrap() = RunningState::Idle;
+        assert!(is_backend_idle(&backend.inner));
     }
 }

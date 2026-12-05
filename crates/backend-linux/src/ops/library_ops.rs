@@ -258,6 +258,12 @@ impl LinuxBackend {
                 crate::ops::proton_ops::run_startup_proton_sync(inner_proton_bg).await;
             });
 
+            let inner_app_bg = Arc::clone(&inner);
+            inner.handle.spawn(async move {
+                tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
+                crate::ops::app_update_ops::run_background_app_update_sync(inner_app_bg).await;
+            });
+
             let inner_bg = Arc::clone(&inner);
             inner.handle.spawn(async move {
                 tokio::time::sleep(fast_startup::POST_RENDER_SYNC_DELAY).await;
@@ -311,32 +317,43 @@ impl LinuxBackend {
                 }
 
                 // (a2) Cache-aware manifest, background image media, and latest_version sync
-                let mut sync_cache =
-                    fast_startup::StartupSyncCache::load(&inner_bg.config.dirs.cache_dir);
                 let now_s = fast_startup::StartupSyncCache::now_epoch_secs();
-                let mut sync_cache_dirty = false;
+                let mut specs_to_sync = Vec::new();
+                let mut synced_media_ids: Vec<String> = Vec::new();
+                let mut prune_media_ids: Vec<String> = Vec::new();
 
-                for spec in inner_bg.manifest_registry.all() {
-                    let has_cached_image = inner_bg
-                        .media_cache
-                        .read_cached(&spec.game_id)
-                        .image_path
-                        .is_some();
-                    if sync_cache.should_sync_media(&spec.game_id, has_cached_image, now_s) {
-                        spawn_media_sync_task(Arc::clone(&inner_bg), spec.clone());
-                        sync_cache.mark_media_synced(&spec.game_id, now_s);
-                        sync_cache_dirty = true;
-                    } else if has_cached_image {
-                        let media_cache = inner_bg.media_cache.clone();
-                        let game_id = spec.game_id.clone();
-                        drop(tokio::task::spawn_blocking(move || {
-                            media_cache.prune_stale_files(&game_id);
-                        }));
+                inner_bg.read_sync_cache(|sync_cache| {
+                    for spec in inner_bg.manifest_registry.all() {
+                        let has_cached_image = inner_bg
+                            .media_cache
+                            .read_cached(&spec.game_id)
+                            .image_path
+                            .is_some();
+                        if sync_cache.should_sync_media(&spec.game_id, has_cached_image, now_s) {
+                            specs_to_sync.push(spec.clone());
+                            synced_media_ids.push(spec.game_id.clone());
+                        } else if has_cached_image {
+                            prune_media_ids.push(spec.game_id.clone());
+                        }
                     }
+                });
+
+                for spec in specs_to_sync {
+                    spawn_media_sync_task(Arc::clone(&inner_bg), spec);
+                }
+                for game_id in prune_media_ids {
+                    let media_cache = inner_bg.media_cache.clone();
+                    drop(tokio::task::spawn_blocking(move || {
+                        media_cache.prune_stale_files(&game_id);
+                    }));
                 }
 
-                if sync_cache_dirty {
-                    let _ = sync_cache.save();
+                if !synced_media_ids.is_empty() {
+                    inner_bg.update_sync_cache(|sync_cache| {
+                        for game_id in &synced_media_ids {
+                            sync_cache.mark_media_synced(game_id, now_s);
+                        }
+                    });
                 }
 
                 // (a3) Background latest_versions refresh for installed games (non-blocking)
@@ -369,6 +386,22 @@ impl LinuxBackend {
                             guard.installs.clone()
                         };
                         spawn_background_version_checks(Arc::clone(&inner_periodic), installs);
+
+                        let inner_proton_periodic = Arc::clone(&inner_periodic);
+                        inner_periodic.handle.spawn(async move {
+                            crate::ops::proton_ops::run_periodic_proton_update_check(
+                                inner_proton_periodic,
+                            )
+                            .await;
+                        });
+
+                        let inner_app_periodic = Arc::clone(&inner_periodic);
+                        inner_periodic.handle.spawn(async move {
+                            crate::ops::app_update_ops::run_background_app_update_sync(
+                                inner_app_periodic,
+                            )
+                            .await;
+                        });
                     }
                 });
             });
