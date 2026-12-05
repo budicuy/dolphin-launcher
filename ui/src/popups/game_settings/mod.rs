@@ -22,6 +22,7 @@ use dolphin_game_settings_ctrl::{
     game_setting_tab_label, resolve_active_wuwa_quality, shader_cache_size_index,
     shader_cache_size_option_label,
 };
+use dolphin_ui_sfx::UiSfxKind;
 
 use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
@@ -294,6 +295,7 @@ impl GameSettingsModal {
             );
             let weak = modal_weak.clone();
             dd.on_select = Some(std::rc::Rc::new(move |gb: &u8, _window, cx| {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let val = *gb;
                 let _ = weak.update(cx, |modal, cx| {
                     modal.select_shader_cache_size(val, cx);
@@ -725,6 +727,7 @@ impl Render for GameSettingsModal {
                     t.colors.text_muted
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Move);
                     this.ctrl.select_tab(tab);
                     if tab == GameSettingTab::Shader {
                         this.refresh_shader_cache_info(cx);
@@ -752,6 +755,7 @@ impl Render for GameSettingsModal {
                 })
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "enter" || event.keystroke.key == "space" {
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         this.ctrl.select_tab(tab);
                         if tab == GameSettingTab::Shader {
                             this.refresh_shader_cache_info(cx);
@@ -759,6 +763,7 @@ impl Render for GameSettingsModal {
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "right" {
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         let next_tab = this.ctrl.step_tab(false);
                         let next_idx = GAME_SETTING_TABS
                             .iter()
@@ -772,6 +777,7 @@ impl Render for GameSettingsModal {
                         cx.notify();
                         cx.stop_propagation();
                     } else if event.keystroke.key == "left" {
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         let prev_tab = this.ctrl.step_tab(true);
                         let prev_idx = GAME_SETTING_TABS
                             .iter()
@@ -838,6 +844,7 @@ impl Render for GameSettingsModal {
                 window,
                 cx,
                 move |_window, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     entity_save.update(cx, |this, cx| {
                         this.save_settings(cx);
                     });
@@ -856,6 +863,7 @@ impl Render for GameSettingsModal {
                 window,
                 cx,
                 move |_window, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     entity_close.update(cx, |this, cx| {
                         this.close(cx);
                     });
@@ -929,6 +937,7 @@ impl Render for GameSettingsModal {
                 .footer(footer)
                 .max_width(t.scale.modal_wide_max_width())
                 .on_close(move |_window, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     entity_frame_close.update(cx, |this, cx| {
                         this.close(cx);
                     });
@@ -943,6 +952,7 @@ impl Render for GameSettingsModal {
                 .key_context("game_settings_modal")
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     if event.keystroke.key == "escape" {
+                        crate::play_ui_sfx(cx, UiSfxKind::Back);
                         if this.ctrl.pending_shader_clear {
                             this.cancel_clear_shader_cache(cx);
                         } else if this.ctrl.pending_pack_removal.is_some() {
@@ -960,6 +970,7 @@ impl Render for GameSettingsModal {
                 }))
                 .child(
                     ModalBackdrop::new(frame).on_close(move |_window, cx| {
+                        crate::play_ui_sfx(cx, UiSfxKind::Back);
                         entity_backdrop_close.update(cx, |this, cx| {
                             this.close(cx);
                         });
@@ -984,6 +995,7 @@ impl Render for GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_clear_shader_cache(cx);
                 }));
 
@@ -991,6 +1003,7 @@ impl Render for GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Danger)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.confirm_clear_shader_cache(cx);
                 }));
 
@@ -1110,6 +1123,7 @@ impl Render for GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_wuwa_quality_download(cx);
                 }));
 
@@ -1117,6 +1131,7 @@ impl Render for GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Primary)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.confirm_wuwa_quality_download(cx);
                 }));
 
@@ -1215,6 +1230,7 @@ impl Render for GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Ghost)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.cancel_remove_optional_pack(cx);
                 }));
 
@@ -1222,6 +1238,7 @@ impl Render for GameSettingsModal {
                 .size(ButtonSize::Sm)
                 .tone(ButtonTone::Danger)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     this.confirm_remove_optional_pack(cx);
                 }));
 
@@ -1363,6 +1380,7 @@ impl GameSettingsModal {
             window,
             cx,
             move |_window, cx| {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 entity_save.update(cx, |this, cx| {
                     this.save_settings(cx);
                 });

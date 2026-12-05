@@ -15,6 +15,7 @@ use dolphin_components::text_input::TextInput;
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::ActivePopup;
 use dolphin_local_game::library_filter::{LibraryFilter, LibraryGridItem, filter_library_items};
+use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
 use crate::render_game_icon_badge_with_grayscale;
@@ -210,6 +211,7 @@ impl LibraryView {
                     ),
             )
             .on_click(move |_, _, cx| {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
                     nav.show_game_stage();
                 });
@@ -273,6 +275,7 @@ impl Render for LibraryView {
             }
 
             pill = pill.on_click(cx.listener(move |this, _, _, cx| {
+                crate::play_ui_sfx(cx, UiSfxKind::Move);
                 this.active_filter = filter;
                 cx.notify();
             }));
@@ -284,6 +287,7 @@ impl Render for LibraryView {
             .id("library_add_local_game_btn")
             .size(ButtonSize::Md)
             .on_click(move |_, _, cx| {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 NavigationEntity::update_and_notify(&nav_for_add, cx, |nav| {
                     nav.open_popup(ActivePopup::AddLocalGame);
                 });
@@ -351,6 +355,7 @@ impl Render for LibraryView {
                             .id("library_clear_search_btn")
                             .size(ButtonSize::Md)
                             .on_click(move |_, _, cx| {
+                                crate::play_ui_sfx(cx, UiSfxKind::Back);
                                 search_input.update(cx, |input, cx| {
                                     input.set_text("", cx);
                                 });

@@ -13,6 +13,7 @@ use dolphin_components::ThemeExt;
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 
 use dolphin_home_stage::{clamp_context_menu_y, compute_reordered_ids};
+use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
 use crate::gamepad::{current_input_mode, cycle_index};
@@ -77,6 +78,9 @@ impl InstallContextMenu {
         let Some(target_id) = self.target_install_id.clone() else {
             return;
         };
+        if idx < CONTEXT_MENU_ITEM_COUNT {
+            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+        }
         match idx {
             0 => {
                 let backend = Arc::clone(&self.backend);
@@ -157,6 +161,7 @@ impl InstallContextMenu {
             GamepadCommand::Navigate(Direction::Up) => {
                 if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, -1) {
                     self.selected_idx = next;
+                    crate::play_ui_sfx(cx, UiSfxKind::Move);
                     cx.notify();
                 }
                 true
@@ -164,6 +169,7 @@ impl InstallContextMenu {
             GamepadCommand::Navigate(Direction::Down) => {
                 if let Some(next) = cycle_index(Some(self.selected_idx), CONTEXT_MENU_ITEM_COUNT, 1) {
                     self.selected_idx = next;
+                    crate::play_ui_sfx(cx, UiSfxKind::Move);
                     cx.notify();
                 }
                 true
@@ -173,6 +179,7 @@ impl InstallContextMenu {
                 true
             }
             GamepadCommand::Back | GamepadCommand::OpenContextMenu => {
+                crate::play_ui_sfx(cx, UiSfxKind::Back);
                 self.close_menu(cx);
                 true
             }
@@ -212,10 +219,12 @@ impl Render for InstallContextMenu {
             .bg(t.colors.transparent)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
+                crate::play_ui_sfx(cx, UiSfxKind::Back);
                 this.close_menu(cx);
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
                 cx.stop_propagation();
+                crate::play_ui_sfx(cx, UiSfxKind::Back);
                 this.close_menu(cx);
             }));
 

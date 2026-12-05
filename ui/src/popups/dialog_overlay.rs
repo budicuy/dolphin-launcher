@@ -7,6 +7,7 @@ use gpui::{
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
 use dolphin_components::tokens::{DesignTokens, ThemeExt};
 use dolphin_gamepad::{Direction, GamepadCommand};
+use dolphin_ui_sfx::UiSfxKind;
 
 use super::{cycle_modal_focus, focusable_button};
 use crate::entities::NavigationEntity;
@@ -66,6 +67,7 @@ impl DialogOverlay {
 
     /// Confirms and dismisses the topmost dialog.
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.navigation.update(cx, |nav, cx| {
             nav.pop_dialog();
             cx.notify();
@@ -75,6 +77,7 @@ impl DialogOverlay {
 
     /// Cancels and dismisses the topmost dialog.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Back);
         self.navigation.update(cx, |nav, cx| {
             nav.pop_dialog();
             cx.notify();
@@ -104,10 +107,12 @@ impl DialogOverlay {
         }
         match cmd {
             GamepadCommand::Navigate(Direction::Left | Direction::Up) => {
+                crate::play_ui_sfx(cx, UiSfxKind::Move);
                 self.cycle_focus(true, window, cx);
                 true
             }
             GamepadCommand::Navigate(Direction::Right | Direction::Down) => {
+                crate::play_ui_sfx(cx, UiSfxKind::Move);
                 self.cycle_focus(false, window, cx);
                 true
             }
