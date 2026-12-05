@@ -48,7 +48,6 @@ pub struct LinuxBackendInner {
 }
 
 impl LinuxBackendInner {
-    #[allow(dead_code)]
     pub(crate) fn read_sync_cache<T>(&self, f: impl FnOnce(&fast_startup::StartupSyncCache) -> T) -> T {
         let _guard = self
             .sync_cache_lock
@@ -58,7 +57,6 @@ impl LinuxBackendInner {
         f(&cache)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn update_sync_cache<T>(
         &self,
         f: impl FnOnce(&mut fast_startup::StartupSyncCache) -> T,
