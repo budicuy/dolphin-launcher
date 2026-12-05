@@ -258,9 +258,12 @@ impl GlobalHud {
     }
 
     /// Returns focus handles of embedded `TextInput`s that are currently hidden because the
-    /// Settings drawer is closed, allowing `RootShell` to reclaim stale window focus.
+    /// Settings drawer is closed or switched away from `SettingsCategory::General`, allowing
+    /// `RootShell` to reclaim stale window focus.
     pub fn stale_input_focus_handles(&self, cx: &App) -> Vec<FocusHandle> {
-        if self.active_drawer == Some(GlobalDrawer::Settings) {
+        let settings_general_visible = self.active_drawer == Some(GlobalDrawer::Settings)
+            && self.settings_panel.read(cx).active_category() == SettingsCategory::General;
+        if settings_general_visible {
             Vec::new()
         } else {
             self.settings_panel.read(cx).text_input_focus_handles(cx)
@@ -522,5 +525,88 @@ impl Render for GlobalHud {
         }
 
         root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dolphin_app_state::{LibraryState, QueueState, SessionState};
+    use dolphin_gamepad::Direction;
+    use gpui::{WindowBounds, WindowOptions, bounds, point, size};
+
+    #[test]
+    fn stale_input_focus_handles_reports_hidden_input_when_leaving_general_category() {
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let win = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let backend = settings_panel::test_mock_backend();
+                    let library = cx.new(|_| LibraryEntity(LibraryState::default()));
+                    let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
+                    let session = cx.new(|_| SessionEntity(SessionState::default()));
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds(
+                            point(Pixels::ZERO, Pixels::ZERO),
+                            size(Pixels::from(1280.0), Pixels::from(720.0)),
+                        ))),
+                        ..Default::default()
+                    };
+                    cx.open_window(opts, |_, cx| {
+                        cx.new(|cx| GlobalHud::new(backend, library, queue, session, cx))
+                    })
+                    .expect("open GlobalHud test window")
+                });
+
+                cx.update(|cx| {
+                    win.update(cx, |hud, window, cx| {
+                        // Drawer closed -> input is hidden -> stale handle reported
+                        assert_eq!(hud.stale_input_focus_handles(cx).len(), 1);
+
+                        // Open Settings drawer on General -> input is visible -> no stale handles
+                        hud.open_drawer(GlobalDrawer::Settings, cx);
+                        assert!(hud.stale_input_focus_handles(cx).is_empty());
+
+                        // Navigate to SteamGridDbApiKey & enter text edit
+                        assert!(hud.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        for _ in 0..5 {
+                            assert!(hud.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ));
+                        }
+                        assert!(hud.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(hud.is_editing_text(cx));
+
+                        // Exit edit -> step back to Rail -> move to Downloads category
+                        assert!(hud.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert!(!hud.is_editing_text(cx));
+                        assert!(hud.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert!(hud.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+
+                        assert_eq!(
+                            hud.settings_panel().read(cx).active_category(),
+                            SettingsCategory::Downloads
+                        );
+                        assert!(!hud.is_editing_text(cx));
+                        assert_eq!(hud.stale_input_focus_handles(cx).len(), 1);
+                    })
+                    .expect("update GlobalHud window");
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 }
