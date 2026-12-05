@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::fs_ops::atomic_write_bytes;
 
-/// Time-to-live for Proton catalog update checks (6 hours).
+/// Legacy metadata sync time-to-live (6 hours).
 pub const METADATA_SYNC_TTL_SECS: u64 = 6 * 3600;
+
+/// Time-to-live for Proton and Dolphin Launcher update checks (15 minutes).
+pub const UPDATE_CHECK_CACHE_TTL_SECS: u64 = 15 * 60;
 
 /// Time-to-live for re-checking background image URLs when the image file already exists on disk (24 hours).
 pub const MEDIA_SYNC_TTL_SECS: u64 = 24 * 3600;
@@ -21,6 +24,20 @@ pub const MEDIA_SYNC_TTL_SECS: u64 = 24 * 3600;
 /// Brief yield before starting background network/disk sync so first-frame UI render gets
 /// uncontended CPU/I/O priority at launch.
 pub const POST_RENDER_SYNC_DELAY: Duration = Duration::from_millis(120);
+
+/// Cached result of a Dolphin Launcher update check, scoped to channel and installed build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedAppUpdateEntry {
+    pub channel: String,
+    pub current_version: String,
+    pub current_commit: String,
+    pub latest_version: Option<String>,
+    pub latest_commit: Option<String>,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub update_available: bool,
+    pub is_channel_switch: bool,
+}
 
 /// Persisted timestamps of the last successful background startup syncs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -35,6 +52,26 @@ pub struct StartupSyncState {
     pub cached_proton_release_notes: Option<String>,
     #[serde(default)]
     pub last_notified_proton_version: Option<String>,
+    #[serde(default)]
+    pub last_app_update_check_unix: u64,
+    #[serde(default)]
+    pub cached_app_update_channel: Option<String>,
+    #[serde(default)]
+    pub cached_app_current_version: Option<String>,
+    #[serde(default)]
+    pub cached_app_current_commit: Option<String>,
+    #[serde(default)]
+    pub cached_app_latest_version: Option<String>,
+    #[serde(default)]
+    pub cached_app_latest_commit: Option<String>,
+    #[serde(default)]
+    pub cached_app_release_notes: Option<String>,
+    #[serde(default)]
+    pub cached_app_published_at: Option<String>,
+    #[serde(default)]
+    pub cached_app_update_available: bool,
+    #[serde(default)]
+    pub cached_app_is_channel_switch: bool,
 }
 
 /// Manages persistent sync-TTL state under `<cache_dir>/startup-cache-state.json`.
@@ -82,12 +119,76 @@ impl StartupSyncCache {
             .insert(game_id.to_string(), now_s);
     }
 
-    /// Returns `true` if Dolphin Proton update check is missing or older than [`METADATA_SYNC_TTL_SECS`].
+    /// Returns `true` if Dolphin Proton update check is missing or older than [`UPDATE_CHECK_CACHE_TTL_SECS`].
     pub fn should_sync_proton(&self, now_s: u64) -> bool {
         if self.state.last_proton_check_unix == 0 {
             return true;
         }
-        now_s.saturating_sub(self.state.last_proton_check_unix) >= METADATA_SYNC_TTL_SECS
+        now_s.saturating_sub(self.state.last_proton_check_unix) >= UPDATE_CHECK_CACHE_TTL_SECS
+    }
+
+    /// Returns `true` if Dolphin Launcher update check is missing, mismatched for the given
+    /// `(channel, current_version, current_commit)`, or older than [`UPDATE_CHECK_CACHE_TTL_SECS`].
+    pub fn should_sync_app_update(
+        &self,
+        channel: &str,
+        current_version: &str,
+        current_commit: &str,
+        now_s: u64,
+    ) -> bool {
+        if self.state.last_app_update_check_unix == 0 {
+            return true;
+        }
+        if self.state.cached_app_update_channel.as_deref() != Some(channel)
+            || self.state.cached_app_current_version.as_deref() != Some(current_version)
+            || self.state.cached_app_current_commit.as_deref() != Some(current_commit)
+        {
+            return true;
+        }
+        now_s.saturating_sub(self.state.last_app_update_check_unix) >= UPDATE_CHECK_CACHE_TTL_SECS
+    }
+
+    /// Records the timestamp and latest release metadata for Dolphin Launcher updates.
+    pub fn mark_app_update_synced(&mut self, now_s: u64, entry: CachedAppUpdateEntry) {
+        self.state.last_app_update_check_unix = now_s;
+        self.state.cached_app_update_channel = Some(entry.channel);
+        self.state.cached_app_current_version = Some(entry.current_version);
+        self.state.cached_app_current_commit = Some(entry.current_commit);
+        self.state.cached_app_latest_version = entry.latest_version;
+        self.state.cached_app_latest_commit = entry.latest_commit;
+        self.state.cached_app_release_notes = entry.release_notes;
+        self.state.cached_app_published_at = entry.published_at;
+        self.state.cached_app_update_available = entry.update_available;
+        self.state.cached_app_is_channel_switch = entry.is_channel_switch;
+    }
+
+    /// Returns the cached Dolphin Launcher update entry if it matches `(channel, current_version, current_commit)`.
+    pub fn cached_app_update(
+        &self,
+        channel: &str,
+        current_version: &str,
+        current_commit: &str,
+    ) -> Option<CachedAppUpdateEntry> {
+        if self.state.last_app_update_check_unix == 0 {
+            return None;
+        }
+        if self.state.cached_app_update_channel.as_deref() != Some(channel)
+            || self.state.cached_app_current_version.as_deref() != Some(current_version)
+            || self.state.cached_app_current_commit.as_deref() != Some(current_commit)
+        {
+            return None;
+        }
+        Some(CachedAppUpdateEntry {
+            channel: channel.to_string(),
+            current_version: current_version.to_string(),
+            current_commit: current_commit.to_string(),
+            latest_version: self.state.cached_app_latest_version.clone(),
+            latest_commit: self.state.cached_app_latest_commit.clone(),
+            release_notes: self.state.cached_app_release_notes.clone(),
+            published_at: self.state.cached_app_published_at.clone(),
+            update_available: self.state.cached_app_update_available,
+            is_channel_switch: self.state.cached_app_is_channel_switch,
+        })
     }
 
     /// Records the timestamp and latest release metadata for Dolphin Proton.
@@ -196,13 +297,82 @@ mod tests {
         cache.save().unwrap();
 
         let reloaded = StartupSyncCache::load(tmp.path());
-        assert!(!reloaded.should_sync_proton(now + 3600));
-        assert!(reloaded.should_sync_proton(now + METADATA_SYNC_TTL_SECS));
+        assert!(!reloaded.should_sync_proton(now + UPDATE_CHECK_CACHE_TTL_SECS - 1));
+        assert!(reloaded.should_sync_proton(now + UPDATE_CHECK_CACHE_TTL_SECS));
         assert_eq!(
             reloaded.cached_proton_latest(),
             (Some("dolphin-proton-11.0-20261201"), Some("DXVK update"))
         );
         assert!(!reloaded.should_notify_proton_update("dolphin-proton-11.0-20261201"));
         assert!(reloaded.should_notify_proton_update("dolphin-proton-11.0-20261205"));
+    }
+
+    #[test]
+    fn proton_and_app_update_cache_use_15_minute_ttl_and_invalidate_on_channel_or_build_change() {
+        assert_eq!(UPDATE_CHECK_CACHE_TTL_SECS, 900);
+
+        let tmp = tempdir().unwrap();
+        let now = 1_700_000_000u64;
+
+        let mut cache = StartupSyncCache::load(tmp.path());
+        assert!(cache.should_sync_proton(now));
+        assert!(cache.should_sync_app_update("beta", "0.9.0", "abc1234", now));
+        assert_eq!(cache.cached_app_update("beta", "0.9.0", "abc1234"), None);
+
+        cache.mark_proton_synced(
+            now,
+            Some("dolphin-proton-11.0-20261206".into()),
+            Some("Notes".into()),
+        );
+        let entry = CachedAppUpdateEntry {
+            channel: "beta".into(),
+            current_version: "0.9.0".into(),
+            current_commit: "abc1234".into(),
+            latest_version: Some("0.9.1".into()),
+            latest_commit: Some("def5678".into()),
+            release_notes: Some("Bug fixes".into()),
+            published_at: Some("2026-12-06T00:00:00Z".into()),
+            update_available: true,
+            is_channel_switch: false,
+        };
+        cache.mark_app_update_synced(now, entry.clone());
+        cache.save().unwrap();
+
+        let reloaded = StartupSyncCache::load(tmp.path());
+
+        // Proton TTL 15 minutes (900s)
+        assert!(!reloaded.should_sync_proton(now + 899));
+        assert!(reloaded.should_sync_proton(now + 900));
+
+        // App update TTL 15 minutes (900s)
+        assert!(!reloaded.should_sync_app_update("beta", "0.9.0", "abc1234", now + 899));
+        assert!(reloaded.should_sync_app_update("beta", "0.9.0", "abc1234", now + 900));
+
+        // Invalidation on channel or build change
+        assert!(reloaded.should_sync_app_update("stable", "0.9.0", "abc1234", now + 60));
+        assert!(reloaded.should_sync_app_update("beta", "0.9.1", "abc1234", now + 60));
+        assert!(reloaded.should_sync_app_update("beta", "0.9.0", "zzz9999", now + 60));
+
+        // Cached entry lookup
+        assert_eq!(
+            reloaded.cached_app_update("beta", "0.9.0", "abc1234"),
+            Some(entry)
+        );
+        assert_eq!(reloaded.cached_app_update("stable", "0.9.0", "abc1234"), None);
+        assert_eq!(reloaded.cached_app_update("beta", "0.9.1", "abc1234"), None);
+        assert_eq!(reloaded.cached_app_update("beta", "0.9.0", "zzz9999"), None);
+    }
+
+    #[test]
+    fn legacy_startup_cache_json_without_app_update_fields_loads_cleanly() {
+        let tmp = tempdir().unwrap();
+        let legacy_json = r#"{"last_proton_check_unix":1700000000}"#;
+        std::fs::write(tmp.path().join("startup-cache-state.json"), legacy_json).unwrap();
+
+        let now = 1_700_000_100u64;
+        let cache = StartupSyncCache::load(tmp.path());
+        assert!(!cache.should_sync_proton(now));
+        assert!(cache.should_sync_app_update("stable", "1.0.0", "abc1234", now));
+        assert_eq!(cache.cached_app_update("stable", "1.0.0", "abc1234"), None);
     }
 }
