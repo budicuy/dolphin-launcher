@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-05
+
+### Fixed
+- Fixed Wuthering Waves not being detected in Prefix Manager and **Open Prefix** falling back to the `SHARED` root by adding `AppData/Roaming/KR_G153` as the primary AppData path for `wuwa` in `crates/wine-prefix`.
+- Fixed `list_prefixes_for_schema()` failing to list games after saving Game Settings by detecting per-prefix game usage directly from actual AppData directories instead of the removed per-install `prefix_path` field.
+
+### Changed
+- Refactored `has_game_appdata_in_prefix()` to scan all non-`Public` Wine user directories via `prefix_user_dirs()` instead of hardcoding `steamuser`.
+- Deduplicated per-game prefix data removal in `delete_game_data_in_prefix_impl()` (`crates/backend-linux`) by delegating directly to `dolphin_wine_prefix::remove_game_data_in_prefix()`.
+
+### Removed
+- Removed the legacy per-install `prefix_path` field from `InstallSettings`, `InstallSettingPatch`, `PersistedInstallSettings`, `build_install_setting_patch`, and Game Settings UI (`config.json` files containing the old key remain backward-compatible on load and are cleaned on save).
+- Removed unused legacy helpers (`WinePrefixManager`, `generate_unique_prefix_path`, `validate_prefix_removal`) from `crates/wine-prefix`.
+
 ## [0.1.6] - 2026-12-04
 
 ### Added
