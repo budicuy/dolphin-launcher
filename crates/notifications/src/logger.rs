@@ -500,7 +500,6 @@ mod tests {
             logger_ref.flush();
         }
 
-        assert_eq!(notifications.active_toasts().len(), 1);
         assert_eq!(notifications.history().len(), 1);
     }
 

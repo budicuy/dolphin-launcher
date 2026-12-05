@@ -1,19 +1,16 @@
-//! Application session, persistent notifications composition, audit logger, and user profile state.
+//! Application session, persistent notifications composition, and audit logger state.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use dolphin_domain::{
     AppUpdateStatus, BootstrapSnapshot, ConnectivityStatus, GlobalSettings, NativeProtonStatus,
     PrefixEntryInfo, RunningState,
 };
 pub use dolphin_notifications::{
-    MAX_ACTIVE_TOASTS, MAX_NOTIFICATION_HISTORY, MAX_SHARP_TOASTS, NotificationState,
-    SessionFileLogger, ToastNotification,
+    MAX_NOTIFICATION_HISTORY, NotificationState, SessionFileLogger, ToastNotification,
 };
-pub use dolphin_user_profile::UserProfile;
 
-/// Session-wide operational status, notifications, audit log wiring, and user profile.
+/// Session-wide operational status, notifications, and audit log wiring.
 #[derive(Debug, Clone, Default)]
 pub struct SessionState {
     pub connectivity: ConnectivityStatus,
@@ -23,7 +20,6 @@ pub struct SessionState {
     pub app_update: AppUpdateStatus,
     pub prefixes: Vec<PrefixEntryInfo>,
     pub notifications: NotificationState,
-    pub user_profile: UserProfile,
     pub startup_warning: Option<String>,
     /// Monotonic counter incremented when the user explicitly requests hiding the launcher window.
     pub manual_tray_hide_nonce: u64,
@@ -35,12 +31,6 @@ impl SessionState {
     /// Attaches a background session file logger and synchronizes notification log dir.
     pub fn with_file_logger(mut self, logger: SessionFileLogger) -> Self {
         self.notifications = self.notifications.with_file_logger(logger);
-        self
-    }
-
-    /// Sets the initial persisted user profile before startup.
-    pub fn with_user_profile(mut self, profile: UserProfile) -> Self {
-        self.user_profile = profile;
         self
     }
 
@@ -59,11 +49,6 @@ impl SessionState {
         &self.notifications.log_dir_path
     }
 
-    /// Returns active toast cards (newest first).
-    pub fn active_toasts(&self) -> &[ToastNotification] {
-        self.notifications.active_toasts()
-    }
-
     /// Returns session notification history (newest first).
     pub fn notification_history(&self) -> &[ToastNotification] {
         self.notifications.history()
@@ -75,7 +60,7 @@ impl SessionState {
     }
 
     /// Applies initial session state from a bootstrap snapshot without clearing
-    /// active notifications, notification history, profile preferences, or logger wiring.
+    /// notification history or logger wiring.
     pub fn apply_bootstrap(&mut self, snapshot: &BootstrapSnapshot) {
         self.connectivity = snapshot.connectivity;
         self.running_state = snapshot.running_state;
@@ -119,29 +104,9 @@ impl SessionState {
             .push(message, is_error, detail_log, source)
     }
 
-    /// Convenience helper for UI-initiated toasts without structured backend detail.
+    /// Convenience helper for UI-initiated notifications without structured backend detail.
     pub fn push_toast(&mut self, message: impl Into<String>, is_error: bool) -> u64 {
         self.notifications.push_toast(message, is_error)
-    }
-
-    /// Dismisses a single active toast by ID while keeping history intact.
-    pub fn dismiss_active_toast(&mut self, id: u64) -> bool {
-        self.notifications.dismiss(id)
-    }
-
-    /// Dismisses all active on-screen toasts while keeping notification history intact.
-    pub fn clear_active_toasts(&mut self) {
-        self.notifications.clear_active();
-    }
-
-    /// Enables or disables automatic toast popups.
-    pub fn set_popup_notifications_enabled(&mut self, enabled: bool) {
-        self.notifications.set_popup_notifications_enabled(enabled);
-    }
-
-    /// Removes active toasts whose age has reached `max_age`, keeping history and unread count intact.
-    pub fn expire_toasts_older_than(&mut self, max_age: Duration) -> bool {
-        self.notifications.expire_toasts_older_than(max_age)
     }
 
     /// Clears all in-session notification history entries and resets unread badge state.
@@ -157,11 +122,6 @@ impl SessionState {
     /// Returns `true` when at least one unread notification is an error.
     pub fn unread_has_error(&self) -> bool {
         self.notifications.unread_has_error()
-    }
-
-    /// Replaces the active user profile state in memory.
-    pub fn set_user_profile(&mut self, profile: UserProfile) {
-        self.user_profile = profile;
     }
 
     /// Updates active network connectivity state.
@@ -187,31 +147,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_toasts_are_bounded_and_compose_logger_and_profile() {
+    fn session_notifications_are_bounded_and_compose_logger() {
         let dir = TempDir::new().expect("log dir");
         let logger = SessionFileLogger::init(dir.path().to_path_buf(), "test");
-        let profile = UserProfile {
-            display_name: "Commander".into(),
-            ..UserProfile::default()
-        };
 
-        let mut session = SessionState::default()
-            .with_file_logger(logger)
-            .with_user_profile(profile);
+        let mut session = SessionState::default().with_file_logger(logger);
 
-        assert_eq!(session.user_profile.display_name, "Commander");
         assert!(session.file_logger().is_some());
         assert_eq!(session.log_dir_path(), dir.path());
 
-        for i in 0..25 {
+        for i in 0..(MAX_NOTIFICATION_HISTORY + 10) {
             session.push_toast(format!("toast-{i}"), true);
         }
-        assert!(
-            session.active_toasts().len() <= MAX_ACTIVE_TOASTS,
-            "active_toasts must be bounded by MAX_ACTIVE_TOASTS"
+        assert_eq!(session.notification_history().len(), MAX_NOTIFICATION_HISTORY);
+        assert_eq!(
+            session.unread_count(),
+            u16::try_from(MAX_NOTIFICATION_HISTORY + 10).unwrap()
         );
-        assert_eq!(session.notification_history().len(), 25);
-        assert_eq!(session.unread_count(), 25);
 
         session.mark_all_read();
         assert_eq!(session.unread_count(), 0);

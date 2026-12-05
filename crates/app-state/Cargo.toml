@@ -11,7 +11,6 @@ path = "src/lib.rs"
 [dependencies]
 dolphin-domain = { workspace = true }
 dolphin-notifications = { workspace = true }
-dolphin-user-profile = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
