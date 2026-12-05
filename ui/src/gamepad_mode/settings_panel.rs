@@ -29,6 +29,24 @@ use crate::gamepad::{
     scroll_handle_by_gamepad, scroll_rect_into_view, should_show_focus_ring,
 };
 
+use super::top_bar::{app_update_badge_count, proton_update_badge_count};
+
+/// Returns the update badge counter (`0` or `1`) for a left-rail Settings category.
+pub(crate) fn settings_category_badge_count(
+    cat: SettingsCategory,
+    proton: &NativeProtonStatus,
+    app_update: &AppUpdateStatus,
+) -> usize {
+    match cat {
+        SettingsCategory::Proton => proton_update_badge_count(proton),
+        SettingsCategory::Updates => app_update_badge_count(app_update),
+        SettingsCategory::General
+        | SettingsCategory::Downloads
+        | SettingsCategory::Storage
+        | SettingsCategory::Prefixes => 0,
+    }
+}
+
 /// Category tabs displayed in the sticky left rail of [`GamepadSettingsPanel`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsCategory {
@@ -2942,8 +2960,15 @@ impl Render for GamepadSettingsPanel {
             .flex_col()
             .gap(t.scale.space_xs());
 
+        let (proton_status, app_update_status) = {
+            let sess = self.session.read(cx);
+            (sess.native_proton.clone(), sess.app_update.clone())
+        };
+
         for cat in SettingsCategory::ALL {
             let is_active = cat == self.active_category;
+            let badge_count =
+                settings_category_badge_count(cat, &proton_status, &app_update_status);
             let is_focused = show_ring
                 && !self.has_inline_confirmation()
                 && self.active_zone == SettingsFocusZone::Rail
@@ -3001,6 +3026,8 @@ impl Render for GamepadSettingsPanel {
                 )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_size(t.typography.sm())
                         .font_weight(if is_active {
                             gpui::FontWeight::BOLD
@@ -3014,6 +3041,25 @@ impl Render for GamepadSettingsPanel {
                         })
                         .child(cat.label()),
                 );
+
+            if badge_count > 0 {
+                item = item.child(
+                    div()
+                        .flex_shrink_0()
+                        .px(t.scale.space_xxs())
+                        .min_w(t.scale.badge_size())
+                        .h(t.scale.badge_size())
+                        .rounded(t.radius.full)
+                        .bg(t.colors.accent_primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_on_accent)
+                        .child(badge_count.to_string()),
+                );
+            }
 
             rail = rail.child(item);
         }
@@ -3105,6 +3151,49 @@ mod tests {
     };
 
     use crate::assets::DolphinAssets;
+
+    #[test]
+    fn settings_category_badge_count_marks_only_proton_and_updates_categories() {
+        let proton = NativeProtonStatus {
+            update_available: true,
+            ..NativeProtonStatus::default()
+        };
+        let app_update = AppUpdateStatus {
+            update_available: true,
+            ..AppUpdateStatus::default()
+        };
+        let app_ready = AppUpdateStatus {
+            update_available: false,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..AppUpdateStatus::default()
+        };
+
+        for cat in SettingsCategory::ALL {
+            let expected = match cat {
+                SettingsCategory::Proton | SettingsCategory::Updates => 1,
+                SettingsCategory::General
+                | SettingsCategory::Downloads
+                | SettingsCategory::Storage
+                | SettingsCategory::Prefixes => 0,
+            };
+            assert_eq!(
+                settings_category_badge_count(cat, &proton, &app_update),
+                expected
+            );
+            assert_eq!(
+                settings_category_badge_count(cat, &proton, &app_ready),
+                expected
+            );
+            assert_eq!(
+                settings_category_badge_count(
+                    cat,
+                    &NativeProtonStatus::default(),
+                    &AppUpdateStatus::default()
+                ),
+                0
+            );
+        }
+    }
 
     struct MockSettingsBackend {
         patches: Mutex<Vec<GlobalSettingsPatch>>,
