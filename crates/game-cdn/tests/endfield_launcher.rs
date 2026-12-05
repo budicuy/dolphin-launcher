@@ -64,6 +64,8 @@ fn count_part_files(dir: &Path) -> usize {
 #[derive(Clone)]
 enum GamesResponseMode {
     Payload(Vec<u8>),
+    /// Sends payload without a `Content-Length` header (`Connection: close`) to test in-loop early-abort.
+    NoContentLength(Vec<u8>),
     /// Sends `chunk_size` bytes, signals `first_chunk_sent`, then waits before sending the rest.
     SlowChunked {
         payload: Vec<u8>,
@@ -148,6 +150,11 @@ impl MockServer {
                                     "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                                     bytes.len()
                                 );
+                                let _ = stream.write_all(header.as_bytes()).await;
+                                let _ = stream.write_all(&bytes).await;
+                            }
+                            GamesResponseMode::NoContentLength(bytes) => {
+                                let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nConnection: close\r\n\r\n";
                                 let _ = stream.write_all(header.as_bytes()).await;
                                 let _ = stream.write_all(&bytes).await;
                             }
@@ -580,41 +587,29 @@ async fn sync_rejects_sha256_mismatch_oversize_stream_and_non_loopback_redirect(
     assert!(!runtime_dir.join(ENDFIELD_STAMP_FILENAME).exists());
     assert_eq!(count_part_files(runtime_dir), 0);
 
-    // 2. Oversize stream (> manifest.games_exe_size) must early-abort with Validation error.
+    // 2a. Oversize Content-Length (> manifest.games_exe_size) must be rejected before streaming.
     let oversize_payload = vec![b'X'; good_payload.len() + 1024];
-    server.state.lock().await.games_mode = GamesResponseMode::Payload(oversize_payload);
+    server.state.lock().await.games_mode = GamesResponseMode::Payload(oversize_payload.clone());
     let err = sync_endfield_launcher_runtime(&http, runtime_dir, &sources, true, || false, |_, _| {})
         .await
-        .expect_err("must reject oversize stream");
+        .expect_err("must reject oversize Content-Length");
+    assert!(matches!(err, BackendError::Validation(_)), "got {err:?}");
+    assert!(!runtime_dir.join(ENDFIELD_GAMES_EXE_NAME).exists());
+    assert_eq!(count_part_files(runtime_dir), 0);
+
+    // 2b. Oversize stream without Content-Length must early-abort mid-stream and clean up .part.
+    server.state.lock().await.games_mode = GamesResponseMode::NoContentLength(oversize_payload);
+    let err = sync_endfield_launcher_runtime(&http, runtime_dir, &sources, true, || false, |_, _| {})
+        .await
+        .expect_err("must early-abort oversize stream without Content-Length");
     assert!(matches!(err, BackendError::Validation(_)), "got {err:?}");
     assert!(!runtime_dir.join(ENDFIELD_GAMES_EXE_NAME).exists());
     assert_eq!(count_part_files(runtime_dir), 0);
 
     // 3. Redirect 302 -> http://example.com/Games.exe must be rejected by post-redirect URL validation.
+    // Route `example.com` to the local mock server via `resolve()` so no external network is needed.
     server.state.lock().await.games_mode =
         GamesResponseMode::Redirect("http://example.com/Games.exe".to_string());
-    // Disable auto-redirect? No, reqwest follows redirect by default; we want a client that
-    // either stops or fails post-redirect. To avoid real network access to example.com,
-    // use a custom redirect policy that redirects to a non-loopback URL or test directly:
-    // Actually, reqwest will attempt to connect to example.com if it follows 302.
-    // Instead, test with redirect::Policy::none() OR verify that a loopback -> non-loopback
-    // redirect is rejected. Wait: if reqwest follows 302 to http://example.com, it would make
-    // an external DNS/TCP call which is flaky/offline. Better: test with redirect to
-    // http://127.0.0.1 vs non-loopback: wait — the plan says:
-    // "redirect 302 -> http://example.com/Games.exe ditolak oleh validasi pasca-redirect".
-    // Let's check: if we use `reqwest::Client::builder().redirect(reqwest::redirect::Policy::custom(...))`
-    // or if reqwest's default client tries to connect to example.com, it might return a Network error
-    // instead of Validation error!
-    // Let's handle this cleanly: in `endfield_launcher.rs`, we can either validate redirect targets
-    // or validate `resp.url()` after `send().await`. With `http` having a local mock, if we redirect
-    // to `http://example.com/Games.exe` on a machine without internet, `send()` fails with network error.
-    // Even better: if we set `redirect(Policy::none())`? No, the production client is passed in as `&reqwest::Client`.
-    // Wait: if we test `resolve_hgshim_manifest` or `sync_endfield_launcher_runtime` with a `reqwest::Client`
-    // that resolves `example.com` to `127.0.0.1:<port>` via `Client::builder().resolve("example.com", addr)`!
-    // THAT'S BRILLIANT! `reqwest::ClientBuilder::resolve("example.com", addr)` routes `http://example.com/Games.exe`
-    // directly to our local loopback mock server with ZERO external network, so `send().await` succeeds
-    // with `resp.url() == "http://example.com/Games.exe"`, and then post-redirect `validate_runtime_url(resp.url().as_str(), ...)`
-    // catches it and returns `Err(BackendError::Validation(...))`!
     let port: u16 = server
         .base_url
         .rsplit(':')
@@ -646,7 +641,7 @@ async fn sync_rejects_sha256_mismatch_oversize_stream_and_non_loopback_redirect(
 
     // Ensure stamp type is usable and no stamp was written
     let _stamp_check: Option<EndfieldRuntimeStamp> = None;
-    assert_eq!(server.manifest_hits().await, 3);
+    assert_eq!(server.manifest_hits().await, 4);
     server.shutdown();
 }
 
