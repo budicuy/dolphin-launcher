@@ -29,6 +29,7 @@ pub use dolphin_home_stage::overlays::{
     format_install_version_badge, map_button_tone, primary_button_presentation,
     resolve_active_action_state, should_show_hide_to_tray_button,
 };
+use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::render_game_icon_badge;
@@ -669,6 +670,7 @@ impl HomeOverlaysView {
                     .text_color(t.colors.text_primary),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let target_id = id_settings.clone();
                 this.update_navigation(cx, |nav| {
                     nav.open_popup(ActivePopup::GameSettings {
@@ -731,6 +733,7 @@ impl HomeOverlaysView {
                         .text_color(t.colors.text_primary),
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     this.session.update(cx, |sess, cx| {
                         sess.request_hide_to_tray();
                         cx.notify();
@@ -752,6 +755,7 @@ impl HomeOverlaysView {
         if self.is_checking_update || self.is_launch_pending {
             return false;
         }
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.is_checking_update = true;
         self.checking_update_install_id = Some(target_id.clone());
         self.up_to_date_install_id = None;
@@ -831,6 +835,7 @@ impl HomeOverlaysView {
     ) {
         match (action, job_id_opt) {
             (GameAction::Download, _) => {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let lib = self.library.read(cx);
                 let game_id = lib
                     .installs
@@ -847,6 +852,7 @@ impl HomeOverlaysView {
                 if self.is_launch_pending || self.is_checking_update {
                     return;
                 }
+                crate::play_ui_sfx(cx, UiSfxKind::Play);
                 self.is_launch_pending = true;
                 self.up_to_date_install_id = None;
                 self.up_to_date_reset_task = None;
@@ -873,14 +879,21 @@ impl HomeOverlaysView {
                 .detach();
             }
             (GameAction::Pause, Some(job_id)) => {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let fut = self.backend.queue_command(QueueCommand::Pause(job_id));
                 self.dispatch_backend_future(cx, fut);
             }
             (GameAction::Resume, Some(job_id)) => {
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 let fut = self.backend.queue_command(QueueCommand::Resume(job_id));
                 self.dispatch_backend_future(cx, fut);
             }
             _ => {
+                let sfx = match action {
+                    GameAction::Cancel => UiSfxKind::Back,
+                    _ => UiSfxKind::Confirm,
+                };
+                crate::play_ui_sfx(cx, sfx);
                 let fut = self.backend.trigger_game_action(install_id, action);
                 self.dispatch_backend_future(cx, fut);
             }
@@ -943,6 +956,7 @@ impl HomeOverlaysView {
                 );
                 return true;
             }
+            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
             self.update_navigation(cx, |nav| {
                 nav.open_popup(ActivePopup::DownloadGame {
                     game_id: cat_entry.id,
@@ -989,6 +1003,7 @@ impl HomeOverlaysView {
         let Some(install_id) = self.library.read(cx).active_install_id.clone() else {
             return false;
         };
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.update_navigation(cx, |nav| {
             nav.open_popup(ActivePopup::GameSettings {
                 install_id,
@@ -1108,6 +1123,7 @@ impl Render for HomeOverlaysView {
                     .size(ButtonSize::Lg)
                     .tone(ButtonTone::Blue)
                     .on_click(move |_, _, cx| {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         let gid = gid_dl.clone();
                         NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
                             nav.open_popup(ActivePopup::DownloadGame { game_id: gid });

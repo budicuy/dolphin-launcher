@@ -17,6 +17,7 @@ use dolphin_download_wizard::{
     resolve_default_prefix_path, toggle_optional_package_in_set,
 };
 use dolphin_gamepad::{Direction, GamepadCommand};
+use dolphin_ui_sfx::UiSfxKind;
 
 use super::cycle_modal_focus;
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
@@ -184,6 +185,7 @@ impl DownloadGameModal {
 
     /// Toggles visibility of the optional manual `.exe` override field.
     pub fn toggle_executable_override(&mut self, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.import_state.toggle_exe_override();
         cx.notify();
     }
@@ -339,6 +341,7 @@ impl DownloadGameModal {
 
     /// Toggles selection of an optional package (audio or quality pack).
     pub fn toggle_optional_package(&mut self, pkg_id: &str, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         toggle_optional_package_in_set(&mut self.selected_optional_packages, pkg_id);
         cx.notify();
     }
@@ -376,6 +379,7 @@ impl DownloadGameModal {
             &self.import_state,
         );
 
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.import_state.set_error(None);
         self.is_submitting = true;
         cx.notify();
@@ -439,6 +443,7 @@ impl DownloadGameModal {
 
     /// Closes the download modal returning to `ActivePopup::None`.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Back);
         self.is_submitting = false;
         self.edit_state.reset();
         self.gamepad_focus = None;
@@ -581,6 +586,7 @@ impl DownloadGameModal {
             match cmd {
                 GamepadCommand::Navigate(_) | GamepadCommand::Confirm => return true,
                 GamepadCommand::Back => {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     self.edit_state.exit();
                     self.focus_handle.focus(window, cx);
                     cx.notify();
@@ -644,6 +650,7 @@ impl DownloadGameModal {
 
                 self.gamepad_focus = Some(next);
                 self.apply_gamepad_focus(next, window, cx);
+                crate::play_ui_sfx(cx, UiSfxKind::Move);
                 cx.notify();
                 true
             }
@@ -653,12 +660,14 @@ impl DownloadGameModal {
                     .unwrap_or(DownloadFocusTarget::ExistingInstallToggle);
                 match target {
                     DownloadFocusTarget::ExistingInstallToggle => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.existing_install_toggle.update(cx, |t, cx| {
                             t.checked = !t.checked;
                             cx.notify();
                         });
                     }
                     DownloadFocusTarget::InstallDirText => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.edit_state.enter();
                         self.install_dir_input
                             .read(cx)
@@ -666,12 +675,14 @@ impl DownloadGameModal {
                             .focus(window, cx);
                     }
                     DownloadFocusTarget::InstallDirBrowse => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.install_dir_input.update(cx, |pi, cx| pi.browse(cx));
                     }
                     DownloadFocusTarget::ExeOverrideToggle => {
                         self.toggle_executable_override(cx);
                     }
                     DownloadFocusTarget::ExePathText => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.edit_state.enter();
                         self.executable_path_input
                             .read(cx)
@@ -679,10 +690,12 @@ impl DownloadGameModal {
                             .focus(window, cx);
                     }
                     DownloadFocusTarget::ExePathBrowse => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.executable_path_input
                             .update(cx, |pi, cx| pi.browse(cx));
                     }
                     DownloadFocusTarget::OpenPrefixFolder => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         let dir = resolve_default_prefix_path(
                             &self.session.read(cx).global_settings.default_prefix_dir,
                         );
@@ -690,18 +703,21 @@ impl DownloadGameModal {
                         let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
                     }
                     DownloadFocusTarget::SkipHashToggle => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.skip_hash_toggle.update(cx, |t, cx| {
                             t.checked = !t.checked;
                             cx.notify();
                         });
                     }
                     DownloadFocusTarget::VerifyOnImportToggle => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.verify_on_import_toggle.update(cx, |t, cx| {
                             t.checked = !t.checked;
                             cx.notify();
                         });
                     }
                     DownloadFocusTarget::PreflightRetry => {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.fetch_preflight(cx);
                     }
                     DownloadFocusTarget::OptionalPack(idx) => {

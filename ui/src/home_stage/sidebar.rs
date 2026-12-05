@@ -17,6 +17,7 @@ use dolphin_components::ThemeExt;
 
 use dolphin_app_state::pick_game_icon_path;
 use dolphin_home_stage::compute_reordered_ids;
+use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity};
 use crate::gamepad::cycle_index;
@@ -133,6 +134,7 @@ impl Sidebar {
                     let nav_click = nav_for_lib_btn.clone();
                     let lib_click = lib_for_lib_btn.clone();
                     btn.child(grid_icon).on_click(move |_, _, cx| {
+                        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         let can_show_stage = {
                             let lib = lib_click.read(cx);
                             !lib.installs.is_empty()
@@ -198,6 +200,7 @@ impl Sidebar {
                                 ),
                         )
                         .on_click(move |_, _, cx| {
+                            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                             NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
                                 nav.open_popup(ActivePopup::AddLocalGame);
                             });
@@ -353,6 +356,7 @@ impl Sidebar {
                     let gid_click = game_id.clone();
                     let iid_click = active_iid.clone();
                     card_item = card_item.on_click(move |_, _, cx| {
+                        crate::play_ui_sfx(cx, UiSfxKind::Move);
                         NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
                             nav.show_game_stage();
                         });
@@ -380,6 +384,7 @@ impl Sidebar {
                             MouseButton::Right,
                             move |event: &MouseDownEvent, _win, cx| {
                                 cx.stop_propagation();
+                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                 let id = id_rmb.clone();
                                 let anchor_y: Pixels = event.position.y;
                                 menu_rmb.update(cx, |menu, cx| {
@@ -490,6 +495,7 @@ impl Sidebar {
             return false;
         };
 
+        crate::play_ui_sfx(cx, UiSfxKind::Move);
         let (_, gid, iid, _) = entries[next_idx].clone();
         if let Some(id) = iid {
             let backend = Arc::clone(&self.backend);

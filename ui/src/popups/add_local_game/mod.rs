@@ -21,6 +21,7 @@ use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::{
     ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind, ArtworkSource,
 };
+use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{NavigationEntity, SessionEntity};
 use state::AddLocalGameFormState;
@@ -177,6 +178,7 @@ impl AddLocalGameModal {
     }
 
     fn close_modal(&self, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Back);
         NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
             nav.close_popup();
         });
@@ -253,6 +255,7 @@ impl AddLocalGameModal {
     }
 
     fn apply_candidate(&mut self, candidate: ArtworkCandidate, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.form_state.apply_candidate(&candidate);
         self.suppress_title_observer = true;
         self.title_input.update(cx, |ti, cx| {
@@ -442,6 +445,7 @@ impl AddLocalGameModal {
             }
         };
 
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
         self.is_submitting = true;
         self.submit_error = None;
         cx.notify();
@@ -572,6 +576,7 @@ impl AddLocalGameModal {
                             .id(ElementId::Name(format!("add_local_{id_prefix}_search").into()))
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                 this.open_image_search(kind, cx);
                             })),
                     )
@@ -580,6 +585,7 @@ impl AddLocalGameModal {
                             .id(ElementId::Name(format!("add_local_{id_prefix}_import").into()))
                             .size(ButtonSize::Sm)
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                 this.import_local_image(kind, cx);
                             })),
                     )
@@ -589,6 +595,7 @@ impl AddLocalGameModal {
                             .size(ButtonSize::Sm)
                             .disabled(!has_selection)
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::play_ui_sfx(cx, UiSfxKind::Back);
                                 match kind {
                                     ArtworkSearchKind::Icon => this.form_state.clear_icon(),
                                     ArtworkSearchKind::Background => {
@@ -813,6 +820,7 @@ impl Render for AddLocalGameModal {
                                 .id("add_local_img_search_close")
                                 .size(ButtonSize::Sm)
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                                     this.active_image_search = None;
                                     cx.notify();
                                 })),
@@ -829,6 +837,7 @@ impl Render for AddLocalGameModal {
                                 .id("add_local_img_search_go")
                                 .size(ButtonSize::Sm)
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                     let q = this.image_search_input.read(cx).text().to_string();
                                     this.run_image_search(q, kind, cx);
                                 })),
@@ -898,6 +907,7 @@ impl Render for AddLocalGameModal {
                             .hover(|s| s.border_color(t.colors.accent_primary))
                             .child(thumb)
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                                 let source = ArtworkSource::RemoteUrl(chosen_url.clone());
                                 match kind {
                                     ArtworkSearchKind::Icon => {
@@ -961,6 +971,7 @@ impl Render for AddLocalGameModal {
             .on_close({
                 let nav = self.navigation.clone();
                 move |_, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     NavigationEntity::update_and_notify(&nav, cx, |nav| {
                         nav.close_popup();
                     });
@@ -972,6 +983,7 @@ impl Render for AddLocalGameModal {
             .on_close({
                 let nav = self.navigation.clone();
                 move |_, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Back);
                     NavigationEntity::update_and_notify(&nav, cx, |nav| {
                         nav.close_popup();
                     });
