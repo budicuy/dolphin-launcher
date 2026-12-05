@@ -280,14 +280,13 @@ mod tests {
             &mut session,
         );
         assert_eq!(target, DispatchTarget::Session);
-        assert_eq!(session.active_toasts().len(), 1);
-        assert_eq!(session.active_toasts()[0].message, "Test Toast");
+        assert_eq!(session.notification_history().len(), 1);
+        assert_eq!(session.notification_history()[0].message, "Test Toast");
         assert_eq!(
-            session.active_toasts()[0].detail_log.as_deref(),
+            session.notification_history()[0].detail_log.as_deref(),
             Some("diag=test")
         );
-        assert_eq!(session.active_toasts()[0].source, "backend");
-        assert_eq!(session.notification_history().len(), 1);
+        assert_eq!(session.notification_history()[0].source, "backend");
         assert_eq!(session.unread_count(), 1);
 
         // 7. CatalogSynced, MediaCacheUpdated, InstallSettingsUpdated
