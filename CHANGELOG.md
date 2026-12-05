@@ -6,6 +6,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-06
+
+### Added
+- Added a **Settings** icon button (`icons/settings.svg`) next to the Downloads button on the Gamepad Mode top bar (`ui/src/gamepad_mode/top_bar.rs` & `mod.rs`) with a combined update notification counter badge (`1` or `2`, including `ReadyToRestart`) for Dolphin Proton and Dolphin Launcher updates.
+- Added per-category update notification counter badges (`1`) on the Gamepad Mode Settings left rail (`ui/src/gamepad_mode/settings_panel.rs`) for **Dolphin Proton** and **Launcher Updates**.
+- Added post-render Instant Startup (`120 ms` deferred) and 15-minute idle-only periodic background auto-checks for both Dolphin Proton and Dolphin Launcher backed by a 15-minute persistent TTL cache (`UPDATE_CHECK_CACHE_TTL_SECS = 900s`) in `crates/storage/src/fast_startup.rs` (invalidated automatically on channel or build version/commit changes, fully backward-compatible with existing `startup-cache-state.json`).
+- Serialized all `StartupSyncCache` reads and writes in `crates/backend-linux` through `sync_cache_lock` (`read_sync_cache`/`update_sync_cache` after `.await`) to prevent lost updates across concurrent background sync tasks.
+
+### Changed
+- Blocked all background update network fetches (startup post-render and 15-minute periodic loop) whenever a game is preparing or running (`RunningState != Idle`), while keeping manual **Check Update** buttons in Settings 100% live (bypassing cache and refreshing the 15-minute cache on success) and suppressing automatic info/error toasts during background checks.
+
+### Removed
+- Removed the duplicate eager startup launcher update check and startup info toast from `ui/src/root_shell/mod.rs` (migrated to deferred post-render backend sync without touching Classic Mode UI).
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
