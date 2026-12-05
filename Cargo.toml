@@ -13,6 +13,7 @@ members = [
     "crates/local-game",
     "crates/wine-prefix",
     "crates/game-launcher",
+    "crates/endfield-bridge",
     "crates/backend-linux",
     "crates/notifications",
     "crates/user-profile",
@@ -53,6 +54,7 @@ dolphin-media-cache = { path = "crates/media-cache" }
 dolphin-local-game = { path = "crates/local-game" }
 dolphin-wine-prefix = { path = "crates/wine-prefix" }
 dolphin-game-launcher = { path = "crates/game-launcher" }
+dolphin-endfield-bridge = { path = "crates/endfield-bridge" }
 dolphin-backend-linux = { path = "crates/backend-linux" }
 dolphin-notifications = { path = "crates/notifications" }
 dolphin-user-profile = { path = "crates/user-profile" }

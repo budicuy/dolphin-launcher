@@ -1,0 +1,16 @@
+LIBRARY kernel32.dll
+EXPORTS
+    AssignProcessToJobObject
+    CloseHandle
+    CreateJobObjectW
+    CreateProcessW
+    DeleteProcThreadAttributeList
+    ExitProcess
+    GetCommandLineW
+    GetExitCodeProcess
+    InitializeProcThreadAttributeList
+    SetInformationJobObject
+    TerminateProcess
+    UpdateProcThreadAttribute
+    WaitForSingleObject
+    lstrlenW
