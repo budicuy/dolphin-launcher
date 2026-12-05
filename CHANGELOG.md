@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Added
+- Added permanent **Arknights: Endfield** launch integration powered by a new internal `#![no_std]` Win32 PE helper crate (`crates/endfield-bridge`, ~6 KB, `kernel32.dll`-only, zero heap allocation, compiled at build time via `llvm-dlltool` + `rustc --target x86_64-pc-windows-msvc` + `lld-link` and embedded with `include_bytes!()`).
+- Added dynamic manifest resolution and SHA-256 verified atomic streaming download of the official Gryphline `Games.exe` launcher binary (`crates/game-cdn/src/endfield_launcher.rs`) stored in `<data_dir>/runtime/endfield-launcher/` (`LinuxDirs::endfield_launcher_dir()`).
+- Added fast background runtime verification (`< 1 ms`, fully offline when ready) and automatic on-demand bridge extraction / `Games.exe` download when clicking **Play** on Arknights: Endfield (`crates/backend-linux/src/ops/launch_ops.rs`).
+- Added non-fatal Endfield runtime synchronization during **Install**, **Update**, and **Verify & Repair** jobs (`crates/backend-linux/src/ops/download_ops.rs`) so temporary runtime host outages never block main game downloads.
+- Added comprehensive unit and mock-HTTP E2E integration tests across `crates/endfield-bridge`, `crates/storage`, `crates/game-cdn`, and `crates/backend-linux`.
+
+### Changed
+- Updated `.github/workflows/release.yml` to install the `x86_64-pc-windows-msvc` Rust target and `llvm` (`llvm-dlltool`) package for building the embedded Win32 bridge during Linux releases.
+
+### Fixed
+- Fixed Punishing: Gray Raven (`pgr`) prefix AppData detection, **Open Prefix** target resolution, and per-game prefix cleanup in `crates/wine-prefix` by updating `game_appdata_subpaths("pgr")` to `AppData/LocalLow/kurogame/PGR`, `AppData/Local/Temp/kurogame/PGR`, and `AppData/Roaming/KR_G143`.
+
+### Security
+- Added strict URL validation (before and after HTTP redirects) rejecting non-loopback `http://` and non-HTTP schemes, early-abort streaming size caps, RAII `.part` cleanup guards, strict Wine `z:\` path validation, and `--` CLI argument isolation for custom user launch flags on Endfield.
+
 ## [0.1.7] - 2026-12-05
 
 ### Fixed
