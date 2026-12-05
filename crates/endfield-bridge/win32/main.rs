@@ -291,7 +291,7 @@ impl KillOnCloseJob {
 }
 
 struct ParentAttrList {
-    buf: [u8; 128],
+    buf: [usize; 16],
     initialized: bool,
 }
 
@@ -301,12 +301,12 @@ impl ParentAttrList {
         unsafe {
             InitializeProcThreadAttributeList(null_mut(), 1, 0, &raw mut size);
         }
-        if size == 0 || size > 128 {
+        if size == 0 || size > size_of::<[usize; 16]>() {
             return Err(ERR_ATTR_LIST);
         }
 
         let mut list = Self {
-            buf: [0; 128],
+            buf: [0; 16],
             initialized: false,
         };
 
