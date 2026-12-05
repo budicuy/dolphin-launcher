@@ -18,7 +18,6 @@ dolphin-backend-api = { workspace = true }
 dolphin-backend-linux = { workspace = true }
 dolphin-system-tray = { workspace = true }
 dolphin-notifications = { workspace = true }
-dolphin-user-profile = { workspace = true }
 dolphin-app-state = { workspace = true }
 dolphin-components = { workspace = true }
 dolphin-gamepad = { workspace = true }

@@ -13,7 +13,7 @@ use dolphin_system_tray::{is_ui_child_process, run_tray_supervisor};
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
-    resolve_profile_dir, spawn_event_dispatcher,
+    spawn_event_dispatcher,
 };
 use dolphin_ui::gamepad::init_gamepad_input_mode;
 
@@ -109,11 +109,8 @@ fn launch_application(cx: &mut App) {
     let navigation = cx.new(|_| NavigationEntity::new());
     let library = cx.new(|_| LibraryEntity::new());
     let queue = cx.new(|_| QueueUiEntity::new());
-    let configured_session = dolphin_app::create_configured_session_state(
-        resolve_log_dir(),
-        resolve_profile_dir(),
-        backend_label,
-    );
+    let configured_session =
+        dolphin_app::create_configured_session_state(resolve_log_dir(), backend_label);
     let session = cx.new(|_| SessionEntity(configured_session));
 
     hydrate_initial_bootstrap_blocking(&linux, &library, &queue, &session, cx);

@@ -319,6 +319,7 @@ mod tests {
             queued: vec![sample_job("q1", 0.0)],
             paused_jobs: vec![sample_job("p1", 0.2)],
             completed: Vec::new(),
+            ..QueueSnapshot::default()
         };
         assert_eq!(pending_download_count(&queue.snapshot), 2);
         assert_eq!(compute_download_ring_progress(&queue), Some(0.0));

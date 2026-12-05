@@ -19,10 +19,7 @@ use dolphin_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
     EXIT_RESTART_FOR_UPDATE,
 };
-use dolphin_ui::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
-    resolve_profile_dir,
-};
+use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use dolphin_ui::root_shell::RootShell;
 
 /// Dependencies needed to open the launcher GPUI window cleanly.
@@ -109,7 +106,6 @@ fn open_launcher_window(
                 library,
                 queue,
                 session,
-                UserProfileStore::new(resolve_profile_dir()),
                 allow_startup_video,
                 cx,
             )

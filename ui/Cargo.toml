@@ -13,12 +13,10 @@ dolphin-domain = { workspace = true }
 dolphin-backend-api = { workspace = true }
 dolphin-components = { workspace = true }
 dolphin-notifications = { workspace = true }
-dolphin-user-profile = { workspace = true }
 dolphin-app-state = { workspace = true }
 dolphin-game-focus = { workspace = true }
 dolphin-setup-wizard = { workspace = true }
 dolphin-launcher-settings = { workspace = true }
-dolphin-dynamic-island = { workspace = true }
 dolphin-home-stage = { workspace = true }
 dolphin-local-game = { workspace = true }
 dolphin-download-wizard = { workspace = true }

@@ -22,16 +22,14 @@ use dolphin_gamepad_ui_ctrl::GamepadSurface;
 use dolphin_ui_sfx::UiSfxEngine;
 use dolphin_video_player::VideoOverlayPhase;
 
-use crate::dynamic_island::{IslandHubDeps, IslandMenuTab, NotificationIsland};
-use crate::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
-    resolve_profile_dir,
-};
+use crate::UiSfxGlobal;
+use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::gamepad::{
     GamepadHintContext, GamepadInputMode, build_gamepad_hints, current_input_mode, set_input_mode,
     should_switch_to_pointer,
 };
 use crate::gamepad_mode::GamepadShell;
+use crate::global_hud::{GlobalDrawer, GlobalHud};
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
 use crate::library_view::LibraryView;
 use crate::popups::{AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal};
@@ -55,7 +53,7 @@ pub struct RootShell {
     focus_handle: FocusHandle,
     last_active_overlay: ActiveOverlay,
     background_stage: Entity<BackgroundStage>,
-    notification_island: Entity<NotificationIsland>,
+    global_hud: Entity<GlobalHud>,
     home_overlays: Entity<HomeOverlaysView>,
     library_view: Entity<LibraryView>,
     sidebar: Entity<Sidebar>,
@@ -85,35 +83,12 @@ impl RootShell {
         session: Entity<SessionEntity>,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_with_profile_store(
-            backend,
-            navigation,
-            library,
-            queue,
-            session,
-            UserProfileStore::new(resolve_profile_dir()),
-            cx,
-        )
-    }
-
-    /// Creates and wires the complete root shell hierarchy using an explicit profile store.
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_with_profile_store(
-        backend: Arc<dyn LauncherBackend>,
-        navigation: Entity<NavigationEntity>,
-        library: Entity<LibraryEntity>,
-        queue: Entity<QueueUiEntity>,
-        session: Entity<SessionEntity>,
-        profile_store: UserProfileStore,
-        cx: &mut Context<Self>,
-    ) -> Self {
         Self::new_with_policies(
             backend,
             navigation,
             library,
             queue,
             session,
-            profile_store,
             false,
             false,
             cx,
@@ -128,7 +103,6 @@ impl RootShell {
         library: Entity<LibraryEntity>,
         queue: Entity<QueueUiEntity>,
         session: Entity<SessionEntity>,
-        profile_store: UserProfileStore,
         allow_startup_video: bool,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -138,7 +112,6 @@ impl RootShell {
             library,
             queue,
             session,
-            profile_store,
             allow_startup_video,
             !cfg!(test),
             cx,
@@ -152,35 +125,48 @@ impl RootShell {
         library: Entity<LibraryEntity>,
         queue: Entity<QueueUiEntity>,
         session: Entity<SessionEntity>,
-        profile_store: UserProfileStore,
         allow_startup_video: bool,
         video_transitions_enabled: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let focus_handle = cx.focus_handle();
 
+        let initial_ui_sfx = session.read(cx).global_settings.ui_sound_effects;
+        let sfx = Arc::new(if cfg!(test) {
+            UiSfxEngine::noop()
+        } else {
+            UiSfxEngine::new(initial_ui_sfx)
+        });
+        cx.set_global(UiSfxGlobal(Arc::clone(&sfx)));
+
         // Layer 0: Background Stage (static image)
         let background_stage = cx.new(BackgroundStage::new);
 
-        // Layer 7: Top-Center Dynamic Island (Notifications, Live Clock, Profile, Unified Menu Hub)
-        let island_session = session.clone();
-        let hub_deps = IslandHubDeps {
-            backend: Arc::clone(&backend),
-            library: library.clone(),
-            queue: queue.clone(),
-        };
-        let setup_screen = cx.new(|cx| {
-            SetupScreen::new(
-                Arc::clone(&backend),
-                session.clone(),
-                profile_store.clone(),
-                cx,
-            )
-        });
+        let setup_screen =
+            cx.new(|cx| SetupScreen::new(Arc::clone(&backend), session.clone(), cx));
 
-        let notification_island = cx.new(|cx| {
-            NotificationIsland::new(island_session, profile_store, cx).with_hub_deps(hub_deps, cx)
+        let (displayed_gamepad_mode, startup_video_enabled, setup_completed_init) = {
+            let sess = session.read(cx);
+            (
+                sess.global_settings.gamepad_mode_ui,
+                sess.global_settings.startup_video_enabled,
+                sess.global_settings.setup_completed,
+            )
+        };
+
+        // Shared Global HUD (top scrim, top-right floating badges, Downloads/Settings/Notifications drawers)
+        let global_hud = cx.new(|cx| {
+            let mut hud = GlobalHud::new(
+                Arc::clone(&backend),
+                library.clone(),
+                queue.clone(),
+                session.clone(),
+                cx,
+            );
+            hud.set_mode_layout(displayed_gamepad_mode, cx);
+            hud
         });
+        cx.observe(&global_hud, |_, _, cx| cx.notify()).detach();
 
         // Layer 4: Floating Install Context Menu
         let initial_anchor = cx.tokens().scale.pixels(0.0);
@@ -258,20 +244,15 @@ impl RootShell {
 
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
-        let initial_ui_sfx = session.read(cx).global_settings.ui_sound_effects;
-        let sfx = Arc::new(if cfg!(test) {
-            UiSfxEngine::noop()
-        } else {
-            UiSfxEngine::new(initial_ui_sfx)
-        });
         let gamepad_shell = cx.new(|cx| {
-            let mut shell = GamepadShell::new(
+            let mut shell = GamepadShell::new_with_global_hud(
                 Arc::clone(&backend),
                 navigation.clone(),
                 library.clone(),
                 queue.clone(),
                 session.clone(),
                 Arc::clone(&sfx),
+                global_hud.clone(),
                 cx,
             );
             shell.attach_background_stage(background_stage.clone(), cx);
@@ -385,6 +366,10 @@ impl RootShell {
                     this.video_overlay.start_or_update_mode_switch(gamepad_mode_ui);
                 } else {
                     this.displayed_gamepad_mode = gamepad_mode_ui;
+                    this.global_hud.update(cx, |hud, cx| {
+                        hud.set_mode_layout(gamepad_mode_ui, cx);
+                        hud.reset_drawer_immediate(cx);
+                    });
                     gamepad_shell_for_sess.update(cx, |shell, cx| shell.reset_overlays(cx));
                 }
             }
@@ -448,14 +433,6 @@ impl RootShell {
         })
         .detach();
 
-        let (displayed_gamepad_mode, startup_video_enabled, setup_completed_init) = {
-            let sess = session.read(cx);
-            (
-                sess.global_settings.gamepad_mode_ui,
-                sess.global_settings.startup_video_enabled,
-                sess.global_settings.setup_completed,
-            )
-        };
         let mut video_overlay = VideoOverlayHost::new(initial_ui_sfx);
         if video_transitions_enabled
             && allow_startup_video
@@ -474,7 +451,7 @@ impl RootShell {
             focus_handle,
             last_active_overlay: ActiveOverlay::None,
             background_stage,
-            notification_island,
+            global_hud,
             home_overlays,
             library_view,
             sidebar,
@@ -529,9 +506,9 @@ impl RootShell {
         &self.dialog_overlay
     }
 
-    /// Accessor for the Layer 7 Dynamic Island HUD entity.
-    pub fn notification_island(&self) -> &Entity<NotificationIsland> {
-        &self.notification_island
+    /// Accessor for the shared Global HUD entity.
+    pub fn global_hud(&self) -> &Entity<GlobalHud> {
+        &self.global_hud
     }
 
     /// Accessor for the gamepad focus gate.
@@ -612,6 +589,8 @@ impl RootShell {
             )
         };
         self.displayed_gamepad_mode = gamepad_mode_ui;
+        self.global_hud
+            .update(cx, |hud, cx| hud.set_mode_layout(gamepad_mode_ui, cx));
         if allow_startup
             && startup_video_enabled
             && setup_completed
@@ -627,6 +606,10 @@ impl RootShell {
         let step = self.video_overlay.advance_by(dt);
         if let Some(target) = step.swap_ui_to_gamepad {
             self.displayed_gamepad_mode = target;
+            self.global_hud.update(cx, |hud, cx| {
+                hud.set_mode_layout(target, cx);
+                hud.reset_drawer_immediate(cx);
+            });
             self.gamepad_shell
                 .update(cx, |shell, cx| shell.reset_overlays(cx));
         }
@@ -637,6 +620,10 @@ impl RootShell {
         let step = self.video_overlay.tick_now();
         if let Some(target) = step.swap_ui_to_gamepad {
             self.displayed_gamepad_mode = target;
+            self.global_hud.update(cx, |hud, cx| {
+                hud.set_mode_layout(target, cx);
+                hud.reset_drawer_immediate(cx);
+            });
             self.gamepad_shell
                 .update(cx, |shell, cx| shell.reset_overlays(cx));
         }
@@ -699,17 +686,6 @@ impl RootShell {
                 .update(cx, |g, cx| g.handle_gamepad_command(cmd, window, cx));
         }
 
-        if self.notification_island.read(cx).is_expanded(cx) {
-            let handled = self
-                .notification_island
-                .update(cx, |island, cx| island.handle_gamepad_command(cmd, window, cx));
-            if !self.notification_island.read(cx).is_expanded(cx) {
-                let overlay = self.last_active_overlay.clone();
-                self.focus_active_overlay(&overlay, window, cx);
-            }
-            return handled;
-        }
-
         if !self.navigation.read(cx).dialog_queue.is_empty() {
             return self
                 .dialog_overlay
@@ -729,6 +705,17 @@ impl RootShell {
                     .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
             }
             ActivePopup::AddLocalGame | ActivePopup::None => {}
+        }
+
+        if self.global_hud.read(cx).is_drawer_open() {
+            let handled = self
+                .global_hud
+                .update(cx, |hud, cx| hud.handle_gamepad_command(cmd, window, cx));
+            if !self.global_hud.read(cx).is_drawer_open() {
+                let overlay = self.last_active_overlay.clone();
+                self.focus_active_overlay(&overlay, window, cx);
+            }
+            return handled;
         }
 
         if self.navigation.read(cx).context_menu_open {
@@ -755,13 +742,13 @@ impl RootShell {
                 self.home_overlays.update(cx, |h, cx| h.trigger_check_update(cx))
             }
             GamepadCommand::PrevTab => {
-                self.notification_island
-                    .update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Downloads), cx));
+                self.global_hud
+                    .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Downloads, cx));
                 true
             }
             GamepadCommand::NextTab => {
-                self.notification_island
-                    .update(cx, |i, cx| i.open_menu(Some(IslandMenuTab::Settings), cx));
+                self.global_hud
+                    .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Settings, cx));
                 true
             }
             GamepadCommand::OpenContextMenu => {
@@ -780,11 +767,7 @@ impl RootShell {
                     false
                 }
             }
-            GamepadCommand::Back => {
-                self.notification_island
-                    .update(cx, |i, cx| i.dismiss_download_peek(cx));
-                true
-            }
+            GamepadCommand::Back => false,
             _ => false,
         }
     }
@@ -796,7 +779,7 @@ impl RootShell {
 
         let t = *cx.tokens();
         let setup_completed = self._session.read(cx).global_settings.setup_completed;
-        let island_expanded = self.notification_island.read(cx).is_expanded(cx);
+        let drawer_open = self.global_hud.read(cx).is_drawer_open();
         let nav = self.navigation.read(cx);
         let has_dialog = !nav.dialog_queue.is_empty();
         let popup = nav.popup.clone();
@@ -806,12 +789,6 @@ impl RootShell {
         let hints = if !setup_completed {
             let editing_text = self.setup_screen.read(cx).is_editing_text();
             build_gamepad_hints(GamepadHintContext::SetupScreen { editing_text })
-        } else if island_expanded {
-            let island = self.notification_island.read(cx);
-            build_gamepad_hints(GamepadHintContext::DynamicIsland {
-                editing_text: island.is_editing_text(cx),
-                has_inline_confirm: island.has_inline_confirmation(cx),
-            })
         } else if has_dialog {
             build_gamepad_hints(GamepadHintContext::DialogOverlay)
         } else {
@@ -830,7 +807,13 @@ impl RootShell {
                     build_gamepad_hints(GamepadHintContext::DownloadWizard { editing_text })
                 }
                 ActivePopup::AddLocalGame | ActivePopup::None => {
-                    if context_menu_open {
+                    if drawer_open {
+                        let hud = self.global_hud.read(cx);
+                        build_gamepad_hints(GamepadHintContext::GlobalDrawer {
+                            editing_text: hud.is_editing_text(cx),
+                            has_inline_confirm: hud.has_inline_confirmation(cx),
+                        })
+                    } else if context_menu_open {
                         build_gamepad_hints(GamepadHintContext::ContextMenu)
                     } else {
                         let primary_label = self.home_overlays.read(cx).primary_cta_label(cx);
@@ -969,9 +952,9 @@ impl Render for RootShell {
         };
 
         let stale_input_focus = self
-            .notification_island
+            .global_hud
             .read(cx)
-            .active_inactive_input_focus_handles(cx)
+            .stale_input_focus_handles(cx)
             .into_iter()
             .any(|h| h.is_focused(window));
         let transfer_to_gamepad = self.displayed_gamepad_mode
@@ -1021,7 +1004,7 @@ impl Render for RootShell {
                     }
                 }
             }))
-            // Layer 7 Dynamic Island Esc priority (dropdown -> expanded island -> underlying modals)
+            // Global HUD Esc priority (only when no blocking dialog/modal is above it)
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.video_overlay.is_active() {
                     if matches!(event.keystroke.key.as_str(), "escape" | "space" | "enter")
@@ -1046,25 +1029,29 @@ impl Render for RootShell {
                     cx.notify();
                 }
                 if event.keystroke.key == "escape" {
-                    let dismissed_dropdown = this
-                        .notification_island
-                        .update(cx, |island, cx| island.dismiss_open_dropdown(cx));
-                    if dismissed_dropdown {
-                        cx.stop_propagation();
-                        return;
-                    }
-                    let collapsed = this
-                        .notification_island
-                        .update(cx, |island, cx| island.collapse_if_expanded(cx));
-                    if collapsed {
-                        let overlay = this.last_active_overlay.clone();
-                        this.focus_active_overlay(&overlay, window, cx);
-                        cx.stop_propagation();
+                    let (has_dialog, active_popup) = {
+                        let nav = this.navigation.read(cx);
+                        (!nav.dialog_queue.is_empty(), nav.popup.clone())
+                    };
+                    if !has_dialog
+                        && active_popup == ActivePopup::None
+                        && this.global_hud.read(cx).is_drawer_open()
+                    {
+                        let handled = this
+                            .global_hud
+                            .update(cx, |hud, cx| hud.handle_escape(window, cx));
+                        if handled {
+                            if !this.global_hud.read(cx).is_drawer_open() {
+                                let overlay = this.last_active_overlay.clone();
+                                this.focus_active_overlay(&overlay, window, cx);
+                            }
+                            cx.stop_propagation();
+                        }
                     }
                 }
             }))
             // Global keyboard dismiss dispatcher
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 if this.video_overlay.is_active() {
                     cx.stop_propagation();
                     return;
@@ -1075,7 +1062,9 @@ impl Render for RootShell {
                         let has_top_modal = !nav.dialog_queue.is_empty()
                             || matches!(nav.popup, ActivePopup::DownloadGame { .. });
                         if !has_top_modal
-                            && this.gamepad_shell.update(cx, |g, cx| g.handle_escape(cx))
+                            && this
+                                .gamepad_shell
+                                .update(cx, |g, cx| g.handle_escape(window, cx))
                         {
                             cx.stop_propagation();
                             return;
@@ -1125,15 +1114,18 @@ impl Render for RootShell {
         }
 
         if self.displayed_gamepad_mode {
-            // Gamepad Mode UI replaces Classic HomeOverlays + Sidebar + DynamicIsland + InstallContextMenu
+            // Layer 1 (Gamepad Mode): Brand Logo, Carousel, Detail View, Controller Guide Bar
             root = root.child(self.gamepad_shell.clone());
 
-            // Layer 5: DownloadGameModal (still rendered on top in Gamepad Mode)
+            // Layer 2: Shared Global HUD (above GamepadShell, below blocking modals/dialogs)
+            root = root.child(self.global_hud.clone());
+
+            // Layer 3: DownloadGameModal (blocking modal)
             if matches!(&active_popup, ActivePopup::DownloadGame { .. }) {
                 root = root.child(self.download_game_modal.clone());
             }
 
-            // Layer 6: Dialog Overlay
+            // Layer 4: Dialog Overlay
             if has_dialog {
                 root = root.child(self.dialog_overlay.clone());
             }
@@ -1145,7 +1137,7 @@ impl Render for RootShell {
             return root.into_any_element();
         }
 
-        // Layer 1: HomeStage or LibraryView
+        // Layer 1 (Classic Mode): HomeStage or LibraryView
         let main_view = self.navigation.read(cx).main_view;
         let home_stage_child = if main_view == MainView::Library {
             self.library_view.clone().into_any_element()
@@ -1161,15 +1153,18 @@ impl Render for RootShell {
             .child(home_stage_child);
         root = root.child(home_stage);
 
-        // Layer 2: Persistent Sidebar Dock Rail
+        // Layer 1b: Persistent Sidebar Dock Rail
         root = root.child(self.sidebar.clone());
 
-        // Layer 4: Context Menu
+        // Layer 1c: Context Menu
         if context_menu_open {
             root = root.child(self.install_context_menu.clone());
         }
 
-        // Layer 5: Popup Modal Host
+        // Layer 2: Shared Global HUD (above Classic content, below blocking modals/dialogs)
+        root = root.child(self.global_hud.clone());
+
+        // Layer 3: Blocking Popup Modal Host
         match &active_popup {
             ActivePopup::DownloadGame { .. } => {
                 root = root.child(self.download_game_modal.clone());
@@ -1183,25 +1178,12 @@ impl Render for RootShell {
             ActivePopup::None => {}
         }
 
-        // Layer 6: Dialog Overlay
+        // Layer 4: Blocking Dialog Overlay
         if has_dialog {
             root = root.child(self.dialog_overlay.clone());
         }
 
-        // Layer 7: Top-Center Dynamic Island (Highest interactive HUD, transparent pass-through)
-        root = root.child(
-            div()
-                .id("layer_7_notification_island")
-                .absolute()
-                .top(t.scale.space_md())
-                .left_0()
-                .right_0()
-                .flex()
-                .flex_col()
-                .items_center()
-                .child(self.notification_island.clone()),
-        );
-
+        // Layer 5: Hint Bar & Video Overlay
         if let Some(hint_bar) = self.build_hint_bar(cx) {
             root = root.child(hint_bar);
         }
