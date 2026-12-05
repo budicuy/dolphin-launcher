@@ -895,6 +895,49 @@ fn spawn_game_download_task_with_control(
                 }
             }
 
+            if should_sync_endfield_runtime(&spec.game_id, mode) {
+                let sync_res = tokio::select! {
+                    _ = ctrl.cancelled() => {
+                        Ok(crate::game_cdn::endfield_launcher::EndfieldRuntimeSyncOutcome::Interrupted)
+                    }
+                    res = run_endfield_runtime_sync_step(&inner, &job_id, &ctrl) => res,
+                };
+
+                if ctrl.is_cancelled() {
+                    cleanup_cancelled_install(&inner, &install_id, is_fresh);
+                    inner
+                        .queue
+                        .fail_or_remove(std::slice::from_ref(&job_id), &|ev| inner.emit(ev));
+                    inner.download_slots.notify.notify_waiters();
+                    return;
+                }
+                if ctrl.is_paused() {
+                    if ctrl.is_shutting_down() {
+                        break;
+                    }
+                    if inner.queue.take_requeue_on_pause(&job_id) {
+                        ctrl.set_paused(false);
+                    }
+                    inner.download_slots.notify.notify_waiters();
+                    continue;
+                }
+
+                match sync_res {
+                    Ok(crate::game_cdn::endfield_launcher::EndfieldRuntimeSyncOutcome::Completed(_)) => {}
+                    Ok(crate::game_cdn::endfield_launcher::EndfieldRuntimeSyncOutcome::Interrupted) => {
+                        inner.download_slots.notify.notify_waiters();
+                        continue;
+                    }
+                    Err(err) => {
+                        inner.emit(BackendEvent::error_toast(
+                            "Warning: failed syncing Arknights: Endfield launch runtime (will retry on Play)"
+                                .to_string(),
+                            err.to_string(),
+                        ));
+                    }
+                }
+            }
+
             let inner_ev = Arc::clone(&inner);
             let state_dir = inner.config.dirs.downloads_state_dir();
             let outcome = game_downloader::run_game_download_job_with_shared(
@@ -1142,4 +1185,118 @@ pub(crate) async fn run_nte_runtime_sync_step(
         },
     )
     .await
+}
+
+/// Returns whether the Arknights: Endfield launch runtime should be synced before a game job.
+pub fn should_sync_endfield_runtime(
+    game_id: &str,
+    mode: game_downloader::GameDownloadMode,
+) -> bool {
+    game_id.eq_ignore_ascii_case("endfield")
+        && matches!(
+            mode,
+            game_downloader::GameDownloadMode::FreshInstall
+                | game_downloader::GameDownloadMode::Update
+                | game_downloader::GameDownloadMode::VerifyRepair
+                | game_downloader::GameDownloadMode::VerifyCoreOnly
+        )
+}
+
+pub(crate) async fn run_endfield_runtime_sync_step(
+    inner: &Arc<LinuxBackendInner>,
+    job_id: &JobId,
+    ctrl: &Arc<dolphin_queue_engine::JobControl>,
+) -> Result<crate::game_cdn::endfield_launcher::EndfieldRuntimeSyncOutcome, BackendError> {
+    let _guard = inner.endfield_runtime_lock.lock().await;
+    let runtime_dir = inner.config.dirs.endfield_launcher_dir();
+    let ctrl_for_check = Arc::clone(ctrl);
+    let inner_for_progress = Arc::clone(inner);
+    let job_id_for_progress = job_id.clone();
+    let progress_start = std::time::Instant::now();
+    let last_emit_ms = std::sync::atomic::AtomicU64::new(0);
+
+    crate::game_cdn::endfield_launcher::sync_endfield_launcher_runtime(
+        &inner.http,
+        &runtime_dir,
+        &inner.endfield_runtime_sources,
+        true,
+        move || ctrl_for_check.is_cancelled() || ctrl_for_check.is_paused(),
+        move |downloaded, total| {
+            let now_ms = progress_start.elapsed().as_millis() as u64 + 1;
+            let last = last_emit_ms.load(std::sync::atomic::Ordering::Relaxed);
+            if last == 0 || now_ms.saturating_sub(last) >= 100 || downloaded >= total {
+                last_emit_ms.store(now_ms, std::sync::atomic::Ordering::Relaxed);
+                let progress = if total == 0 {
+                    0.0
+                } else {
+                    (downloaded as f32 / total as f32).clamp(0.0, 1.0)
+                };
+                inner_for_progress.queue.update_progress(
+                    dolphin_domain::JobProgressSample {
+                        job_id: job_id_for_progress.clone(),
+                        progress,
+                        bytes_downloaded: downloaded,
+                        total_bytes: total,
+                        speed_bps: 0,
+                        net_bps: 0,
+                        disk_bps: 0,
+                    },
+                    &|e| inner_for_progress.emit(e),
+                );
+            }
+        },
+    )
+    .await
+}
+
+#[cfg(test)]
+mod endfield_download_ops_tests {
+    use super::*;
+    use game_downloader::GameDownloadMode;
+
+    #[test]
+    fn should_sync_endfield_runtime_matches_expected_games_and_modes() {
+        assert!(should_sync_endfield_runtime(
+            "endfield",
+            GameDownloadMode::FreshInstall
+        ));
+        assert!(should_sync_endfield_runtime(
+            "endfield",
+            GameDownloadMode::Update
+        ));
+        assert!(should_sync_endfield_runtime(
+            "endfield",
+            GameDownloadMode::VerifyRepair
+        ));
+        assert!(should_sync_endfield_runtime(
+            "endfield",
+            GameDownloadMode::VerifyCoreOnly
+        ));
+        assert!(should_sync_endfield_runtime(
+            "ENDFIELD",
+            GameDownloadMode::FreshInstall
+        ));
+
+        assert!(!should_sync_endfield_runtime(
+            "endfield",
+            GameDownloadMode::PackInstall
+        ));
+        assert!(!should_sync_endfield_runtime(
+            "endfield",
+            GameDownloadMode::PackRepair
+        ));
+
+        assert!(!should_sync_endfield_runtime(
+            "wuwa",
+            GameDownloadMode::FreshInstall
+        ));
+        assert!(!should_sync_endfield_runtime(
+            "nte",
+            GameDownloadMode::FreshInstall
+        ));
+        assert!(!should_sync_endfield_runtime(
+            "genshin",
+            GameDownloadMode::FreshInstall
+        ));
+    }
 }

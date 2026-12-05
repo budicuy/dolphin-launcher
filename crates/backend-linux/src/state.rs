@@ -42,9 +42,7 @@ pub struct LinuxBackendInner {
     pub(crate) app_update_op_in_progress: std::sync::atomic::AtomicBool,
     pub(crate) app_update_status: std::sync::Mutex<dolphin_domain::AppUpdateStatus>,
     pub(crate) cached_app_manifest: std::sync::Mutex<Option<dolphin_self_updater::ReleaseManifest>>,
-    #[allow(dead_code)]
     pub(crate) endfield_runtime_lock: tokio::sync::Mutex<()>,
-    #[allow(dead_code)]
     pub(crate) endfield_runtime_sources: crate::game_cdn::endfield_launcher::EndfieldRuntimeSources,
 }
 
