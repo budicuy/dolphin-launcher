@@ -210,6 +210,7 @@ impl LinuxBackend {
             app_update_op_in_progress: std::sync::atomic::AtomicBool::new(false),
             app_update_status: std::sync::Mutex::new(initial_app_update),
             cached_app_manifest: std::sync::Mutex::new(None),
+            sync_cache_lock: std::sync::Mutex::new(()),
             endfield_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_sources,
         });
@@ -569,5 +570,61 @@ mod endfield_state_tests {
             custom_url
         );
         assert!(backend.inner.endfield_runtime_lock.try_lock().is_ok());
+    }
+
+    #[test]
+    fn sync_cache_helpers_serialize_read_and_atomic_update() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let config = LinuxBackendConfig { dirs };
+        let backend = LinuxBackend::with_config(config).expect("construct LinuxBackend");
+
+        let now = 1_700_000_000u64;
+        backend.inner.update_sync_cache(|cache| {
+            cache.mark_proton_synced(
+                now,
+                Some("GE-Proton9-25".to_string()),
+                Some("Release notes".to_string()),
+            );
+            cache.mark_app_update_synced(
+                now,
+                fast_startup::CachedAppUpdateEntry {
+                    channel: "stable".to_string(),
+                    current_version: "1.0.0".to_string(),
+                    current_commit: "abc1234".to_string(),
+                    latest_version: Some("1.1.0".to_string()),
+                    latest_commit: Some("def5678".to_string()),
+                    release_notes: Some("Bug fixes".to_string()),
+                    published_at: Some("2026-12-06T00:00:00Z".to_string()),
+                    update_available: true,
+                    is_channel_switch: false,
+                },
+            );
+        });
+
+        let (should_sync_proton, cached_app) = backend.inner.read_sync_cache(|cache| {
+            (
+                cache.should_sync_proton(now + 60),
+                cache.cached_app_update("stable", "1.0.0", "abc1234"),
+            )
+        });
+        assert!(!should_sync_proton);
+        let entry = cached_app.expect("cached app update entry should be persisted");
+        assert_eq!(entry.latest_version.as_deref(), Some("1.1.0"));
+        assert!(entry.update_available);
+
+        // Verify persisted on disk by loading a fresh StartupSyncCache
+        let reloaded = fast_startup::StartupSyncCache::load(&backend.inner.config.dirs.cache_dir);
+        assert!(!reloaded.should_sync_proton(now + 60));
+        assert_eq!(
+            reloaded
+                .cached_app_update("stable", "1.0.0", "abc1234")
+                .and_then(|e| e.latest_version),
+            Some("1.1.0".to_string())
+        );
     }
 }

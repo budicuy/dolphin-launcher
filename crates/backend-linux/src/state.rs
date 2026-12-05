@@ -42,11 +42,37 @@ pub struct LinuxBackendInner {
     pub(crate) app_update_op_in_progress: std::sync::atomic::AtomicBool,
     pub(crate) app_update_status: std::sync::Mutex<dolphin_domain::AppUpdateStatus>,
     pub(crate) cached_app_manifest: std::sync::Mutex<Option<dolphin_self_updater::ReleaseManifest>>,
+    pub(crate) sync_cache_lock: std::sync::Mutex<()>,
     pub(crate) endfield_runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) endfield_runtime_sources: crate::game_cdn::endfield_launcher::EndfieldRuntimeSources,
 }
 
 impl LinuxBackendInner {
+    #[allow(dead_code)]
+    pub(crate) fn read_sync_cache<T>(&self, f: impl FnOnce(&fast_startup::StartupSyncCache) -> T) -> T {
+        let _guard = self
+            .sync_cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cache = fast_startup::StartupSyncCache::load(&self.config.dirs.cache_dir);
+        f(&cache)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn update_sync_cache<T>(
+        &self,
+        f: impl FnOnce(&mut fast_startup::StartupSyncCache) -> T,
+    ) -> T {
+        let _guard = self
+            .sync_cache_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut cache = fast_startup::StartupSyncCache::load(&self.config.dirs.cache_dir);
+        let out = f(&mut cache);
+        let _ = cache.save();
+        out
+    }
+
     pub(crate) fn emit(&self, event: BackendEvent) {
         let mut subs = self
             .subscribers
