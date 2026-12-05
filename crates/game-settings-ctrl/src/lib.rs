@@ -128,7 +128,6 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         executable_path: String::new(),
         launch_args: String::new(),
         env_vars: String::new(),
-        prefix_path: format!("/home/prefixes/{install_id}"),
         enable_mangohud: false,
         enable_gamemode: false,
         enable_gamescope: false,
@@ -144,7 +143,6 @@ pub fn build_install_setting_patch(
     executable_path: &str,
     launch_args: &str,
     env_vars: &str,
-    prefix_path: &str,
     enable_mangohud: bool,
     enable_gamemode: bool,
     enable_gamescope: bool,
@@ -156,7 +154,6 @@ pub fn build_install_setting_patch(
         executable_path: Some(executable_path.to_string()),
         launch_args: Some(launch_args.to_string()),
         env_vars: Some(env_vars.to_string()),
-        prefix_path: Some(prefix_path.to_string()),
         enable_mangohud: Some(enable_mangohud),
         enable_gamemode: Some(enable_gamemode),
         enable_gamescope: Some(enable_gamescope),
@@ -179,9 +176,6 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(ref ev) = patch.env_vars {
         settings.env_vars = ev.clone();
-    }
-    if let Some(ref pp) = patch.prefix_path {
-        settings.prefix_path = pp.clone();
     }
     if let Some(mh) = patch.enable_mangohud {
         settings.enable_mangohud = mh;
@@ -528,7 +522,6 @@ mod tests {
             "/games/wuwa/game.exe",
             "-dx11",
             "FOO=1",
-            "/prefixes/SHARED",
             true,
             true,
             false,
@@ -654,7 +647,6 @@ mod tests {
             "/games/wuwa/game.exe",
             "",
             "",
-            "/prefixes/SHARED",
             false,
             false,
             false,
@@ -671,7 +663,6 @@ mod tests {
             "/games/wuwa/game.exe",
             "",
             "",
-            "/prefixes/SHARED",
             false,
             false,
             false,

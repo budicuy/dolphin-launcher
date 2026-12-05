@@ -154,15 +154,14 @@ fn storage_loads_legacy_config_ignoring_removed_runner_fields() {
     assert_eq!(inst.install_path, "/games/WuWa");
     assert_eq!(inst.settings.launch_args, "-dx11");
     assert_eq!(inst.settings.env_vars, "STUB_WINTRUST=1");
-    assert_eq!(inst.settings.prefix_path, "/prefixes/SHARED");
 
     store.save_atomic(&loaded.schema).expect("save cleaned config");
     let saved_raw = fs::read_to_string(store.config_path()).expect("read saved config");
     assert!(!saved_raw.contains("default_runner"));
     assert!(!saved_raw.contains("runner_version"));
     assert!(!saved_raw.contains("latest_versions"));
+    assert!(!saved_raw.contains("prefix_path"));
     assert!(saved_raw.contains("wuwa-1"));
-    assert!(saved_raw.contains("/prefixes/SHARED"));
 }
 
 #[test]
@@ -185,7 +184,6 @@ fn test_legacy_persisted_install_settings_ignores_removed_xxmi_and_fps_fields() 
     assert_eq!(parsed.launch_args, "-popupwindow");
     assert_eq!(parsed.env_vars, "FOO=1");
     assert!(parsed.mangohud);
-    assert_eq!(parsed.prefix_path, "/prefixes/TEST");
     assert_eq!(parsed.wuwa_quality, "");
 }
 

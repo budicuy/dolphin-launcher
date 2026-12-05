@@ -191,7 +191,6 @@ impl GameSettingsModal {
             self.executable_path_input.read(cx).path(cx),
             self.launch_args_input.read(cx).text(),
             self.env_vars_input.read(cx).text(),
-            "",
             self.mangohud_toggle.read(cx).checked,
             self.gamemode_toggle.read(cx).checked,
             self.gamescope_toggle.read(cx).checked,

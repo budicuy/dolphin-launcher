@@ -600,7 +600,6 @@ impl LinuxBackend {
                     background_image_path: None,
                     last_played_at: None,
                     settings: PersistedInstallSettings {
-                        prefix_path: prefix_path.to_string_lossy().to_string(),
                         env_vars: String::new(),
                         launch_args: String::new(),
                         wuwa_quality: if game_id.eq_ignore_ascii_case("wuwa") {
@@ -840,9 +839,6 @@ impl LinuxBackend {
                 }
                 if let Some(e) = patch.env_vars {
                     inst.settings.env_vars = e;
-                }
-                if let Some(p) = patch.prefix_path {
-                    inst.settings.prefix_path = p;
                 }
                 if let Some(b) = patch.enable_mangohud {
                     inst.settings.mangohud = b;
@@ -1128,10 +1124,7 @@ async fn add_local_install(
             is_local_game: true,
             background_image_path,
             last_played_at: None,
-            settings: PersistedInstallSettings {
-                prefix_path: prefix_path.to_string_lossy().to_string(),
-                ..Default::default()
-            },
+            settings: PersistedInstallSettings::default(),
         };
         guard.installs.push(install.clone());
         guard.selected_install_id = Some(id.clone());

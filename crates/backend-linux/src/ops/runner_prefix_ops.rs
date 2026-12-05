@@ -136,37 +136,8 @@ impl LinuxBackend {
                 )));
             }
 
-            let user_roots = [
-                target_prefix.join("pfx/drive_c/users/steamuser"),
-                target_prefix.join("drive_c/users/steamuser"),
-            ];
-            let mut removed_any = false;
-            for user_root in &user_roots {
-                if !user_root.is_dir() {
-                    continue;
-                }
-                for rel in game_appdata_subpaths(&game_id) {
-                    let sub = user_root.join(rel);
-                    if sub.exists() {
-                        if sub.is_dir() {
-                            std::fs::remove_dir_all(&sub).map_err(|e| {
-                                BackendError::Io(format!(
-                                    "Failed to remove game prefix data {}: {e}",
-                                    sub.display()
-                                ))
-                            })?;
-                        } else {
-                            std::fs::remove_file(&sub).map_err(|e| {
-                                BackendError::Io(format!(
-                                    "Failed to remove game prefix file {}: {e}",
-                                    sub.display()
-                                ))
-                            })?;
-                        }
-                        removed_any = true;
-                    }
-                }
-            }
+            let mut removed_any =
+                dolphin_wine_prefix::remove_game_data_in_prefix(&target_prefix, &game_id)?;
 
             let (prefixes, unshared_shader_dir) = {
                 let guard = inner
