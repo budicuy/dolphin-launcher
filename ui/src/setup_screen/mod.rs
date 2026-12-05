@@ -4,19 +4,18 @@ use std::sync::Arc;
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
-    ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, Window, div, img, prelude::FluentBuilder, svg,
+    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window,
+    div, prelude::FluentBuilder, svg,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::{
-    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SurfaceCard, SurfacePadding,
-    TextInput, ThemeExt, TooltipWrapper,
+    Button, ButtonSize, ButtonTone, DesignTokens, PathInput, SurfaceCard, SurfacePadding, ThemeExt,
+    TooltipWrapper,
 };
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
 use dolphin_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
-use crate::dynamic_island::render_avatar_circle;
-use crate::entities::{PRESET_AVATAR_PATHS, ProfileAvatar, SessionEntity, UserProfileStore};
+use crate::entities::SessionEntity;
 use crate::gamepad::{TwoStageEditState, current_input_mode, cycle_index, scroll_handle_by_gamepad};
 
 fn make_setup_info_badge(
@@ -49,10 +48,6 @@ fn make_setup_info_badge(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SetupFocusTarget {
-    NameInput,
-    AvatarPreset(usize),
-    ChoosePhoto,
-    ResetAvatar,
     InstallDirText,
     InstallDirBrowse,
     PrefixDirText,
@@ -61,34 +56,25 @@ enum SetupFocusTarget {
 }
 
 fn setup_focus_targets() -> Vec<SetupFocusTarget> {
-    let mut targets = vec![SetupFocusTarget::NameInput];
-    for idx in 0..PRESET_AVATAR_PATHS.len() {
-        targets.push(SetupFocusTarget::AvatarPreset(idx));
-    }
-    targets.push(SetupFocusTarget::ChoosePhoto);
-    targets.push(SetupFocusTarget::ResetAvatar);
-    targets.push(SetupFocusTarget::InstallDirText);
-    targets.push(SetupFocusTarget::InstallDirBrowse);
-    targets.push(SetupFocusTarget::PrefixDirText);
-    targets.push(SetupFocusTarget::PrefixDirBrowse);
-    targets.push(SetupFocusTarget::CompleteSetup);
-    targets
+    vec![
+        SetupFocusTarget::InstallDirText,
+        SetupFocusTarget::InstallDirBrowse,
+        SetupFocusTarget::PrefixDirText,
+        SetupFocusTarget::PrefixDirBrowse,
+        SetupFocusTarget::CompleteSetup,
+    ]
 }
 
-/// First-run onboarding view configuring user profile, native `Dolphin Proton` status,
-/// install/prefix paths, and shared-prefix mode.
+/// First-run onboarding view configuring native `Dolphin Proton` status and install/prefix paths.
 pub struct SetupScreen {
     backend: Arc<dyn LauncherBackend>,
     session: Entity<SessionEntity>,
-    profile_store: UserProfileStore,
     focus_handle: FocusHandle,
     scroll_handle: ScrollHandle,
     focused_target_idx: Option<usize>,
     edit_state: TwoStageEditState,
-    name_input: Entity<TextInput>,
     default_install_dir_input: Entity<PathInput>,
     default_prefix_dir_input: Entity<PathInput>,
-    info_profile: Entity<TooltipWrapper>,
     info_proton: Entity<TooltipWrapper>,
     info_install_dir: Entity<TooltipWrapper>,
     info_prefix_dir: Entity<TooltipWrapper>,
@@ -100,18 +86,8 @@ impl SetupScreen {
     pub fn new(
         backend: Arc<dyn LauncherBackend>,
         session: Entity<SessionEntity>,
-        profile_store: UserProfileStore,
         cx: &mut Context<Self>,
     ) -> Self {
-        let initial_name = session.read(cx).user_profile.display_name.clone();
-        let name_input = cx.new(|cx| {
-            let mut input = TextInput::new(cx).placeholder("Enter display name...");
-            if !initial_name.trim().is_empty() {
-                input.set_text(initial_name, cx);
-            }
-            input
-        });
-
         let initial_global = session.read(cx).global_settings.clone();
         let default_install_dir_input = cx.new(|cx| {
             let mut input = PathInput::new(true, cx);
@@ -124,10 +100,6 @@ impl SetupScreen {
             input
         });
 
-        let info_profile = make_setup_info_badge(
-            "Set the display name and profile photo shown in the Dynamic Island.",
-            cx,
-        );
         let info_proton = make_setup_info_badge(
             "Native Arch Linux Dolphin Proton runner for running Windows games directly.",
             cx,
@@ -148,68 +120,17 @@ impl SetupScreen {
         Self {
             backend,
             session,
-            profile_store,
             focus_handle: cx.focus_handle(),
             scroll_handle: ScrollHandle::new(),
             focused_target_idx: None,
             edit_state: TwoStageEditState::default(),
-            name_input,
             default_install_dir_input,
             default_prefix_dir_input,
-            info_profile,
             info_proton,
             info_install_dir,
             info_prefix_dir,
             submitting: false,
             validation_error: None,
-        }
-    }
-
-    fn pick_custom_avatar(&self, cx: &mut Context<Self>) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Choose Profile Photo".into()),
-        });
-        let session = self.session.clone();
-        let store = self.profile_store.clone();
-        cx.spawn(async move |_this, cx| {
-            if let Ok(Ok(Some(paths))) = receiver.await
-                && let Some(path) = paths.into_iter().next()
-            {
-                let mut profile = session.read_with(cx, |sess, _| sess.user_profile.clone());
-                if store.import_custom_avatar(&path, &mut profile).is_ok() {
-                    let _ = store.save(&profile);
-                    session.update(cx, |sess, cx| {
-                        sess.user_profile = profile;
-                        cx.notify();
-                    });
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn select_preset_avatar(&self, preset_path: &str, cx: &mut Context<Self>) {
-        let mut profile = self.session.read(cx).user_profile.clone();
-        profile.avatar = ProfileAvatar::EmbeddedPreset(preset_path.to_string());
-        if self.profile_store.save(&profile).is_ok() {
-            self.session.update(cx, |sess, cx| {
-                sess.user_profile = profile;
-                cx.notify();
-            });
-        }
-    }
-
-    fn reset_avatar(&self, cx: &mut Context<Self>) {
-        let mut profile = self.session.read(cx).user_profile.clone();
-        profile.avatar = ProfileAvatar::DefaultInitial;
-        if self.profile_store.save(&profile).is_ok() {
-            self.session.update(cx, |sess, cx| {
-                sess.user_profile = profile;
-                cx.notify();
-            });
         }
     }
 
@@ -272,22 +193,6 @@ impl SetupScreen {
                     return false;
                 };
                 match target {
-                    SetupFocusTarget::NameInput => {
-                        self.edit_state.enter();
-                        self.name_input.read(cx).focus_handle(cx).focus(window, cx);
-                        cx.notify();
-                    }
-                    SetupFocusTarget::AvatarPreset(preset_idx) => {
-                        if let Some(preset) = PRESET_AVATAR_PATHS.get(preset_idx) {
-                            self.select_preset_avatar(preset, cx);
-                        }
-                    }
-                    SetupFocusTarget::ChoosePhoto => {
-                        self.pick_custom_avatar(cx);
-                    }
-                    SetupFocusTarget::ResetAvatar => {
-                        self.reset_avatar(cx);
-                    }
                     SetupFocusTarget::InstallDirText => {
                         self.edit_state.enter();
                         self.default_install_dir_input
@@ -327,7 +232,6 @@ impl SetupScreen {
             return;
         }
         let input = SetupSubmitInput {
-            display_name: self.name_input.read(cx).text().to_string(),
             default_install_dir: self.default_install_dir_input.read(cx).path(cx).to_string(),
             default_prefix_dir: self.default_prefix_dir_input.read(cx).path(cx).to_string(),
         };
@@ -344,13 +248,6 @@ impl SetupScreen {
         self.validation_error = None;
         self.submitting = true;
         cx.notify();
-
-        let mut profile = self.session.read(cx).user_profile.clone();
-        let _ = validated.persist_profile_name(&self.profile_store, &mut profile);
-        self.session.update(cx, |sess, cx| {
-            sess.user_profile = profile;
-            cx.notify();
-        });
 
         let backend = Arc::clone(&self.backend);
         let patch = validated.global_settings_patch;
@@ -377,7 +274,6 @@ impl Render for SetupScreen {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
         let sess = self.session.read(cx);
-        let profile = sess.user_profile.clone();
         let native_proton = sess.native_proton.clone();
 
         let proton_badge_text = if native_proton.installed {
@@ -401,39 +297,9 @@ impl Render for SetupScreen {
             None
         };
 
-        let mut preset_row = div().flex().items_center().gap(t.scale.space_xs());
-        for (idx, preset) in PRESET_AVATAR_PATHS.iter().enumerate() {
-            let preset_owned = (*preset).to_string();
-            let is_selected = matches!(
-                &profile.avatar,
-                ProfileAvatar::EmbeddedPreset(p) if p == preset
-            );
-            let is_focused = active_target == Some(SetupFocusTarget::AvatarPreset(idx));
-            preset_row = preset_row.child(
-                div()
-                    .id(("setup_avatar_preset", idx))
-                    .size(t.scale.control_height_sm())
-                    .rounded(t.radius.full)
-                    .overflow_hidden()
-                    .border_2()
-                    .border_color(if is_focused {
-                        t.colors.border_focus
-                    } else if is_selected {
-                        t.colors.accent_primary
-                    } else {
-                        t.colors.border_subtle
-                    })
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_preset_avatar(&preset_owned, cx);
-                    }))
-                    .child(img(*preset).size_full().object_fit(gpui::ObjectFit::Cover)),
-            );
-        }
-
         let card = div()
             .id("setup_screen_card")
-            .w(t.scale.island_menu_width())
+            .w(t.scale.modal_max_width())
             .max_w_full()
             .max_h_full()
             .overflow_y_scroll()
@@ -462,104 +328,8 @@ impl Render for SetupScreen {
                         div()
                             .text_size(t.typography.sm())
                             .text_color(t.colors.text_secondary)
-                            .child("Complete your profile, storage directories, and Linux runtime before starting."),
+                            .child("Configure your storage directories and review the Linux runtime before starting."),
                     ),
-            )
-            .child(
-                SurfaceCard::new().padding(SurfacePadding::Md).child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(t.scale.space_sm())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .child(
-                                    div()
-                                        .text_size(t.typography.sm())
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(t.colors.text_primary)
-                                        .child("User Profile"),
-                                )
-                                .child(self.info_profile.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_md())
-                                .child(render_avatar_circle(
-                                    &profile,
-                                    t.scale.control_height_lg(),
-                                    t.colors.border_subtle,
-                                    &t,
-                                ))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(t.scale.space_xs())
-                                        .child(
-                                            div()
-                                                .rounded(t.radius.md)
-                                                .when(
-                                                    active_target == Some(SetupFocusTarget::NameInput),
-                                                    |s| s.border_2().border_color(t.colors.border_focus),
-                                                )
-                                                .child(self.name_input.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .flex_wrap()
-                                                .gap(t.scale.space_xs())
-                                                .child(preset_row)
-                                                .child(
-                                                    div()
-                                                        .rounded(t.radius.md)
-                                                        .when(
-                                                            active_target
-                                                                == Some(SetupFocusTarget::ChoosePhoto),
-                                                            |s| {
-                                                                s.border_2()
-                                                                    .border_color(t.colors.border_focus)
-                                                            },
-                                                        )
-                                                        .child(
-                                                            Button::secondary("Choose Photo")
-                                                                .size(ButtonSize::Sm)
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.pick_custom_avatar(cx);
-                                                                })),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .rounded(t.radius.md)
-                                                        .when(
-                                                            active_target
-                                                                == Some(SetupFocusTarget::ResetAvatar),
-                                                            |s| {
-                                                                s.border_2()
-                                                                    .border_color(t.colors.border_focus)
-                                                            },
-                                                        )
-                                                        .child(
-                                                            Button::secondary("Reset")
-                                                                .size(ButtonSize::Sm)
-                                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                                    this.reset_avatar(cx);
-                                                                })),
-                                                        ),
-                                                ),
-                                        ),
-                                ),
-                        ),
-                ),
             )
             .child(
                 SurfaceCard::new().padding(SurfacePadding::Md).child(
@@ -748,7 +518,8 @@ mod tests {
     #[test]
     fn setup_focus_targets_cycle_and_two_stage_edit_exits_before_noop() {
         let targets = setup_focus_targets();
-        assert_eq!(targets.first().copied(), Some(SetupFocusTarget::NameInput));
+        assert_eq!(targets.len(), 5);
+        assert_eq!(targets.first().copied(), Some(SetupFocusTarget::InstallDirText));
         assert_eq!(targets.last().copied(), Some(SetupFocusTarget::CompleteSetup));
         assert_eq!(cycle_index(None, targets.len(), 1), Some(0));
         assert_eq!(cycle_index(Some(0), targets.len(), -1), Some(targets.len() - 1));

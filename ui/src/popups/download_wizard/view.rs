@@ -783,7 +783,7 @@ impl Render for DownloadGameModal {
             .id("download_modal_body_scroll")
             .overflow_y_scroll()
             .track_scroll(&self.body_scroll)
-            .max_h(t.scale.island_history_max_height())
+            .max_h(t.scale.modal_scroll_max_height())
             .w_full()
             .child(body);
 

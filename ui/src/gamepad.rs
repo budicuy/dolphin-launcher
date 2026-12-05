@@ -236,7 +236,7 @@ pub enum GamepadHintContext<'a> {
     SetupScreen {
         editing_text: bool,
     },
-    DynamicIsland {
+    GlobalDrawer {
         editing_text: bool,
         has_inline_confirm: bool,
     },
@@ -270,7 +270,7 @@ pub fn build_gamepad_hints(ctx: GamepadHintContext<'_>) -> Vec<GamepadHint> {
                 GamepadHint::new(GamepadGlyph::ButtonB, back_label),
             ]
         }
-        GamepadHintContext::DynamicIsland {
+        GamepadHintContext::GlobalDrawer {
             editing_text,
             has_inline_confirm,
         } => {
@@ -279,7 +279,7 @@ pub fn build_gamepad_hints(ctx: GamepadHintContext<'_>) -> Vec<GamepadHint> {
             } else if editing_text {
                 "Done Editing"
             } else {
-                "Collapse"
+                "Close"
             };
             vec![
                 GamepadHint::new(GamepadGlyph::DPad, "Navigate"),
@@ -342,7 +342,7 @@ pub fn build_gamepad_hints(ctx: GamepadHintContext<'_>) -> Vec<GamepadHint> {
                 hints.push(GamepadHint::new(GamepadGlyph::ButtonY, "Check Update"));
                 hints.push(GamepadHint::new(GamepadGlyph::View, "Actions"));
             }
-            hints.push(GamepadHint::new(GamepadGlyph::Bumpers, "Island"));
+            hints.push(GamepadHint::new(GamepadGlyph::Bumpers, "Drawers"));
             hints
         }
     }
@@ -617,7 +617,7 @@ mod tests {
         assert!(
             home_installed
                 .iter()
-                .any(|h| h.glyph == GamepadGlyph::Bumpers && h.label == "Island")
+                .any(|h| h.glyph == GamepadGlyph::Bumpers && h.label == "Drawers")
         );
 
         let home_catalog = build_gamepad_hints(GamepadHintContext::HomeStage {
@@ -653,14 +653,34 @@ mod tests {
         assert!(gs_confirm.iter().any(|h| h.glyph == GamepadGlyph::ButtonA));
         assert!(gs_confirm.iter().any(|h| h.glyph == GamepadGlyph::ButtonB));
 
-        let island_confirm = build_gamepad_hints(GamepadHintContext::DynamicIsland {
+        let drawer_confirm = build_gamepad_hints(GamepadHintContext::GlobalDrawer {
             editing_text: false,
             has_inline_confirm: true,
         });
         assert!(
-            island_confirm
+            drawer_confirm
                 .iter()
                 .any(|h| h.glyph == GamepadGlyph::ButtonB && h.label == "Cancel")
+        );
+
+        let drawer_editing = build_gamepad_hints(GamepadHintContext::GlobalDrawer {
+            editing_text: true,
+            has_inline_confirm: false,
+        });
+        assert!(
+            drawer_editing
+                .iter()
+                .any(|h| h.glyph == GamepadGlyph::ButtonB && h.label == "Done Editing")
+        );
+
+        let drawer_default = build_gamepad_hints(GamepadHintContext::GlobalDrawer {
+            editing_text: false,
+            has_inline_confirm: false,
+        });
+        assert!(
+            drawer_default
+                .iter()
+                .any(|h| h.glyph == GamepadGlyph::ButtonB && h.label == "Close")
         );
 
         let setup = build_gamepad_hints(GamepadHintContext::SetupScreen {
