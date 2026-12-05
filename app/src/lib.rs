@@ -11,20 +11,16 @@ use dolphin_domain::{BootstrapSnapshot, GameEntry, InstallId, InstallSettings, M
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
     LibraryEntity, LibraryState, NavigationState, QueueState, QueueUiEntity, SessionEntity,
-    SessionFileLogger, SessionState, UserProfileStore,
+    SessionFileLogger, SessionState,
 };
 
-/// Initializes runtime session state with a disk file logger and persisted user profile store.
+/// Initializes runtime session state with a disk file logger.
 pub fn create_configured_session_state(
     log_dir: std::path::PathBuf,
-    profile_dir: std::path::PathBuf,
     backend_label: &str,
 ) -> SessionState {
     let logger = SessionFileLogger::init(log_dir, backend_label);
-    let profile = UserProfileStore::new(profile_dir).load();
-    SessionState::default()
-        .with_file_logger(logger)
-        .with_user_profile(profile)
+    SessionState::default().with_file_logger(logger)
 }
 
 /// Loads all embedded `.ttf` fonts under `fonts/` for registration in GPUI's text system.

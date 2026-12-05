@@ -4224,7 +4224,7 @@ mod tests {
 
     #[test]
     fn steamgriddb_api_key_two_stage_edit_save_and_clear_work() {
-        let backend = Arc::new(MockBackend::default());
+        let backend = Arc::new(MockSettingsBackend::new());
         let backend_c = Arc::clone(&backend);
 
         gpui_platform::headless().run(move |cx| {

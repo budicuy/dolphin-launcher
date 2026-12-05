@@ -1,19 +1,31 @@
 //! `dolphin-ui`: Thin GPUI views, entity wrappers, and embedded asset sourcing.
 
 pub mod assets;
-pub mod dynamic_island;
 pub mod entities;
 pub mod gamepad;
 pub mod gamepad_mode;
+pub mod global_hud;
 pub mod home_stage;
 pub mod library_view;
-pub mod notifications;
 pub mod popups;
 pub mod root_shell;
 pub mod setup_screen;
 
 pub use dolphin_backend_api as backend;
 pub use dolphin_components as ui_kit;
+
+/// Shared UI sound effects engine stored in GPUI global context by `RootShell`.
+#[derive(Clone)]
+pub struct UiSfxGlobal(pub std::sync::Arc<dolphin_ui_sfx::UiSfxEngine>);
+impl gpui::Global for UiSfxGlobal {}
+
+/// Plays a UI sound effect if `UiSfxGlobal` is mounted and enabled.
+/// Safely no-ops in isolated unit tests without `RootShell`.
+pub fn play_ui_sfx(cx: &gpui::App, kind: dolphin_ui_sfx::UiSfxKind) {
+    if let Some(global) = cx.try_global::<UiSfxGlobal>() {
+        global.0.play(kind);
+    }
+}
 
 use gpui::{
     AnyElement, Div, Hsla, IntoElement, ObjectFit, ParentElement, Pixels, Styled, StyledImage, div,

@@ -16,12 +16,10 @@ members = [
     "crates/endfield-bridge",
     "crates/backend-linux",
     "crates/notifications",
-    "crates/user-profile",
     "crates/app-state",
     "crates/game-focus",
     "crates/setup-wizard",
     "crates/launcher-settings",
-    "crates/dynamic-island",
     "crates/home-stage",
     "crates/download-wizard",
     "crates/game-settings-ctrl",
@@ -57,12 +55,10 @@ dolphin-game-launcher = { path = "crates/game-launcher" }
 dolphin-endfield-bridge = { path = "crates/endfield-bridge" }
 dolphin-backend-linux = { path = "crates/backend-linux" }
 dolphin-notifications = { path = "crates/notifications" }
-dolphin-user-profile = { path = "crates/user-profile" }
 dolphin-app-state = { path = "crates/app-state" }
 dolphin-game-focus = { path = "crates/game-focus" }
 dolphin-setup-wizard = { path = "crates/setup-wizard" }
 dolphin-launcher-settings = { path = "crates/launcher-settings" }
-dolphin-dynamic-island = { path = "crates/dynamic-island" }
 dolphin-home-stage = { path = "crates/home-stage" }
 dolphin-download-wizard = { path = "crates/download-wizard" }
 dolphin-game-settings-ctrl = { path = "crates/game-settings-ctrl" }

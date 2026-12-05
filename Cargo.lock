@@ -1565,7 +1565,6 @@ version = "0.3.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-notifications",
- "dolphin-user-profile",
  "tempfile",
 ]
 
@@ -1629,17 +1628,6 @@ name = "dolphin-download-wizard"
 version = "0.3.0"
 dependencies = [
  "dolphin-domain",
-]
-
-[[package]]
-name = "dolphin-dynamic-island"
-version = "0.3.0"
-dependencies = [
- "chrono",
- "dolphin-app-state",
- "dolphin-domain",
- "dolphin-notifications",
- "dolphin-user-profile",
 ]
 
 [[package]]
@@ -1784,7 +1772,6 @@ dependencies = [
  "dolphin-self-updater",
  "dolphin-system-tray",
  "dolphin-ui",
- "dolphin-user-profile",
  "gpui-ce",
  "gpui_ce_platform",
  "tempfile",
@@ -1868,8 +1855,6 @@ name = "dolphin-setup-wizard"
 version = "0.3.0"
 dependencies = [
  "dolphin-domain",
- "dolphin-user-profile",
- "tempfile",
 ]
 
 [[package]]
@@ -1908,7 +1893,6 @@ dependencies = [
  "dolphin-components",
  "dolphin-domain",
  "dolphin-download-wizard",
- "dolphin-dynamic-island",
  "dolphin-game-focus",
  "dolphin-game-settings-ctrl",
  "dolphin-gamepad",
@@ -1919,7 +1903,6 @@ dependencies = [
  "dolphin-notifications",
  "dolphin-setup-wizard",
  "dolphin-ui-sfx",
- "dolphin-user-profile",
  "dolphin-video-player",
  "dolphin-wine-prefix",
  "gpui-ce",
@@ -1934,14 +1917,6 @@ name = "dolphin-ui-sfx"
 version = "0.3.0"
 dependencies = [
  "rodio",
-]
-
-[[package]]
-name = "dolphin-user-profile"
-version = "0.3.0"
-dependencies = [
- "image",
- "tempfile",
 ]
 
 [[package]]
