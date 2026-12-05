@@ -1,29 +1,21 @@
 use std::fs;
-use std::path::{Path, PathBuf};
 use tempfile::tempdir;
 
-use dolphin_storage::{
-    ConfigFileSchema, LinuxDirs, PersistedInstall, PersistedInstallSettings,
-};
+use dolphin_storage::{ConfigFileSchema, LinuxDirs, PersistedInstall, PersistedInstallSettings};
 use dolphin_wine_prefix::{
-    game_appdata_subpaths, generate_unique_prefix_path, has_game_appdata_in_prefix,
-    list_prefixes_for_schema, resolve_effective_wineprefix, validate_prefix_removal,
+    game_appdata_subpaths, has_game_appdata_in_prefix, list_prefixes_for_schema,
+    remove_game_data_in_prefix, resolve_effective_wineprefix, resolve_game_prefix_data_path,
+    shared_prefix_path,
 };
 
 #[test]
-fn test_prefix_generation_and_effective_wineprefix() {
+fn test_shared_prefix_path_and_effective_wineprefix() {
     let tmp = tempdir().expect("tempdir");
     let base_dir = tmp.path().join("prefixes");
     fs::create_dir_all(&base_dir).expect("create base");
 
-    // 1. Always produces <base_dir>/SHARED
-    let shared_path = generate_unique_prefix_path(&base_dir, "hsr");
-    assert_eq!(shared_path, base_dir.join("SHARED"));
+    assert_eq!(shared_prefix_path(&base_dir), base_dir.join("SHARED"));
 
-    let shared_path_2 = generate_unique_prefix_path(&base_dir, "genshin");
-    assert_eq!(shared_path_2, base_dir.join("SHARED"));
-
-    // 4. resolve_effective_wineprefix
     let pfx_test = tmp.path().join("effective_pfx_test");
     fs::create_dir_all(pfx_test.join("pfx").join("drive_c")).expect("create pfx/drive_c");
     assert_eq!(resolve_effective_wineprefix(&pfx_test), pfx_test.join("pfx"));
@@ -33,49 +25,7 @@ fn test_prefix_generation_and_effective_wineprefix() {
 }
 
 #[test]
-fn test_validate_prefix_removal_hard_guards() {
-    let tmp = tempdir().expect("tempdir");
-    let default_prefix_dir = tmp.path().join("default_prefixes");
-    fs::create_dir_all(&default_prefix_dir).expect("create default prefix dir");
-
-    let pfx_hsr = default_prefix_dir.join("HSR1234567890");
-    let pfx_zzz = default_prefix_dir.join("ZZZ9876543210");
-    fs::create_dir_all(&pfx_hsr).expect("create hsr prefix");
-    fs::create_dir_all(&pfx_zzz).expect("create zzz prefix");
-
-    // Guard 1: another install shares the prefix path -> BLOCKED
-    let shared_target = default_prefix_dir.join("SHARED");
-    let err = validate_prefix_removal(&shared_target, &default_prefix_dir, &[&shared_target])
-        .expect_err("must block when another install shares path");
-    assert!(
-        err.to_string().to_lowercase().contains("share")
-            || err.to_string().to_lowercase().contains("install")
-    );
-
-    // Guard 2: path points to default_prefix_dir -> BLOCKED
-    let err = validate_prefix_removal(&default_prefix_dir, &default_prefix_dir, &[&pfx_zzz])
-        .expect_err("must block root default prefix dir");
-    assert!(err.to_string().to_lowercase().contains("default"));
-
-    // Guard 3: path points to / or $HOME -> BLOCKED
-    let home = std::env::var("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("/home/user"));
-    assert!(
-        validate_prefix_removal(Path::new("/"), &default_prefix_dir, &[] as &[&Path])
-            .is_err()
-    );
-    assert!(
-        validate_prefix_removal(&home, &default_prefix_dir, &[] as &[&Path]).is_err()
-    );
-
-    // Guard 4: unique isolated prefix -> ALLOWED
-    let ok = validate_prefix_removal(&pfx_hsr, &default_prefix_dir, &[&pfx_zzz]);
-    assert!(ok.is_ok(), "isolated unique prefix removal should be allowed");
-}
-
-#[test]
-fn test_game_appdata_subpaths_and_detection() {
+fn test_game_appdata_subpaths_and_detection_including_wuwa_kr_g153() {
     assert!(!game_appdata_subpaths("genshin").is_empty());
     assert!(!game_appdata_subpaths("hsr").is_empty());
     assert!(!game_appdata_subpaths("zzz").is_empty());
@@ -93,18 +43,37 @@ fn test_game_appdata_subpaths_and_detection() {
     assert!(has_game_appdata_in_prefix(&pfx_dir, "hsr"));
     assert!(!has_game_appdata_in_prefix(&pfx_dir, "wuwa"));
 
-    let root_wuwa = tmp.path().join("WUWA1234567890");
+    // Wuthering Waves Global stores Kuro SDK / WebView data under AppData/Roaming/KR_G153
+    let wuwa_roaming = pfx_dir
+        .join("pfx/drive_c/users/steamuser")
+        .join("AppData/Roaming/KR_G153");
+    fs::create_dir_all(&wuwa_roaming).expect("create wuwa KR_G153 appdata");
+    assert!(has_game_appdata_in_prefix(&pfx_dir, "wuwa"));
+    assert_eq!(
+        resolve_game_prefix_data_path(&pfx_dir, "wuwa"),
+        wuwa_roaming
+    );
+
+    // Removing wuwa game data cleans up AppData/Roaming/KR_G153 without touching HSR
+    let removed = remove_game_data_in_prefix(&pfx_dir, "wuwa").expect("remove wuwa data");
+    assert!(removed);
+    assert!(!wuwa_roaming.exists());
+    assert!(!has_game_appdata_in_prefix(&pfx_dir, "wuwa"));
+    assert!(has_game_appdata_in_prefix(&pfx_dir, "hsr"));
+
+    // Legacy / non-steamuser Wine user directory is also detected
+    let alt_user_wuwa = tmp.path().join("ALT_PREFIX");
     fs::create_dir_all(
-        root_wuwa
-            .join("drive_c/users/steamuser")
+        alt_user_wuwa
+            .join("drive_c/users/player")
             .join("AppData/Local/Wuthering Waves"),
     )
-    .expect("create wuwa appdata");
-    assert!(has_game_appdata_in_prefix(&root_wuwa, "wuwa"));
+    .expect("create alt user wuwa appdata");
+    assert!(has_game_appdata_in_prefix(&alt_user_wuwa, "wuwa"));
 }
 
 #[test]
-fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
+fn test_list_prefixes_for_schema_sorts_shared_first_and_detects_appdata() {
     let tmp = tempdir().expect("tempdir");
     let dirs = LinuxDirs {
         config_dir: tmp.path().join("config"),
@@ -114,15 +83,26 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
     dirs.ensure_base_directories().expect("dirs");
 
     let shared = dirs.prefixes_dir().join("SHARED");
-    let isolated = dirs.prefixes_dir().join("ZZZ0000000001");
+    let legacy_orphan = dirs.prefixes_dir().join("ZZZ0000000001");
     fs::create_dir_all(
         shared
             .join("pfx/drive_c/users/steamuser")
             .join("AppData/LocalLow/Cognosphere/Star Rail"),
     )
     .expect("shared hsr appdata");
-    fs::create_dir_all(&isolated).expect("isolated dir");
-    fs::write(isolated.join("marker.txt"), b"12345").expect("write marker");
+    fs::create_dir_all(
+        shared
+            .join("pfx/drive_c/users/steamuser")
+            .join("AppData/Roaming/KR_G153"),
+    )
+    .expect("shared wuwa appdata");
+    fs::create_dir_all(
+        legacy_orphan
+            .join("pfx/drive_c/users/steamuser")
+            .join("AppData/LocalLow/miHoYo/ZenlessZoneZero"),
+    )
+    .expect("orphan zzz appdata");
+    fs::write(legacy_orphan.join("marker.txt"), b"12345").expect("write marker");
 
     let mut schema = ConfigFileSchema::for_dirs(&dirs);
     schema.installs.push(PersistedInstall {
@@ -139,10 +119,23 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         is_local_game: false,
         background_image_path: None,
         last_played_at: None,
-        settings: PersistedInstallSettings {
-            prefix_path: shared.to_string_lossy().to_string(),
-            ..Default::default()
-        },
+        settings: PersistedInstallSettings::default(),
+    });
+    schema.installs.push(PersistedInstall {
+        id: "inst-wuwa".into(),
+        game_id: "wuwa".into(),
+        display_name: "Wuthering Waves".into(),
+        icon_path: None,
+        installed_version: "3.8.0".into(),
+        sort_order: 1,
+        install_path: "/tmp/wuwa".into(),
+        executable_path: "/tmp/wuwa/Client-Win64-Shipping.exe".into(),
+        installed_size_bytes: 0,
+        selected_optional_packages: vec![],
+        is_local_game: false,
+        background_image_path: None,
+        last_played_at: None,
+        settings: PersistedInstallSettings::default(),
     });
     schema.installs.push(PersistedInstall {
         id: "inst-genshin".into(),
@@ -150,7 +143,7 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         display_name: "Genshin".into(),
         icon_path: None,
         installed_version: "5.0".into(),
-        sort_order: 1,
+        sort_order: 2,
         install_path: "/tmp/genshin".into(),
         executable_path: "/tmp/genshin/Genshin.exe".into(),
         installed_size_bytes: 0,
@@ -158,10 +151,7 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         is_local_game: false,
         background_image_path: None,
         last_played_at: None,
-        settings: PersistedInstallSettings {
-            prefix_path: shared.to_string_lossy().to_string(),
-            ..Default::default()
-        },
+        settings: PersistedInstallSettings::default(),
     });
     schema.installs.push(PersistedInstall {
         id: "inst-zzz".into(),
@@ -169,7 +159,7 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         display_name: "ZZZ".into(),
         icon_path: None,
         installed_version: "1.0".into(),
-        sort_order: 2,
+        sort_order: 3,
         install_path: "/tmp/zzz".into(),
         executable_path: "/tmp/zzz/ZZZ.exe".into(),
         installed_size_bytes: 0,
@@ -177,17 +167,17 @@ fn test_list_prefixes_for_schema_sorts_shared_first_and_filters_used_ids() {
         is_local_game: false,
         background_image_path: None,
         last_played_at: None,
-        settings: PersistedInstallSettings {
-            prefix_path: isolated.to_string_lossy().to_string(),
-            ..Default::default()
-        },
+        settings: PersistedInstallSettings::default(),
     });
 
     let entries = list_prefixes_for_schema(&dirs, &schema);
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].name, "SHARED");
     assert!(entries[0].is_shared);
-    assert_eq!(entries[0].used_by_install_ids, vec!["inst-hsr".to_string()]);
+    assert_eq!(
+        entries[0].used_by_install_ids,
+        vec!["inst-hsr".to_string(), "inst-wuwa".to_string()]
+    );
 
     assert_eq!(entries[1].name, "ZZZ0000000001");
     assert!(!entries[1].is_shared);

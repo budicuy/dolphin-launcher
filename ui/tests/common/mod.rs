@@ -191,9 +191,6 @@ impl LauncherBackend for StubBackend {
             if let Some(v) = patch.env_vars {
                 settings.env_vars = v;
             }
-            if let Some(v) = patch.prefix_path {
-                settings.prefix_path = v;
-            }
             if let Some(v) = patch.wuwa_quality {
                 settings.wuwa_quality = v;
             }

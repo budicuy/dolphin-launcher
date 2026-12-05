@@ -222,8 +222,6 @@ pub struct PersistedInstallSettings {
     #[serde(default)]
     pub gamescope: bool,
     #[serde(default)]
-    pub prefix_path: String,
-    #[serde(default)]
     pub resolution: String,
     #[serde(default)]
     pub gamescope_args: String,
@@ -241,7 +239,6 @@ impl Default for PersistedInstallSettings {
             gamemode: false,
             mangohud: false,
             gamescope: false,
-            prefix_path: String::new(),
             resolution: String::new(),
             gamescope_args: String::new(),
             wuwa_quality: String::new(),
@@ -257,7 +254,6 @@ impl PersistedInstallSettings {
             executable_path: executable_path.to_string(),
             launch_args: self.launch_args.clone(),
             env_vars: self.env_vars.clone(),
-            prefix_path: self.prefix_path.clone(),
             enable_mangohud: self.mangohud,
             enable_gamemode: self.gamemode,
             enable_gamescope: self.gamescope,
@@ -276,7 +272,6 @@ impl PersistedInstallSettings {
             gamemode: s.enable_gamemode,
             mangohud: s.enable_mangohud,
             gamescope: s.enable_gamescope,
-            prefix_path: s.prefix_path.clone(),
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
             wuwa_quality: s

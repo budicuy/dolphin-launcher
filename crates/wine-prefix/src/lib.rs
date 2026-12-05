@@ -1,69 +1,15 @@
-//! `dolphin-wine-prefix`: Wine/Proton prefix naming, runtime structure resolution,
-//! deletion safety guards, and prefix metadata scanning.
+//! `dolphin-wine-prefix`: Wine/Proton shared prefix path resolution,
+//! per-game AppData detection/cleanup, and prefix metadata scanning.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use dolphin_domain::{BackendError, PrefixEntryInfo};
-use dolphin_storage::{
-    atomic_write_bytes, calculate_dir_size_bytes, is_safe_user_subdir_for_removal, normalize_path,
-    ConfigFileSchema, LinuxDirs,
-};
-
-/// Zero-sized facade exposing Wine/Proton prefix operations.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct WinePrefixManager;
-
-impl WinePrefixManager {
-    pub fn shared_path(base_dir: &Path) -> PathBuf {
-        shared_prefix_path(base_dir)
-    }
-
-    pub fn generate_unique_path(base_dir: &Path, game_id_or_name: &str) -> PathBuf {
-        generate_unique_prefix_path(base_dir, game_id_or_name)
-    }
-
-    pub fn resolve_effective_wineprefix(dir: &Path) -> PathBuf {
-        resolve_effective_wineprefix(dir)
-    }
-
-    pub fn validate_removal<P: AsRef<Path>>(
-        candidate: &Path,
-        default_prefix_dir: &Path,
-        other_prefixes: &[P],
-    ) -> Result<(), BackendError> {
-        validate_prefix_removal(candidate, default_prefix_dir, other_prefixes)
-    }
-
-    pub fn remove_game_data(prefix_dir: &Path, game_id: &str) -> Result<bool, BackendError> {
-        remove_game_data_in_prefix(prefix_dir, game_id)
-    }
-
-    pub fn resolve_game_data_path(shared_prefix_dir: &Path, game_id: &str) -> PathBuf {
-        resolve_game_prefix_data_path(shared_prefix_dir, game_id)
-    }
-
-    pub fn list_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> Vec<PrefixEntryInfo> {
-        list_prefixes_for_schema(dirs, schema)
-    }
-
-    pub fn has_game_appdata(prefix_dir: &Path, game_id: &str) -> bool {
-        has_game_appdata_in_prefix(prefix_dir, game_id)
-    }
-
-    pub fn appdata_subpaths(game_id: &str) -> &'static [&'static str] {
-        game_appdata_subpaths(game_id)
-    }
-}
+use dolphin_storage::{atomic_write_bytes, calculate_dir_size_bytes, ConfigFileSchema, LinuxDirs};
 
 /// Returns the shared prefix directory path: `<base_dir>/SHARED`.
 pub fn shared_prefix_path(base_dir: &Path) -> PathBuf {
     base_dir.join("SHARED")
-}
-
-/// Returns the shared prefix directory path: `<base_dir>/SHARED`.
-pub fn generate_unique_prefix_path(base_dir: &Path, _game_id_or_name: &str) -> PathBuf {
-    shared_prefix_path(base_dir)
 }
 
 /// Resolves the actual WINEPREFIX directory.
@@ -82,67 +28,7 @@ pub fn resolve_effective_wineprefix(dir: &Path) -> PathBuf {
     }
 }
 
-fn canonical_or_normalized(p: &Path) -> PathBuf {
-    fs::canonicalize(p).unwrap_or_else(|_| normalize_path(p))
-}
-
-/// Validates whether a prefix directory is strictly safe to recursively delete.
-///
-/// Hard guards:
-/// - Rejects if candidate resolves to `/` or `$HOME`.
-/// - Rejects if candidate resolves to `default_prefix_dir`.
-/// - Rejects if `!is_safe_user_subdir_for_removal(candidate)` (system directories, shallow paths).
-/// - Rejects if another install shares the same canonical or normalized prefix path.
-pub fn validate_prefix_removal<P: AsRef<Path>>(
-    candidate: &Path,
-    default_prefix_dir: &Path,
-    other_prefixes: &[P],
-) -> Result<(), BackendError> {
-
-    let cand_norm = canonical_or_normalized(candidate);
-    let def_norm = canonical_or_normalized(default_prefix_dir);
-
-    if cand_norm == def_norm {
-        return Err(BackendError::Validation(
-            "Cannot delete the default prefix root directory.".into(),
-        ));
-    }
-
-    if cand_norm == Path::new("/") {
-        return Err(BackendError::Validation(
-            "Cannot delete root filesystem directory as prefix.".into(),
-        ));
-    }
-
-    if let Ok(home) = std::env::var("HOME") {
-        let home_norm = canonical_or_normalized(Path::new(&home));
-        if cand_norm == home_norm {
-            return Err(BackendError::Validation(
-                "Cannot delete user home directory as prefix.".into(),
-            ));
-        }
-    }
-
-    if !is_safe_user_subdir_for_removal(candidate) {
-        return Err(BackendError::Validation(
-            "Prefix path is not a safe user subdirectory for recursive removal.".into(),
-        ));
-    }
-
-    for other in other_prefixes {
-        let other_norm = canonical_or_normalized(other.as_ref());
-        if cand_norm == other_norm {
-            return Err(BackendError::Validation(format!(
-                "Prefix path '{}' is shared with another installation and cannot be deleted.",
-                candidate.display()
-            )));
-        }
-    }
-
-    Ok(())
-}
-
-/// Scans configured prefix directory (and any active install prefix paths) to build UI metadata.
+/// Scans configured prefix directory to build UI metadata for Prefix Manager.
 pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> Vec<PrefixEntryInfo> {
     let custom_root = schema.global.default_prefix_dir.trim();
     let root = if custom_root.is_empty() {
@@ -162,17 +48,13 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
                 continue;
             };
             let path_str = path.to_string_lossy().to_string();
-            let configured_installs: Vec<_> = schema
+            let used_by_install_ids: Vec<String> = schema
                 .installs
                 .iter()
-                .filter(|inst| Path::new(&inst.settings.prefix_path) == path)
-                .collect();
-            let is_shared = name.eq_ignore_ascii_case("shared") || configured_installs.len() > 1;
-            let used_by_install_ids: Vec<String> = configured_installs
-                .into_iter()
-                .filter(|inst| !is_shared || has_game_appdata_in_prefix(&path, &inst.game_id))
+                .filter(|inst| has_game_appdata_in_prefix(&path, &inst.game_id))
                 .map(|inst| inst.id.clone())
                 .collect();
+            let is_shared = name.eq_ignore_ascii_case("shared") || used_by_install_ids.len() > 1;
             let size_bytes = calculate_dir_size_bytes(&path);
             entries.push(PrefixEntryInfo {
                 name,
@@ -262,19 +144,16 @@ pub fn resolve_game_prefix_data_path(shared_prefix_dir: &Path, game_id: &str) ->
 
 /// Returns `true` if `prefix_dir` currently contains at least one AppData/Temp directory for `game_id`.
 pub fn has_game_appdata_in_prefix(prefix_dir: &Path, game_id: &str) -> bool {
-    let user_roots = [
-        prefix_dir.join("pfx/drive_c/users/steamuser"),
-        prefix_dir.join("drive_c/users/steamuser"),
-    ];
-    user_roots.iter().any(|root| {
-        root.is_dir()
-            && game_appdata_subpaths(game_id)
-                .iter()
-                .any(|rel| root.join(rel).exists())
-    })
+    let subpaths = game_appdata_subpaths(game_id);
+    if subpaths.is_empty() {
+        return false;
+    }
+    prefix_user_dirs(prefix_dir)
+        .iter()
+        .any(|root| subpaths.iter().any(|rel| root.join(rel).exists()))
 }
 
-/// Relative Wine `users/steamuser` subpaths where per-game AppData/logs live inside a prefix.
+/// Relative Wine user subpaths where per-game AppData/logs live inside a prefix.
 pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
     match game_id {
         "genshin" => &[
@@ -290,6 +169,7 @@ pub fn game_appdata_subpaths(game_id: &str) -> &'static [&'static str] {
             "AppData/Local/Temp/miHoYo/ZenlessZoneZero",
         ],
         "wuwa" => &[
+            "AppData/Roaming/KR_G153",
             "AppData/Local/Wuthering Waves",
             "AppData/Local/Kuro Games",
         ],
