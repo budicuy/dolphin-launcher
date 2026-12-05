@@ -19,8 +19,8 @@ use dolphin_gamepad::GamepadCommand;
 use dolphin_ui_sfx::UiSfxKind;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Render, Styled,
-    Task, Window, div, px,
+    App, AppContext, Context, Entity, FocusHandle, IntoElement, ParentElement, Pixels, Render,
+    Styled, Task, Window, div,
 };
 
 use crate::entities::{LibraryEntity, QueueUiEntity, SessionEntity};
@@ -405,14 +405,14 @@ impl Render for GlobalHud {
         let notification_count = sess.notification_history().len();
 
         let left_inset = if self.is_gamepad_mode {
-            px(0.0)
+            Pixels::ZERO
         } else {
             t.scale.sidebar_width()
         };
         let bottom_inset = if self.is_gamepad_mode {
             t.scale.gamepad_guide_bar_height()
         } else {
-            px(0.0)
+            Pixels::ZERO
         };
 
         let hud_dl = cx.entity();
