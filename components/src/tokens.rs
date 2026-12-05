@@ -64,8 +64,6 @@ impl RootPalette {
     pub const ANIM_CARD_FOCUS_MS: u64 = 380;
     pub const ANIM_CARD_MORPH_MS: u64 = 480;
     pub const ANIM_DRAWER_SLIDE_MS: u64 = 420;
-    pub const ANIM_ISLAND_MORPH_MS: u64 = 720;
-    pub const ANIM_TOAST_AUTO_HIDE_MS: u64 = 3000;
     pub const ANIM_DOWNLOAD_PEEK_MS: u64 = 2000;
     pub const ANIM_COPIED_FEEDBACK_MS: u64 = 1500;
     pub const ANIM_CARET_BLINK_MS: u64 = 500;
@@ -325,23 +323,11 @@ pub struct ScaleTokens {
     pub sidebar_item_size_px: f32,
     pub badge_size_px: f32,
     pub pulsing_dot_size_px: f32,
-    pub island_idle_width_px: f32,
-    pub island_idle_badge_slot_px: f32,
-    pub island_idle_ring_size_px: f32,
-    pub island_pill_height_px: f32,
-    pub island_expanded_width_px: f32,
-    pub island_menu_width_px: f32,
-    pub island_history_max_height_px: f32,
-    pub island_menu_max_height_px: f32,
-    pub island_chart_height_px: f32,
-    pub toast_card_max_height_px: f32,
-    pub island_backdrop_blur_px: f32,
+    pub top_bar_ring_size_px: f32,
+    pub modal_scroll_max_height_px: f32,
+    pub downloads_chart_height_px: f32,
     pub drawer_backdrop_blur_px: f32,
     pub detail_backdrop_blur_px: f32,
-    pub toast_drag_threshold_px: f32,
-    pub avatar_sm_px: f32,
-    pub avatar_preset_px: f32,
-    pub avatar_lg_px: f32,
     pub hud_info_max_width_px: f32,
     pub hud_banner_max_width_px: f32,
     pub hud_action_btn_min_width_px: f32,
@@ -430,23 +416,11 @@ impl Default for ScaleTokens {
             sidebar_item_size_px: 44.0,
             badge_size_px: 18.0,
             pulsing_dot_size_px: 8.0,
-            island_idle_width_px: 316.0,
-            island_idle_badge_slot_px: 36.0,
-            island_idle_ring_size_px: 24.0,
-            island_pill_height_px: 38.0,
-            island_expanded_width_px: 500.0,
-            island_menu_width_px: 620.0,
-            island_history_max_height_px: 420.0,
-            island_menu_max_height_px: 520.0,
-            island_chart_height_px: 112.0,
-            toast_card_max_height_px: 96.0,
-            island_backdrop_blur_px: 16.0,
+            top_bar_ring_size_px: 24.0,
+            modal_scroll_max_height_px: 420.0,
+            downloads_chart_height_px: 112.0,
             drawer_backdrop_blur_px: 16.0,
             detail_backdrop_blur_px: 16.0,
-            toast_drag_threshold_px: 4.0,
-            avatar_sm_px: 26.0,
-            avatar_preset_px: 36.0,
-            avatar_lg_px: 88.0,
             hud_info_max_width_px: 540.0,
             hud_banner_max_width_px: 520.0,
             hud_action_btn_min_width_px: 168.0,
@@ -775,48 +749,16 @@ impl ScaleTokens {
         px(self.pulsing_dot_size_px)
     }
 
-    pub const fn island_idle_width(&self) -> Pixels {
-        px(self.island_idle_width_px)
+    pub const fn top_bar_ring_size(&self) -> Pixels {
+        px(self.top_bar_ring_size_px)
     }
 
-    pub const fn island_idle_badge_slot(&self) -> Pixels {
-        px(self.island_idle_badge_slot_px)
+    pub const fn modal_scroll_max_height(&self) -> Pixels {
+        px(self.modal_scroll_max_height_px)
     }
 
-    pub const fn island_idle_ring_size(&self) -> Pixels {
-        px(self.island_idle_ring_size_px)
-    }
-
-    pub const fn island_pill_height(&self) -> Pixels {
-        px(self.island_pill_height_px)
-    }
-
-    pub const fn island_expanded_width(&self) -> Pixels {
-        px(self.island_expanded_width_px)
-    }
-
-    pub const fn island_menu_width(&self) -> Pixels {
-        px(self.island_menu_width_px)
-    }
-
-    pub const fn island_history_max_height(&self) -> Pixels {
-        px(self.island_history_max_height_px)
-    }
-
-    pub const fn island_menu_max_height(&self) -> Pixels {
-        px(self.island_menu_max_height_px)
-    }
-
-    pub const fn island_chart_height(&self) -> Pixels {
-        px(self.island_chart_height_px)
-    }
-
-    pub const fn toast_card_max_height(&self) -> Pixels {
-        px(self.toast_card_max_height_px)
-    }
-
-    pub const fn island_backdrop_blur(&self) -> Pixels {
-        px(self.island_backdrop_blur_px)
+    pub const fn downloads_chart_height(&self) -> Pixels {
+        px(self.downloads_chart_height_px)
     }
 
     pub const fn drawer_backdrop_blur(&self) -> Pixels {
@@ -825,22 +767,6 @@ impl ScaleTokens {
 
     pub const fn detail_backdrop_blur(&self) -> Pixels {
         px(self.detail_backdrop_blur_px)
-    }
-
-    pub const fn toast_drag_threshold(&self) -> Pixels {
-        px(self.toast_drag_threshold_px)
-    }
-
-    pub const fn avatar_sm(&self) -> Pixels {
-        px(self.avatar_sm_px)
-    }
-
-    pub const fn avatar_preset(&self) -> Pixels {
-        px(self.avatar_preset_px)
-    }
-
-    pub const fn avatar_lg(&self) -> Pixels {
-        px(self.avatar_lg_px)
     }
 
     pub const fn hud_info_max_width(&self) -> Pixels {
@@ -991,8 +917,6 @@ pub struct MotionTokens {
     pub card_focus_ms: u64,
     pub card_morph_ms: u64,
     pub drawer_slide_ms: u64,
-    pub island_morph_ms: u64,
-    pub toast_auto_hide_ms: u64,
     pub download_peek_ms: u64,
     pub copied_feedback_ms: u64,
     pub caret_blink_ms: u64,
@@ -1010,8 +934,6 @@ impl Default for MotionTokens {
             card_focus_ms: RootPalette::ANIM_CARD_FOCUS_MS,
             card_morph_ms: RootPalette::ANIM_CARD_MORPH_MS,
             drawer_slide_ms: RootPalette::ANIM_DRAWER_SLIDE_MS,
-            island_morph_ms: RootPalette::ANIM_ISLAND_MORPH_MS,
-            toast_auto_hide_ms: RootPalette::ANIM_TOAST_AUTO_HIDE_MS,
             download_peek_ms: RootPalette::ANIM_DOWNLOAD_PEEK_MS,
             copied_feedback_ms: RootPalette::ANIM_COPIED_FEEDBACK_MS,
             caret_blink_ms: RootPalette::ANIM_CARET_BLINK_MS,
@@ -1053,14 +975,6 @@ impl MotionTokens {
 
     pub const fn drawer_slide(&self) -> Duration {
         Duration::from_millis(self.drawer_slide_ms)
-    }
-
-    pub const fn island_morph(&self) -> Duration {
-        Duration::from_millis(self.island_morph_ms)
-    }
-
-    pub const fn toast_auto_hide(&self) -> Duration {
-        Duration::from_millis(self.toast_auto_hide_ms)
     }
 
     pub const fn download_peek(&self) -> Duration {
@@ -1276,44 +1190,17 @@ mod tests {
         assert!(t.typography.xs_px < t.typography.body_px);
         assert!(t.typography.body_px < t.typography.hero_px);
         assert_eq!(t.motion.fast(), Duration::from_millis(t.motion.fast_ms));
-        assert!(t.motion.slow_ms < t.motion.island_morph_ms);
-        assert_eq!(
-            t.motion.island_morph(),
-            Duration::from_millis(t.motion.island_morph_ms)
-        );
         assert_eq!(t.scale.sidebar_width(), px(64.0));
         assert_eq!(t.scale.window_min_width_px, 1280.0);
         assert_eq!(t.scale.window_min_height_px, 720.0);
         assert!(t.scale.hud_info_max_width_px > 0.0);
         assert!(t.scale.hud_action_btn_min_width_px > 0.0);
-        assert_eq!(t.scale.island_idle_width_px, 316.0);
-        assert_eq!(t.scale.island_idle_badge_slot_px, 36.0);
-        assert_eq!(t.scale.island_idle_ring_size_px, 24.0);
-        assert_eq!(t.scale.island_pill_height_px, 38.0);
-        assert_eq!(t.scale.island_expanded_width_px, 500.0);
-        assert_eq!(t.scale.island_menu_width_px, 620.0);
-        assert_eq!(t.scale.island_menu_max_height_px, 520.0);
-        assert_eq!(t.scale.island_chart_height_px, 112.0);
-        assert!(
-            t.scale.island_idle_width_px + 2.0 * t.scale.island_idle_badge_slot_px
-                < t.scale.island_expanded_width_px
-        );
-        assert!(t.scale.island_expanded_width_px < t.scale.island_menu_width_px);
-        assert_eq!(t.scale.island_history_max_height_px, 420.0);
-        assert_eq!(t.scale.toast_card_max_height_px, 96.0);
-        assert_eq!(t.scale.island_backdrop_blur_px, 16.0);
-        assert_eq!(t.scale.toast_drag_threshold_px, 4.0);
-        assert_eq!(t.scale.avatar_sm_px, 26.0);
-        assert_eq!(t.scale.avatar_preset_px, 36.0);
-        assert_eq!(t.scale.avatar_lg_px, 88.0);
-        assert_eq!(t.scale.island_idle_width(), px(316.0));
-        assert_eq!(t.scale.island_idle_badge_slot(), px(36.0));
-        assert_eq!(t.scale.island_idle_ring_size(), px(24.0));
-        assert_eq!(t.scale.island_menu_width(), px(620.0));
-        assert_eq!(t.scale.island_menu_max_height(), px(520.0));
-        assert_eq!(t.scale.island_chart_height(), px(112.0));
-        assert_eq!(t.scale.island_backdrop_blur(), px(16.0));
-        assert_eq!(t.scale.avatar_sm(), px(26.0));
+        assert_eq!(t.scale.top_bar_ring_size_px, 24.0);
+        assert_eq!(t.scale.downloads_chart_height_px, 112.0);
+        assert_eq!(t.scale.modal_scroll_max_height_px, 420.0);
+        assert_eq!(t.scale.top_bar_ring_size(), px(24.0));
+        assert_eq!(t.scale.downloads_chart_height(), px(112.0));
+        assert_eq!(t.scale.modal_scroll_max_height(), px(420.0));
     }
 
     #[test]
