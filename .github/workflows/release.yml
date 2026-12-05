@@ -44,6 +44,8 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
@@ -54,6 +56,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             clang \
             lld \
+            llvm \
             libfontconfig1-dev \
             libwayland-dev \
             libx11-dev \

@@ -86,6 +86,10 @@ impl LinuxDirs {
         self.runtime_dir().join("nte-launcher")
     }
 
+    pub fn endfield_launcher_dir(&self) -> PathBuf {
+        self.runtime_dir().join("endfield-launcher")
+    }
+
     pub fn prefixes_dir(&self) -> PathBuf {
         self.data_dir.join("prefixes")
     }
@@ -150,5 +154,19 @@ mod tests {
         );
         dirs.ensure_base_directories().expect("ensure dirs");
         assert!(dirs.runtime_dir().is_dir());
+    }
+
+    #[test]
+    fn endfield_launcher_dir_resolves_under_runtime_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        assert_eq!(
+            dirs.endfield_launcher_dir(),
+            tmp.path().join("data/runtime/endfield-launcher")
+        );
     }
 }
