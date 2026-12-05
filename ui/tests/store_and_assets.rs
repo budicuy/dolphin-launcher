@@ -5,7 +5,7 @@ use dolphin_domain::{
 };
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
-    DispatchTarget, LibraryState, MAX_ACTIVE_TOASTS, QueueState, SessionState,
+    DispatchTarget, LibraryState, MAX_NOTIFICATION_HISTORY, QueueState, SessionState,
     dispatch_backend_event_sync,
 };
 
@@ -204,14 +204,13 @@ fn dispatcher_routes_events_strictly_to_affected_stores() {
         &mut session,
     );
     assert_eq!(target, DispatchTarget::Session);
-    assert_eq!(session.active_toasts().len(), 1);
-    assert_eq!(session.active_toasts()[0].message, "Test Toast");
+    assert_eq!(session.notification_history().len(), 1);
+    assert_eq!(session.notification_history()[0].message, "Test Toast");
     assert_eq!(
-        session.active_toasts()[0].detail_log.as_deref(),
+        session.notification_history()[0].detail_log.as_deref(),
         Some("diag=test")
     );
-    assert_eq!(session.active_toasts()[0].source, "backend");
-    assert_eq!(session.notification_history().len(), 1);
+    assert_eq!(session.notification_history()[0].source, "backend");
     assert_eq!(session.unread_count(), 1);
 
     // 7. CatalogSynced, InstallSettingsUpdated
@@ -364,12 +363,12 @@ fn queue_update_snapshot_prunes_finished_job_progress_and_toasts_are_bounded() {
     assert!(queue.progress_by_job_id.contains_key("job-active"));
 
     let mut session = SessionState::default();
-    for i in 0..25 {
+    for i in 0..(MAX_NOTIFICATION_HISTORY + 25) {
         session.push_toast(format!("toast-{i}"), false);
     }
     assert!(
-        session.active_toasts().len() <= MAX_ACTIVE_TOASTS,
-        "active_toasts must be bounded by MAX_ACTIVE_TOASTS"
+        session.notification_history().len() <= MAX_NOTIFICATION_HISTORY,
+        "notification_history must be bounded by MAX_NOTIFICATION_HISTORY"
     );
 }
 

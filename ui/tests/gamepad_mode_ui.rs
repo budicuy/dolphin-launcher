@@ -1429,7 +1429,7 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
 
 #[test]
 fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
-    use dolphin_ui::gamepad_mode::settings_panel::{SettingsCategory, SettingsFocusZone};
+    use dolphin_ui::global_hud::settings_panel::{SettingsCategory, SettingsFocusZone};
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 
@@ -1583,8 +1583,8 @@ fn settings_drawer_two_zone_rail_content_navigation_and_back_vs_tab_close() {
 #[test]
 fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks_shortcuts_on_confirm() {
     use dolphin_domain::PrefixEntryInfo;
-    use dolphin_ui::gamepad_mode::settings_panel::{
-        GamepadSettingsRow, SettingsCategory, SettingsFocusZone,
+    use dolphin_ui::global_hud::settings_panel::{
+        SettingsCategory, SettingsFocusZone, SettingsRow,
     };
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
@@ -1674,7 +1674,7 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
                             assert_eq!(
                                 panel.focus_rows(app),
-                                vec![GamepadSettingsRow::DeleteGameInPrefix(
+                                vec![SettingsRow::DeleteGameInPrefix(
                                     "SHARED".to_string(),
                                     "genshin".to_string(),
                                 )]

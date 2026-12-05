@@ -9,7 +9,6 @@ use dolphin_components::tokens::DesignTokens;
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
     LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, resolve_log_dir,
-    resolve_profile_dir,
 };
 use dolphin_ui::root_shell::RootShell;
 
@@ -39,11 +38,7 @@ fn profile_frontend_startup_baseline() {
         let navigation = cx.new(|_| NavigationEntity::new());
         let library = cx.new(|_| LibraryEntity::new());
         let queue = cx.new(|_| QueueUiEntity::new());
-        let session_state = create_configured_session_state(
-            resolve_log_dir(),
-            resolve_profile_dir(),
-            "LinuxBackend",
-        );
+        let session_state = create_configured_session_state(resolve_log_dir(), "LinuxBackend");
         let session = cx.new(|_| SessionEntity(session_state));
         let t_entities = t_entities_0.elapsed();
 

@@ -7,8 +7,7 @@ use dolphin_domain::{
     JobProgressSample, NativeProtonStatus, QueueJob, QueueSnapshot, RunningState, TelemetrySample,
 };
 use dolphin_ui::entities::{
-    LibraryEntity, LibraryState, PRESET_AVATAR_PATHS, ProfileAvatar, QueueState, QueueUiEntity,
-    SessionEntity, SessionState, UserProfile, UserProfileStore,
+    LibraryEntity, LibraryState, QueueState, QueueUiEntity, SessionEntity, SessionState,
 };
 
 fn walk_rs_files(dir: &Path) -> Vec<PathBuf> {
@@ -226,7 +225,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
 }
 
 #[test]
-fn configured_session_state_initializes_log_file_and_loads_user_profile() {
+fn configured_session_state_initializes_log_file() {
     struct TempCleanup(Vec<PathBuf>);
     impl Drop for TempCleanup {
         fn drop(&mut self) {
@@ -246,24 +245,11 @@ fn configured_session_state_initializes_log_file_and_loads_user_profile() {
         nanos
     ));
     let log_dir = base.join("logs");
-    let profile_dir = base.join("profile");
     let _cleanup = TempCleanup(vec![base]);
 
-    let store = UserProfileStore::new(profile_dir.clone());
-    let custom_profile = UserProfile {
-        display_name: "Budi".to_string(),
-        avatar: ProfileAvatar::EmbeddedPreset(PRESET_AVATAR_PATHS[0].to_string()),
-    };
-    store.save(&custom_profile).expect("save custom user profile");
+    let mut session =
+        dolphin_app::create_configured_session_state(log_dir.clone(), "LinuxBackend");
 
-    let mut session = dolphin_app::create_configured_session_state(
-        log_dir.clone(),
-        profile_dir.clone(),
-        "LinuxBackend",
-    );
-
-    assert_eq!(session.user_profile.display_name, "Budi");
-    assert_eq!(session.user_profile.avatar, custom_profile.avatar);
     assert_eq!(session.log_dir_path(), log_dir);
 
     let logger = session.file_logger().expect("session file logger attached");

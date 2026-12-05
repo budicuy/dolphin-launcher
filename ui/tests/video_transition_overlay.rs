@@ -8,9 +8,7 @@ use gpui::{AnyWindowHandle, App, AppContext, WindowOptions};
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::tokens::DesignTokens;
 use dolphin_gamepad::GamepadCommand;
-use dolphin_ui::entities::{
-    LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity, UserProfileStore,
-};
+use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use dolphin_ui::root_shell::RootShell;
 use dolphin_video_player::{MODE_BLUR_IN, MODE_BLUR_OUT, STARTUP_BLUR_OUT, VideoOverlayPhase};
 
@@ -50,8 +48,6 @@ fn open_test_root_shell(
     let lib_w = library.clone();
     let queue_w = queue.clone();
     let sess_w = session.clone();
-    let temp_dir = tempfile::tempdir().expect("temp profile dir");
-    let profile_store = UserProfileStore::new(temp_dir.keep());
 
     let root_window = cx
         .open_window(WindowOptions::default(), move |_window, cx| {
@@ -62,7 +58,6 @@ fn open_test_root_shell(
                     lib_w,
                     queue_w,
                     sess_w,
-                    profile_store,
                     allow_startup_video,
                     cx,
                 );
