@@ -14,6 +14,11 @@ use crate::ops::download_ops::{
 use crate::*;
 
 impl LinuxBackend {
+    #[doc(hidden)]
+    pub fn test_ensure_endfield_runtime_for_launch(&self) -> BackendFuture<Result<bool, BackendError>> {
+        self.bridge(|inner| async move { ensure_endfield_runtime_for_launch(&inner).await })
+    }
+
     pub(crate) fn trigger_game_action_impl(
         &self,
         install_id: &str,
@@ -358,25 +363,52 @@ impl LinuxBackend {
                 )));
             }
 
-            let bridge_target = if inst.game_id.eq_ignore_ascii_case("nte") {
-                prepare_nte_launcher_bridge(
-                    &inner.config.dirs.nte_launcher_dir(),
-                    Path::new(&inst.install_path),
-                    &raw_executable,
-                    &user_args,
-                )?
-            } else {
-                None
-            };
-
             let (executable, working_dir, args, tracked_child_exe) =
-                if let Some(bridge) = bridge_target {
-                    (
-                        bridge.executable,
-                        bridge.working_dir,
-                        bridge.args,
-                        Some(bridge.tracked_child_exe),
-                    )
+                if inst.game_id.eq_ignore_ascii_case("nte") {
+                    if let Some(bridge) = prepare_nte_launcher_bridge(
+                        &inner.config.dirs.nte_launcher_dir(),
+                        Path::new(&inst.install_path),
+                        &raw_executable,
+                        &user_args,
+                    )? {
+                        (
+                            bridge.executable,
+                            bridge.working_dir,
+                            bridge.args,
+                            Some(bridge.tracked_child_exe),
+                        )
+                    } else {
+                        let mut args = user_args;
+                        apply_dynamic_game_launch_args(
+                            &inst.game_id,
+                            &inst.executable_path,
+                            &inst.settings.wuwa_quality,
+                            &inst.selected_optional_packages,
+                            &mut args,
+                        );
+                        let working_dir = raw_executable
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .to_path_buf();
+                        (raw_executable, working_dir, args, None)
+                    }
+                } else if inst.game_id.eq_ignore_ascii_case("endfield")
+                    && is_endfield_main_exe(&raw_executable)
+                {
+                    ensure_endfield_runtime_for_launch(&inner).await?;
+                    if let Some(bridge) = prepare_endfield_launcher_bridge(
+                        &inner.config.dirs.endfield_launcher_dir(),
+                        &raw_executable,
+                        &user_args,
+                    )? {
+                        (bridge.executable, bridge.working_dir, bridge.args, None)
+                    } else {
+                        let working_dir = raw_executable
+                            .parent()
+                            .unwrap_or_else(|| Path::new("."))
+                            .to_path_buf();
+                        (raw_executable, working_dir, user_args, None)
+                    }
                 } else {
                     let mut args = user_args;
                     apply_dynamic_game_launch_args(
@@ -771,11 +803,163 @@ pub fn apply_shader_cache_env_vars(
     );
 }
 
+pub(crate) fn is_endfield_main_exe(executable_path: &Path) -> bool {
+    executable_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("endfield.exe"))
+}
+
+pub(crate) fn unix_path_to_wine_z_drive(path: &Path) -> Result<String, BackendError> {
+    let raw = path.to_str().ok_or_else(|| {
+        BackendError::Validation(format!(
+            "Path is not valid UTF-8 and cannot be converted to Wine Z: path: {}",
+            path.display()
+        ))
+    })?;
+    if raw.contains('\0') {
+        return Err(BackendError::Validation(
+            "Path contains NUL byte and cannot be converted to Wine Z: path".to_string(),
+        ));
+    }
+    if !raw.starts_with('/') {
+        return Err(BackendError::Validation(format!(
+            "Relative path cannot be converted to Wine Z: path: {raw}"
+        )));
+    }
+    Ok(format!("z:{}", raw.replace('/', "\\")))
+}
+
+#[derive(Debug)]
+pub(crate) struct EndfieldBridgeLaunchTarget {
+    pub executable: PathBuf,
+    pub working_dir: PathBuf,
+    pub args: Vec<String>,
+}
+
+pub(crate) fn prepare_endfield_launcher_bridge(
+    endfield_launcher_dir: &Path,
+    executable_path: &Path,
+    user_args: &[String],
+) -> Result<Option<EndfieldBridgeLaunchTarget>, BackendError> {
+    if !is_endfield_main_exe(executable_path) {
+        return Ok(None);
+    }
+
+    let bridge_exe =
+        endfield_launcher_dir.join(crate::game_cdn::endfield_launcher::ENDFIELD_BRIDGE_EXE_NAME);
+    let games_exe =
+        endfield_launcher_dir.join(crate::game_cdn::endfield_launcher::ENDFIELD_GAMES_EXE_NAME);
+
+    let bridge_ok = std::fs::metadata(&bridge_exe).is_ok_and(|m| m.is_file());
+    let games_ok = std::fs::metadata(&games_exe).is_ok_and(|m| m.is_file());
+    if !bridge_ok || !games_ok {
+        return Err(BackendError::Validation(format!(
+            "Arknights: Endfield launch runtime is missing in {} (expected {} and {}). Run Verify & Repair or check your internet connection.",
+            endfield_launcher_dir.display(),
+            crate::game_cdn::endfield_launcher::ENDFIELD_BRIDGE_EXE_NAME,
+            crate::game_cdn::endfield_launcher::ENDFIELD_GAMES_EXE_NAME,
+        )));
+    }
+
+    let abs_games = std::path::absolute(&games_exe).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed resolving absolute path for {}: {e}",
+            games_exe.display()
+        ))
+    })?;
+    let norm_games = dolphin_storage::normalize_path(&abs_games);
+    let z_games_exe = unix_path_to_wine_z_drive(&norm_games)?;
+
+    let abs_endfield = std::path::absolute(executable_path).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed resolving absolute path for {}: {e}",
+            executable_path.display()
+        ))
+    })?;
+    let norm_endfield = dolphin_storage::normalize_path(&abs_endfield);
+    let z_endfield_exe = unix_path_to_wine_z_drive(&norm_endfield)?;
+
+    let mut args = Vec::with_capacity(4 + if user_args.is_empty() { 0 } else { 1 + user_args.len() });
+    args.push("--parent".to_string());
+    args.push(z_games_exe);
+    args.push("--game".to_string());
+    args.push(z_endfield_exe);
+    if !user_args.is_empty() {
+        args.push("--".to_string());
+        args.extend(user_args.iter().cloned());
+    }
+
+    let working_dir = executable_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+
+    Ok(Some(EndfieldBridgeLaunchTarget {
+        executable: bridge_exe,
+        working_dir,
+        args,
+    }))
+}
+
+pub(crate) async fn ensure_endfield_runtime_for_launch(
+    inner: &Arc<LinuxBackendInner>,
+) -> Result<bool, BackendError> {
+    let endfield_dir = inner.config.dirs.endfield_launcher_dir();
+    let dir_fast = endfield_dir.clone();
+    let ready_fast = tokio::task::spawn_blocking(move || {
+        crate::game_cdn::endfield_launcher::is_endfield_runtime_ready(&dir_fast)
+    })
+    .await
+    .map_err(|e| BackendError::Runtime(format!("Endfield runtime readiness check failed: {e}")))?;
+    if ready_fast {
+        return Ok(false);
+    }
+
+    let _guard = inner.endfield_runtime_lock.lock().await;
+    let dir_double = endfield_dir.clone();
+    let ready_double = tokio::task::spawn_blocking(move || {
+        crate::game_cdn::endfield_launcher::is_endfield_runtime_ready(&dir_double)
+    })
+    .await
+    .map_err(|e| BackendError::Runtime(format!("Endfield runtime readiness check failed: {e}")))?;
+    if ready_double {
+        return Ok(false);
+    }
+
+    inner.emit(BackendEvent::info_toast(
+        "Preparing Arknights: Endfield launch runtime...".to_string(),
+    ));
+
+    match crate::game_cdn::endfield_launcher::sync_endfield_launcher_runtime(
+        &inner.http,
+        &endfield_dir,
+        &inner.endfield_runtime_sources,
+        false,
+        || false,
+        |_, _| {},
+    )
+    .await
+    {
+        Ok(crate::game_cdn::endfield_launcher::EndfieldRuntimeSyncOutcome::Completed(report)) => {
+            Ok(report.games_exe_downloaded || report.bridge_exe_updated)
+        }
+        Ok(crate::game_cdn::endfield_launcher::EndfieldRuntimeSyncOutcome::Interrupted) => Err(
+            BackendError::Runtime("Endfield runtime preparation was interrupted".to_string()),
+        ),
+        Err(err) => Err(err),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{apply_dynamic_game_launch_args, prepare_nte_launcher_bridge};
+    use super::{
+        apply_dynamic_game_launch_args, prepare_endfield_launcher_bridge,
+        prepare_nte_launcher_bridge, unix_path_to_wine_z_drive,
+    };
     use dolphin_domain::BackendError;
     use std::fs;
+    use std::path::Path;
 
     #[test]
     fn wuwa_injects_sd() {
@@ -1021,5 +1205,115 @@ mod tests {
         let res = prepare_nte_launcher_bridge(&nte_launcher_dir, &install_dir, &custom_exe, &[])
             .expect("custom executable should not error");
         assert!(res.is_none());
+    }
+
+    #[test]
+    fn unix_path_to_wine_z_drive_converts_and_rejects_invalid_paths() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(
+            unix_path_to_wine_z_drive(Path::new("/games/Endfield.exe")).expect("standard path"),
+            r"z:\games\Endfield.exe"
+        );
+        assert_eq!(
+            unix_path_to_wine_z_drive(Path::new("/home/user/My Games/Arknights Endfield/Endfield.exe"))
+                .expect("path with spaces"),
+            r"z:\home\user\My Games\Arknights Endfield\Endfield.exe"
+        );
+
+        assert!(matches!(
+            unix_path_to_wine_z_drive(Path::new("games/Endfield.exe")),
+            Err(BackendError::Validation(_))
+        ));
+        assert!(matches!(
+            unix_path_to_wine_z_drive(Path::new("/games/\0Endfield.exe")),
+            Err(BackendError::Validation(_))
+        ));
+        let non_utf8 = Path::new(OsStr::from_bytes(b"/games/\xff/Endfield.exe"));
+        assert!(matches!(
+            unix_path_to_wine_z_drive(non_utf8),
+            Err(BackendError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn prepare_endfield_bridge_builds_args_normalizes_dotdot_and_isolates_user_args() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let endfield_dir = tmp.path().join("runtime/endfield-launcher");
+        fs::create_dir_all(&endfield_dir).expect("create endfield dir");
+        fs::write(
+            endfield_dir.join(crate::game_cdn::endfield_launcher::ENDFIELD_BRIDGE_EXE_NAME),
+            b"bridge",
+        )
+        .expect("write bridge");
+        fs::write(
+            endfield_dir.join(crate::game_cdn::endfield_launcher::ENDFIELD_GAMES_EXE_NAME),
+            b"games",
+        )
+        .expect("write games");
+
+        let game_dir = tmp.path().join("games/endfield");
+        fs::create_dir_all(game_dir.join("sub")).expect("create game sub dir");
+        let exe_with_dotdot = game_dir.join("sub/../Endfield.exe");
+        fs::write(game_dir.join("Endfield.exe"), b"game").expect("write Endfield.exe");
+
+        // Without user_args
+        let target_no_args = prepare_endfield_launcher_bridge(&endfield_dir, &exe_with_dotdot, &[])
+            .expect("bridge without user_args")
+            .expect("Endfield.exe should return Some(target)");
+
+        assert_eq!(
+            target_no_args.executable,
+            endfield_dir.join(crate::game_cdn::endfield_launcher::ENDFIELD_BRIDGE_EXE_NAME)
+        );
+        assert_eq!(target_no_args.args.len(), 4);
+        assert_eq!(target_no_args.args[0], "--parent");
+        assert!(target_no_args.args[1].starts_with(r"z:\"));
+        assert!(target_no_args.args[1].ends_with(r"\Games.exe"));
+        assert!(!target_no_args.args[1].contains(".."));
+        assert_eq!(target_no_args.args[2], "--game");
+        assert!(target_no_args.args[3].starts_with(r"z:\"));
+        assert!(target_no_args.args[3].ends_with(r"\Endfield.exe"));
+        assert!(
+            !target_no_args.args[3].contains(".."),
+            "dotdot segment must be collapsed: {}",
+            target_no_args.args[3]
+        );
+
+        // With user_args including --parent injection attempt
+        let user_args = vec![
+            "-popupwindow".to_string(),
+            "--parent".to_string(),
+            "evil.exe".to_string(),
+        ];
+        let target_with_args =
+            prepare_endfield_launcher_bridge(&endfield_dir, &exe_with_dotdot, &user_args)
+                .expect("bridge with user_args")
+                .expect("Endfield.exe should return Some(target)");
+
+        assert_eq!(target_with_args.args.len(), 8);
+        assert_eq!(target_with_args.args[4], "--");
+        assert_eq!(
+            &target_with_args.args[5..],
+            &["-popupwindow", "--parent", "evil.exe"]
+        );
+    }
+
+    #[test]
+    fn prepare_endfield_bridge_skips_custom_exe_and_errors_when_runtime_missing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let endfield_dir = tmp.path().join("runtime/endfield-launcher");
+        fs::create_dir_all(&endfield_dir).expect("create empty endfield dir");
+
+        let custom_exe = tmp.path().join("games/endfield/CustomTool.exe");
+        let res = prepare_endfield_launcher_bridge(&endfield_dir, &custom_exe, &[])
+            .expect("custom exe should return Ok(None)");
+        assert!(res.is_none());
+
+        let main_exe = tmp.path().join("games/endfield/Endfield.exe");
+        let err = prepare_endfield_launcher_bridge(&endfield_dir, &main_exe, &[])
+            .expect_err("missing runtime must fail");
+        assert!(matches!(err, BackendError::Validation(_)));
     }
 }
