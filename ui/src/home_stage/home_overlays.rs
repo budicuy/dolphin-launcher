@@ -2,12 +2,11 @@
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Task, Window, div, img,
-    relative, svg,
+    App, AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, StyledImage, Window,
+    div, img, relative, svg,
 };
 pub use dolphin_app_state::{
     format_bytes, format_bytes_compact, format_gb, format_speed, format_speed_bps,
@@ -15,7 +14,7 @@ pub use dolphin_app_state::{
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::ThemeExt;
-use dolphin_components::button::{Button, ButtonSize, ButtonTone};
+use dolphin_components::button::ButtonTone;
 use dolphin_components::tokens::DesignTokens;
 use dolphin_components::{TooltipPlacement, TooltipWrapper};
 use dolphin_domain::{
@@ -33,8 +32,12 @@ use dolphin_ui_sfx::UiSfxKind;
 
 use crate::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use crate::render_game_icon_badge;
-
-const UP_TO_DATE_FEEDBACK_DURATION: Duration = Duration::from_secs(3);
+use crate::shared_actions::{
+    CheckUpdateButtonVariant, CheckUpdateTracker, HideToTrayButtonVariant,
+    PrimaryActionButtonVariant, is_check_update_disabled, render_check_update_button,
+    render_hide_to_tray_button, render_primary_action_button, spawn_check_update,
+    trigger_hide_to_tray,
+};
 
 pub struct HomeOverlaysView {
     backend: Arc<dyn LauncherBackend>,
@@ -43,10 +46,7 @@ pub struct HomeOverlaysView {
     queue: Entity<QueueUiEntity>,
     session: Entity<SessionEntity>,
     check_update_tooltip: Entity<TooltipWrapper>,
-    is_checking_update: bool,
-    checking_update_install_id: Option<InstallId>,
-    up_to_date_install_id: Option<InstallId>,
-    up_to_date_reset_task: Option<Task<()>>,
+    check_update: CheckUpdateTracker,
     is_launch_pending: bool,
 }
 
@@ -61,20 +61,7 @@ impl HomeOverlaysView {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&library, |this, lib, cx| {
-            if let Some(ref up_id) = this.up_to_date_install_id {
-                let now_has_update = lib
-                    .read(cx)
-                    .installs
-                    .iter()
-                    .find(|c| &c.id == up_id)
-                    .is_some_and(|c| {
-                        dolphin_domain::is_update_available(&c.installed_version, &c.latest_version)
-                    });
-                if now_has_update {
-                    this.up_to_date_install_id = None;
-                    this.up_to_date_reset_task = None;
-                }
-            }
+            this.check_update.clear_up_to_date_if_updated(lib.read(cx));
             this.check_update_tooltip.update(cx, |_, cx| cx.notify());
             cx.notify();
         })
@@ -89,8 +76,7 @@ impl HomeOverlaysView {
         cx.observe(&session, |this, sess, cx| {
             if sess.read(cx).running_state != RunningState::Idle {
                 this.is_launch_pending = false;
-                this.up_to_date_install_id = None;
-                this.up_to_date_reset_task = None;
+                this.check_update.clear_up_to_date();
             }
             this.check_update_tooltip.update(cx, |_, cx| cx.notify());
             cx.notify();
@@ -111,14 +97,7 @@ impl HomeOverlaysView {
                     let Some(view) = weak_view.upgrade() else {
                         return div().into_any_element();
                     };
-                    let (
-                        is_checking_update,
-                        is_launch_pending,
-                        install_id,
-                        is_downloading,
-                        is_queued,
-                        running,
-                    ) = {
+                    let (is_checking, is_launch_pending, install_id, btn_type, running) = {
                         let this = view.read(cx);
                         let lib = this.library.read(cx);
                         let queue = this.queue.read(cx);
@@ -126,80 +105,47 @@ impl HomeOverlaysView {
                         if let Some(card) = lib.active_install() {
                             let action_state =
                                 resolve_active_action_state(card, None, None, queue);
-                            let is_downloading = matches!(
-                                action_state.button_type,
-                                ButtonType::Pause | ButtonType::Resume
-                            );
-                            let is_queued = action_state.button_type == ButtonType::Queued;
-                            let running = sess.running_state;
                             (
-                                this.is_checking_update,
+                                this.check_update.is_checking(),
                                 this.is_launch_pending,
                                 Some(card.id.clone()),
-                                is_downloading,
-                                is_queued,
-                                running,
+                                action_state.button_type,
+                                sess.running_state,
                             )
                         } else {
                             (
-                                this.is_checking_update,
+                                this.check_update.is_checking(),
                                 this.is_launch_pending,
                                 None,
-                                false,
-                                false,
+                                ButtonType::Launch,
                                 RunningState::Idle,
                             )
                         }
                     };
 
-                    let disabled = is_checking_update
-                        || is_launch_pending
-                        || is_downloading
-                        || is_queued
-                        || running != RunningState::Idle
-                        || install_id.is_none();
-
-                    let mut btn = div()
-                        .id("action_bar_check_update_btn")
-                        .size(t.scale.control_height_lg())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(t.colors.bg_surface_elevated)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .rounded(t.radius.md)
-                        .child(
-                            svg()
-                                .path("icons/refresh.svg")
-                                .size(t.scale.icon_md())
-                                .text_color(if disabled {
-                                    t.colors.text_muted
-                                } else {
-                                    t.colors.text_primary
-                                }),
+                    let disabled = install_id.is_none()
+                        || is_check_update_disabled(
+                            is_checking,
+                            is_launch_pending,
+                            btn_type,
+                            running,
                         );
 
-                    if disabled {
-                        btn = btn.cursor_default();
-                    } else {
-                        let view_for_click = view.clone();
-                        let target_id = install_id.unwrap_or_default();
-                        btn = btn
-                            .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(t.colors.bg_surface_hover)
-                                    .border_color(t.colors.border_focus)
-                            })
-                            .on_click(move |_, _, cx| {
-                                let target_id = target_id.clone();
-                                view_for_click.update(cx, |this, cx| {
-                                    this.start_check_update(target_id, cx);
-                                });
+                    let view_for_click = view.clone();
+                    let target_id = install_id.unwrap_or_default();
+                    render_check_update_button(
+                        "action_bar_check_update_btn",
+                        is_checking,
+                        disabled,
+                        CheckUpdateButtonVariant::ClassicIconOnly,
+                        move |_, cx| {
+                            let target_id = target_id.clone();
+                            view_for_click.update(cx, |this, cx| {
+                                this.start_check_update(target_id, cx);
                             });
-                    }
-
-                    btn.into_any_element()
+                        },
+                        &t,
+                    )
                 },
                 "Check Update",
             )
@@ -213,10 +159,7 @@ impl HomeOverlaysView {
             queue,
             session,
             check_update_tooltip,
-            is_checking_update: false,
-            checking_update_install_id: None,
-            up_to_date_install_id: None,
-            up_to_date_reset_task: None,
+            check_update: CheckUpdateTracker::new(),
             is_launch_pending: false,
         }
     }
@@ -499,28 +442,14 @@ impl HomeOverlaysView {
         action_state: &ActiveActionState,
         running_state: RunningState,
     ) -> PrimaryButtonPresentation {
-        let base = primary_button_presentation(
+        self.check_update.resolve_primary_presentation(
+            &card.id,
             action_state.button_type,
             running_state,
             action_state.is_pausing,
             action_state.progress,
-        );
-        let is_checking_or_preparing = self.checking_update_install_id.as_deref()
-            == Some(card.id.as_str())
-            || (action_state.button_type == ButtonType::Launch
-                && (running_state == RunningState::Preparing
-                    || (self.is_launch_pending && running_state == RunningState::Idle)));
-        let overlay = if is_checking_or_preparing {
-            PrimaryActionOverlay::CheckingUpdate
-        } else if self.up_to_date_install_id.as_deref() == Some(card.id.as_str())
-            && action_state.button_type == ButtonType::Launch
-            && running_state == RunningState::Idle
-        {
-            PrimaryActionOverlay::UpToDate
-        } else {
-            PrimaryActionOverlay::Normal
-        };
-        apply_primary_action_overlay(base, overlay)
+            self.is_launch_pending,
+        )
     }
 
     fn render_action_bar(
@@ -689,56 +618,41 @@ impl HomeOverlaysView {
             buttons_row = buttons_row.child(self.check_update_tooltip.clone());
         }
 
-        let icon_color = if presentation.disabled {
-            t.colors.text_muted
-        } else {
-            match presentation.tone {
-                ButtonTone::Yellow => t.colors.text_on_bright,
-                ButtonTone::Muted => t.colors.text_secondary,
-                _ => t.colors.text_on_accent,
-            }
-        };
-
         let id_primary = install_id;
         let job_id_opt = action_state.active_job_id.clone();
         let planned_action = presentation.action;
+        let primary_entity = cx.entity();
 
-        let primary_btn = Button::new(presentation.label)
-            .id("action_bar_primary_btn")
-            .tone(presentation.tone)
-            .size(ButtonSize::Lg)
-            .full_width(true)
-            .disabled(presentation.disabled)
-            .icon(
-                svg()
-                    .path(presentation.icon_path)
-                    .size(t.scale.icon_sm())
-                    .text_color(icon_color),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
+        let primary_btn = render_primary_action_button(
+            Some(ElementId::Name("action_bar_primary_btn".into())),
+            presentation.label,
+            presentation.tone,
+            Some(presentation.icon_path),
+            presentation.disabled,
+            PrimaryActionButtonVariant::Classic { full_width: true },
+            move |_, cx| {
                 let Some(action) = planned_action else {
                     return;
                 };
-                this.execute_primary_action(&id_primary, action, job_id_opt.clone(), cx);
-            }));
+                let id_primary = id_primary.clone();
+                let job_id_opt = job_id_opt.clone();
+                primary_entity.update(cx, |this, cx| {
+                    this.execute_primary_action(&id_primary, action, job_id_opt, cx);
+                });
+            },
+            &t,
+        );
 
         if should_show_hide_to_tray_button(action_state.button_type, running_state, after_launch) {
-            let hide_tray_btn = Button::secondary("Hide to Tray")
-                .id("action_bar_hide_tray_btn")
-                .size(ButtonSize::Lg)
-                .icon(
-                    svg()
-                        .path("icons/tray.svg")
-                        .size(t.scale.icon_sm())
-                        .text_color(t.colors.text_primary),
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    crate::play_ui_sfx(cx, UiSfxKind::Back);
-                    this.session.update(cx, |sess, cx| {
-                        sess.request_hide_to_tray();
-                        cx.notify();
-                    });
-                }));
+            let sess_tray = self.session.clone();
+            let hide_tray_btn = render_hide_to_tray_button(
+                "action_bar_hide_tray_btn",
+                HideToTrayButtonVariant::Classic,
+                move |_, cx| {
+                    trigger_hide_to_tray(&sess_tray, cx);
+                },
+                &t,
+            );
             buttons_row = buttons_row.child(hide_tray_btn);
         }
 
@@ -752,77 +666,28 @@ impl HomeOverlaysView {
     }
 
     fn start_check_update(&mut self, target_id: InstallId, cx: &mut Context<Self>) -> bool {
-        if self.is_checking_update || self.is_launch_pending {
+        if self.check_update.is_checking() || self.is_launch_pending {
             return false;
         }
         crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-        self.is_checking_update = true;
-        self.checking_update_install_id = Some(target_id.clone());
-        self.up_to_date_install_id = None;
-        self.up_to_date_reset_task = None;
+        self.check_update.begin(target_id.clone());
         self.check_update_tooltip.update(cx, |_, cx| cx.notify());
         cx.notify();
 
-        let backend = Arc::clone(&self.backend);
-        let session = self.session.clone();
-        let tooltip = self.check_update_tooltip.clone();
         let checked_id = target_id.clone();
-        let task = cx.background_executor().spawn(async move {
-            backend
-                .trigger_game_action(&target_id, GameAction::CheckUpdate)
-                .await
-        });
-        cx.spawn(async move |weak_self, cx| {
-            let result = task.await;
-            let succeeded = match result {
-                Ok(()) => true,
-                Err(err) => {
-                    session.update(cx, |sess, cx| {
-                        sess.push_toast(err.to_string(), true);
-                        cx.notify();
-                    });
-                    false
-                }
-            };
-            let _ = weak_self.update(cx, |this, cx| {
-                this.is_checking_update = false;
-                this.checking_update_install_id = None;
-                if succeeded {
-                    let already_marked_update = this
-                        .library
-                        .read(cx)
-                        .installs
-                        .iter()
-                        .find(|c| c.id == checked_id)
-                        .is_some_and(|c| {
-                            dolphin_domain::is_update_available(
-                                &c.installed_version,
-                                &c.latest_version,
-                            )
-                        });
-                    if !already_marked_update {
-                        this.up_to_date_install_id = Some(checked_id.clone());
-                        let reset_id = checked_id.clone();
-                        this.up_to_date_reset_task = Some(cx.spawn(async move |weak_view, cx| {
-                            cx.background_executor()
-                                .timer(UP_TO_DATE_FEEDBACK_DURATION)
-                                .await;
-                            let _ = weak_view.update(cx, |view, cx| {
-                                if view.up_to_date_install_id.as_deref() == Some(reset_id.as_str())
-                                {
-                                    view.up_to_date_install_id = None;
-                                    view.up_to_date_reset_task = None;
-                                    cx.notify();
-                                }
-                            });
-                        }));
-                    }
-                }
+        spawn_check_update(
+            Arc::clone(&self.backend),
+            self.session.clone(),
+            target_id,
+            cx,
+            move |this, succeeded, cx| {
+                let library = this.library.clone();
+                this.check_update
+                    .finish(&checked_id, succeeded, &library, cx, |v| &mut v.check_update);
+                this.check_update_tooltip.update(cx, |_, cx| cx.notify());
                 cx.notify();
-            });
-            tooltip.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
+            },
+        );
         true
     }
 
@@ -849,13 +714,12 @@ impl HomeOverlaysView {
                 });
             }
             (GameAction::Launch, _) => {
-                if self.is_launch_pending || self.is_checking_update {
+                if self.is_launch_pending || self.check_update.is_checking() {
                     return;
                 }
                 crate::play_ui_sfx(cx, UiSfxKind::Play);
                 self.is_launch_pending = true;
-                self.up_to_date_install_id = None;
-                self.up_to_date_reset_task = None;
+                self.check_update.clear_up_to_date();
                 self.check_update_tooltip.update(cx, |_, cx| cx.notify());
                 cx.notify();
 
@@ -972,17 +836,13 @@ impl HomeOverlaysView {
     /// Returns `false` safely without panicking when no installed game is active
     /// or when update checking is disabled by active download/queue/running state.
     pub fn trigger_check_update(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.is_checking_update || self.is_launch_pending {
+        if self.check_update.is_checking() || self.is_launch_pending {
             return false;
         }
         let Some(card) = self.library.read(cx).active_install().cloned() else {
             return false;
         };
         let action_state = resolve_active_action_state(&card, None, None, self.queue.read(cx));
-        let is_downloading = matches!(
-            action_state.button_type,
-            ButtonType::Pause | ButtonType::Resume
-        );
         let is_queued = self
             .queue
             .read(cx)
@@ -991,7 +851,14 @@ impl HomeOverlaysView {
             .iter()
             .any(|j| j.install_id == card.id);
         let running = self.session.read(cx).running_state;
-        if is_downloading || is_queued || running != RunningState::Idle {
+        if is_queued
+            || is_check_update_disabled(
+                self.check_update.is_checking(),
+                self.is_launch_pending,
+                action_state.button_type,
+                running,
+            )
+        {
             return false;
         }
         self.start_check_update(card.id, cx)
@@ -1119,17 +986,22 @@ impl Render for HomeOverlaysView {
             } else {
                 let nav_dl = self.navigation.clone();
                 let gid_dl = cat_entry.id.clone();
-                Button::primary("Download")
-                    .size(ButtonSize::Lg)
-                    .tone(ButtonTone::Blue)
-                    .on_click(move |_, _, cx| {
+                render_primary_action_button(
+                    None,
+                    "Download",
+                    ButtonTone::Blue,
+                    None,
+                    false,
+                    PrimaryActionButtonVariant::Classic { full_width: false },
+                    move |_, cx| {
                         crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         let gid = gid_dl.clone();
                         NavigationEntity::update_and_notify(&nav_dl, cx, |nav| {
                             nav.open_popup(ActivePopup::DownloadGame { game_id: gid });
                         });
-                    })
-                    .into_any_element()
+                    },
+                    &t,
+                )
             };
 
             let bottom_row = div()

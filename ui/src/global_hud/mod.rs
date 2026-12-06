@@ -33,8 +33,8 @@ use self::drawers::{
     render_downloads_drawer, render_notifications_drawer, render_settings_drawer,
 };
 use self::top_bar::{
-    compute_download_ring_progress, pending_download_count, render_top_right_badges,
-    total_settings_update_badge_count,
+    GITHUB_REPO_URL, compute_download_ring_progress, pending_download_count,
+    render_top_right_badges, total_settings_update_badge_count,
 };
 
 /// Active overlay drawer managed by [`GlobalHud`].
@@ -416,6 +416,7 @@ impl Render for GlobalHud {
         let hud_dl = cx.entity();
         let hud_set = cx.entity();
         let hud_notif = cx.entity();
+        let hud_github = cx.entity();
 
         let has_drawer = self.active_drawer.is_some() || self.closing_drawer.is_some();
 
@@ -464,6 +465,19 @@ impl Render for GlobalHud {
                         }
                         this.toggle_drawer(GlobalDrawer::Notifications, cx);
                     });
+                },
+                move |_, cx| {
+                    let blocked = hud_github.read(cx);
+                    if blocked.interactions_blocked
+                        || blocked.active_drawer.is_some()
+                        || blocked.closing_drawer.is_some()
+                    {
+                        return;
+                    }
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    let _ = std::process::Command::new("xdg-open")
+                        .arg(GITHUB_REPO_URL)
+                        .spawn();
                 },
                 &t,
             ));

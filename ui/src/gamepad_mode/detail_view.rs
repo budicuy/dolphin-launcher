@@ -1,8 +1,8 @@
 use gpui::prelude::FluentBuilder;
 use gpui::{
     div, ease_out_quint, img, linear_color_stop, linear_gradient, relative, svg, Animation,
-    AnimationExt, AnyElement, ColorExt, Entity, ImageSource, InteractiveElement, IntoElement,
-    ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
+    AnimationExt, AnyElement, ColorExt, ElementId, Entity, ImageSource, InteractiveElement,
+    IntoElement, ObjectFit, ParentElement, StatefulInteractiveElement, Styled, StyledImage,
 };
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::{ButtonTone, ButtonType};
@@ -11,6 +11,10 @@ use dolphin_home_stage::PrimaryButtonPresentation;
 
 use crate::assets::CachedImageHandle;
 use crate::popups::game_settings::GameSettingsModal;
+use crate::shared_actions::{
+    CheckUpdateButtonVariant, HideToTrayButtonVariant, PrimaryActionButtonVariant,
+    render_check_update_button, render_hide_to_tray_button, render_primary_action_button,
+};
 
 use super::home_carousel::CardRect;
 use super::overview_tab::{render_overview_tab, OverviewViewModel};
@@ -420,236 +424,60 @@ pub fn render_detail_view(
                                     props.is_installed,
                                     props.button_type,
                                 ) {
-                                    let (cta_bg, cta_hover, cta_fg) =
-                                        match props.cta_presentation.tone {
-                                            ButtonTone::Danger => (
-                                                t.colors.danger,
-                                                t.colors.danger_hover,
-                                                t.colors.text_on_accent,
-                                            ),
-                                            ButtonTone::Green => (
-                                                t.colors.action_update,
-                                                t.colors.action_update,
-                                                t.colors.text_on_accent,
-                                            ),
-                                            ButtonTone::Blue => (
-                                                t.colors.action_download,
-                                                t.colors.action_download,
-                                                t.colors.text_on_accent,
-                                            ),
-                                            ButtonTone::Amber => (
-                                                t.colors.action_resume,
-                                                t.colors.action_resume,
-                                                t.colors.text_on_accent,
-                                            ),
-                                            ButtonTone::Yellow => (
-                                                t.colors.action_pause,
-                                                t.colors.action_pause,
-                                                t.colors.text_on_bright,
-                                            ),
-                                            ButtonTone::Muted => (
-                                                t.colors.action_queued,
-                                                t.colors.action_queued,
-                                                t.colors.text_on_accent,
-                                            ),
-                                            ButtonTone::Primary
-                                            | ButtonTone::Secondary
-                                            | ButtonTone::Ghost => (
-                                                t.colors.accent_primary,
-                                                t.colors.accent_hover,
-                                                t.colors.text_on_accent,
-                                            ),
-                                        };
-                                    div()
-                                        .id("gamepad-detail-primary-cta")
-                                        .min_w(t.scale.hud_action_btn_min_width())
-                                        .px(t.scale.space_xl())
-                                        .py(t.scale.space_md())
-                                        .rounded(t.radius.md)
-                                        .border_2()
-                                        .border_color(if primary_focused {
-                                            t.colors.border_focus
-                                        } else {
-                                            t.colors.transparent
-                                        })
-                                        .bg(cta_bg)
-                                        .when(primary_focused, |d| {
-                                            d.shadow(crate::gamepad::focus_glow_shadow(t))
-                                        })
-                                        .when(!props.cta_presentation.disabled && !is_animating, |d| {
-                                            d.cursor_pointer()
-                                                .hover(move |s| s.bg(cta_hover))
-                                                .on_click(move |_, window, cx| {
-                                                    on_primary_cta(window, cx)
-                                                })
-                                        })
-                                        .when(props.cta_presentation.disabled, |d| d.opacity(0.65))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(t.scale.space_sm())
-                                        .child(
-                                            svg()
-                                                .path(props.cta_presentation.icon_path)
-                                                .size(t.scale.icon_sm())
-                                                .text_color(cta_fg),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(cta_fg)
-                                                .child(props.cta_presentation.label.clone()),
-                                        )
-                                        .into_any_element()
+                                    render_primary_action_button(
+                                        Some(ElementId::Name("gamepad-detail-primary-cta".into())),
+                                        props.cta_presentation.label.clone(),
+                                        props.cta_presentation.tone,
+                                        Some(props.cta_presentation.icon_path),
+                                        props.cta_presentation.disabled,
+                                        PrimaryActionButtonVariant::Gamepad {
+                                            focused: primary_focused,
+                                            interactive: !is_animating,
+                                        },
+                                        on_primary_cta,
+                                        t,
+                                    )
                                 } else {
-                                    div()
-                                        .id("gamepad-detail-install-cta")
-                                        .min_w(t.scale.hud_action_btn_min_width())
-                                        .px(t.scale.space_xl())
-                                        .py(t.scale.space_md())
-                                        .rounded(t.radius.md)
-                                        .border_2()
-                                        .border_color(if primary_focused {
-                                            t.colors.border_focus
-                                        } else {
-                                            t.colors.transparent
-                                        })
-                                        .bg(t.colors.accent_primary)
-                                        .when(primary_focused, |d| {
-                                            d.shadow(crate::gamepad::focus_glow_shadow(t))
-                                        })
-                                        .when(!is_animating, |d| {
-                                            d.cursor_pointer()
-                                                .hover(|s| s.bg(t.colors.accent_hover))
-                                                .on_click(move |_, window, cx| {
-                                                    on_primary_cta(window, cx)
-                                                })
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .gap(t.scale.space_sm())
-                                        .child(
-                                            svg()
-                                                .path("icons/download.svg")
-                                                .size(t.scale.icon_sm())
-                                                .text_color(t.colors.text_on_accent),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_base()
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(t.colors.text_on_accent)
-                                                .child("Install"),
-                                        )
-                                        .into_any_element()
+                                    render_primary_action_button(
+                                        Some(ElementId::Name("gamepad-detail-install-cta".into())),
+                                        "Install",
+                                        ButtonTone::Blue,
+                                        Some("icons/download.svg"),
+                                        false,
+                                        PrimaryActionButtonVariant::Gamepad {
+                                            focused: primary_focused,
+                                            interactive: !is_animating,
+                                        },
+                                        on_primary_cta,
+                                        t,
+                                    )
                                 })
                                 .when(props.is_installed && !props.is_local_game, |this| {
                                     let check_focused = props.show_focus_ring
                                         && props.focused_zone
                                             == Some(DetailFocusZone::ActionCheckUpdate);
-                                    let check_label = if props.is_checking_update {
-                                        "Checking..."
-                                    } else {
-                                        "Check Update"
-                                    };
-                                    this.child(
-                                        div()
-                                            .id("gamepad-detail-check-update-btn")
-                                            .px(t.scale.space_lg())
-                                            .py(t.scale.space_md())
-                                            .rounded(t.radius.md)
-                                            .bg(t.colors.bg_surface_elevated)
-                                            .border_2()
-                                            .border_color(if check_focused {
-                                                t.colors.border_focus
-                                            } else {
-                                                t.colors.border_subtle
-                                            })
-                                            .when(check_focused, |d| {
-                                                d.shadow(crate::gamepad::focus_glow_shadow(t))
-                                            })
-                                            .when(props.check_update_disabled, |d| d.opacity(0.55))
-                                            .when(
-                                                !props.check_update_disabled && !is_animating,
-                                                |d| {
-                                                    d.cursor_pointer()
-                                                        .hover(|s| {
-                                                            s.bg(t.colors.bg_surface_hover)
-                                                                .border_color(
-                                                                    t.colors.accent_primary,
-                                                                )
-                                                        })
-                                                        .on_click(move |_, window, cx| {
-                                                            on_check_update(window, cx)
-                                                        })
-                                                },
-                                            )
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(t.scale.space_sm())
-                                            .child(
-                                                svg()
-                                                    .path("icons/refresh.svg")
-                                                    .size(t.scale.icon_sm())
-                                                    .text_color(t.colors.text_primary),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(t.colors.text_primary)
-                                                    .child(check_label),
-                                            ),
-                                    )
+                                    this.child(render_check_update_button(
+                                        "gamepad-detail-check-update-btn",
+                                        props.is_checking_update,
+                                        props.check_update_disabled,
+                                        CheckUpdateButtonVariant::GamepadLabeled {
+                                            focused: check_focused,
+                                            interactive: !is_animating,
+                                        },
+                                        on_check_update,
+                                        t,
+                                    ))
                                 })
                                 .when(props.is_installed && props.show_hide_to_tray, |this| {
-                                    this.child(
-                                        div()
-                                            .id("gamepad-detail-hide-to-tray-btn")
-                                            .px(t.scale.space_lg())
-                                            .py(t.scale.space_md())
-                                            .rounded(t.radius.md)
-                                            .bg(t.colors.bg_surface_elevated)
-                                            .border_2()
-                                            .border_color(if secondary_focused {
-                                                t.colors.border_focus
-                                            } else {
-                                                t.colors.border_subtle
-                                            })
-                                            .when(secondary_focused, |d| {
-                                                d.shadow(crate::gamepad::focus_glow_shadow(t))
-                                            })
-                                            .when(!is_animating, |d| {
-                                                d.cursor_pointer()
-                                                    .hover(|s| {
-                                                        s.bg(t.colors.bg_surface_hover)
-                                                            .border_color(t.colors.accent_primary)
-                                                    })
-                                                    .on_click(move |_, window, cx| {
-                                                        on_hide_to_tray(window, cx)
-                                                    })
-                                            })
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .gap(t.scale.space_sm())
-                                            .child(
-                                                svg()
-                                                    .path("icons/tray.svg")
-                                                    .size(t.scale.icon_sm())
-                                                    .text_color(t.colors.text_primary),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_base()
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(t.colors.text_primary)
-                                                    .child("Hide to Tray"),
-                                            ),
-                                    )
+                                    this.child(render_hide_to_tray_button(
+                                        "gamepad-detail-hide-to-tray-btn",
+                                        HideToTrayButtonVariant::Gamepad {
+                                            focused: secondary_focused,
+                                            interactive: !is_animating,
+                                        },
+                                        on_hide_to_tray,
+                                        t,
+                                    ))
                                 })
                                 .when(
                                     should_show_import_button(

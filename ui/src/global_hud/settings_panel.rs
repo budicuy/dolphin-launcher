@@ -85,7 +85,7 @@ impl SettingsCategory {
     /// Short subtitle shown under the category header.
     pub const fn description(self) -> &'static str {
         match self {
-            Self::General => "Interface, audio cues, accent theme, and launch behavior.",
+            Self::General => "Interface, audio cues, and launch behavior.",
             Self::Downloads => "Concurrent workers, bandwidth limit, and background downloads.",
             Self::Storage => "Default game installation and Wine prefix directories.",
             Self::Proton => "Managed Wine/Proton runtime status and updates.",
@@ -120,7 +120,6 @@ pub enum SettingsRow {
     GamepadModeUi,
     UiSoundEffects,
     StartupVideo,
-    AccentTheme,
     AfterLaunch,
     SteamGridDbApiKey,
     DownloadWorkers,
@@ -143,8 +142,7 @@ impl SettingsRow {
     fn is_horizontal_control(&self) -> bool {
         matches!(
             self,
-            Self::AccentTheme
-                | Self::AfterLaunch
+            Self::AfterLaunch
                 | Self::DownloadWorkers
                 | Self::SpeedLimit
                 | Self::UpdateChannel
@@ -378,7 +376,6 @@ impl SettingsPanel {
                 SettingsRow::GamepadModeUi,
                 SettingsRow::UiSoundEffects,
                 SettingsRow::StartupVideo,
-                SettingsRow::AccentTheme,
                 SettingsRow::AfterLaunch,
                 SettingsRow::SteamGridDbApiKey,
             ],
@@ -685,18 +682,6 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) {
         match row {
-            SettingsRow::AccentTheme => {
-                let presets = DesignTokens::PRESET_ACCENTS;
-                let current_accent = cx.global::<DesignTokens>().colors.accent_primary;
-                let idx = presets
-                    .iter()
-                    .position(|&(_name, c)| c == current_accent)
-                    .unwrap_or(0) as isize;
-                let next_idx = (idx + isize::from(delta)).clamp(0, presets.len() as isize - 1);
-                let (_name, next_accent) = presets[next_idx as usize];
-                let next_tokens = (*cx.global::<DesignTokens>()).with_accent(next_accent);
-                cx.set_global(next_tokens);
-            }
             SettingsRow::AfterLaunch => {
                 let options = after_launch_options();
                 let current = self.state.after_launch();
@@ -758,17 +743,6 @@ impl SettingsPanel {
                     cx.notify();
                 });
                 self.set_startup_video_enabled(next, cx);
-            }
-            SettingsRow::AccentTheme => {
-                let presets = DesignTokens::PRESET_ACCENTS;
-                let current_accent = cx.global::<DesignTokens>().colors.accent_primary;
-                let idx = presets
-                    .iter()
-                    .position(|&(_name, c)| c == current_accent)
-                    .unwrap_or(0);
-                let next_idx = (idx + 1) % presets.len();
-                let next_tokens = (*cx.global::<DesignTokens>()).with_accent(presets[next_idx].1);
-                cx.set_global(next_tokens);
             }
             SettingsRow::AfterLaunch => {
                 let options = after_launch_options();
@@ -1552,69 +1526,6 @@ impl SettingsPanel {
             &self.startup_video_toggle,
             cx,
         ));
-
-        let mut swatches = div().flex().items_center().gap(t.scale.space_sm());
-        for (idx, &(_name, accent)) in DesignTokens::PRESET_ACCENTS.iter().enumerate() {
-            let is_active = t.colors.accent_primary == accent;
-            swatches = swatches.child(
-                div()
-                    .id(ElementId::NamedInteger(
-                        "gp_set_accent_swatch".into(),
-                        idx as u64,
-                    ))
-                    .w(t.scale.color_swatch_size())
-                    .h(t.scale.color_swatch_size())
-                    .rounded(t.radius.full)
-                    .bg(accent)
-                    .border_2()
-                    .border_color(if is_active {
-                        t.colors.text_primary
-                    } else {
-                        t.colors.border_strong
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.opacity(t.opacity.hover_muted))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let next = cx.tokens().with_accent(accent);
-                        cx.set_global(next);
-                    })),
-            );
-        }
-        items.push(
-            self.row_container(
-                "gp_set_row_accent_theme",
-                SettingsRow::AccentTheme,
-                cx,
-                t,
-            )
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .text_size(t.typography.sm())
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.colors.text_primary)
-                            .child("Accent Theme"),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child("Use Left/Right to switch accent palette"),
-                    ),
-            )
-            .child(swatches)
-            .into_any_element(),
-        );
 
         let mut lifecycle_pill = div()
             .p(t.scale.space_xxs())
@@ -3979,7 +3890,6 @@ mod tests {
                                 SettingsRow::GamepadModeUi,
                                 SettingsRow::UiSoundEffects,
                                 SettingsRow::StartupVideo,
-                                SettingsRow::AccentTheme,
                                 SettingsRow::AfterLaunch,
                                 SettingsRow::SteamGridDbApiKey,
                             ]

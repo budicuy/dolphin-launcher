@@ -22,7 +22,7 @@ use dolphin_domain::{
 };
 use dolphin_components::modal::{ModalBackdrop, PopupFrame};
 use dolphin_components::select_dropdown::SelectDropdown;
-use dolphin_components::tokens::{DesignTokens, RootPalette, ThemeExt};
+use dolphin_components::tokens::{DesignTokens, ThemeExt};
 use dolphin_components::tooltip::TooltipWrapper;
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::global_hud::GlobalDrawer;
@@ -440,7 +440,7 @@ fn headless_gpui_reactivity_focus_and_theme_suite() {
                 let gs_before = gs_modal_hits.get();
 
                 cx.update(|cx| {
-                    cx.set_global(DesignTokens::default().with_accent(RootPalette::GREEN_500));
+                    cx.set_global(DesignTokens::default());
                 });
                 cx.background_executor().timer(Duration::from_millis(10)).await;
                 assert!(root_hits.get() > r_before, "RootShell must observe DesignTokens");

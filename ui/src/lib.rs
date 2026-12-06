@@ -10,6 +10,7 @@ pub mod library_view;
 pub mod popups;
 pub mod root_shell;
 pub mod setup_screen;
+pub mod shared_actions;
 
 pub use dolphin_backend_api as backend;
 pub use dolphin_components as ui_kit;
