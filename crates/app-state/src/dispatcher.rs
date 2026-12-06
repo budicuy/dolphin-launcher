@@ -104,6 +104,10 @@ pub fn dispatch_backend_event_sync(
             session.update_running(running);
             DispatchTarget::Session
         }
+        BackendEvent::InstallSessionsChanged(states) => {
+            session.set_running_installs(states);
+            DispatchTarget::Session
+        }
         BackendEvent::Toast {
             message,
             is_error,
@@ -254,7 +258,7 @@ mod tests {
         );
         assert_eq!(target2, DispatchTarget::None);
 
-        // 5. SessionChanged
+        // 5. SessionChanged & InstallSessionsChanged
         let target = dispatch_backend_event_sync(
             BackendEvent::SessionChanged {
                 connectivity: ConnectivityStatus::Offline,
@@ -267,6 +271,18 @@ mod tests {
         assert_eq!(target, DispatchTarget::Session);
         assert_eq!(session.connectivity, ConnectivityStatus::Offline);
         assert_eq!(session.running_state, RunningState::Running);
+
+        let mut running_installs = std::collections::HashMap::new();
+        running_installs.insert("game-1".into(), RunningState::Running);
+        let target = dispatch_backend_event_sync(
+            BackendEvent::InstallSessionsChanged(running_installs),
+            &mut library,
+            &mut queue,
+            &mut session,
+        );
+        assert_eq!(target, DispatchTarget::Session);
+        assert_eq!(session.running_state_for("game-1"), RunningState::Running);
+        assert_eq!(session.running_state_for("game-2"), RunningState::Idle);
 
         // 6. Toast
         let target = dispatch_backend_event_sync(

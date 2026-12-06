@@ -56,6 +56,7 @@ pub fn spawn_event_dispatcher(
                     });
                 }
                 BackendEvent::SessionChanged { .. }
+                | BackendEvent::InstallSessionsChanged(_)
                 | BackendEvent::Toast { .. }
                 | BackendEvent::NativeProtonUpdated(_)
                 | BackendEvent::AppUpdateUpdated(_)

@@ -1,10 +1,11 @@
 //! Application session, persistent notifications composition, and audit logger state.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use dolphin_domain::{
-    AppUpdateStatus, BootstrapSnapshot, ConnectivityStatus, GlobalSettings, NativeProtonStatus,
-    PrefixEntryInfo, RunningState,
+    AppUpdateStatus, BootstrapSnapshot, ConnectivityStatus, GlobalSettings, InstallId,
+    NativeProtonStatus, PrefixEntryInfo, RunningState,
 };
 pub use dolphin_notifications::{
     MAX_NOTIFICATION_HISTORY, NotificationState, SessionFileLogger, ToastNotification,
@@ -15,6 +16,7 @@ pub use dolphin_notifications::{
 pub struct SessionState {
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
+    pub running_installs: HashMap<InstallId, RunningState>,
     pub global_settings: GlobalSettings,
     pub native_proton: NativeProtonStatus,
     pub app_update: AppUpdateStatus,
@@ -64,6 +66,7 @@ impl SessionState {
     pub fn apply_bootstrap(&mut self, snapshot: &BootstrapSnapshot) {
         self.connectivity = snapshot.connectivity;
         self.running_state = snapshot.running_state;
+        self.running_installs = snapshot.running_installs.clone();
         self.global_settings = snapshot.global_settings.clone();
         self.native_proton = snapshot.native_proton.clone();
         self.app_update = snapshot.app_update.clone();
@@ -134,6 +137,19 @@ impl SessionState {
         self.running_state = state;
     }
 
+    /// Returns the running state for a specific installation, defaulting to [`RunningState::Idle`].
+    pub fn running_state_for(&self, install_id: &str) -> RunningState {
+        self.running_installs
+            .get(install_id)
+            .copied()
+            .unwrap_or(RunningState::Idle)
+    }
+
+    /// Replaces the per-install running state map.
+    pub fn set_running_installs(&mut self, states: HashMap<InstallId, RunningState>) {
+        self.running_installs = states;
+    }
+
     /// Updates application-wide global settings.
     pub fn set_global_settings(&mut self, settings: GlobalSettings) {
         self.global_settings = settings;
@@ -167,5 +183,21 @@ mod tests {
 
         session.mark_all_read();
         assert_eq!(session.unread_count(), 0);
+    }
+
+    #[test]
+    fn running_state_for_returns_per_install_state_without_affecting_siblings() {
+        let mut session = SessionState::default();
+        assert_eq!(session.running_state_for("hsr"), RunningState::Idle);
+        assert_eq!(session.running_state_for("wuwa"), RunningState::Idle);
+
+        let mut states = HashMap::new();
+        states.insert("hsr".to_string(), RunningState::Running);
+        states.insert("zzz".to_string(), RunningState::Launching);
+        session.set_running_installs(states);
+
+        assert_eq!(session.running_state_for("hsr"), RunningState::Running);
+        assert_eq!(session.running_state_for("zzz"), RunningState::Launching);
+        assert_eq!(session.running_state_for("wuwa"), RunningState::Idle);
     }
 }

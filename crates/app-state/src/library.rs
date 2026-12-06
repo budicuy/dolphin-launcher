@@ -258,6 +258,7 @@ mod tests {
             prefixes: Vec::new(),
             connectivity: ConnectivityStatus::Online,
             running_state: RunningState::Idle,
+            running_installs: HashMap::new(),
         };
 
         let mut lib = LibraryState::default();
