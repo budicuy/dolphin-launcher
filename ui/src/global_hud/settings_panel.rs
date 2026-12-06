@@ -799,7 +799,10 @@ impl SettingsPanel {
                 self.check_proton_update(cx);
             }
             SettingsRow::ProtonInstallOrUpdate => {
-                self.install_or_update_proton(cx);
+                let proton = self.session.read(cx).native_proton.clone();
+                if !Self::proton_update_disabled(&proton) {
+                    self.install_or_update_proton(cx);
+                }
             }
             SettingsRow::ProtonRepair => {
                 self.repair_proton(cx);
@@ -1243,6 +1246,12 @@ impl SettingsPanel {
         let env_managed = proton.externally_managed
             && proton.path.as_deref() != Some("/usr/share/dolphin-proton");
         op_active || game_running || env_managed
+    }
+
+    fn proton_update_disabled(proton: &NativeProtonStatus) -> bool {
+        proton.installed
+            && proton.health == ProtonHealth::Healthy
+            && !proton.update_available
     }
 
     fn set_update_channel(&mut self, channel: UpdateChannel, cx: &mut Context<Self>) {
@@ -1949,7 +1958,7 @@ impl SettingsPanel {
                 ProtonHealth::Healthy if native_proton.update_available => {
                     ("Update Available", t.colors.accent_primary)
                 }
-                ProtonHealth::Healthy => ("Active", t.colors.success),
+                ProtonHealth::Healthy => ("Up to Date", t.colors.success),
             },
         };
 
@@ -2117,6 +2126,7 @@ impl SettingsPanel {
                 "Update"
             };
             let primary = !native_proton.installed || native_proton.update_available;
+            let update_disabled = Self::proton_update_disabled(&native_proton);
             items.push(
                 self.row_container(
                     "gp_set_row_proton_install_update",
@@ -2148,11 +2158,14 @@ impl SettingsPanel {
                             ButtonTone::Secondary
                         })
                         .size(ButtonSize::Sm)
+                        .disabled(update_disabled)
                         .icon(
                             svg()
                                 .path("icons/download.svg")
                                 .size(t.scale.icon_sm())
-                                .text_color(if primary {
+                                .text_color(if update_disabled {
+                                    t.colors.text_muted
+                                } else if primary {
                                     t.colors.text_on_accent
                                 } else {
                                     t.colors.text_primary
