@@ -10,7 +10,9 @@ pub use overview_tab::validate_official_link_url;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement,
@@ -40,6 +42,7 @@ use crate::gamepad::{
 };
 use crate::global_hud::{GlobalDrawer, GlobalHud, SettingsPanel};
 use crate::home_stage::BackgroundStage;
+use crate::library_view::LibraryView;
 use crate::popups::download_wizard::DownloadGameModal;
 use crate::popups::game_settings::{EmbeddedNavOutcome, GameSettingsModal};
 use crate::shared_actions::{
@@ -142,12 +145,47 @@ fn should_snap_focus_from_library(current_idx: usize, resolved_idx: usize) -> bo
     current_idx != resolved_idx
 }
 
+const LIBRARY_OVERLAY_ANIM_MS: f32 = 180.0;
+const LIBRARY_OVERLAY_SLIDE_PX: f32 = 24.0;
+
+fn compute_library_overlay_anim(elapsed_ms: f32, opening: bool) -> (f32, f32) {
+    let t = (elapsed_ms / LIBRARY_OVERLAY_ANIM_MS).clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - t).powi(3);
+    if opening {
+        (eased, LIBRARY_OVERLAY_SLIDE_PX * (1.0 - eased))
+    } else {
+        (1.0 - eased, LIBRARY_OVERLAY_SLIDE_PX * eased)
+    }
+}
+
+fn find_card_index_for_library_selection(
+    cards: &[GamepadCardRef],
+    lib: &dolphin_app_state::LibraryState,
+    install_id: Option<&str>,
+    game_id: &str,
+) -> Option<usize> {
+    if let Some(target_install_id) = install_id
+        && let Some(idx) = cards
+            .iter()
+            .position(|c| matches!(c, GamepadCardRef::Installed(id) if id == target_install_id))
+    {
+        return Some(idx);
+    }
+    cards.iter().position(|c| match c {
+        GamepadCardRef::Installed(id) => lib
+            .installs
+            .iter()
+            .any(|i| i.id == *id && i.game_id == game_id),
+        GamepadCardRef::Catalog(gid) => gid == game_id,
+    })
+}
+
 fn surface_drawer(surface: GamepadSurface) -> Option<GlobalDrawer> {
     match surface {
         GamepadSurface::DownloadsDrawer => Some(GlobalDrawer::Downloads),
         GamepadSurface::SettingsDrawer => Some(GlobalDrawer::Settings),
         GamepadSurface::NotificationsDrawer => Some(GlobalDrawer::Notifications),
-        GamepadSurface::Home | GamepadSurface::Detail => None,
+        GamepadSurface::Home | GamepadSurface::Detail | GamepadSurface::LibraryOverlay => None,
     }
 }
 
@@ -173,6 +211,11 @@ pub struct GamepadShell {
     morph_timer_task: Option<Task<()>>,
     overview_scroll: ScrollHandle,
     game_settings_modal: Entity<GameSettingsModal>,
+    library_view: Entity<LibraryView>,
+    library_anim_started_at: Option<Instant>,
+    library_anim_opening: bool,
+    library_anim_visible: bool,
+    library_anim_gen: u64,
     download_game_modal: Option<Entity<DownloadGameModal>>,
     background_stage: Option<Entity<BackgroundStage>>,
     focus_handle: FocusHandle,
@@ -261,6 +304,32 @@ impl GamepadShell {
             );
             modal.set_embedded_mode(true, cx);
             modal
+        });
+
+        let shell_weak = cx.entity().downgrade();
+        let on_game_selected = Rc::new(
+            move |install_id: Option<InstallId>,
+                  game_id: String,
+                  window: &mut Window,
+                  cx: &mut App| {
+                let _ = shell_weak.update(cx, |this, cx| {
+                    this.handle_library_game_selected(install_id, game_id, window, cx);
+                });
+            },
+        );
+        let library_view = cx.new({
+            let backend = Arc::clone(&backend);
+            let library = library.clone();
+            let navigation = navigation.clone();
+            move |cx| {
+                LibraryView::new_for_gamepad_overlay(
+                    backend,
+                    library,
+                    navigation,
+                    on_game_selected,
+                    cx,
+                )
+            }
         });
 
         cx.observe(&global_hud, |this, _, cx| {
@@ -388,6 +457,11 @@ impl GamepadShell {
             morph_timer_task: None,
             overview_scroll: ScrollHandle::new(),
             game_settings_modal,
+            library_view,
+            library_anim_started_at: None,
+            library_anim_opening: false,
+            library_anim_visible: false,
+            library_anim_gen: 0,
             download_game_modal: None,
             background_stage: None,
             focus_handle: cx.focus_handle(),
@@ -396,11 +470,17 @@ impl GamepadShell {
 
     /// Idempotently aligns `GamepadUiController`'s drawer surface with `GlobalHud::active_drawer()`
     /// without mutating `GlobalHud` or triggering duplicate SFX.
-    fn sync_controller_from_global_hud(&mut self, cx: &App) {
+    fn sync_controller_from_global_hud(&mut self, cx: &mut Context<Self>) {
         let hud_drawer = self.global_hud.read(cx).active_drawer();
         let ctrl_drawer = surface_drawer(self.controller.surface());
         if hud_drawer == ctrl_drawer {
             return;
+        }
+        if hud_drawer.is_some()
+            && (self.controller.surface() == GamepadSurface::LibraryOverlay
+                || self.library_anim_visible)
+        {
+            self.close_library_overlay_visual(cx);
         }
         match hud_drawer {
             Some(GlobalDrawer::Downloads) => {
@@ -490,6 +570,12 @@ impl GamepadShell {
         self.scroll_overview_to_top();
         self.game_settings_modal
             .update(cx, |m, cx| m.clear_gamepad_focus(cx));
+        self.library_view
+            .update(cx, |v, cx| v.clear_gamepad_focus(cx));
+        self.library_anim_gen = self.library_anim_gen.wrapping_add(1);
+        self.library_anim_started_at = None;
+        self.library_anim_opening = false;
+        self.library_anim_visible = false;
         self.pending_launches.clear();
         self.check_update = CheckUpdateTracker::new();
         let lib_snapshot = self.library.read(cx).0.clone();
@@ -562,7 +648,167 @@ impl GamepadShell {
                 cx.notify();
                 handled
             }
+            GamepadSurface::LibraryOverlay => {
+                if self.library_view.read(cx).is_capturing_back(window, cx) {
+                    self.library_view.update(cx, |v, cx| {
+                        v.handle_gamepad_command(GamepadCommand::Back, window, cx);
+                    });
+                    self.focus_handle.focus(window, cx);
+                    self.play_sfx(Some(UiSfxKind::Back));
+                    cx.notify();
+                    return true;
+                }
+                let res = self.controller.toggle_library_overlay(false);
+                self.play_sfx(res.sfx.or(Some(UiSfxKind::Back)));
+                self.close_library_overlay_visual(cx);
+                self.focus_handle.focus(window, cx);
+                cx.notify();
+                true
+            }
         }
+    }
+
+    fn start_library_overlay_anim(&mut self, opening: bool, cx: &mut Context<Self>) {
+        self.library_anim_gen = self.library_anim_gen.wrapping_add(1);
+        let anim_gen = self.library_anim_gen;
+        self.library_anim_opening = opening;
+        self.library_anim_started_at = Some(Instant::now());
+        if opening {
+            self.library_anim_visible = true;
+        }
+        cx.spawn(async move |weak_self, cx| {
+            let frame_step = Duration::from_millis(16);
+            loop {
+                cx.background_executor().timer(frame_step).await;
+                let keep_running = weak_self
+                    .update(cx, |this, cx| {
+                        if this.library_anim_gen != anim_gen {
+                            return false;
+                        }
+                        let elapsed_ms = this
+                            .library_anim_started_at
+                            .map(|t| t.elapsed().as_secs_f32() * 1000.0)
+                            .unwrap_or(LIBRARY_OVERLAY_ANIM_MS);
+                        if elapsed_ms >= LIBRARY_OVERLAY_ANIM_MS {
+                            this.library_anim_started_at = None;
+                            if !this.library_anim_opening {
+                                this.library_anim_visible = false;
+                            }
+                            cx.notify();
+                            return false;
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_running {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn open_library_overlay_visual(&mut self, cx: &mut Context<Self>) {
+        self.global_hud.update(cx, |hud, cx| hud.close_drawer(cx));
+        self.library_view
+            .update(cx, |v, cx| v.reset_for_overlay_open(cx));
+        self.start_library_overlay_anim(true, cx);
+    }
+
+    fn close_library_overlay_visual(&mut self, cx: &mut Context<Self>) {
+        self.library_view
+            .update(cx, |v, cx| v.clear_gamepad_focus(cx));
+        if self.library_anim_visible {
+            self.start_library_overlay_anim(false, cx);
+        }
+    }
+
+    fn open_detail_for_card(&mut self, card: &GamepadCardRef, cx: &mut Context<Self>) {
+        self.prev_focused_index = self.controller.focused_index();
+        self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
+        self.scroll_overview_to_top();
+        self.game_settings_modal
+            .update(cx, |m, cx| m.clear_gamepad_focus(cx));
+        match card {
+            GamepadCardRef::Installed(install_id) => {
+                let is_installed = self
+                    .library
+                    .read(cx)
+                    .installs
+                    .iter()
+                    .find(|i| i.id == *install_id)
+                    .is_some_and(|i| i.is_local_game || i.installed_version != "0.0.0");
+                self.controller.set_opened_is_installed(is_installed);
+                self.opened_target = Some(card.clone());
+                self.sync_selected_card(card, cx);
+                self.game_settings_modal.update(cx, |modal, cx| {
+                    modal.sync_for_install(install_id, GameSettingTab::Launch, cx);
+                });
+                self.start_morph_timer(false, cx);
+            }
+            GamepadCardRef::Catalog(_) => {
+                self.controller.set_opened_is_installed(false);
+                self.opened_target = Some(card.clone());
+                self.sync_selected_card(card, cx);
+                self.start_morph_timer(false, cx);
+            }
+        }
+    }
+
+    fn handle_library_game_selected(
+        &mut self,
+        install_id: Option<InstallId>,
+        game_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cards = build_card_refs(self.library.read(cx));
+        let target_idx = find_card_index_for_library_selection(
+            &cards,
+            self.library.read(cx),
+            install_id.as_deref(),
+            &game_id,
+        );
+
+        let _ = self.controller.toggle_library_overlay(false);
+        self.close_library_overlay_visual(cx);
+        self.focus_handle.focus(window, cx);
+
+        let Some(idx) = target_idx else {
+            cx.notify();
+            return;
+        };
+        let Some(card) = cards.get(idx).cloned() else {
+            cx.notify();
+            return;
+        };
+
+        if self.controller.surface() == GamepadSurface::Detail
+            && idx == self.controller.focused_index()
+        {
+            cx.notify();
+            return;
+        }
+
+        let prev = self.controller.focused_index();
+        self.controller.set_focused_index(idx, cards.len());
+        self.note_focus_changed(prev, idx);
+
+        let is_installed = match &card {
+            GamepadCardRef::Installed(id) => self
+                .library
+                .read(cx)
+                .installs
+                .iter()
+                .find(|i| i.id == *id)
+                .is_some_and(|i| i.is_local_game || i.installed_version != "0.0.0"),
+            GamepadCardRef::Catalog(_) => false,
+        };
+        let res = self.controller.enter_detail_for(cards.len(), is_installed);
+        self.play_sfx(res.sfx);
+        self.open_detail_for_card(&card, cx);
+        cx.notify();
     }
 
     pub fn handle_gamepad_command(
@@ -587,6 +833,9 @@ impl GamepadShell {
                 if self.controller.active_detail_tab() != GamepadDetailTab::Overview =>
             {
                 self.game_settings_modal.read(cx).is_capturing_back(cx)
+            }
+            GamepadSurface::LibraryOverlay => {
+                self.library_view.read(cx).is_capturing_back(window, cx)
             }
             _ => false,
         };
@@ -617,37 +866,7 @@ impl GamepadShell {
             }
             GamepadUiEffect::EnterDetail { card_idx } => {
                 if let Some(card) = cards.get(card_idx).cloned() {
-                    self.prev_focused_index = self.controller.focused_index();
-                    self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Overview);
-                    self.scroll_overview_to_top();
-                    self.game_settings_modal
-                        .update(cx, |m, cx| m.clear_gamepad_focus(cx));
-                    match &card {
-                        GamepadCardRef::Installed(install_id) => {
-                            let is_installed = self
-                                .library
-                                .read(cx)
-                                .installs
-                                .iter()
-                                .find(|i| i.id == *install_id)
-                                .is_some_and(|i| {
-                                    i.is_local_game || i.installed_version != "0.0.0"
-                                });
-                            self.controller.set_opened_is_installed(is_installed);
-                            self.opened_target = Some(card.clone());
-                            self.sync_selected_card(&card, cx);
-                            self.game_settings_modal.update(cx, |modal, cx| {
-                                modal.sync_for_install(install_id, GameSettingTab::Launch, cx);
-                            });
-                            self.start_morph_timer(false, cx);
-                        }
-                        GamepadCardRef::Catalog(_) => {
-                            self.controller.set_opened_is_installed(false);
-                            self.opened_target = Some(card.clone());
-                            self.sync_selected_card(&card, cx);
-                            self.start_morph_timer(false, cx);
-                        }
-                    }
+                    self.open_detail_for_card(&card, cx);
                 }
             }
             GamepadUiEffect::CollapseDetail => {
@@ -657,14 +876,23 @@ impl GamepadShell {
                 self.handle_detail_input(sub_cmd, window, cx);
             }
             GamepadUiEffect::OpenSettingsDrawer => {
+                if self.library_anim_visible {
+                    self.close_library_overlay_visual(cx);
+                }
                 self.global_hud
                     .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Settings, cx));
             }
             GamepadUiEffect::OpenDownloadsDrawer => {
+                if self.library_anim_visible {
+                    self.close_library_overlay_visual(cx);
+                }
                 self.global_hud
                     .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Downloads, cx));
             }
             GamepadUiEffect::OpenNotificationsDrawer => {
+                if self.library_anim_visible {
+                    self.close_library_overlay_visual(cx);
+                }
                 self.global_hud.update(cx, |hud, cx| {
                     hud.open_drawer(GlobalDrawer::Notifications, cx)
                 });
@@ -673,6 +901,23 @@ impl GamepadShell {
             | GamepadUiEffect::CloseSettingsDrawer
             | GamepadUiEffect::CloseNotificationsDrawer => {
                 self.global_hud.update(cx, |hud, cx| hud.close_drawer(cx));
+            }
+            GamepadUiEffect::OpenLibraryOverlay => {
+                self.open_library_overlay_visual(cx);
+            }
+            GamepadUiEffect::CloseLibraryOverlay => {
+                self.close_library_overlay_visual(cx);
+                self.focus_handle.focus(window, cx);
+            }
+            GamepadUiEffect::DelegateToLibrary(sub_cmd) => {
+                self.library_view.update(cx, |v, cx| {
+                    v.handle_gamepad_command(sub_cmd, window, cx);
+                });
+                if sub_cmd == GamepadCommand::Back
+                    && !self.library_view.read(cx).is_capturing_back(window, cx)
+                {
+                    self.focus_handle.focus(window, cx);
+                }
             }
             GamepadUiEffect::DelegateToEmbeddedSettings(sub_cmd) => {
                 self.game_settings_modal.update(cx, |modal, cx| {
@@ -1328,7 +1573,8 @@ impl GamepadShell {
             cx.notify();
         }
         let is_editing = self.game_settings_modal.read(cx).is_editing_text()
-            || self.global_hud.read(cx).is_editing_text(cx);
+            || self.global_hud.read(cx).is_editing_text(cx)
+            || self.library_view.read(cx).is_capturing_back(window, cx);
         if is_editing && key != "escape" {
             return;
         }
@@ -1357,6 +1603,9 @@ impl GamepadShell {
                     let res = self.controller.toggle_settings_drawer(open);
                     match res.effect {
                         GamepadUiEffect::OpenSettingsDrawer => {
+                            if self.library_anim_visible {
+                                self.close_library_overlay_visual(cx);
+                            }
                             self.global_hud
                                 .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Settings, cx));
                         }
@@ -1382,6 +1631,9 @@ impl GamepadShell {
                     let res = self.controller.toggle_downloads_drawer(open);
                     match res.effect {
                         GamepadUiEffect::OpenDownloadsDrawer => {
+                            if self.library_anim_visible {
+                                self.close_library_overlay_visual(cx);
+                            }
                             self.global_hud
                                 .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Downloads, cx));
                         }
@@ -1407,6 +1659,9 @@ impl GamepadShell {
                     let res = self.controller.toggle_notifications_drawer(open);
                     match res.effect {
                         GamepadUiEffect::OpenNotificationsDrawer => {
+                            if self.library_anim_visible {
+                                self.close_library_overlay_visual(cx);
+                            }
                             self.global_hud.update(cx, |hud, cx| {
                                 hud.open_drawer(GlobalDrawer::Notifications, cx)
                             });
@@ -1419,6 +1674,19 @@ impl GamepadShell {
                     }
                     cx.notify();
                     cx.stop_propagation();
+                    return;
+                }
+                "l" => {
+                    if detail_capturing || settings_confirming {
+                        if detail_capturing && was_nav_visible {
+                            set_directional_focus_visible(true, cx);
+                        }
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if self.handle_gamepad_command(GamepadCommand::OpenContextMenu, window, cx) {
+                        cx.stop_propagation();
+                    }
                     return;
                 }
                 _ => {}
@@ -1885,6 +2153,35 @@ impl Render for GamepadShell {
                 )),
         );
 
+        if self.library_anim_visible {
+            let (anim_opacity, translate_y) = match self.library_anim_started_at {
+                Some(started_at) => compute_library_overlay_anim(
+                    started_at.elapsed().as_secs_f32() * 1000.0,
+                    self.library_anim_opening,
+                ),
+                None => {
+                    if self.library_anim_opening {
+                        (1.0, 0.0)
+                    } else {
+                        (0.0, LIBRARY_OVERLAY_SLIDE_PX)
+                    }
+                }
+            };
+            root = root.child(
+                div()
+                    .id("gamepad-library-overlay")
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .bottom(t.scale.gamepad_guide_bar_height())
+                    .bg(t.colors.bg_canvas)
+                    .opacity(anim_opacity)
+                    .mt(gpui::Pixels::from(translate_y))
+                    .child(self.library_view.clone()),
+            );
+        }
+
         if self.owns_local_hud {
             root = root.child(self.global_hud.clone());
         }
@@ -2170,6 +2467,76 @@ mod tests {
         assert_eq!(
             map_detail_tab_to_game_setting_tab(GamepadDetailTab::Appearance),
             Some(GameSettingTab::Appearance)
+        );
+    }
+
+    #[test]
+    fn library_overlay_anim_opening_and_closing_bounds_and_easing() {
+        // Opening: 0ms -> (0.0, 24.0), 90ms -> ease-out cubic (t=0.5 -> 0.875), 180ms & 250ms -> (1.0, 0.0)
+        let (op0, y0) = compute_library_overlay_anim(0.0, true);
+        assert!((op0 - 0.0).abs() < 1e-4);
+        assert!((y0 - 24.0).abs() < 1e-4);
+
+        let (op90, y90) = compute_library_overlay_anim(90.0, true);
+        assert!((op90 - 0.875).abs() < 1e-4);
+        assert!((y90 - 3.0).abs() < 1e-4);
+
+        let (op180, y180) = compute_library_overlay_anim(180.0, true);
+        assert!((op180 - 1.0).abs() < 1e-4);
+        assert!((y180 - 0.0).abs() < 1e-4);
+
+        let (op250, y250) = compute_library_overlay_anim(250.0, true);
+        assert!((op250 - 1.0).abs() < 1e-4);
+        assert!((y250 - 0.0).abs() < 1e-4);
+
+        // Closing: 0ms -> (1.0, 0.0), 90ms -> (0.125, 21.0), 180ms & 250ms -> (0.0, 24.0)
+        let (cop0, cy0) = compute_library_overlay_anim(0.0, false);
+        assert!((cop0 - 1.0).abs() < 1e-4);
+        assert!((cy0 - 0.0).abs() < 1e-4);
+
+        let (cop90, cy90) = compute_library_overlay_anim(90.0, false);
+        assert!((cop90 - 0.125).abs() < 1e-4);
+        assert!((cy90 - 21.0).abs() < 1e-4);
+
+        let (cop180, cy180) = compute_library_overlay_anim(180.0, false);
+        assert!((cop180 - 0.0).abs() < 1e-4);
+        assert!((cy180 - 24.0).abs() < 1e-4);
+
+        let (cop250, cy250) = compute_library_overlay_anim(250.0, false);
+        assert!((cop250 - 0.0).abs() < 1e-4);
+        assert!((cy250 - 24.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn find_card_index_for_library_selection_matches_install_id_then_game_id() {
+        let mut lib = LibraryEntity::new();
+        lib.installs = vec![
+            make_install("A", "Alpha", 0, None),
+            make_install("B", "Beta", 2, Some(1000)),
+        ];
+        lib.catalog = vec![make_catalog_entry("D", "Delta")];
+        let cards = build_card_refs(&lib);
+        // Order: Installed("B"), Installed("A"), Catalog("D")
+
+        // Matches install_id directly
+        assert_eq!(
+            find_card_index_for_library_selection(&cards, &lib, Some("A"), "game-A"),
+            Some(1)
+        );
+        // Matches installed card by game_id when install_id is None
+        assert_eq!(
+            find_card_index_for_library_selection(&cards, &lib, None, "game-B"),
+            Some(0)
+        );
+        // Matches catalog card by game_id
+        assert_eq!(
+            find_card_index_for_library_selection(&cards, &lib, None, "D"),
+            Some(2)
+        );
+        // Unknown game returns None
+        assert_eq!(
+            find_card_index_for_library_selection(&cards, &lib, Some("missing"), "unknown"),
+            None
         );
     }
 }
