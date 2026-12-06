@@ -96,7 +96,7 @@ gilrs = "0.11.2"
 rodio = { version = "0.20", default-features = false }
 zune-jpeg = "0.5"
 zune-core = "0.5"
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 aes = "0.8"
 cbc = "0.1"
 quick-xml = "0.37"
