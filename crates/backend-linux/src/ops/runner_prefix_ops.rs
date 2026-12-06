@@ -42,6 +42,7 @@ impl LinuxBackend {
                 || prefix_name.contains('\\')
                 || prefix_name == "."
                 || prefix_name == ".."
+                || prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::OVERLAYS_DIR_NAME)
                 || !is_safe_user_subdir_for_removal(&target)
             {
                 return Err(BackendError::Validation(format!(
@@ -61,6 +62,10 @@ impl LinuxBackend {
                     target.display()
                 ))
             })?;
+
+            if prefix_name.eq_ignore_ascii_case("shared") {
+                dolphin_wine_prefix::remove_all_overlay_prefixes(&prefixes_root)?;
+            }
 
             let prefixes = {
                 let guard = inner
@@ -95,6 +100,12 @@ impl LinuxBackend {
                         "Cannot delete game prefix data while a game is running".to_string(),
                     ));
                 }
+            }
+
+            if prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::OVERLAYS_DIR_NAME) {
+                return Err(BackendError::Validation(format!(
+                    "Invalid prefix name '{prefix_name}'"
+                )));
             }
 
             let (prefixes_root, game_id, display_name) = {
@@ -138,6 +149,12 @@ impl LinuxBackend {
 
             let mut removed_any =
                 dolphin_wine_prefix::remove_game_data_in_prefix(&target_prefix, &game_id)?;
+
+            if prefix_name.eq_ignore_ascii_case("shared") {
+                let removed_overlay =
+                    dolphin_wine_prefix::remove_game_overlay_prefix(&prefixes_root, &install_id)?;
+                removed_any = removed_any || removed_overlay;
+            }
 
             let (prefixes, unshared_shader_dir) = {
                 let guard = inner
@@ -541,5 +558,119 @@ mod tests {
         assert!(snap.global_settings.gamepad_mode_ui);
         assert!(!snap.global_settings.ui_sound_effects);
         assert!(!snap.global_settings.startup_video_enabled);
+    }
+
+    #[test]
+    fn prefix_manager_rejects_overlays_and_cleans_up_shared_overlays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let dirs = dolphin_storage::LinuxDirs {
+            config_dir: dir.path().join("config"),
+            data_dir: dir.path().join("data"),
+            cache_dir: dir.path().join("cache"),
+        };
+        let prefixes_root = dirs.prefixes_dir();
+        let shared_dir = dolphin_wine_prefix::shared_prefix_path(&prefixes_root);
+        let shared_pfx = shared_dir.join("pfx");
+        std::fs::create_dir_all(shared_pfx.join("drive_c")).expect("create drive_c");
+        std::fs::write(shared_pfx.join("drive_c/sentinel.txt"), "keep-me").expect("sentinel");
+        std::fs::write(shared_pfx.join("system.reg"), "sys").expect("system.reg");
+        std::fs::write(shared_pfx.join("user.reg"), "usr").expect("user.reg");
+        std::fs::write(shared_pfx.join("userdef.reg"), "usrdef").expect("userdef.reg");
+
+        let game_dir = dir.path().join("local-game");
+        std::fs::create_dir_all(&game_dir).expect("create game_dir");
+        let game_exe = game_dir.join("game.exe");
+        std::fs::write(&game_exe, b"stub").expect("write exe");
+
+        let config = LinuxBackendConfig::with_dirs(dirs);
+        let backend = LinuxBackend::with_config(config).expect("backend");
+        let install_id = rt
+            .block_on(backend.add_install(dolphin_domain::CreateInstallRequest {
+                game_id: "local-overlay-test".to_string(),
+                display_name: Some("Local Overlay Test".to_string()),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: game_exe.to_string_lossy().to_string(),
+                prefix_dir: String::new(),
+                existing_install: true,
+                skip_hash: true,
+                is_local_game: true,
+                ..Default::default()
+            }))
+            .expect("add_install");
+
+        let overlay_a = dolphin_wine_prefix::ensure_game_overlay_prefix(
+            &prefixes_root,
+            &shared_dir,
+            &install_id,
+        )
+        .expect("ensure overlay a");
+        let overlay_b = dolphin_wine_prefix::ensure_game_overlay_prefix(
+            &prefixes_root,
+            &shared_dir,
+            "other-install",
+        )
+        .expect("ensure overlay b");
+        assert!(overlay_a.exists());
+        assert!(overlay_b.exists());
+
+        // 1. Both endpoints reject "overlays" (case-insensitive) with Validation.
+        for bad_name in ["overlays", "OVERLAYS"] {
+            let err = rt
+                .block_on(backend.delete_prefix(bad_name))
+                .expect_err("delete_prefix(overlays) must fail");
+            assert!(
+                matches!(err, BackendError::Validation(ref msg) if msg.contains(bad_name)),
+                "unexpected error for delete_prefix({bad_name}): {err:?}"
+            );
+
+            let err = rt
+                .block_on(backend.delete_game_data_in_prefix(bad_name, &install_id))
+                .expect_err("delete_game_data_in_prefix(overlays) must fail");
+            assert!(
+                matches!(err, BackendError::Validation(ref msg) if msg.contains(bad_name)),
+                "unexpected error for delete_game_data_in_prefix({bad_name}): {err:?}"
+            );
+        }
+
+        // 2. delete_game_data_in_prefix("SHARED", &install_id) removes only install_id's overlay,
+        //    preserves SHARED sentinel & other overlays, and reports deletion in toast.
+        let rx = backend.subscribe_events();
+        rt.block_on(backend.delete_game_data_in_prefix("SHARED", &install_id))
+            .expect("delete_game_data_in_prefix SHARED");
+        assert!(
+            !dolphin_wine_prefix::game_overlay_prefix_path(&prefixes_root, &install_id).exists(),
+            "game overlay must be removed"
+        );
+        assert!(overlay_b.exists(), "other game overlay must remain intact");
+        assert_eq!(
+            std::fs::read_to_string(shared_pfx.join("drive_c/sentinel.txt")).expect("sentinel"),
+            "keep-me",
+            "SHARED drive_c sentinel must remain intact"
+        );
+        let mut saw_deleted_toast = false;
+        while let Ok(evt) = rx.try_recv() {
+            if let BackendEvent::Toast { message, .. } = evt
+                && message.contains("Deleted Local Overlay Test data in prefix 'SHARED'")
+            {
+                saw_deleted_toast = true;
+            }
+        }
+        assert!(
+            saw_deleted_toast,
+            "expected 'Deleted ... data in prefix SHARED' toast when overlay was removed"
+        );
+
+        // 3. delete_prefix("SHARED") removes SHARED and all remaining overlays.
+        rt.block_on(backend.delete_prefix("SHARED"))
+            .expect("delete_prefix SHARED");
+        assert!(!shared_dir.exists(), "SHARED prefix must be removed");
+        assert!(
+            !dolphin_wine_prefix::overlays_root_path(&prefixes_root).exists(),
+            "overlays root must be removed when SHARED is deleted"
+        );
     }
 }
