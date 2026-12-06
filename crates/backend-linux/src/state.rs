@@ -65,6 +65,7 @@ pub struct LinuxBackendInner {
     pub(crate) app_update_status: std::sync::Mutex<dolphin_domain::AppUpdateStatus>,
     pub(crate) cached_app_manifest: std::sync::Mutex<Option<dolphin_self_updater::ReleaseManifest>>,
     pub(crate) sync_cache_lock: std::sync::Mutex<()>,
+    pub(crate) shared_prefix_bootstrap_lock: tokio::sync::Mutex<()>,
     pub(crate) endfield_runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) endfield_runtime_sources: crate::game_cdn::endfield_launcher::EndfieldRuntimeSources,
 }

@@ -334,11 +334,12 @@ impl LinuxBackend {
             }
 
             // Resolve native Dolphin Proton installation
-            let (proton_path, _) = dolphin_game_launcher::resolve_dolphin_proton_root_for_settings(
-                &inner.config.dirs,
-                &default_prefix_dir,
-                crate::ops::proton_ops::current_exe_dir().as_deref(),
-            )?;
+            let (proton_path, native_proton_status) =
+                dolphin_game_launcher::resolve_dolphin_proton_root_for_settings(
+                    &inner.config.dirs,
+                    &default_prefix_dir,
+                    crate::ops::proton_ops::current_exe_dir().as_deref(),
+                )?;
 
             // Build default environment variables (mangohud, gamemode, shader cache)
             // and override with user env_vars
@@ -435,27 +436,60 @@ impl LinuxBackend {
                     (raw_executable, working_dir, args, None)
                 };
 
-            let prefix_dir = {
+            let prefixes_base = {
                 let guard = inner
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let base = if guard.global.default_prefix_dir.trim().is_empty() {
+                if guard.global.default_prefix_dir.trim().is_empty() {
                     inner.config.dirs.prefixes_dir()
                 } else {
                     PathBuf::from(guard.global.default_prefix_dir.trim())
-                };
-                dolphin_wine_prefix::shared_prefix_path(&base)
+                }
             };
-            let wineprefix = resolve_effective_wineprefix(&prefix_dir);
-            if tracked_child_exe.is_some() {
-                let _ = dolphin_wine_prefix::ensure_wine_systray_hidden(&wineprefix);
+            let shared_prefix_dir = dolphin_wine_prefix::shared_prefix_path(&prefixes_base);
+            let expected_ver = native_proton_status.version.as_deref();
+            if dolphin_wine_prefix::shared_prefix_needs_bootstrap(&shared_prefix_dir, expected_ver)
+            {
+                let _bootstrap_guard = inner.shared_prefix_bootstrap_lock.lock().await;
+                if dolphin_wine_prefix::shared_prefix_needs_bootstrap(
+                    &shared_prefix_dir,
+                    expected_ver,
+                ) {
+                    inner.emit(BackendEvent::info_toast("Preparing shared Wine prefix..."));
+                    dolphin_game_launcher::bootstrap_shared_prefix(
+                        &shared_prefix_dir,
+                        &proton_path,
+                    )
+                    .await?;
+                }
             }
+
+            let overlay_base = prefixes_base.clone();
+            let overlay_shared = shared_prefix_dir.clone();
+            let overlay_install_id = inst.id.clone();
+            let hide_systray = tracked_child_exe.is_some();
+            let overlay_wineprefix = tokio::task::spawn_blocking(move || {
+                let pfx = dolphin_wine_prefix::ensure_game_overlay_prefix(
+                    &overlay_base,
+                    &overlay_shared,
+                    &overlay_install_id,
+                )?;
+                if hide_systray {
+                    let _ = dolphin_wine_prefix::ensure_wine_systray_hidden(&pfx);
+                }
+                Ok::<PathBuf, BackendError>(pfx)
+            })
+            .await
+            .map_err(|e| {
+                BackendError::Runtime(format!("Overlay prefix preparation task failed: {e}"))
+            })??;
 
             let plan = LaunchPlan {
                 executable,
                 working_dir,
-                wineprefix,
+                wineprefix: overlay_wineprefix,
+                shader_cache_path: Some(shared_prefix_dir.join("shadercache")),
                 proton_path,
                 args,
                 env_pairs,
