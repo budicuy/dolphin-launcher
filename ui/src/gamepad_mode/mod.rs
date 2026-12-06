@@ -8,6 +8,7 @@ pub mod top_bar;
 pub use crate::global_hud::top_bar::pending_download_count;
 pub use overview_tab::validate_official_link_url;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -164,7 +165,7 @@ pub struct GamepadShell {
     poster_cache: PosterCache,
     opened_target: Option<GamepadCardRef>,
     detail_focus: DetailFocusZone,
-    is_launch_pending: bool,
+    pending_launches: HashSet<InstallId>,
     check_update: CheckUpdateTracker,
     prev_focused_index: usize,
     focus_anim_gen: usize,
@@ -327,9 +328,9 @@ impl GamepadShell {
 
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
         cx.observe(&session, |this, session, cx| {
-            if session.read(cx).running_state != RunningState::Idle {
-                this.is_launch_pending = false;
-            }
+            let sess = session.read(cx);
+            this.pending_launches
+                .retain(|id| sess.running_state_for(id) == RunningState::Idle);
             cx.notify();
         })
         .detach();
@@ -365,7 +366,7 @@ impl GamepadShell {
             poster_cache: PosterCache::new(64),
             opened_target: None,
             detail_focus: DetailFocusZone::Tab(GamepadDetailTab::Overview),
-            is_launch_pending: false,
+            pending_launches: HashSet::new(),
             check_update: CheckUpdateTracker::new(),
             prev_focused_index: initial_focused_index,
             focus_anim_gen: 0,
@@ -475,7 +476,7 @@ impl GamepadShell {
         self.scroll_overview_to_top();
         self.game_settings_modal
             .update(cx, |m, cx| m.clear_gamepad_focus(cx));
-        self.is_launch_pending = false;
+        self.pending_launches.clear();
         self.check_update = CheckUpdateTracker::new();
         let lib_snapshot = self.library.read(cx).0.clone();
         self.sync_focused_index_from_library(&lib_snapshot);
@@ -1147,10 +1148,11 @@ impl GamepadShell {
                 let queue = self.queue.read(cx);
                 let action_state: ActiveActionState =
                     resolve_active_action_state(&install, None, None, queue);
-                let running_state = self.session.read(cx).running_state;
+                let running_state = self.session.read(cx).running_state_for(&install.id);
+                let is_launch_pending = self.pending_launches.contains(&install.id);
                 let effective_running = if action_state.button_type == ButtonType::Launch
                     && running_state == RunningState::Idle
-                    && self.is_launch_pending
+                    && is_launch_pending
                 {
                     RunningState::Launching
                 } else {
@@ -1165,15 +1167,16 @@ impl GamepadShell {
 
                 match cta_presentation.action {
                     Some(GameAction::Launch) => {
-                        if self.is_launch_pending
+                        if is_launch_pending
                             || self.check_update.is_checking()
                             || running_state != RunningState::Idle
                         {
                             return;
                         }
-                        self.is_launch_pending = true;
+                        self.pending_launches.insert(install.id.clone());
                         self.check_update.clear_up_to_date();
                         self.sfx.play(UiSfxKind::Play);
+                        let launched_id = install.id.clone();
                         let fut = self
                             .backend
                             .trigger_game_action(&install.id, GameAction::Launch);
@@ -1182,7 +1185,7 @@ impl GamepadShell {
                         cx.spawn(async move |weak_self, cx| {
                             let res = task.await;
                             let _ = weak_self.update(cx, |this, cx| {
-                                this.is_launch_pending = false;
+                                this.pending_launches.remove(&launched_id);
                                 cx.notify();
                             });
                             if let Err(err) = res {
@@ -1249,10 +1252,11 @@ impl GamepadShell {
         }
         let queue = self.queue.read(cx);
         let action_state = resolve_active_action_state(install, None, None, queue);
-        let running_state = self.session.read(cx).running_state;
+        let running_state = self.session.read(cx).running_state_for(&install.id);
+        let is_launch_pending = self.pending_launches.contains(&install.id);
         let check_update_disabled = is_check_update_disabled(
             self.check_update.is_checking(),
-            self.is_launch_pending,
+            is_launch_pending,
             action_state.button_type,
             running_state,
         );
@@ -1480,7 +1484,7 @@ impl Render for GamepadShell {
         let lib = self.library.read(cx);
         let queue = self.queue.read(cx);
         let sess = self.session.read(cx);
-        let running_state = sess.running_state;
+        let global_running_state = sess.running_state;
         let after_launch = sess.global_settings.after_launch;
 
         let cards: Vec<CarouselCardItem> = card_refs
@@ -1598,13 +1602,15 @@ impl Render for GamepadShell {
                         let game = lib.catalog.iter().find(|g| g.id == install.game_id);
                         let action_state = resolve_active_action_state(install, None, None, queue);
                         let btn_type = action_state.button_type;
+                        let game_running_state = sess.running_state_for(&install.id);
+                        let is_launch_pending = self.pending_launches.contains(&install.id);
                         let effective_running = if btn_type == ButtonType::Launch
-                            && running_state == RunningState::Idle
-                            && self.is_launch_pending
+                            && game_running_state == RunningState::Idle
+                            && is_launch_pending
                         {
                             RunningState::Launching
                         } else {
-                            running_state
+                            game_running_state
                         };
                         let cta_presentation = self.check_update.resolve_primary_presentation(
                             &install.id,
@@ -1612,11 +1618,11 @@ impl Render for GamepadShell {
                             effective_running,
                             action_state.is_pausing,
                             action_state.progress,
-                            self.is_launch_pending,
+                            is_launch_pending,
                         );
                         let show_hide_to_tray = should_show_hide_to_tray_button(
                             btn_type,
-                            running_state,
+                            global_running_state,
                             after_launch,
                         );
                         let is_installed =
@@ -1666,9 +1672,9 @@ impl Render for GamepadShell {
                         let is_checking_this = self.check_update.is_checking_install(&install.id);
                         let check_update_disabled = is_check_update_disabled(
                             self.check_update.is_checking(),
-                            self.is_launch_pending,
+                            is_launch_pending,
                             btn_type,
-                            running_state,
+                            game_running_state,
                         );
 
                         let import_gid_installed = install.game_id.clone();
