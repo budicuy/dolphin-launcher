@@ -44,6 +44,14 @@ enum ActiveOverlay {
     Dialog,
 }
 
+fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
+    !nav.dialog_queue.is_empty()
+        || matches!(
+            nav.popup,
+            ActivePopup::DownloadGame { .. } | ActivePopup::AddLocalGame
+        )
+}
+
 /// Root view assembling Layer 0 through Layer 7 of Dolphin Launcher.
 pub struct RootShell {
     _backend: Arc<dyn LauncherBackend>,
@@ -686,13 +694,23 @@ impl RootShell {
                     .dialog_overlay
                     .update(cx, |dlg, cx| dlg.handle_gamepad_command(cmd, window, cx));
             }
-            if matches!(
-                self.navigation.read(cx).popup,
-                ActivePopup::DownloadGame { .. }
-            ) {
-                return self
-                    .download_game_modal
-                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+            let active_popup = self.navigation.read(cx).popup.clone();
+            match active_popup {
+                ActivePopup::DownloadGame { .. } => {
+                    return self
+                        .download_game_modal
+                        .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+                }
+                ActivePopup::AddLocalGame => {
+                    if cmd == GamepadCommand::Back {
+                        self.navigation.update(cx, |nav, cx| {
+                            nav.close_popup();
+                            cx.notify();
+                        });
+                    }
+                    return true;
+                }
+                ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
             return self
                 .gamepad_shell
@@ -1071,9 +1089,7 @@ impl Render for RootShell {
                 }
                 if event.keystroke.key == "escape" {
                     if this.is_gamepad_mode_ui(cx) {
-                        let nav = this.navigation.read(cx);
-                        let has_top_modal = !nav.dialog_queue.is_empty()
-                            || matches!(nav.popup, ActivePopup::DownloadGame { .. });
+                        let has_top_modal = is_gamepad_top_modal(this.navigation.read(cx));
                         if !has_top_modal
                             && this
                                 .gamepad_shell
@@ -1143,9 +1159,15 @@ impl Render for RootShell {
             // Layer 2: Shared Global HUD (above GamepadShell, below blocking modals/dialogs)
             root = root.child(self.global_hud.clone());
 
-            // Layer 3: DownloadGameModal (blocking modal)
-            if matches!(&active_popup, ActivePopup::DownloadGame { .. }) {
-                root = root.child(self.download_game_modal.clone());
+            // Layer 3: Blocking modals (DownloadGameModal, AddLocalGameModal)
+            match &active_popup {
+                ActivePopup::DownloadGame { .. } => {
+                    root = root.child(self.download_game_modal.clone());
+                }
+                ActivePopup::AddLocalGame => {
+                    root = root.child(self.add_local_game_modal.clone());
+                }
+                ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
 
             // Layer 4: Dialog Overlay
@@ -1216,5 +1238,31 @@ impl Render for RootShell {
         }
 
         root.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dolphin_domain::DialogRequest;
+
+    #[test]
+    fn gamepad_top_modal_includes_add_local_game_popup() {
+        let mut nav = NavigationEntity::new();
+        assert!(!is_gamepad_top_modal(&nav));
+
+        nav.open_popup(ActivePopup::AddLocalGame);
+        assert!(is_gamepad_top_modal(&nav));
+
+        nav.open_popup(ActivePopup::DownloadGame {
+            game_id: "genshin".into(),
+        });
+        assert!(is_gamepad_top_modal(&nav));
+
+        nav.close_popup();
+        assert!(!is_gamepad_top_modal(&nav));
+
+        nav.push_dialog(DialogRequest::confirm("Delete?", "Confirm"));
+        assert!(is_gamepad_top_modal(&nav));
     }
 }
