@@ -190,6 +190,7 @@ fn hydrate_store_states_clears_stale_queue_telemetry_progress_and_library_detail
         prefixes: Vec::new(),
         connectivity: ConnectivityStatus::Online,
         running_state: RunningState::Idle,
+        running_installs: HashMap::new(),
     };
 
     hydrate_store_states(

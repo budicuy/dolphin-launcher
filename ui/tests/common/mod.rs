@@ -132,6 +132,7 @@ impl LauncherBackend for StubBackend {
             prefixes: Vec::new(),
             connectivity: ConnectivityStatus::Online,
             running_state: RunningState::Idle,
+            running_installs: HashMap::new(),
         };
         ready(Ok(snapshot))
     }

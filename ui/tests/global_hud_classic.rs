@@ -23,10 +23,12 @@ use dolphin_ui::global_hud::{GlobalDrawer, SettingsCategory, SettingsFocusZone, 
 use dolphin_ui::root_shell::RootShell;
 use gpui::{AnyWindowHandle, App, AppContext, Keystroke, QuitMode, WindowOptions};
 
-/// Thin wrapper over [`StubBackend`] that records `update_global_settings` patches.
+/// Thin wrapper over [`StubBackend`] that records `update_global_settings` patches
+/// and `trigger_game_action` calls.
 struct RecordingBackend {
     inner: StubBackend,
     global_patches: Mutex<Vec<GlobalSettingsPatch>>,
+    game_actions: Mutex<Vec<(InstallId, GameAction)>>,
 }
 
 impl RecordingBackend {
@@ -34,11 +36,19 @@ impl RecordingBackend {
         Self {
             inner: StubBackend::new(),
             global_patches: Mutex::new(Vec::new()),
+            game_actions: Mutex::new(Vec::new()),
         }
     }
 
     fn recorded_patches(&self) -> Vec<GlobalSettingsPatch> {
         self.global_patches
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn recorded_game_actions(&self) -> Vec<(InstallId, GameAction)> {
+        self.game_actions
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone()
@@ -115,6 +125,10 @@ impl LauncherBackend for RecordingBackend {
         install_id: &str,
         action: GameAction,
     ) -> BackendFuture<Result<(), BackendError>> {
+        self.game_actions
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((install_id.to_string(), action));
         self.inner.trigger_game_action(install_id, action)
     }
 
@@ -662,6 +676,147 @@ fn classic_mode_hides_top_scrim_in_library_view_and_restores_on_game_stage() {
 
                     cx.quit();
                 });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn end_session_button_only_active_for_running_game_not_siblings() {
+    use std::collections::HashMap;
+    use dolphin_domain::{InstallCard, RunningState};
+    use dolphin_ui::home_stage::HomeOverlaysView;
+
+    let backend = Arc::new(RecordingBackend::new());
+    let backend_dyn: Arc<dyn LauncherBackend> = Arc::clone(&backend) as Arc<dyn LauncherBackend>;
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let mut snapshot = backend_dyn.bootstrap().await.expect("bootstrap succeeds");
+                snapshot.installs = vec![
+                    InstallCard {
+                        id: "hsr".into(),
+                        game_id: "hsr".into(),
+                        display_name: "Honkai: Star Rail".into(),
+                        icon_path: Some("game_icons/hsr.png".into()),
+                        background_image_path: None,
+                        installed_version: "2.6.0".into(),
+                        latest_version: "2.6.0".into(),
+                        sort_order: 0,
+                        is_local_game: false,
+                        has_custom_background: false,
+                        last_played_at: None,
+                    },
+                    InstallCard {
+                        id: "wuwa".into(),
+                        game_id: "wuwa".into(),
+                        display_name: "Wuthering Waves".into(),
+                        icon_path: None,
+                        background_image_path: None,
+                        installed_version: "2.0.0".into(),
+                        latest_version: "2.0.0".into(),
+                        sort_order: 1,
+                        is_local_game: false,
+                        has_custom_background: false,
+                        last_played_at: None,
+                    },
+                ];
+                snapshot.active_install_id = Some("hsr".into());
+
+                let (overlays_window, library, session) = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let navigation = cx.new(|_| NavigationEntity::default());
+                    let library = cx.new(|_| {
+                        let mut lib = LibraryEntity::default();
+                        lib.apply_bootstrap(&snapshot);
+                        lib
+                    });
+                    let queue = cx.new(|_| QueueUiEntity::default());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::default();
+                        s.global_settings.setup_completed = true;
+                        s.global_settings.gamepad_mode_ui = false;
+                        s.global_settings.startup_video_enabled = false;
+                        s.running_installs =
+                            HashMap::from([("hsr".to_string(), RunningState::Running)]);
+                        s.running_state = RunningState::Running;
+                        s
+                    });
+
+                    let nav_w = navigation.clone();
+                    let lib_w = library.clone();
+                    let queue_w = queue.clone();
+                    let sess_w = session.clone();
+                    let backend_w = Arc::clone(&backend_dyn);
+
+                    let win = cx
+                        .open_window(WindowOptions::default(), move |_window, cx| {
+                            cx.new(|cx| {
+                                HomeOverlaysView::new(backend_w, nav_w, lib_w, queue_w, sess_w, cx)
+                            })
+                        })
+                        .expect("headless HomeOverlaysView window opens");
+
+                    (win, library, session)
+                });
+                let any_win: AnyWindowHandle = overlays_window.into();
+
+                cx.update(|cx| {
+                    let overlays = overlays_window.entity(cx).expect("overlays entity");
+                    draw_window(any_win, cx);
+
+                    // Active game is hsr (Running) -> primary CTA must show "End Session".
+                    assert_eq!(
+                        overlays.read(cx).primary_cta_label(cx),
+                        "End Session",
+                        "Running game hsr must display End Session button"
+                    );
+                    assert_eq!(
+                        session.read(cx).running_state_for("hsr"),
+                        RunningState::Running
+                    );
+                    assert_eq!(
+                        session.read(cx).running_state_for("wuwa"),
+                        RunningState::Idle
+                    );
+
+                    // Switch active game to sibling wuwa (Idle) -> primary CTA must remain "Play".
+                    library.update(cx, |lib, cx| {
+                        lib.active_install_id = Some("wuwa".into());
+                        cx.notify();
+                    });
+                    draw_window(any_win, cx);
+
+                    assert_eq!(
+                        overlays.read(cx).primary_cta_label(cx),
+                        "Play",
+                        "Idle sibling wuwa must display Play even while hsr is running"
+                    );
+
+                    // Play button on wuwa must NOT be frozen by hsr running.
+                    let triggered = overlays.update(cx, |v, cx| v.trigger_primary_action(cx));
+                    assert!(
+                        triggered,
+                        "Play button for idle sibling wuwa must remain actionable"
+                    );
+                });
+
+                cx.background_executor()
+                    .timer(Duration::from_millis(25))
+                    .await;
+
+                let actions = backend.recorded_game_actions();
+                assert!(
+                    actions
+                        .iter()
+                        .any(|(id, act)| id == "wuwa" && *act == GameAction::Launch),
+                    "expected Launch action dispatched for wuwa while hsr is running, got {actions:?}"
+                );
+
+                cx.update(|cx| cx.quit());
             })
             .detach();
         });
