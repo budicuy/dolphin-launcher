@@ -4,7 +4,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use md5::{Digest as _, Md5};
-use sha2::Sha256;
 use tempfile::tempdir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -109,10 +108,6 @@ fn md5_hex(bytes: &[u8]) -> String {
     hex::encode(Md5::digest(bytes))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
 async fn start_mock_server<F>(build_routes: F) -> (String, MockServer)
 where
     F: FnOnce(&str) -> HashMap<String, MockResponse>,
@@ -196,24 +191,86 @@ fn endfield_registry_with_endpoint(base_url: &str) -> GameManifestRegistry {
     GameManifestRegistry::from_specs(vec![spec])
 }
 
-fn build_hgshim_manifest_json(base_url: &str, version: &str, games_exe_bytes: &[u8]) -> Vec<u8> {
-    let payload = serde_json::json!({
-        "retcode": 0,
-        "message": "OK",
-        "data": {
-            "packages": [
-                {
-                    "package_name": "hgshim",
-                    "version": version,
-                    "zip_sha256": sha256_hex(games_exe_bytes),
-                    "size": games_exe_bytes.len(),
-                    "raw_url": format!("{base_url}/hgshim"),
-                    "file_list": [ENDFIELD_GAMES_EXE_NAME],
-                }
-            ]
+fn crc32_ieee(data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
+    }
+    !crc
+}
+
+fn build_launcher_zip_bytes(games_exe_bytes: &[u8]) -> Vec<u8> {
+    let name = ENDFIELD_GAMES_EXE_NAME.as_bytes();
+    let crc = crc32_ieee(games_exe_bytes);
+    let len = games_exe_bytes.len() as u32;
+    let name_len = name.len() as u16;
+    let mut out = Vec::new();
+    // Local file header
+    out.extend_from_slice(b"PK\x03\x04");
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    out.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    out.extend_from_slice(name);
+    out.extend_from_slice(games_exe_bytes);
+    let cd_offset = out.len() as u32;
+    // Central directory header
+    out.extend_from_slice(b"PK\x01\x02");
+    out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // flags
+    out.extend_from_slice(&0u16.to_le_bytes()); // method = Stored
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod date
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&len.to_le_bytes());
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk start
+    out.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    out.extend_from_slice(name);
+    let cd_size = (out.len() as u32) - cd_offset;
+    // End of central directory
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk num
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // entries on disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // total entries
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
+}
+
+fn build_hgshim_manifest_json(base_url: &str, version: &str, zip_bytes: &[u8]) -> Vec<u8> {
+    let payload = serde_json::json!({
+        "action": 1,
+        "version": version,
+        "request_version": "",
+        "zip_package_url": format!("{base_url}/launcher.zip"),
+        "md5": "",
+        "package_size": zip_bytes.len().to_string(),
+        "total_size": zip_bytes.len().to_string(),
+        "description": ""
     });
-    serde_json::to_vec(&payload).expect("serialize hgshim manifest")
+    serde_json::to_vec(&payload).expect("serialize Gryphline launcher manifest")
 }
 
 async fn wait_for_queue_idle_and_collect_events(
@@ -260,19 +317,20 @@ async fn ensure_runtime_on_play_auto_downloads_then_uses_offline_fast_path() {
     let games_exe_for_routes = games_exe_bytes.clone();
 
     let (base_url, server) = start_mock_server(move |base| {
+        let zip_bytes = build_launcher_zip_bytes(&games_exe_for_routes);
         let mut routes = HashMap::new();
         routes.insert(
             "/hgshim.json".to_string(),
             MockResponse::Ok {
                 content_type: "application/json",
-                body: build_hgshim_manifest_json(base, "1.0.0", &games_exe_for_routes),
+                body: build_hgshim_manifest_json(base, "1.6.0", &zip_bytes),
             },
         );
         routes.insert(
-            format!("/hgshim/{ENDFIELD_GAMES_EXE_NAME}"),
+            "/launcher.zip".to_string(),
             MockResponse::Ok {
-                content_type: "application/octet-stream",
-                body: games_exe_for_routes,
+                content_type: "application/zip",
+                body: zip_bytes,
             },
         );
         routes
@@ -399,19 +457,20 @@ async fn fresh_install_syncs_endfield_runtime_alongside_game_files() {
     let game_zip_for_routes = game_zip_bytes.clone();
 
     let (base_url, _server) = start_mock_server(move |base| {
+        let zip_bytes = build_launcher_zip_bytes(&games_exe_for_routes);
         let mut routes = HashMap::new();
         routes.insert(
             "/hgshim.json".to_string(),
             MockResponse::Ok {
                 content_type: "application/json",
-                body: build_hgshim_manifest_json(base, "1.0.0", &games_exe_for_routes),
+                body: build_hgshim_manifest_json(base, "1.6.0", &zip_bytes),
             },
         );
         routes.insert(
-            format!("/hgshim/{ENDFIELD_GAMES_EXE_NAME}"),
+            "/launcher.zip".to_string(),
             MockResponse::Ok {
-                content_type: "application/octet-stream",
-                body: games_exe_for_routes,
+                content_type: "application/zip",
+                body: zip_bytes,
             },
         );
         let gryphline_latest = serde_json::json!({

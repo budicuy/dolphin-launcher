@@ -19,7 +19,8 @@ pub use endfield_launcher::{
     DEFAULT_HGSHIM_MANIFEST_URL, ENDFIELD_BRIDGE_EXE_NAME, ENDFIELD_GAMES_EXE_NAME,
     ENDFIELD_STAMP_FILENAME, EndfieldRuntimeSources, EndfieldRuntimeStamp,
     EndfieldRuntimeSyncOutcome, EndfieldRuntimeSyncReport, HgShimManifest,
-    MAX_GAMES_EXE_DOWNLOAD_BYTES, is_endfield_runtime_ready, parse_hgshim_manifest,
+    MAX_GAMES_EXE_DOWNLOAD_BYTES, MAX_LAUNCHER_ZIP_PACKAGE_BYTES, is_endfield_runtime_ready,
+    parse_hgshim_manifest,
     resolve_hgshim_manifest, sync_endfield_launcher_runtime,
 };
 pub use perfectworld_launcher::{

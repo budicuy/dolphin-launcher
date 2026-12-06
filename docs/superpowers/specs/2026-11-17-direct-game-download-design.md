@@ -10,7 +10,7 @@
 
 Saat ini `dolphin-launcher` baru mendukung impor instalasi game yang sudah ada (`existing_install = true`) dengan versi placeholder `"Imported"`, data katalog & background masih statis (`dev_bg/...`), `add_install` menolak download baru, dan `add_repository`/`toggle_manifest` masih berupa stub.
 
-Tujuan desain ini adalah menghadirkan fitur **Direct Game Download**, **Version-Aware Update**, dan **Cached Dynamic Background Media** yang lebih baik daripada pendekatan third-party launcher untuk **4 game utama server Global**:
+Tujuan desain ini adalah menghadirkan fitur **Direct Game Download**, **Version-Aware Update**, dan **Cached Dynamic Background Media** yang lebih baik daripada pendekatan third-party launchers untuk **4 game utama server Global**:
 1. **Genshin Impact** (`genshin`)
 2. **Honkai: Star Rail** (`hsr`)
 3. **Zenless Zone Zero** (`zzz`)
@@ -19,7 +19,7 @@ Tujuan desain ini adalah menghadirkan fitur **Direct Game Download**, **Version-
 ### Target Utama (Goals)
 - **Download Minimal + Paket Audio Opsional:** Saat mengunduh game baru, default hanya mengunduh komponen inti minimum (`matching_field = "game"` di HoYoverse; core `resource[]` di Wuthering Waves). Apabila sumber game menyediakan paket audio/voice-over terpisah (`en-us`, `ja-jp`, `zh-cn`, `ko-kr` pada Genshin/HSR/ZZZ), UI menampilkan daftar centang opsional agar user dapat memilih 0, 1, atau lebih bahasa; bila tidak ada (seperti WuWa), bagian tersebut tidak ditampilkan.
 - **Zero-Maintenance saat Game Patch:** Manifest tidak menyimpan daftar file/URL versi statis yang basi tiap patch; backend menanyakan manifest rilis terbaru secara live ke API resmi.
-- **Lebih Baik dari third-party (Streaming Langsung & Hemat Disk 1×):** Menghindari keharusan memiliki 2× ruang disk akibat mengunduh & mengekstrak arsip ZIP raksasa. Data di-stream langsung per file / per chunk ke `<target>.hxpart` dengan verifikasi hash MD5 + atomic rename.
+- **Lebih Baik dari third-party launcher (Streaming Langsung & Hemat Disk 1×):** Menghindari keharusan memiliki 2× ruang disk akibat mengunduh & mengekstrak arsip ZIP raksasa. Data di-stream langsung per file / per chunk ke `<target>.hxpart` dengan verifikasi hash MD5 + atomic rename.
 - **Pause / Resume / Cancel Persisten:** Terintegrasi penuh dengan `QueueCoordinator` & `JobControl`. Progres download bertahan meski aplikasi ditutup/crash dan dapat di-Resume dari titik terakhir.
 - **Version-Aware Update (Wajib Update, Terkunci Walau Offline):** Jika versi lokal terbaca valid dan tertinggal dari `latest_version` resmi (`installed_version != latest_version`), tombol utama **wajib menjadi `Update`** (termasuk saat status `Offline`). Klik `Update` mengunduh hanya chunk/file yang berbeda/berubah (*full-manifest file/chunk diffing*, pure Rust).
 - **Import Fleksibel dengan Opsi Verifikasi:** Saat mengimpor folder game yang sudah ada, launcher otomatis mencoba membaca penanda versi lokal (`config.ini` / metadata lokal), menyediakan **opsi centang opsional "Verify & Sync Version"** saat import, dan tetap mengizinkan **`Launch`** bila versi tidak terdeteksi (`"Imported"`) hingga user memverifikasi manual.
@@ -42,7 +42,7 @@ Tujuan desain ini adalah menghadirkan fitur **Direct Game Download**, **Version-
 
 Selama brainstorming, tiga alternatif dipertimbangkan:
 1. **Pendekatan A — Built-in Direct API Resolver (Tanpa Repo Eksternal):** Semua endpoint & ID Global ditanam di kode Rust. Zero-maintenance untuk patch, tetapi perubahan endpoint/executable butuh rilis biner baru.
-2. **Pendekatan B — Self-Hosted Manifest Repo Gaya third-party + GitHub Actions:** Launcher bergantung pada repo JSON eksternal yang digenerate GitHub Actions tiap patch. Fleksibel tanpa rilis ulang launcher, tetapi memaksa pemeliharaan infrastruktur tambahan.
+2. **Pendekatan B — Self-Hosted Manifest Repo Gaya third-party launcher + GitHub Actions:** Launcher bergantung pada repo JSON eksternal yang digenerate GitHub Actions tiap patch. Fleksibel tanpa rilis ulang launcher, tetapi memaksa pemeliharaan infrastruktur tambahan.
 3. **Pendekatan C — Hybrid: Manifest Konfigurasi Stabil + Live Official Resolver *(Dipilih)*:**
    - Manifest menyimpan definisi konfigurasi yang jarang berubah (built-in JSON untuk 4 game Global, dapat dioverride/ditambah via **Repos** JSON HTTPS).
    - Versi, file/chunk, checksum, serta aset media gambar/video diambil live dari API resmi oleh resolver Rust.

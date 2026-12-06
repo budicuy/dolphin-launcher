@@ -362,7 +362,7 @@ pub fn is_endfield_runtime_ready(runtime_dir: &Path) -> bool;
 /// (`.../packages/hgshim-latest/hgshim` yang mengembalikan HTTP 400 jika di-GET langsung),
 /// `HgShimManifest.games_exe_url` WAJIB dibentuk sebagai:
 /// `format!("{}/{}", raw_url.trim_end_matches('/'), ENDFIELD_GAMES_EXE_NAME)`
-/// (mis. `https://launcher.hg-cdn.com/official/GRYPHLINK_latest.zip`)
+/// (mis. `https://launcher.hg-cdn.com/official/GRYPHLINK_latest.zip (Games.exe)`)
 /// lalu divalidasi ulang dengan `validate_runtime_url`.
 pub fn parse_hgshim_manifest(raw_json: &str) -> Result<HgShimManifest, BackendError>;
 

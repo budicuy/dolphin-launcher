@@ -1,7 +1,7 @@
 # Desain: Penghapusan `umu-run`, Manajemen Steam Runtime, Hapus Prefix, dan Kustomisasi Setup Screen
 
 ## Ringkasan Tujuan
-Mengganti mekanisme eksekusi game berbasis `umu-run` menjadi eksekusi langsung **Steam Runtime (`_v2-entry-point`) + Proton (`proton waitforexitandrun`)** ala third-party launcher (Opsi A tanpa `reaper`), melengkapi panel Settings Dynamic Island dengan manajemen **Steam Runtime** (`Install` / `Repair` / `Uninstall`) dan **Hapus Prefix**, memvalidasi ketersediaan Steam Runtime sebelum game dijalankan, serta memperbarui `SetupScreen` agar mendukung kustomisasi direktori instalasi, direktori prefix, toggle **Shared Prefix** (default aktif), dan tooltip `(i)` di setiap fitur.
+Mengganti mekanisme eksekusi game berbasis `umu-run` menjadi eksekusi langsung **Steam Runtime (`_v2-entry-point`) + Proton (`proton waitforexitandrun`)** ala third-party launchers (Opsi A tanpa `reaper`), melengkapi panel Settings Dynamic Island dengan manajemen **Steam Runtime** (`Install` / `Repair` / `Uninstall`) dan **Hapus Prefix**, memvalidasi ketersediaan Steam Runtime sebelum game dijalankan, serta memperbarui `SetupScreen` agar mendukung kustomisasi direktori instalasi, direktori prefix, toggle **Shared Prefix** (default aktif), dan tooltip `(i)` di setiap fitur.
 
 ## Arsitektur & Komponen
 
