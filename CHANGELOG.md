@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-06
+
+### Added
+- **Persistent Per-Game Symlink Overlay Prefix (`crates/wine-prefix`, `crates/game-launcher`, `crates/backend-linux`):** Every game launch now runs inside its own lightweight persistent symlink overlay (`<prefixes_root>/overlays/<sanitized_id>/pfx`) pointing to the single shared `<prefixes_root>/SHARED/pfx/drive_c` (0-byte `drive_c` duplication) and `<prefixes_root>/SHARED/shadercache`, giving each game an isolated `wineserver` instance so multiple kernel anti-cheat games (e.g., Honkai: Star Rail, Zenless Zone Zero, Wuthering Waves, Neverness to Everness, Punishing: Gray Raven, and Arknights: Endfield) can run concurrently without `HoYoProtect` or `ACE-BASE` driver conflicts (`c0000355` / exit code 5).
+- **Explicit `SHARED` Prefix Bootstrap (`bootstrap_shared_prefix`):** Automatically initializes or upgrades `prefixes/SHARED/pfx` during `Preparing` (serialized via `shared_prefix_bootstrap_lock` double-checked locking with `"Preparing shared Wine prefix..."` status toast) when the prefix is missing or after a `Dolphin-Proton` upgrade, while preserving Wine copy-on-write per-game `user.reg`/`userdef.reg` settings and refreshing `system.reg` on Proton version bumps via `<overlay_dir>/.overlay-proton-version`.
+- Added unit, integration, and E2E tests covering persistent symlink overlays, symlink-safe deletion, `STEAM_COMPAT_SHADER_PATH` precedence, and concurrent cold-start bootstrap (`615 passed`, 0 warnings).
+
+### Changed
+- **Prefix Manager & Uninstall Lifecycle (`crates/wine-prefix`, `crates/backend-linux`):** Hidden the internal `overlays/` directory from Prefix Manager (`list_prefixes_for_schema`), rejected direct deletion of `"overlays"`, and wired symlink-safe overlay cleanup into `delete_prefix("SHARED")`, `delete_game_data_in_prefix("SHARED", ...)`, and `remove_install` without ever following symlinks into `SHARED/pfx/drive_c`.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added
