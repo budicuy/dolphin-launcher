@@ -12,6 +12,7 @@ pub enum GamepadSurface {
     DownloadsDrawer,
     SettingsDrawer,
     NotificationsDrawer,
+    LibraryOverlay,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -72,10 +73,13 @@ pub enum GamepadUiEffect {
     CloseSettingsDrawer,
     OpenNotificationsDrawer,
     CloseNotificationsDrawer,
+    OpenLibraryOverlay,
+    CloseLibraryOverlay,
     DelegateToEmbeddedSettings(GamepadCommand),
     DelegateToDownloads(GamepadCommand),
     DelegateToSettings(GamepadCommand),
     DelegateToNotifications(GamepadCommand),
+    DelegateToLibrary(GamepadCommand),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +314,15 @@ impl GamepadUiController {
         )
     }
 
+    pub fn toggle_library_overlay(&mut self, open: bool) -> GamepadActionResult {
+        self.toggle_drawer(
+            open,
+            GamepadSurface::LibraryOverlay,
+            GamepadUiEffect::OpenLibraryOverlay,
+            GamepadUiEffect::CloseLibraryOverlay,
+        )
+    }
+
     pub fn primary_cta_sfx(button_type: ButtonType) -> UiSfxKind {
         match button_type {
             ButtonType::Launch => UiSfxKind::Play,
@@ -355,6 +368,7 @@ impl GamepadUiController {
                 GamepadCommand::Submit => self.toggle_settings_drawer(true),
                 GamepadCommand::CheckUpdate => self.toggle_downloads_drawer(true),
                 GamepadCommand::OpenSettings => self.toggle_notifications_drawer(true),
+                GamepadCommand::OpenContextMenu => self.toggle_library_overlay(true),
                 _ => GamepadActionResult::none(),
             },
             GamepadSurface::Detail => match cmd {
@@ -414,6 +428,20 @@ impl GamepadUiController {
                         GamepadActionResult::none()
                     }
                 }
+                GamepadCommand::OpenContextMenu => {
+                    if !embedded_capturing_back {
+                        self.toggle_library_overlay(true)
+                    } else if self.active_detail_tab != GamepadDetailTab::Overview {
+                        GamepadActionResult {
+                            effect: GamepadUiEffect::DelegateToEmbeddedSettings(
+                                GamepadCommand::OpenContextMenu,
+                            ),
+                            sfx: None,
+                        }
+                    } else {
+                        GamepadActionResult::none()
+                    }
+                }
                 GamepadCommand::Navigate(_) | GamepadCommand::Confirm | GamepadCommand::ScrollY(_) => {
                     GamepadActionResult {
                         effect: GamepadUiEffect::DetailInput(cmd),
@@ -433,6 +461,9 @@ impl GamepadUiController {
                         }
                         GamepadCommand::OpenSettings => {
                             return self.toggle_notifications_drawer(true);
+                        }
+                        GamepadCommand::OpenContextMenu => {
+                            return self.toggle_library_overlay(true);
                         }
                         _ => {}
                     }
@@ -454,6 +485,9 @@ impl GamepadUiController {
                         GamepadCommand::OpenSettings => {
                             return self.toggle_notifications_drawer(true);
                         }
+                        GamepadCommand::OpenContextMenu => {
+                            return self.toggle_library_overlay(true);
+                        }
                         _ => {}
                     }
                 }
@@ -474,12 +508,52 @@ impl GamepadUiController {
                         GamepadCommand::Submit => {
                             return self.toggle_settings_drawer(true);
                         }
+                        GamepadCommand::OpenContextMenu => {
+                            return self.toggle_library_overlay(true);
+                        }
                         _ => {}
                     }
                 }
                 GamepadActionResult {
                     effect: GamepadUiEffect::DelegateToNotifications(cmd),
                     sfx: None,
+                }
+            }
+            GamepadSurface::LibraryOverlay => {
+                if !embedded_capturing_back {
+                    match cmd {
+                        GamepadCommand::Back | GamepadCommand::OpenContextMenu => {
+                            return self.toggle_library_overlay(false);
+                        }
+                        GamepadCommand::Submit => {
+                            return self.toggle_settings_drawer(true);
+                        }
+                        GamepadCommand::CheckUpdate => {
+                            return self.toggle_downloads_drawer(true);
+                        }
+                        GamepadCommand::OpenSettings => {
+                            return self.toggle_notifications_drawer(true);
+                        }
+                        _ => {}
+                    }
+                } else if cmd == GamepadCommand::Back {
+                    return GamepadActionResult {
+                        effect: GamepadUiEffect::DelegateToLibrary(GamepadCommand::Back),
+                        sfx: None,
+                    };
+                }
+                match cmd {
+                    GamepadCommand::Navigate(_)
+                    | GamepadCommand::Confirm
+                    | GamepadCommand::ScrollY(_) => GamepadActionResult {
+                        effect: GamepadUiEffect::DelegateToLibrary(cmd),
+                        sfx: None,
+                    },
+                    _ if embedded_capturing_back => GamepadActionResult {
+                        effect: GamepadUiEffect::DelegateToLibrary(cmd),
+                        sfx: None,
+                    },
+                    _ => GamepadActionResult::none(),
                 }
             }
         }
@@ -581,10 +655,6 @@ mod tests {
         );
         assert_eq!(ctrl.set_detail_tab(GamepadDetailTab::Launch), None);
         assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Overview);
-        assert_eq!(
-            ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false),
-            GamepadActionResult::none()
-        );
     }
 
     #[test]
@@ -760,7 +830,6 @@ mod tests {
 
         for cmd in [
             GamepadCommand::Back,
-            GamepadCommand::OpenContextMenu,
             GamepadCommand::PrevTab,
             GamepadCommand::NextTab,
         ] {
@@ -834,11 +903,7 @@ mod tests {
                 assert_eq!(res.sfx, None);
             }
 
-            for ignored in [
-                GamepadCommand::PrevTab,
-                GamepadCommand::NextTab,
-                GamepadCommand::OpenContextMenu,
-            ] {
+            for ignored in [GamepadCommand::PrevTab, GamepadCommand::NextTab] {
                 assert_eq!(
                     ctrl.handle_command(ignored, 2, false),
                     GamepadActionResult::none()
@@ -1130,6 +1195,131 @@ mod tests {
             assert_eq!(res.effect, GamepadUiEffect::DelegateToNotifications(cmd));
             assert_eq!(res.sfx, None);
             assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        }
+    }
+
+    #[test]
+    fn open_context_menu_opens_library_overlay_from_home_detail_and_drawers() {
+        // From Home -> LibraryOverlay
+        let mut ctrl = GamepadUiController::new();
+        let res = ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenLibraryOverlay);
+        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Home);
+
+        // Close back to Home, then open from Detail (preserves Detail & tab)
+        ctrl.toggle_library_overlay(false);
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Launch);
+
+        let res = ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenLibraryOverlay);
+        assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+        assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+        assert!(ctrl.is_detail_underlying());
+
+        // From each of the 3 drawers -> LibraryOverlay (preserves return_surface = Detail)
+        for drawer_open in [
+            GamepadCommand::CheckUpdate,
+            GamepadCommand::Submit,
+            GamepadCommand::OpenSettings,
+        ] {
+            ctrl.handle_command(drawer_open, 2, false);
+            let res = ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+            assert_eq!(res.effect, GamepadUiEffect::OpenLibraryOverlay);
+            assert_eq!(res.sfx, Some(UiSfxKind::Confirm));
+            assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+            assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+        }
+    }
+
+    #[test]
+    fn library_overlay_back_and_select_close_to_return_surface() {
+        // From Home: Back closes to Home
+        let mut ctrl = GamepadUiController::new();
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        let res = ctrl.handle_command(GamepadCommand::Back, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseLibraryOverlay);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Home);
+
+        // From Detail: OpenContextMenu (Select) closes to Detail preserving tab & morph
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+        ctrl.set_detail_tab(GamepadDetailTab::Manage);
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+
+        let res = ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::CloseLibraryOverlay);
+        assert_eq!(res.sfx, Some(UiSfxKind::Back));
+        assert_eq!(ctrl.surface(), GamepadSurface::Detail);
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Manage);
+        assert_eq!(ctrl.morph_phase(), CardMorphPhase::Open);
+    }
+
+    #[test]
+    fn library_overlay_back_delegates_when_capturing_back() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+
+        let res = ctrl.handle_command(GamepadCommand::Back, 2, true);
+        assert_eq!(
+            res.effect,
+            GamepadUiEffect::DelegateToLibrary(GamepadCommand::Back)
+        );
+        assert_eq!(res.sfx, None);
+        assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+    }
+
+    #[test]
+    fn library_overlay_sibling_drawer_shortcuts_switch_directly() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail(2);
+        ctrl.finish_morph_animation();
+
+        // LibraryOverlay -> SettingsDrawer
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        let res = ctrl.handle_command(GamepadCommand::Submit, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenSettingsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::SettingsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        // LibraryOverlay -> DownloadsDrawer
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        let res = ctrl.handle_command(GamepadCommand::CheckUpdate, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenDownloadsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::DownloadsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+
+        // LibraryOverlay -> NotificationsDrawer
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        let res = ctrl.handle_command(GamepadCommand::OpenSettings, 2, false);
+        assert_eq!(res.effect, GamepadUiEffect::OpenNotificationsDrawer);
+        assert_eq!(ctrl.surface(), GamepadSurface::NotificationsDrawer);
+        assert_eq!(ctrl.return_surface(), GamepadSurface::Detail);
+    }
+
+    #[test]
+    fn library_overlay_delegates_navigation_confirm_and_scroll() {
+        let mut ctrl = GamepadUiController::new();
+        ctrl.handle_command(GamepadCommand::OpenContextMenu, 2, false);
+        assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
+
+        for cmd in [
+            GamepadCommand::Navigate(Direction::Down),
+            GamepadCommand::Navigate(Direction::Right),
+            GamepadCommand::Confirm,
+            GamepadCommand::ScrollY(-1),
+        ] {
+            let res = ctrl.handle_command(cmd, 2, false);
+            assert_eq!(res.effect, GamepadUiEffect::DelegateToLibrary(cmd));
+            assert_eq!(res.sfx, None);
+            assert_eq!(ctrl.surface(), GamepadSurface::LibraryOverlay);
         }
     }
 }
