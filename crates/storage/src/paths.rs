@@ -71,6 +71,7 @@ impl LinuxDirs {
         fs::create_dir_all(self.tmp_cache_dir())?;
         fs::create_dir_all(self.media_cache_dir())?;
         fs::create_dir_all(self.downloads_state_dir())?;
+        fs::create_dir_all(self.active_sessions_dir())?;
         Ok(())
     }
 
@@ -113,6 +114,40 @@ impl LinuxDirs {
     pub fn active_session_file(&self) -> PathBuf {
         self.data_dir.join("active-session.json")
     }
+
+    pub fn active_sessions_dir(&self) -> PathBuf {
+        self.data_dir.join("active-sessions")
+    }
+
+    /// Returns a path-traversal-safe per-install session file under `data_dir/active-sessions/`.
+    pub fn active_session_file_for(&self, install_id: &str) -> PathBuf {
+        let sanitized = sanitize_session_filename(install_id);
+        self.active_sessions_dir().join(format!("{sanitized}.json"))
+    }
+}
+
+/// Sanitizes an install ID into a safe single filename component (`[a-zA-Z0-9_-]`).
+/// Empty strings, `.`, and `..` fall back to `"session"`.
+pub fn sanitize_session_filename(install_id: &str) -> String {
+    let trimmed = install_id.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return "session".to_string();
+    }
+    let sanitized: String = trimmed
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
+        "session".to_string()
+    } else {
+        sanitized
+    }
 }
 
 /// Linux backend runtime configuration including directory layout.
@@ -137,7 +172,7 @@ impl LinuxBackendConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::LinuxDirs;
+    use super::{LinuxDirs, sanitize_session_filename};
 
     #[test]
     fn runtime_and_nte_launcher_dirs_created_by_ensure_base_directories() {
@@ -167,6 +202,38 @@ mod tests {
         assert_eq!(
             dirs.endfield_launcher_dir(),
             tmp.path().join("data/runtime/endfield-launcher")
+        );
+    }
+
+    #[test]
+    fn active_session_file_for_sanitizes_traversal_and_lives_in_data_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+
+        let sessions_dir = dirs.active_sessions_dir();
+        assert_eq!(sessions_dir, tmp.path().join("data/active-sessions"));
+
+        dirs.ensure_base_directories().expect("ensure dirs");
+        assert!(sessions_dir.is_dir());
+
+        let traversal_path = dirs.active_session_file_for("../evil/id");
+        assert_eq!(traversal_path.parent(), Some(sessions_dir.as_path()));
+        assert_eq!(
+            traversal_path.file_name().and_then(|s| s.to_str()),
+            Some("___evil_id.json")
+        );
+
+        assert_eq!(sanitize_session_filename(""), "session");
+        assert_eq!(sanitize_session_filename("."), "session");
+        assert_eq!(sanitize_session_filename(".."), "session");
+        assert_eq!(sanitize_session_filename("hsr-global_1"), "hsr-global_1");
+        assert_eq!(
+            dirs.active_session_file_for(""),
+            sessions_dir.join("session.json")
         );
     }
 }
