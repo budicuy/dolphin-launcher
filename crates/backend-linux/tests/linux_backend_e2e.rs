@@ -238,7 +238,9 @@ async fn test_e2e_launch_game_with_native_dolphin_proton() {
     fs::create_dir_all(&proton_dir).unwrap();
     let record_file = tmp.path().join("native_proton_run_record.txt");
     let script = format!(
-        "#!/bin/sh\necho \"ARGS: $@\" > \"{}\"\nexport -p >> \"{}\"\nexit 0\n",
+        "#!/bin/sh\necho \"ARGS: $@\" >> \"{}\"\necho \"WINEPREFIX_VAL=$WINEPREFIX\" >> \"{}\"\necho \"SHADER_PATH_VAL=$STEAM_COMPAT_SHADER_PATH\" >> \"{}\"\nexport -p >> \"{}\"\nexit 0\n",
+        record_file.display(),
+        record_file.display(),
         record_file.display(),
         record_file.display()
     );
@@ -257,6 +259,18 @@ async fn test_e2e_launch_game_with_native_dolphin_proton() {
         }
         fs::write(&p, b"mock-runtime").unwrap();
     }
+
+    // Pre-seed SHARED/pfx matching mock proton version so bootstrap is skipped and mock proton runs once.
+    let shared_pfx = config.dirs.prefixes_dir().join("SHARED").join("pfx");
+    fs::create_dir_all(shared_pfx.join("drive_c")).unwrap();
+    fs::write(shared_pfx.join("system.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(shared_pfx.join("user.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(shared_pfx.join("userdef.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(
+        shared_pfx.join(".dolphin-proton-version"),
+        "dolphin-proton-11.0-test",
+    )
+    .unwrap();
 
     // Create fake game executable
     let game_dir = tmp.path().join("TestGame");
@@ -342,6 +356,49 @@ async fn test_e2e_launch_game_with_native_dolphin_proton() {
     assert!(record_content.contains("120"));
 
     // Check defaults and overrides in env
+    assert_eq!(
+        record_content
+            .lines()
+            .filter(|line| line.starts_with("ARGS:"))
+            .count(),
+        1,
+        "mock proton should be invoked exactly once for the game launch"
+    );
+    let expected_overlay_pfx = config
+        .dirs
+        .prefixes_dir()
+        .join("overlays")
+        .join(&install_id)
+        .join("pfx");
+    let recorded_wineprefix = record_content
+        .lines()
+        .find_map(|line| line.strip_prefix("WINEPREFIX_VAL="))
+        .expect("WINEPREFIX_VAL should be recorded");
+    assert_eq!(
+        recorded_wineprefix,
+        expected_overlay_pfx.to_string_lossy(),
+        "WINEPREFIX must point to prefixes/overlays/<id>/pfx"
+    );
+
+    let shared_shader_root = config
+        .dirs
+        .prefixes_dir()
+        .join("SHARED")
+        .join("shadercache");
+    let recorded_shader_path = record_content
+        .lines()
+        .find_map(|line| line.strip_prefix("SHADER_PATH_VAL="))
+        .expect("SHADER_PATH_VAL should be recorded");
+    assert!(
+        recorded_shader_path == shared_shader_root.to_string_lossy()
+            || recorded_shader_path.starts_with(&format!("{}/", shared_shader_root.display())),
+        "STEAM_COMPAT_SHADER_PATH must point under prefixes/SHARED/shadercache/, got: {recorded_shader_path}"
+    );
+    assert!(
+        !recorded_shader_path.contains("/overlays/"),
+        "STEAM_COMPAT_SHADER_PATH must not point inside overlays/, got: {recorded_shader_path}"
+    );
+
     assert!(record_content.contains("STEAM_COMPAT_TOOL_PATHS"));
     assert!(record_content.contains("MANGOHUD=\"1\"") || record_content.contains("MANGOHUD=1"));
     assert!(record_content.contains("CUSTOM_VAR=\"foo_bar\"") || record_content.contains("CUSTOM_VAR=foo_bar"));

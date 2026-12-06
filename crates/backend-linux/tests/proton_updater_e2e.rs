@@ -527,6 +527,13 @@ async fn first_run_defers_auto_download_until_setup_completed_and_guards_work() 
         .path()
         .join("UserGames/runners/Dolphin-Proton/current/proton");
     fs::write(&current_proton, "#!/bin/sh\nsleep 1\n").unwrap();
+    // Pre-seed SHARED/pfx matching mock proton version so launch skips bootstrap
+    let shared_pfx = user_prefix.join("SHARED").join("pfx");
+    fs::create_dir_all(shared_pfx.join("drive_c")).unwrap();
+    fs::write(shared_pfx.join("system.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(shared_pfx.join("user.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(shared_pfx.join("userdef.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(shared_pfx.join(".dolphin-proton-version"), version).unwrap();
     let install_id = backend
         .add_install(dolphin_domain::CreateInstallRequest {
             game_id: "genshin".into(),
