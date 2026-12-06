@@ -53,14 +53,46 @@ impl Drop for LinuxBackend {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
         }
-        if let Some(mut session) = self
-            .inner
-            .active_launch_handle
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
-        {
-            session.terminate_if_attached();
+        let sessions: Vec<(InstallId, RunningProcessSession)> = {
+            let mut handles = self
+                .inner
+                .active_launch_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            handles.drain().collect()
+        };
+        let detached_prefixes: std::collections::HashSet<String> = sessions
+            .iter()
+            .filter(|(_, session)| !session.is_attached())
+            .filter_map(|(_, session)| session.wineprefix().map(str::to_string))
+            .collect();
+        let mut attached_prefix_counts: std::collections::HashMap<String, usize> =
+            std::collections::HashMap::new();
+        for (_, session) in &sessions {
+            if session.is_attached()
+                && let Some(prefix) = session.wineprefix()
+            {
+                *attached_prefix_counts.entry(prefix.to_string()).or_insert(0) += 1;
+            }
+        }
+        for (_, mut session) in sessions {
+            if !session.is_attached() {
+                continue;
+            }
+            let kill_wineserver = match session.wineprefix() {
+                Some(prefix) => {
+                    let remaining = attached_prefix_counts
+                        .get_mut(prefix)
+                        .map(|count| {
+                            *count = count.saturating_sub(1);
+                            *count
+                        })
+                        .unwrap_or(0);
+                    remaining == 0 && !detached_prefixes.contains(prefix)
+                }
+                None => true,
+            };
+            session.terminate_if_attached_with_wineserver(kill_wineserver);
         }
         if let Some(rt) = self.runtime.take() {
             if tokio::runtime::Handle::try_current().is_ok() {
@@ -140,20 +172,16 @@ impl LinuxBackend {
         let queue = Arc::new(QueueCoordinator::new());
         let media_cache = media_cache::MediaCacheService::new(config.dirs.media_cache_dir());
 
-        let session_file = config.dirs.active_session_file();
-        let recovered_session = PersistedSessionInfo::load_from_file(&session_file).and_then(|info| {
-            if is_session_alive(&info) {
-                Some(info)
-            } else {
-                PersistedSessionInfo::remove_file(&session_file);
-                None
-            }
-        });
-        let initial_running_state = if recovered_session.is_some() {
-            RunningState::Running
-        } else {
-            RunningState::Idle
-        };
+        let recovered_sessions = load_all_live_sessions(
+            &config.dirs.active_sessions_dir(),
+            &config.dirs.active_session_file(),
+        );
+        let mut initial_running_installs: std::collections::HashMap<InstallId, RunningState> =
+            std::collections::HashMap::new();
+        for (_, info) in &recovered_sessions {
+            initial_running_installs.insert(info.install_id.clone(), RunningState::Running);
+        }
+        let initial_running_state = state::aggregate_running_state(&initial_running_installs);
 
         let initial_workers = schema.global.download_workers;
         let initial_speed_kbps = schema.global.max_download_speed_kbps;
@@ -194,8 +222,9 @@ impl LinuxBackend {
             schema: std::sync::Mutex::new(schema),
             subscribers: std::sync::Mutex::new(Vec::new()),
             running_state: std::sync::Mutex::new(initial_running_state),
+            running_installs: std::sync::Mutex::new(initial_running_installs),
             connectivity: std::sync::Mutex::new(dolphin_domain::ConnectivityStatus::Online),
-            active_launch_handle: std::sync::Mutex::new(None),
+            active_launch_handles: std::sync::Mutex::new(std::collections::HashMap::new()),
             queue,
             media_cache,
             manifest_registry,
@@ -215,35 +244,45 @@ impl LinuxBackend {
             endfield_runtime_sources,
         });
 
-        if let Some(info) = recovered_session {
-            let inner_for_events = Arc::clone(&inner);
+        if !recovered_sessions.is_empty() {
             let _guard = handle.enter();
-            let session = attach_persisted_session(
-                info,
-                session_file,
-                dolphin_domain::ConnectivityStatus::Online,
-                move |event| {
-                    if let BackendEvent::SessionChanged {
-                        running,
-                        connectivity,
-                    } = event
-                    {
-                        *inner_for_events
-                            .running_state
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = running;
-                        *inner_for_events
-                            .connectivity
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
-                    }
-                    inner_for_events.emit(event);
-                },
-            );
-            *inner
-                .active_launch_handle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session);
+            for (session_file, info) in recovered_sessions {
+                let inner_for_events = Arc::clone(&inner);
+                let install_id = info.install_id.clone();
+                let event_install_id = install_id.clone();
+                let session_token = info.session_token.clone();
+                let session = attach_persisted_session(
+                    info,
+                    session_file,
+                    dolphin_domain::ConnectivityStatus::Online,
+                    move |event| {
+                        if let BackendEvent::SessionChanged {
+                            running,
+                            connectivity,
+                        } = event
+                        {
+                            *inner_for_events
+                                .connectivity
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
+                            if running == RunningState::Idle {
+                                inner_for_events.remove_launch_handle_if_token(
+                                    &event_install_id,
+                                    &session_token,
+                                );
+                            }
+                            inner_for_events.set_install_running_state(&event_install_id, running);
+                        } else {
+                            inner_for_events.emit(event);
+                        }
+                    },
+                );
+                inner
+                    .active_launch_handles
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(install_id, session);
+            }
         }
 
         Ok(Self {

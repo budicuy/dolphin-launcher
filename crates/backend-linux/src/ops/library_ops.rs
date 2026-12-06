@@ -225,10 +225,18 @@ impl LinuxBackend {
                 .connectivity
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let running_state = *inner
-                .running_state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (running_state, running_installs) = {
+                let installs_map = inner
+                    .running_installs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                let agg = *inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (agg, installs_map)
+            };
 
             let app_update = inner
                 .app_update_status
@@ -249,6 +257,7 @@ impl LinuxBackend {
                 prefixes,
                 connectivity,
                 running_state,
+                running_installs,
             };
 
             // 2. Spawn deferred post-render background synchronization tasks (cache-aware)

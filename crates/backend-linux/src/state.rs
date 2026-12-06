@@ -1,9 +1,30 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use dolphin_domain::{builtin_catalog_entries, BackendEvent, InstallDetails, RunningState};
+use dolphin_domain::{
+    builtin_catalog_entries, BackendEvent, InstallDetails, InstallId, RunningState,
+};
 
 use crate::*;
+
+fn running_state_rank(state: RunningState) -> u8 {
+    match state {
+        RunningState::Idle => 0,
+        RunningState::Preparing => 1,
+        RunningState::Launching => 2,
+        RunningState::Running => 3,
+    }
+}
+
+/// Computes the global aggregate [`RunningState`] across all active per-install sessions
+/// using strict priority `Running > Launching > Preparing > Idle`.
+pub(crate) fn aggregate_running_state(states: &HashMap<InstallId, RunningState>) -> RunningState {
+    states
+        .values()
+        .copied()
+        .max_by_key(|&s| running_state_rank(s))
+        .unwrap_or(RunningState::Idle)
+}
 
 /// Internal shared state of [`LinuxBackend`].
 pub(crate) struct DownloadSlotCoordinator {
@@ -26,8 +47,9 @@ pub struct LinuxBackendInner {
     pub(crate) schema: std::sync::Mutex<ConfigFileSchema>,
     pub(crate) subscribers: std::sync::Mutex<Vec<async_channel::Sender<BackendEvent>>>,
     pub(crate) running_state: std::sync::Mutex<RunningState>,
+    pub(crate) running_installs: std::sync::Mutex<HashMap<InstallId, RunningState>>,
     pub(crate) connectivity: std::sync::Mutex<dolphin_domain::ConnectivityStatus>,
-    pub(crate) active_launch_handle: std::sync::Mutex<Option<RunningProcessSession>>,
+    pub(crate) active_launch_handles: std::sync::Mutex<HashMap<InstallId, RunningProcessSession>>,
     pub(crate) queue: Arc<QueueCoordinator>,
     pub(crate) media_cache: media_cache::MediaCacheService,
     pub(crate) manifest_registry: game_manifest::GameManifestRegistry,
@@ -80,6 +102,86 @@ impl LinuxBackendInner {
         for tx in subs.iter() {
             let _ = tx.try_send(event.clone());
         }
+    }
+
+    /// Atomically updates per-install running state, recomputes the global aggregate
+    /// `running_state`, and emits `InstallSessionsChanged` followed by `SessionChanged`.
+    pub(crate) fn set_install_running_state(&self, install_id: &str, state: RunningState) {
+        let (snapshot, aggregate) = {
+            let mut installs = self
+                .running_installs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if state == RunningState::Idle {
+                installs.remove(install_id);
+            } else {
+                installs.insert(install_id.to_string(), state);
+            }
+            let aggregate = aggregate_running_state(&installs);
+            *self
+                .running_state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = aggregate;
+            (installs.clone(), aggregate)
+        };
+        let connectivity = *self
+            .connectivity
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.emit(BackendEvent::InstallSessionsChanged(snapshot));
+        self.emit(BackendEvent::SessionChanged {
+            connectivity,
+            running: aggregate,
+        });
+    }
+
+    /// Removes the launch handle for `install_id` only if its `session_token` matches `token`,
+    /// preventing stale exit callbacks from evicting a newer relaunched session handle.
+    pub(crate) fn remove_launch_handle_if_token(&self, install_id: &str, token: &str) {
+        let mut handles = self
+            .active_launch_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let matches = handles
+            .get(install_id)
+            .and_then(|session| session.session_token())
+            == Some(token);
+        if matches {
+            handles.remove(install_id);
+        }
+    }
+
+    /// Returns `true` if another active session (other than `excluding_install_id`) is currently
+    /// running inside the same `wineprefix`.
+    pub(crate) fn has_other_session_in_prefix(
+        &self,
+        excluding_install_id: &str,
+        wineprefix: &str,
+    ) -> bool {
+        if wineprefix.is_empty() {
+            return false;
+        }
+        {
+            let handles = self
+                .active_launch_handles
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let found_in_memory = handles.iter().any(|(id, session)| {
+                id != excluding_install_id && session.wineprefix() == Some(wineprefix)
+            });
+            if found_in_memory {
+                return true;
+            }
+        }
+        load_all_live_sessions(
+            &self.config.dirs.active_sessions_dir(),
+            &self.config.dirs.active_session_file(),
+        )
+        .into_iter()
+        .any(|(_, info)| {
+            info.install_id != excluding_install_id
+                && info.wineprefix.to_str() == Some(wineprefix)
+        })
     }
 
     pub fn sync_cards_and_selected_details(
@@ -219,6 +321,33 @@ mod tests {
                 "{id} should have overview.links.website"
             );
         }
+    }
+
+    #[test]
+    fn aggregate_running_state_respects_priority_running_over_launching_preparing_idle() {
+        let mut states: HashMap<InstallId, RunningState> = HashMap::new();
+        assert_eq!(aggregate_running_state(&states), RunningState::Idle);
+
+        states.insert("a".to_string(), RunningState::Idle);
+        assert_eq!(aggregate_running_state(&states), RunningState::Idle);
+
+        states.insert("b".to_string(), RunningState::Preparing);
+        assert_eq!(aggregate_running_state(&states), RunningState::Preparing);
+
+        states.insert("c".to_string(), RunningState::Launching);
+        assert_eq!(aggregate_running_state(&states), RunningState::Launching);
+
+        states.insert("d".to_string(), RunningState::Running);
+        assert_eq!(aggregate_running_state(&states), RunningState::Running);
+
+        states.remove("d");
+        assert_eq!(aggregate_running_state(&states), RunningState::Launching);
+
+        states.remove("c");
+        assert_eq!(aggregate_running_state(&states), RunningState::Preparing);
+
+        states.remove("b");
+        assert_eq!(aggregate_running_state(&states), RunningState::Idle);
     }
 }
 

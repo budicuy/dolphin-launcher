@@ -97,35 +97,44 @@ impl LinuxBackend {
                     return crate::ops::download_ops::cancel_queue_job(&inner, &job_id);
                 }
                 let active_session = inner
-                    .active_launch_handle
+                    .active_launch_handles
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .take();
-                let session_file = inner.config.dirs.active_session_file();
+                    .remove(&install_id);
                 let had_session = if let Some(mut session) = active_session {
-                    session.terminate();
-                    true
-                } else if let Some(info) = PersistedSessionInfo::load_from_file(&session_file) {
-                    terminate_session_processes(&info);
-                    PersistedSessionInfo::remove_file(&session_file);
+                    let kill_wineserver = match session.wineprefix() {
+                        Some(prefix) => !inner.has_other_session_in_prefix(&install_id, prefix),
+                        None => true,
+                    };
+                    session.terminate_with_wineserver(kill_wineserver);
                     true
                 } else {
-                    false
+                    let per_install_file = inner.config.dirs.active_session_file_for(&install_id);
+                    let legacy_file = inner.config.dirs.active_session_file();
+                    let disk_session = PersistedSessionInfo::load_from_file(&per_install_file)
+                        .map(|info| (per_install_file, info))
+                        .or_else(|| {
+                            PersistedSessionInfo::load_from_file(&legacy_file)
+                                .filter(|info| info.install_id == install_id)
+                                .map(|info| (legacy_file, info))
+                        });
+                    if let Some((session_file, info)) = disk_session {
+                        let kill_wineserver = info
+                            .wineprefix
+                            .to_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|prefix| !inner.has_other_session_in_prefix(&install_id, prefix))
+                            .unwrap_or(true);
+                        terminate_session_processes_with_options(&info, kill_wineserver);
+                        PersistedSessionInfo::remove_file(&session_file);
+                        true
+                    } else {
+                        false
+                    }
                 };
 
                 if had_session {
-                    *inner
-                        .running_state
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = RunningState::Idle;
-                    let connectivity = *inner
-                        .connectivity
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    inner.emit(BackendEvent::SessionChanged {
-                        connectivity,
-                        running: RunningState::Idle,
-                    });
+                    inner.set_install_running_state(&install_id, RunningState::Idle);
                     inner.emit(BackendEvent::info_toast("Game session ended"));
                     return Ok(());
                 }
@@ -227,53 +236,54 @@ impl LinuxBackend {
                 )));
             }
 
-            // Ensure no concurrent game launch is running and claim Preparing atomically
-            {
-                let mut state = inner
-                    .running_state
+            // Ensure this install is not already running and claim Preparing atomically per-install
+            let (installs_snapshot, aggregate) = {
+                let mut installs = inner
+                    .running_installs
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if *state != RunningState::Idle {
+                let current = installs
+                    .get(&install_id)
+                    .copied()
+                    .unwrap_or(RunningState::Idle);
+                if current != RunningState::Idle {
                     return Err(BackendError::Validation(
-                        "A game is already running or preparing to launch".to_string(),
+                        "This game is already running or preparing to launch".to_string(),
                     ));
                 }
-                *state = RunningState::Preparing;
-            }
+                installs.insert(install_id.clone(), RunningState::Preparing);
+                let aggregate = crate::state::aggregate_running_state(&installs);
+                *inner
+                    .running_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = aggregate;
+                (installs.clone(), aggregate)
+            };
             let initial_connectivity = *inner
                 .connectivity
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.emit(BackendEvent::InstallSessionsChanged(installs_snapshot));
             inner.emit(BackendEvent::SessionChanged {
                 connectivity: initial_connectivity,
-                running: RunningState::Preparing,
+                running: aggregate,
             });
             struct LaunchStateResetGuard {
                 inner: Arc<LinuxBackendInner>,
+                install_id: String,
                 armed: bool,
             }
             impl Drop for LaunchStateResetGuard {
                 fn drop(&mut self) {
                     if self.armed {
-                        *self
-                            .inner
-                            .running_state
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = RunningState::Idle;
-                        let connectivity = *self
-                            .inner
-                            .connectivity
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        self.inner.emit(BackendEvent::SessionChanged {
-                            connectivity,
-                            running: RunningState::Idle,
-                        });
+                        self.inner
+                            .set_install_running_state(&self.install_id, RunningState::Idle);
                     }
                 }
             }
             let mut launch_reset_guard = LaunchStateResetGuard {
                 inner: Arc::clone(&inner),
+                install_id: install_id.clone(),
                 armed: true,
             };
 
@@ -472,10 +482,24 @@ impl LinuxBackend {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
 
+            struct SessionCallbackState {
+                token: Option<String>,
+                exited: bool,
+            }
+            let cb_state = Arc::new(std::sync::Mutex::new(SessionCallbackState {
+                token: None,
+                exited: false,
+            }));
+            let cb_state_for_events = Arc::clone(&cb_state);
             let inner_for_events = Arc::clone(&inner);
             let exited_install_id = inst.id.clone();
-            let session_file = inner.config.dirs.active_session_file();
-            let game_log_file = inner.config.dirs.cache_dir.join("game-session.log");
+            let sanitized_id = dolphin_storage::sanitize_session_filename(&inst.id);
+            let session_file = inner.config.dirs.active_session_file_for(&inst.id);
+            let game_log_file = inner
+                .config
+                .dirs
+                .cache_dir
+                .join(format!("game-session-{sanitized_id}.log"));
             let handle = dolphin_game_launcher::spawn_and_track_game_to_log(
                 inst.id.clone(),
                 session_file,
@@ -483,34 +507,53 @@ impl LinuxBackend {
                 plan,
                 connectivity,
                 move |event| {
-                if let BackendEvent::SessionChanged {
-                    running,
-                    connectivity,
-                } = event
-                {
-                    *inner_for_events
-                        .running_state
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = running;
-                    *inner_for_events
-                        .connectivity
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
-                    if running == RunningState::Idle {
-                        spawn_refresh_install_size_task(
-                            Arc::clone(&inner_for_events),
-                            exited_install_id.clone(),
-                        );
+                    if let BackendEvent::SessionChanged {
+                        running,
+                        connectivity,
+                    } = event
+                    {
+                        *inner_for_events
+                            .connectivity
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
+                        if running == RunningState::Idle {
+                            let token_opt = {
+                                let mut st = cb_state_for_events
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                st.exited = true;
+                                st.token.clone()
+                            };
+                            if let Some(token) = token_opt {
+                                inner_for_events
+                                    .remove_launch_handle_if_token(&exited_install_id, &token);
+                            }
+                            spawn_refresh_install_size_task(
+                                Arc::clone(&inner_for_events),
+                                exited_install_id.clone(),
+                            );
+                        }
+                        inner_for_events.set_install_running_state(&exited_install_id, running);
+                    } else {
+                        inner_for_events.emit(event);
                     }
-                }
-                inner_for_events.emit(event);
-            })?;
+                },
+            )?;
             launch_reset_guard.armed = false;
 
-            *inner
-                .active_launch_handle
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(handle);
+            {
+                let mut st = cb_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                st.token = handle.session_token().map(str::to_string);
+                if !st.exited {
+                    inner
+                        .active_launch_handles
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(inst.id.clone(), handle);
+                }
+            }
 
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
