@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    Context, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    App, Context, ElementId, InteractiveElement, IntoElement, ObjectFit, ParentElement,
     PathPromptOptions, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
 };
 use dolphin_components::button::{Button, ButtonSize, ButtonTone};
@@ -11,6 +11,7 @@ use dolphin_domain::{
     ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind, ArtworkSource,
 };
 
+use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::GameSettingsModal;
 
 /// Tracks pending artwork modifications in the Appearance tab.
@@ -61,17 +62,88 @@ pub fn build_appearance_patch(
 }
 
 impl GameSettingsModal {
+    pub(crate) fn is_sgdb_api_key_empty(&self, cx: &App) -> bool {
+        self.session
+            .read(cx)
+            .global_settings
+            .steamgriddb_api_key
+            .trim()
+            .is_empty()
+    }
+
+    pub(crate) fn close_appearance_search(&mut self, cx: &mut Context<Self>) {
+        let prev_kind = self.appearance_search_kind.take();
+        self.appearance_search_gen = self.appearance_search_gen.wrapping_add(1);
+        self.appearance_search_loading = false;
+        self.appearance_search_error = None;
+        self.appearance_search_results.clear();
+        if matches!(
+            self.gamepad_focus,
+            Some(
+                SettingsFocusTarget::AppearanceSearchProviderSteam
+                    | SettingsFocusTarget::AppearanceSearchProviderSgdb
+                    | SettingsFocusTarget::AppearanceSearchQuery
+                    | SettingsFocusTarget::AppearanceSearchSubmit
+                    | SettingsFocusTarget::AppearanceSearchClose
+                    | SettingsFocusTarget::AppearanceAddSgdbKey
+                    | SettingsFocusTarget::AppearanceSearchResult(_)
+            )
+        ) {
+            self.gamepad_focus = Some(match prev_kind {
+                Some(ArtworkSearchKind::Background) => SettingsFocusTarget::AppearanceBgSearch,
+                _ => SettingsFocusTarget::AppearanceIconSearch,
+            });
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn open_steamgriddb_settings_from_appearance(&mut self, cx: &mut Context<Self>) {
+        self.edit_state.reset();
+        let embedded = self.embedded_mode;
+        self.navigation.update(cx, |nav, cx| {
+            if !embedded {
+                nav.close_popup();
+            }
+            nav.request_open_steamgriddb_settings();
+            cx.notify();
+        });
+    }
+
+    pub(crate) fn set_appearance_search_provider(
+        &mut self,
+        provider: ArtworkProviderKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.appearance_search_provider == provider {
+            return;
+        }
+        self.appearance_search_provider = provider;
+        self.appearance_search_gen = self.appearance_search_gen.wrapping_add(1);
+        self.appearance_search_loading = false;
+        self.appearance_search_error = None;
+        self.appearance_search_results.clear();
+
+        if provider == ArtworkProviderKind::SteamGridDb && self.is_sgdb_api_key_empty(cx) {
+            cx.notify();
+            return;
+        }
+
+        if self.appearance_search_kind.is_some()
+            && !self.appearance_search_input.read(cx).text().trim().is_empty()
+        {
+            self.run_appearance_artwork_search(cx);
+        } else {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn toggle_appearance_search(
         &mut self,
         kind: ArtworkSearchKind,
         cx: &mut Context<Self>,
     ) {
         if self.appearance_search_kind == Some(kind) {
-            self.appearance_search_kind = None;
-            self.appearance_search_loading = false;
-            self.appearance_search_error = None;
-            self.appearance_search_results.clear();
-            cx.notify();
+            self.close_appearance_search(cx);
             return;
         }
 
@@ -90,6 +162,14 @@ impl GameSettingsModal {
             }
         }
 
+        if self.appearance_search_provider == ArtworkProviderKind::SteamGridDb
+            && self.is_sgdb_api_key_empty(cx)
+        {
+            self.appearance_search_loading = false;
+            cx.notify();
+            return;
+        }
+
         self.run_appearance_artwork_search(cx);
     }
 
@@ -97,6 +177,16 @@ impl GameSettingsModal {
         let Some(kind) = self.appearance_search_kind else {
             return;
         };
+        let provider = self.appearance_search_provider;
+        if provider == ArtworkProviderKind::SteamGridDb && self.is_sgdb_api_key_empty(cx) {
+            self.appearance_search_gen = self.appearance_search_gen.wrapping_add(1);
+            self.appearance_search_loading = false;
+            self.appearance_search_error = None;
+            self.appearance_search_results.clear();
+            cx.notify();
+            return;
+        }
+
         let query = self.appearance_search_input.read(cx).text().trim().to_string();
         if query.is_empty() {
             self.appearance_search_loading = false;
@@ -113,9 +203,11 @@ impl GameSettingsModal {
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
-        let task = cx
-            .background_executor()
-            .spawn(async move { backend.search_artwork_images(&query, kind).await });
+        let task = cx.background_executor().spawn(async move {
+            backend
+                .search_artwork_images_with_provider(&query, kind, Some(provider))
+                .await
+        });
 
         cx.spawn(async move |weak, cx| {
             let res = task.await;
@@ -217,11 +309,7 @@ impl GameSettingsModal {
             .detach();
         }
 
-        self.appearance_search_kind = None;
-        self.appearance_search_loading = false;
-        self.appearance_search_error = None;
-        self.appearance_search_results.clear();
-        cx.notify();
+        self.close_appearance_search(cx);
     }
 
     pub(crate) fn import_appearance_file(
@@ -310,7 +398,7 @@ impl GameSettingsModal {
     pub(crate) fn render_appearance_tab(
         &mut self,
         t: &DesignTokens,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let install_id = self.ctrl.install_id.clone();
@@ -427,7 +515,12 @@ impl GameSettingsModal {
                             .text_color(t.colors.text_secondary)
                             .child("Display Name"),
                     )
-                    .child(self.appearance_display_name_input.clone()),
+                    .child(self.gamepad_focus_ring(
+                        SettingsFocusTarget::AppearanceDisplayName,
+                        t,
+                        cx,
+                        self.appearance_display_name_input.clone(),
+                    )),
             )
             .child(
                 // Icon Card
@@ -473,7 +566,10 @@ impl GameSettingsModal {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::AppearanceIconSearch,
+                                        t,
+                                        cx,
                                         Button::secondary("Search")
                                             .id("gs_appearance_icon_search_btn")
                                             .size(ButtonSize::Sm)
@@ -485,16 +581,22 @@ impl GameSettingsModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_appearance_search(ArtworkSearchKind::Icon, cx);
                                             })),
-                                    )
-                                    .child(
+                                    ))
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::AppearanceIconImport,
+                                        t,
+                                        cx,
                                         Button::secondary("Import File")
                                             .id("gs_appearance_icon_import_btn")
                                             .size(ButtonSize::Sm)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.import_appearance_file(ArtworkSearchKind::Icon, cx);
                                             })),
-                                    )
-                                    .child(
+                                    ))
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::AppearanceIconClear,
+                                        t,
+                                        cx,
                                         Button::secondary("Reset to Default")
                                             .id("gs_appearance_icon_reset_btn")
                                             .size(ButtonSize::Sm)
@@ -502,7 +604,7 @@ impl GameSettingsModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.reset_appearance_artwork(ArtworkSearchKind::Icon, cx);
                                             })),
-                                    ),
+                                    )),
                             ),
                     ),
             )
@@ -550,7 +652,10 @@ impl GameSettingsModal {
                                     .flex_wrap()
                                     .items_center()
                                     .gap(t.scale.space_xs())
-                                    .child(
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::AppearanceBgSearch,
+                                        t,
+                                        cx,
                                         Button::secondary("Search")
                                             .id("gs_appearance_bg_search_btn")
                                             .size(ButtonSize::Sm)
@@ -562,16 +667,22 @@ impl GameSettingsModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.toggle_appearance_search(ArtworkSearchKind::Background, cx);
                                             })),
-                                    )
-                                    .child(
+                                    ))
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::AppearanceBgImport,
+                                        t,
+                                        cx,
                                         Button::secondary("Import File")
                                             .id("gs_appearance_bg_import_btn")
                                             .size(ButtonSize::Sm)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.import_appearance_file(ArtworkSearchKind::Background, cx);
                                             })),
-                                    )
-                                    .child(
+                                    ))
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::AppearanceBgClear,
+                                        t,
+                                        cx,
                                         Button::secondary("Reset to Default")
                                             .id("gs_appearance_bg_reset_btn")
                                             .size(ButtonSize::Sm)
@@ -579,7 +690,7 @@ impl GameSettingsModal {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.reset_appearance_artwork(ArtworkSearchKind::Background, cx);
                                             })),
-                                    ),
+                                    )),
                             ),
                     ),
             );
@@ -589,6 +700,9 @@ impl GameSettingsModal {
                 ArtworkSearchKind::Icon => "Search Icon Artwork",
                 ArtworkSearchKind::Background => "Search Background Artwork",
             };
+            let active_provider = self.appearance_search_provider;
+            let sgdb_missing_key = active_provider == ArtworkProviderKind::SteamGridDb
+                && self.is_sgdb_api_key_empty(cx);
 
             let mut picker = div()
                 .p(t.scale.space_md())
@@ -602,8 +716,10 @@ impl GameSettingsModal {
                 .child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
                         .justify_between()
+                        .gap(t.scale.space_xs())
                         .child(
                             div()
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
@@ -612,26 +728,96 @@ impl GameSettingsModal {
                                 .child(picker_title),
                         )
                         .child(
-                            Button::secondary("Close")
-                                .id("gs_appearance_picker_close_btn")
-                                .size(ButtonSize::Sm)
-                                .tone(ButtonTone::Ghost)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.appearance_search_kind = None;
-                                    this.appearance_search_loading = false;
-                                    this.appearance_search_error = None;
-                                    this.appearance_search_results.clear();
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xs())
+                                .child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::AppearanceSearchProviderSteam,
+                                    t,
+                                    cx,
+                                    Button::secondary("Steam Store")
+                                        .id("gs_appearance_provider_steam_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(if active_provider == ArtworkProviderKind::SteamStore {
+                                            ButtonTone::Primary
+                                        } else {
+                                            ButtonTone::Ghost
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_appearance_search_provider(
+                                                ArtworkProviderKind::SteamStore,
+                                                cx,
+                                            );
+                                        })),
+                                ))
+                                .child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::AppearanceSearchProviderSgdb,
+                                    t,
+                                    cx,
+                                    Button::secondary("SteamGridDB")
+                                        .id("gs_appearance_provider_sgdb_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(if active_provider == ArtworkProviderKind::SteamGridDb {
+                                            ButtonTone::Primary
+                                        } else {
+                                            ButtonTone::Ghost
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.set_appearance_search_provider(
+                                                ArtworkProviderKind::SteamGridDb,
+                                                cx,
+                                            );
+                                        })),
+                                ))
+                                .child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::AppearanceSearchClose,
+                                    t,
+                                    cx,
+                                    Button::secondary("Close")
+                                        .id("gs_appearance_picker_close_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Ghost)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.close_appearance_search(cx);
+                                        })),
+                                )),
                         ),
-                )
-                .child(
+                );
+
+            if sgdb_missing_key {
+                picker = picker.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .child(self.gamepad_focus_ring(
+                            SettingsFocusTarget::AppearanceAddSgdbKey,
+                            t,
+                            cx,
+                            Button::primary("Add SteamGridDB API Key")
+                                .id("gs_appearance_add_sgdb_key_btn")
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_steamgriddb_settings_from_appearance(cx);
+                                })),
+                        )),
+                );
+            } else {
+                picker = picker.child(
                     div()
                         .flex()
                         .items_center()
                         .gap(t.scale.space_xs())
-                        .child(div().flex_1().child(self.appearance_search_input.clone()))
-                        .child(
+                        .child(div().flex_1().child(self.gamepad_focus_ring(
+                            SettingsFocusTarget::AppearanceSearchQuery,
+                            t,
+                            cx,
+                            self.appearance_search_input.clone(),
+                        )))
+                        .child(self.gamepad_focus_ring(
+                            SettingsFocusTarget::AppearanceSearchSubmit,
+                            t,
+                            cx,
                             Button::primary("Search")
                                 .id("gs_appearance_picker_submit_btn")
                                 .size(ButtonSize::Sm)
@@ -639,62 +825,88 @@ impl GameSettingsModal {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.run_appearance_artwork_search(cx);
                                 })),
-                        ),
+                        )),
                 );
 
-            if self.appearance_search_loading {
-                picker = picker.child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_muted)
-                        .child("Searching artwork..."),
-                );
-            } else if let Some(err) = &self.appearance_search_error {
-                picker = picker.child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.danger)
-                        .child(err.clone()),
-                );
-            } else if self.appearance_search_results.is_empty() {
-                picker = picker.child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_muted)
-                        .child("No artwork results found."),
-                );
-            } else {
-                let mut results_grid = div().flex().flex_wrap().gap(t.scale.space_xs());
-                for (idx, opt) in self.appearance_search_results.iter().take(12).enumerate() {
-                    let opt_clone = opt.clone();
-                    let thumb_local = self.appearance_preview_cache.get(&opt.thumbnail_url).cloned();
-                    let badge = match opt.source {
-                        ArtworkProviderKind::SteamStore => "Steam",
-                        ArtworkProviderKind::SteamGridDb => "SGDB",
-                    };
-                    let (thumb_w, thumb_h) = match kind {
-                        ArtworkSearchKind::Icon => (t.scale.pixels(56.0), t.scale.pixels(56.0)),
-                        ArtworkSearchKind::Background => {
-                            (t.scale.pixels(120.0), t.scale.pixels(68.0))
-                        }
-                    };
-
-                    let thumb_el = if let Some(local_path) = thumb_local {
-                        img(PathBuf::from(local_path))
-                            .size_full()
-                            .rounded(t.radius.sm)
-                            .object_fit(ObjectFit::Cover)
-                            .into_any_element()
-                    } else {
+                if self.appearance_search_loading {
+                    picker = picker.child(
                         div()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
-                            .child("...")
-                            .into_any_element()
-                    };
-
-                    results_grid = results_grid.child(
+                            .child("Searching artwork..."),
+                    );
+                } else if let Some(err) = &self.appearance_search_error {
+                    let mut err_box = div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.danger)
+                                .child(err.clone()),
+                        );
+                    if active_provider == ArtworkProviderKind::SteamGridDb {
+                        err_box = err_box.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .child(self.gamepad_focus_ring(
+                                    SettingsFocusTarget::AppearanceAddSgdbKey,
+                                    t,
+                                    cx,
+                                    Button::secondary("Open Settings")
+                                        .id("gs_appearance_sgdb_error_settings_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_steamgriddb_settings_from_appearance(cx);
+                                        })),
+                                )),
+                        );
+                    }
+                    picker = picker.child(err_box);
+                } else if self.appearance_search_results.is_empty() {
+                    picker = picker.child(
                         div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child("No artwork results found."),
+                    );
+                } else {
+                    let mut results_grid = div().flex().flex_wrap().gap(t.scale.space_xs());
+                    for (idx, opt) in self.appearance_search_results.iter().take(12).enumerate() {
+                        let opt_clone = opt.clone();
+                        let thumb_local =
+                            self.appearance_preview_cache.get(&opt.thumbnail_url).cloned();
+                        let badge = match opt.source {
+                            ArtworkProviderKind::SteamStore => "Steam",
+                            ArtworkProviderKind::SteamGridDb => "SGDB",
+                        };
+                        let (thumb_w, thumb_h) = match kind {
+                            ArtworkSearchKind::Icon => {
+                                (t.scale.pixels(56.0), t.scale.pixels(56.0))
+                            }
+                            ArtworkSearchKind::Background => {
+                                (t.scale.pixels(120.0), t.scale.pixels(68.0))
+                            }
+                        };
+
+                        let thumb_el = if let Some(local_path) = thumb_local {
+                            img(PathBuf::from(local_path))
+                                .size_full()
+                                .rounded(t.radius.sm)
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child("...")
+                                .into_any_element()
+                        };
+
+                        let item_card = div()
                             .id(ElementId::NamedInteger(
                                 "gs_appearance_result".into(),
                                 idx as u64,
@@ -710,7 +922,11 @@ impl GameSettingsModal {
                             .flex_col()
                             .gap(t.scale.space_xxs())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_appearance_search_option(kind, opt_clone.clone(), cx);
+                                this.select_appearance_search_option(
+                                    kind,
+                                    opt_clone.clone(),
+                                    cx,
+                                );
                             }))
                             .child(
                                 div()
@@ -746,13 +962,24 @@ impl GameSettingsModal {
                                             .text_color(t.colors.accent_primary)
                                             .child(badge),
                                     ),
-                            ),
-                    );
+                            );
+
+                        results_grid = results_grid.child(self.gamepad_focus_ring(
+                            SettingsFocusTarget::AppearanceSearchResult(idx),
+                            t,
+                            cx,
+                            item_card,
+                        ));
+                    }
+                    picker = picker.child(results_grid);
                 }
-                picker = picker.child(results_grid);
             }
 
             container = container.child(picker);
+        }
+
+        if self.embedded_mode {
+            container = container.child(self.render_embedded_save_row(t, window, cx));
         }
 
         container

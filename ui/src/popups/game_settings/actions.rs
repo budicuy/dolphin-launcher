@@ -482,6 +482,11 @@ impl GameSettingsModal {
         self.ctrl.pending_quality_download = None;
         self.ctrl.pending_pack_removal = None;
         self.ctrl.pending_shader_clear = false;
+        self.appearance_search_kind = None;
+        self.appearance_search_gen = self.appearance_search_gen.wrapping_add(1);
+        self.appearance_search_loading = false;
+        self.appearance_search_error = None;
+        self.appearance_search_results.clear();
         self.edit_state.reset();
         self.confirm_overlay_confirm_selected = false;
         self.gamepad_focus = None;
@@ -632,7 +637,63 @@ impl GameSettingsModal {
                 rows.push(vec![SettingsFocusTarget::OpenInstallDir]);
                 rows.push(vec![SettingsFocusTarget::OpenPrefixDir]);
             }
-            GameSettingTab::Appearance => {}
+            GameSettingTab::Appearance => {
+                rows.push(vec![SettingsFocusTarget::AppearanceDisplayName]);
+                rows.push(vec![
+                    SettingsFocusTarget::AppearanceIconSearch,
+                    SettingsFocusTarget::AppearanceIconImport,
+                    SettingsFocusTarget::AppearanceIconClear,
+                ]);
+                rows.push(vec![
+                    SettingsFocusTarget::AppearanceBgSearch,
+                    SettingsFocusTarget::AppearanceBgImport,
+                    SettingsFocusTarget::AppearanceBgClear,
+                ]);
+                if self.appearance_search_kind.is_some() {
+                    rows.push(vec![
+                        SettingsFocusTarget::AppearanceSearchProviderSteam,
+                        SettingsFocusTarget::AppearanceSearchProviderSgdb,
+                        SettingsFocusTarget::AppearanceSearchClose,
+                    ]);
+                    let is_sgdb_missing_key = self.appearance_search_provider
+                        == dolphin_domain::ArtworkProviderKind::SteamGridDb
+                        && self.is_sgdb_api_key_empty(cx);
+                    if is_sgdb_missing_key {
+                        rows.push(vec![SettingsFocusTarget::AppearanceAddSgdbKey]);
+                    } else {
+                        rows.push(vec![
+                            SettingsFocusTarget::AppearanceSearchQuery,
+                            SettingsFocusTarget::AppearanceSearchSubmit,
+                        ]);
+                        if !self.appearance_search_loading {
+                            if self.appearance_search_error.is_some() {
+                                if self.appearance_search_provider
+                                    == dolphin_domain::ArtworkProviderKind::SteamGridDb
+                                {
+                                    rows.push(vec![SettingsFocusTarget::AppearanceAddSgdbKey]);
+                                }
+                            } else if !self.appearance_search_results.is_empty() {
+                                let count = self.appearance_search_results.len().min(12);
+                                let per_row = match self.appearance_search_kind {
+                                    Some(dolphin_domain::ArtworkSearchKind::Background) => 4,
+                                    _ => 6,
+                                };
+                                for chunk_start in (0..count).step_by(per_row) {
+                                    let chunk_end = (chunk_start + per_row).min(count);
+                                    rows.push(
+                                        (chunk_start..chunk_end)
+                                            .map(SettingsFocusTarget::AppearanceSearchResult)
+                                            .collect(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                if self.embedded_mode {
+                    rows.push(vec![SettingsFocusTarget::Save]);
+                }
+            }
             GameSettingTab::Uninstall => {
                 if !self.is_active_local_game(cx) {
                     rows.push(vec![SettingsFocusTarget::DeleteGameFiles]);
@@ -921,6 +982,12 @@ impl GameSettingsModal {
                     cx.notify();
                     return true;
                 }
+                if self.ctrl.active_tab == GameSettingTab::Appearance
+                    && self.appearance_search_kind.is_some()
+                {
+                    self.close_appearance_search(cx);
+                    return true;
+                }
                 if self.embedded_mode {
                     return false;
                 }
@@ -1102,6 +1169,64 @@ impl GameSettingsModal {
             }
             SettingsFocusTarget::ShaderClearCache => {
                 self.request_clear_shader_cache(cx);
+            }
+            SettingsFocusTarget::AppearanceDisplayName => {
+                self.edit_state.enter();
+                let handle = self.appearance_display_name_input.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+            SettingsFocusTarget::AppearanceIconSearch => {
+                self.toggle_appearance_search(dolphin_domain::ArtworkSearchKind::Icon, cx);
+            }
+            SettingsFocusTarget::AppearanceIconImport => {
+                self.import_appearance_file(dolphin_domain::ArtworkSearchKind::Icon, cx);
+            }
+            SettingsFocusTarget::AppearanceIconClear => {
+                self.reset_appearance_artwork(dolphin_domain::ArtworkSearchKind::Icon, cx);
+            }
+            SettingsFocusTarget::AppearanceBgSearch => {
+                self.toggle_appearance_search(dolphin_domain::ArtworkSearchKind::Background, cx);
+            }
+            SettingsFocusTarget::AppearanceBgImport => {
+                self.import_appearance_file(dolphin_domain::ArtworkSearchKind::Background, cx);
+            }
+            SettingsFocusTarget::AppearanceBgClear => {
+                self.reset_appearance_artwork(dolphin_domain::ArtworkSearchKind::Background, cx);
+            }
+            SettingsFocusTarget::AppearanceSearchProviderSteam => {
+                self.set_appearance_search_provider(
+                    dolphin_domain::ArtworkProviderKind::SteamStore,
+                    cx,
+                );
+            }
+            SettingsFocusTarget::AppearanceSearchProviderSgdb => {
+                self.set_appearance_search_provider(
+                    dolphin_domain::ArtworkProviderKind::SteamGridDb,
+                    cx,
+                );
+            }
+            SettingsFocusTarget::AppearanceSearchQuery => {
+                self.edit_state.enter();
+                let handle = self.appearance_search_input.read(cx).focus_handle(cx);
+                handle.focus(window, cx);
+                cx.notify();
+            }
+            SettingsFocusTarget::AppearanceSearchSubmit => {
+                self.run_appearance_artwork_search(cx);
+            }
+            SettingsFocusTarget::AppearanceSearchClose => {
+                self.close_appearance_search(cx);
+            }
+            SettingsFocusTarget::AppearanceAddSgdbKey => {
+                self.open_steamgriddb_settings_from_appearance(cx);
+            }
+            SettingsFocusTarget::AppearanceSearchResult(idx) => {
+                if let Some(kind) = self.appearance_search_kind
+                    && let Some(opt) = self.appearance_search_results.get(idx).cloned()
+                {
+                    self.select_appearance_search_option(kind, opt, cx);
+                }
             }
         }
     }
