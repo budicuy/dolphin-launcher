@@ -4,7 +4,8 @@
 use dolphin_components::tokens::DesignTokens;
 use gpui::{
     Animation, AnimationExt, AnyElement, ColorExt, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, StatefulInteractiveElement, Styled, div, ease_out_quint, svg,
+    MouseButton, ParentElement, Pixels, StatefulInteractiveElement, Styled, div, ease_out_quint,
+    svg,
 };
 
 use super::downloads_panel::DownloadsPanel;
@@ -60,10 +61,18 @@ pub fn render_downloads_drawer(
         .right_0()
         .bottom(bottom_inset)
         .overflow_hidden()
+        .occlude()
         .flex()
         .flex_col()
         .items_stretch()
-        .on_click(move |_, window, cx| on_close(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if !closing {
+                on_close(window, cx);
+            }
+        })
         .child(render_drawer_backdrop(
             "global-downloads-backdrop-dim",
             ("global-dl-backdrop", anim_gen),
@@ -87,6 +96,8 @@ pub fn render_downloads_drawer(
                 .flex()
                 .flex_col()
                 .gap(t.scale.space_md())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 // Header row: Downloads & Queue title + Close button
                 .child(
@@ -196,9 +207,17 @@ pub fn render_settings_drawer(
         .right_0()
         .bottom(bottom_inset)
         .overflow_hidden()
+        .occlude()
         .flex()
         .items_stretch()
-        .on_click(move |_, window, cx| on_close(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if !closing {
+                on_close(window, cx);
+            }
+        })
         .child(render_drawer_backdrop(
             "global-settings-backdrop-dim",
             ("global-set-backdrop", anim_gen),
@@ -217,6 +236,8 @@ pub fn render_settings_drawer(
                 .border_color(t.colors.border_strong)
                 .flex()
                 .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 // Header row: Settings title + Close button
                 .child(
@@ -314,12 +335,20 @@ pub fn render_notifications_drawer(
         .right_0()
         .bottom(bottom_inset)
         .overflow_hidden()
+        .occlude()
         .flex()
         .flex_col()
         .items_end()
         .pt(t.scale.gamepad_topbar_height())
         .pr(t.scale.space_xl())
-        .on_click(move |_, window, cx| on_close(window, cx))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            cx.stop_propagation();
+            if !closing {
+                on_close(window, cx);
+            }
+        })
         .child(render_drawer_backdrop(
             "global-notifications-backdrop-dim",
             ("global-notif-backdrop", anim_gen),
@@ -348,6 +377,8 @@ pub fn render_notifications_drawer(
                 .flex()
                 .flex_col()
                 .gap(t.scale.space_sm())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
                 // Header row: Bell icon + Notifications title + Close button
                 .child(

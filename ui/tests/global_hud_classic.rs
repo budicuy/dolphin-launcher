@@ -613,3 +613,56 @@ fn setup_wizard_completes_without_profile_and_ui_sfx_global_syncs_toggle() {
             .detach();
         });
 }
+
+#[test]
+fn classic_mode_hides_top_scrim_in_library_view_and_restores_on_game_stage() {
+    let backend = Arc::new(RecordingBackend::new());
+    let backend_dyn: Arc<dyn LauncherBackend> = Arc::clone(&backend) as Arc<dyn LauncherBackend>;
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let snapshot = backend_dyn.bootstrap().await.expect("bootstrap succeeds");
+                let (root_window, navigation, _session) = cx.update(|cx| {
+                    open_classic_root_shell(Arc::clone(&backend_dyn), &snapshot, true, false, cx)
+                });
+                let any_root: AnyWindowHandle = root_window.into();
+
+                cx.update(|cx| {
+                    let root_entity = root_window.entity(cx).expect("root entity");
+
+                    // Classic Mode starts on GameStage -> top scrim must be visible behind Layer 1 logo & Layer 2 HUD.
+                    draw_window(any_root, cx);
+                    assert!(
+                        root_entity.read(cx).should_render_top_scrim(cx),
+                        "Classic Mode GameStage must show top scrim over hero artwork"
+                    );
+
+                    // Open LibraryView -> top scrim must be hidden so Library header is not darkened.
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.open_library();
+                    });
+                    draw_window(any_root, cx);
+                    assert!(
+                        !root_entity.read(cx).should_render_top_scrim(cx),
+                        "Classic Mode LibraryView must hide top scrim"
+                    );
+
+                    // Return to GameStage -> top scrim must be restored.
+                    NavigationEntity::update_and_notify(&navigation, cx, |nav| {
+                        nav.show_game_stage();
+                    });
+                    draw_window(any_root, cx);
+                    assert!(
+                        root_entity.read(cx).should_render_top_scrim(cx),
+                        "Returning to Classic Mode GameStage must restore top scrim"
+                    );
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
