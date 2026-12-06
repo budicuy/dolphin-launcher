@@ -1,5 +1,6 @@
 //! HomeStage HUD overlays: LimitedBanner, GameInfoOverlay, SessionStatusOverlay, and ActionBar.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -47,7 +48,7 @@ pub struct HomeOverlaysView {
     session: Entity<SessionEntity>,
     check_update_tooltip: Entity<TooltipWrapper>,
     check_update: CheckUpdateTracker,
-    is_launch_pending: bool,
+    pending_launches: HashSet<InstallId>,
 }
 
 impl HomeOverlaysView {
@@ -74,8 +75,13 @@ impl HomeOverlaysView {
         .detach();
 
         cx.observe(&session, |this, sess, cx| {
-            if sess.read(cx).running_state != RunningState::Idle {
-                this.is_launch_pending = false;
+            let sess_read = sess.read(cx);
+            let prev_len = this.pending_launches.len();
+            this.pending_launches
+                .retain(|id| sess_read.running_state_for(id) == RunningState::Idle);
+            if this.pending_launches.len() != prev_len
+                || sess_read.running_state != RunningState::Idle
+            {
                 this.check_update.clear_up_to_date();
             }
             this.check_update_tooltip.update(cx, |_, cx| cx.notify());
@@ -107,15 +113,15 @@ impl HomeOverlaysView {
                                 resolve_active_action_state(card, None, None, queue);
                             (
                                 this.check_update.is_checking(),
-                                this.is_launch_pending,
+                                this.pending_launches.contains(&card.id),
                                 Some(card.id.clone()),
                                 action_state.button_type,
-                                sess.running_state,
+                                sess.running_state_for(&card.id),
                             )
                         } else {
                             (
                                 this.check_update.is_checking(),
-                                this.is_launch_pending,
+                                false,
                                 None,
                                 ButtonType::Launch,
                                 RunningState::Idle,
@@ -160,7 +166,7 @@ impl HomeOverlaysView {
             session,
             check_update_tooltip,
             check_update: CheckUpdateTracker::new(),
-            is_launch_pending: false,
+            pending_launches: HashSet::new(),
         }
     }
 
@@ -448,7 +454,7 @@ impl HomeOverlaysView {
             running_state,
             action_state.is_pausing,
             action_state.progress,
-            self.is_launch_pending,
+            self.pending_launches.contains(&card.id),
         )
     }
 
@@ -456,14 +462,16 @@ impl HomeOverlaysView {
         &self,
         card: &InstallCard,
         action_state: &ActiveActionState,
-        running_state: RunningState,
+        game_running_state: RunningState,
+        global_running_state: RunningState,
         after_launch: AfterLaunchAction,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = *cx.tokens();
         let install_id = card.id.clone();
 
-        let presentation = self.resolve_primary_presentation(card, action_state, running_state);
+        let presentation =
+            self.resolve_primary_presentation(card, action_state, game_running_state);
 
         let mut container = div()
             .id("home_action_bar")
@@ -643,7 +651,11 @@ impl HomeOverlaysView {
             &t,
         );
 
-        if should_show_hide_to_tray_button(action_state.button_type, running_state, after_launch) {
+        if should_show_hide_to_tray_button(
+            action_state.button_type,
+            global_running_state,
+            after_launch,
+        ) {
             let sess_tray = self.session.clone();
             let hide_tray_btn = render_hide_to_tray_button(
                 "action_bar_hide_tray_btn",
@@ -666,7 +678,7 @@ impl HomeOverlaysView {
     }
 
     fn start_check_update(&mut self, target_id: InstallId, cx: &mut Context<Self>) -> bool {
-        if self.check_update.is_checking() || self.is_launch_pending {
+        if self.check_update.is_checking() || self.pending_launches.contains(&target_id) {
             return false;
         }
         crate::play_ui_sfx(cx, UiSfxKind::Confirm);
@@ -714,15 +726,16 @@ impl HomeOverlaysView {
                 });
             }
             (GameAction::Launch, _) => {
-                if self.is_launch_pending || self.check_update.is_checking() {
+                if self.pending_launches.contains(install_id) || self.check_update.is_checking() {
                     return;
                 }
                 crate::play_ui_sfx(cx, UiSfxKind::Play);
-                self.is_launch_pending = true;
+                self.pending_launches.insert(install_id.clone());
                 self.check_update.clear_up_to_date();
                 self.check_update_tooltip.update(cx, |_, cx| cx.notify());
                 cx.notify();
 
+                let launched_id = install_id.clone();
                 let fut = self.backend.trigger_game_action(install_id, GameAction::Launch);
                 let session = self.session.clone();
                 let tooltip = self.check_update_tooltip.clone();
@@ -735,7 +748,7 @@ impl HomeOverlaysView {
                         });
                     }
                     let _ = weak_self.update(cx, |this, cx| {
-                        this.is_launch_pending = false;
+                        this.pending_launches.remove(&launched_id);
                         cx.notify();
                     });
                     tooltip.update(cx, |_, cx| cx.notify());
@@ -769,7 +782,7 @@ impl HomeOverlaysView {
         let active_install = self.library.read(cx).active_install().cloned();
         if let Some(card) = active_install {
             let action_state = resolve_active_action_state(&card, None, None, self.queue.read(cx));
-            let running_state = self.session.read(cx).running_state;
+            let running_state = self.session.read(cx).running_state_for(&card.id);
             let presentation =
                 self.resolve_primary_presentation(&card, &action_state, running_state);
             if presentation.disabled {
@@ -800,7 +813,7 @@ impl HomeOverlaysView {
             let action_state =
                 resolve_active_action_state(&synthetic_card, None, None, self.queue.read(cx));
             if action_state.active_job_id.is_some() {
-                let running_state = self.session.read(cx).running_state;
+                let running_state = self.session.read(cx).running_state_for(&synthetic_card.id);
                 let presentation = self.resolve_primary_presentation(
                     &synthetic_card,
                     &action_state,
@@ -836,12 +849,16 @@ impl HomeOverlaysView {
     /// Returns `false` safely without panicking when no installed game is active
     /// or when update checking is disabled by active download/queue/running state.
     pub fn trigger_check_update(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.check_update.is_checking() || self.is_launch_pending {
+        if self.check_update.is_checking() {
             return false;
         }
         let Some(card) = self.library.read(cx).active_install().cloned() else {
             return false;
         };
+        let is_launch_pending = self.pending_launches.contains(&card.id);
+        if is_launch_pending {
+            return false;
+        }
         let action_state = resolve_active_action_state(&card, None, None, self.queue.read(cx));
         let is_queued = self
             .queue
@@ -850,11 +867,11 @@ impl HomeOverlaysView {
             .queued
             .iter()
             .any(|j| j.install_id == card.id);
-        let running = self.session.read(cx).running_state;
+        let running = self.session.read(cx).running_state_for(&card.id);
         if is_queued
             || is_check_update_disabled(
                 self.check_update.is_checking(),
-                self.is_launch_pending,
+                is_launch_pending,
                 action_state.button_type,
                 running,
             )
@@ -885,7 +902,7 @@ impl HomeOverlaysView {
         let lib_read = self.library.read(cx);
         if let Some(card) = lib_read.active_install() {
             let action_state = resolve_active_action_state(card, None, None, self.queue.read(cx));
-            let running_state = self.session.read(cx).running_state;
+            let running_state = self.session.read(cx).running_state_for(&card.id);
             return self
                 .resolve_primary_presentation(card, &action_state, running_state)
                 .label
@@ -908,7 +925,7 @@ impl HomeOverlaysView {
             let action_state =
                 resolve_active_action_state(&synthetic_card, None, None, self.queue.read(cx));
             if action_state.active_job_id.is_some() {
-                let running_state = self.session.read(cx).running_state;
+                let running_state = self.session.read(cx).running_state_for(&synthetic_card.id);
                 return self
                     .resolve_primary_presentation(&synthetic_card, &action_state, running_state)
                     .label
@@ -926,7 +943,7 @@ impl Render for HomeOverlaysView {
 
         let session_read = self.session.read(cx);
         let connectivity = session_read.connectivity;
-        let running_state = session_read.running_state;
+        let global_running_state = session_read.running_state;
         let after_launch = session_read.global_settings.after_launch;
         let banner_opt = connectivity_banner_info(connectivity);
 
@@ -975,10 +992,13 @@ impl Render for HomeOverlaysView {
             );
 
             let action_el = if action_state.active_job_id.is_some() {
+                let game_running_state =
+                    self.session.read(cx).running_state_for(&synthetic_card.id);
                 self.render_action_bar(
                     &synthetic_card,
                     &action_state,
-                    running_state,
+                    game_running_state,
+                    global_running_state,
                     after_launch,
                     cx,
                 )
@@ -1084,10 +1104,12 @@ impl Render for HomeOverlaysView {
             &action_state,
             cx,
         );
+        let game_running_state = self.session.read(cx).running_state_for(&card.id);
         let action_bar = self.render_action_bar(
             &card,
             &action_state,
-            running_state,
+            game_running_state,
+            global_running_state,
             after_launch,
             cx,
         );
