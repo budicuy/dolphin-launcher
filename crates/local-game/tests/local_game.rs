@@ -206,6 +206,30 @@ async fn test_steam_store_search_and_image_options() {
             }"#,
         ),
     );
+    routes.insert(
+        "/api/appdetails?appids=1245620&filters=screenshots,background_raw".to_string(),
+        MockResponse::json(
+            200,
+            r#"{
+                "1245620": {
+                    "success": true,
+                    "data": {
+                        "background_raw": "https://cdn.example/store_item_assets/steam/apps/1245620/page_bg_raw.jpg",
+                        "screenshots": [
+                            {
+                                "path_thumbnail": "https://cdn.example/ss_1.600x338.jpg",
+                                "path_full": "https://cdn.example/ss_1.1920x1080.jpg"
+                            },
+                            {
+                                "path_thumbnail": "https://cdn.example/ss_2.600x338.jpg",
+                                "path_full": "https://cdn.example/ss_2.1920x1080.jpg"
+                            }
+                        ]
+                    }
+                }
+            }"#,
+        ),
+    );
     let base = spawn_mock_server(routes).await;
     let endpoints = ArtworkSearchEndpoints {
         steam_store_base: base.clone(),
@@ -230,25 +254,33 @@ async fn test_steam_store_search_and_image_options() {
     assert_eq!(candidates[0].title, "ELDEN RING");
     assert_eq!(
         candidates[0].icon_url.as_deref(),
-        Some("https://cdn.example/store_item_assets/steam/apps/1245620/header.jpg")
+        Some("https://cdn.example/store_item_assets/steam/apps/1245620/library_600x900_2x.jpg")
     );
     assert_eq!(
         candidates[0].background_url.as_deref(),
-        Some("https://cdn.example/store_item_assets/steam/apps/1245620/library_hero.jpg")
+        Some("https://cdn.example/store_item_assets/steam/apps/1245620/page_bg_raw.jpg")
     );
 
-    // Icon & Background options
+    // Icon options use HD cover + logo with distinct thumbnails (never low-res header.jpg / tiny_image)
     let icon_opts =
         search_artwork_images(&http, "Elden Ring", ArtworkSearchKind::Icon, None, &endpoints)
             .await
             .expect("icon opts");
-    assert!(icon_opts.iter().any(|o| o.image_url.ends_with("/header.jpg")));
     assert!(
         icon_opts
             .iter()
-            .any(|o| o.image_url.ends_with("/library_600x900_2x.jpg"))
+            .any(|o| o.image_url.ends_with("/library_600x900_2x.jpg")
+                && o.thumbnail_url.ends_with("/library_600x900.jpg"))
     );
+    assert!(
+        icon_opts
+            .iter()
+            .any(|o| o.image_url.ends_with("/logo.png") && o.thumbnail_url.ends_with("/logo.png"))
+    );
+    assert!(!icon_opts.iter().any(|o| o.image_url.ends_with("/header.jpg")));
+    assert!(!icon_opts.iter().any(|o| o.image_url.ends_with("/tiny.jpg")));
 
+    // Background options prioritize HD 16:9 page_bg_raw + 1920x1080 screenshots + hero (no 460x215 header.jpg)
     let bg_opts = search_artwork_images(
         &http,
         "Elden Ring",
@@ -258,16 +290,20 @@ async fn test_steam_store_search_and_image_options() {
     )
     .await
     .expect("bg opts");
+    assert_eq!(bg_opts[0].image_url, "https://cdn.example/store_item_assets/steam/apps/1245620/page_bg_raw.jpg");
+    assert_eq!(bg_opts[0].thumbnail_url, bg_opts[0].image_url);
+    assert!(bg_opts.iter().any(|o| {
+        o.image_url == "https://cdn.example/ss_1.1920x1080.jpg"
+            && o.thumbnail_url == "https://cdn.example/ss_1.600x338.jpg"
+    }));
     assert!(
         bg_opts
             .iter()
-            .any(|o| o.image_url.ends_with("/library_hero.jpg"))
+            .any(|o| o.image_url.ends_with("/library_hero.jpg")
+                && o.thumbnail_url.ends_with("/library_hero.jpg"))
     );
-    assert!(
-        bg_opts
-            .iter()
-            .any(|o| o.image_url.ends_with("/page_bg_raw.jpg"))
-    );
+    assert!(!bg_opts.iter().any(|o| o.image_url.ends_with("/header.jpg")));
+    assert!(!bg_opts.iter().any(|o| o.thumbnail_url.ends_with("/header.jpg")));
 }
 
 #[tokio::test]
@@ -486,13 +522,21 @@ async fn test_custom_background_hero_fallback_to_header_and_hash_rotation() {
     assert_ne!(bg1, bg2);
     assert!(!bg1.exists(), "old hashed background must be removed");
 
-    // Preview cache + remove_install_media_dir
-    let preview_url = format!("{base}/store_item_assets/steam/apps/42/header.jpg");
+    // Preview cache supports Steam fallback (page_bg_raw.jpg -> library_hero.jpg -> header.jpg)
+    let preview_url = format!("{base}/store_item_assets/steam/apps/42/page_bg_raw.jpg");
     let preview_path = store
         .fetch_preview_to_temp_cache(&http, &preview_url)
         .await
-        .expect("fetch preview");
+        .expect("fetch preview with fallback");
     assert!(preview_path.is_file());
+
+    // Icon install also falls back from library_600x900_2x.jpg -> library_600x900.jpg -> header.jpg
+    let icon_url = format!("{base}/store_item_assets/steam/apps/42/library_600x900_2x.jpg");
+    let icon_path = store
+        .install_custom_icon(&http, "local-bg", &ArtworkSource::RemoteUrl(icon_url))
+        .await
+        .expect("icon fallback to header.jpg");
+    assert!(icon_path.is_file());
 
     store
         .remove_install_media_dir("local-bg")

@@ -84,7 +84,7 @@ impl LocalArtworkStore {
         install_id: &str,
         source: &ArtworkSource,
     ) -> Result<PathBuf, BackendError> {
-        let raw_bytes = self.load_source_bytes(http, source, false).await?;
+        let raw_bytes = self.load_source_bytes(http, source, true).await?;
         let img = decode_image(&raw_bytes)?;
 
         let cropped = center_crop_square(&img);
@@ -204,7 +204,7 @@ impl LocalArtworkStore {
             return Ok(existing);
         }
 
-        let bytes = download_image_bytes(http, trimmed).await?;
+        let bytes = download_image_bytes_with_steam_fallback(http, trimmed).await?;
         let _decoded = decode_image(&bytes)?;
 
         let ext = match image::guess_format(&bytes) {
@@ -252,27 +252,52 @@ impl LocalArtworkStore {
             ArtworkSource::RemoteUrl(url) => {
                 let trimmed = url.trim();
                 self.validate_remote_url(trimmed)?;
-                if allow_steam_hero_fallback && let Some(base) = trimmed.strip_suffix("/library_hero.jpg") {
-                    let candidates = [
-                        trimmed.to_string(),
-                        format!("{base}/page_bg_raw.jpg"),
-                        format!("{base}/header.jpg"),
-                    ];
-                    let mut last_err = None;
-                    for candidate in candidates {
-                        match download_image_bytes(http, &candidate).await {
-                            Ok(bytes) => return Ok(bytes),
-                            Err(err) => last_err = Some(err),
-                        }
-                    }
-                    return Err(last_err.unwrap_or_else(|| {
-                        BackendError::Network("Failed to download artwork".to_string())
-                    }));
+                if allow_steam_hero_fallback {
+                    return download_image_bytes_with_steam_fallback(http, trimmed).await;
                 }
                 download_image_bytes(http, trimmed).await
             }
         }
     }
+}
+
+fn steam_fallback_candidates(url: &str) -> Vec<String> {
+    if let Some(base) = url.strip_suffix("/page_bg_raw.jpg") {
+        vec![
+            url.to_string(),
+            format!("{base}/library_hero.jpg"),
+            format!("{base}/header.jpg"),
+        ]
+    } else if let Some(base) = url.strip_suffix("/library_hero.jpg") {
+        vec![
+            url.to_string(),
+            format!("{base}/page_bg_raw.jpg"),
+            format!("{base}/header.jpg"),
+        ]
+    } else if let Some(base) = url.strip_suffix("/library_600x900_2x.jpg") {
+        vec![
+            url.to_string(),
+            format!("{base}/library_600x900.jpg"),
+            format!("{base}/header.jpg"),
+        ]
+    } else {
+        vec![url.to_string()]
+    }
+}
+
+async fn download_image_bytes_with_steam_fallback(
+    http: &reqwest::Client,
+    url: &str,
+) -> Result<Vec<u8>, BackendError> {
+    let candidates = steam_fallback_candidates(url);
+    let mut last_err = None;
+    for candidate in candidates {
+        match download_image_bytes(http, &candidate).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| BackendError::Network("Failed to download artwork".to_string())))
 }
 
 async fn download_image_bytes(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, BackendError> {

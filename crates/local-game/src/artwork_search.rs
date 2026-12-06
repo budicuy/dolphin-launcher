@@ -8,7 +8,10 @@ use dolphin_domain::{
 use serde::Deserialize;
 
 const SGDB_TIMEOUT: Duration = Duration::from_secs(6);
+const STEAM_APPDETAILS_TIMEOUT: Duration = Duration::from_secs(4);
 const MAX_STEAM_CANDIDATES: usize = 8;
+const MAX_STEAM_APPDETAILS_GAMES: usize = 2;
+const MAX_STEAM_SCREENSHOTS_PER_GAME: usize = 3;
 const MAX_SGDB_CANDIDATES: usize = 6;
 const MAX_SGDB_IMAGE_GAMES: usize = 2;
 const MAX_SGDB_IMAGES_PER_GAME: usize = 6;
@@ -43,6 +46,30 @@ struct SteamStoreItem {
     name: String,
     #[serde(default)]
     tiny_image: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SteamAppDetailsEnvelope {
+    #[serde(default)]
+    success: bool,
+    #[serde(default)]
+    data: Option<SteamAppDetailsData>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SteamAppDetailsData {
+    #[serde(default)]
+    background_raw: Option<String>,
+    #[serde(default)]
+    screenshots: Vec<SteamScreenshot>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SteamScreenshot {
+    #[serde(default)]
+    path_thumbnail: String,
+    #[serde(default)]
+    path_full: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -100,10 +127,10 @@ pub async fn search_game_artwork(
                 external_id: app_id.clone(),
                 title: item.name,
                 icon_url: Some(format!(
-                    "{cdn_base}/store_item_assets/steam/apps/{app_id}/header.jpg"
+                    "{cdn_base}/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg"
                 )),
                 background_url: Some(format!(
-                    "{cdn_base}/store_item_assets/steam/apps/{app_id}/library_hero.jpg"
+                    "{cdn_base}/store_item_assets/steam/apps/{app_id}/page_bg_raw.jpg"
                 )),
                 thumbnail_url: item.tiny_image.filter(|s| !s.trim().is_empty()),
             }
@@ -165,63 +192,94 @@ pub async fn search_artwork_images(
     let cdn_base = endpoints.steam_cdn_base.trim_end_matches('/');
     let mut options = Vec::new();
 
-    for item in steam_items.into_iter().take(6) {
+    let steam_top: Vec<SteamStoreItem> = steam_items.into_iter().take(6).collect();
+    let appdetails_by_id: std::collections::HashMap<u64, SteamAppDetailsData> =
+        if kind == ArtworkSearchKind::Background {
+            let mut map = std::collections::HashMap::new();
+            for item in steam_top.iter().take(MAX_STEAM_APPDETAILS_GAMES) {
+                if let Some(details) = fetch_steam_appdetails_media(http, item.id, endpoints).await
+                {
+                    map.insert(item.id, details);
+                }
+            }
+            map
+        } else {
+            std::collections::HashMap::new()
+        };
+
+    for item in steam_top {
         let app_id = item.id;
-        let header = format!("{cdn_base}/store_item_assets/steam/apps/{app_id}/header.jpg");
         match kind {
             ArtworkSearchKind::Background => {
+                let details = appdetails_by_id.get(&app_id);
+                let page_bg = details
+                    .and_then(|d| d.background_raw.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| {
+                        format!("{cdn_base}/store_item_assets/steam/apps/{app_id}/page_bg_raw.jpg")
+                    });
                 let hero =
                     format!("{cdn_base}/store_item_assets/steam/apps/{app_id}/library_hero.jpg");
-                let page_bg =
-                    format!("{cdn_base}/store_item_assets/steam/apps/{app_id}/page_bg_raw.jpg");
+
+                options.push(ArtworkImageOption {
+                    source: ArtworkProviderKind::SteamStore,
+                    image_url: page_bg.clone(),
+                    thumbnail_url: page_bg,
+                    label: format!("{} — Page BG", item.name),
+                });
+
+                if let Some(details) = details {
+                    for (idx, ss) in details
+                        .screenshots
+                        .iter()
+                        .filter(|s| !s.path_full.trim().is_empty())
+                        .take(MAX_STEAM_SCREENSHOTS_PER_GAME)
+                        .enumerate()
+                    {
+                        let full = ss.path_full.trim().to_string();
+                        let thumb = if ss.path_thumbnail.trim().is_empty() {
+                            full.clone()
+                        } else {
+                            ss.path_thumbnail.trim().to_string()
+                        };
+                        options.push(ArtworkImageOption {
+                            source: ArtworkProviderKind::SteamStore,
+                            image_url: full,
+                            thumbnail_url: thumb,
+                            label: format!("{} — Screenshot {}", item.name, idx + 1),
+                        });
+                    }
+                }
+
                 options.push(ArtworkImageOption {
                     source: ArtworkProviderKind::SteamStore,
                     image_url: hero.clone(),
-                    thumbnail_url: header.clone(),
+                    thumbnail_url: hero,
                     label: format!("{} — Hero", item.name),
-                });
-                options.push(ArtworkImageOption {
-                    source: ArtworkProviderKind::SteamStore,
-                    image_url: page_bg,
-                    thumbnail_url: header.clone(),
-                    label: format!("{} — Page BG", item.name),
-                });
-                options.push(ArtworkImageOption {
-                    source: ArtworkProviderKind::SteamStore,
-                    image_url: header.clone(),
-                    thumbnail_url: header,
-                    label: format!("{} — Header", item.name),
                 });
             }
             ArtworkSearchKind::Icon => {
-                let library_capsule = format!(
+                let library_capsule_2x = format!(
                     "{cdn_base}/store_item_assets/steam/apps/{app_id}/library_600x900_2x.jpg"
                 );
-                let thumb = item
-                    .tiny_image
-                    .clone()
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| header.clone());
+                let library_capsule_thumb = format!(
+                    "{cdn_base}/store_item_assets/steam/apps/{app_id}/library_600x900.jpg"
+                );
+                let logo = format!("{cdn_base}/store_item_assets/steam/apps/{app_id}/logo.png");
                 options.push(ArtworkImageOption {
                     source: ArtworkProviderKind::SteamStore,
-                    image_url: header.clone(),
-                    thumbnail_url: thumb.clone(),
-                    label: format!("{} — Header", item.name),
+                    image_url: library_capsule_2x,
+                    thumbnail_url: library_capsule_thumb,
+                    label: format!("{} — Cover", item.name),
                 });
                 options.push(ArtworkImageOption {
                     source: ArtworkProviderKind::SteamStore,
-                    image_url: library_capsule,
-                    thumbnail_url: thumb,
-                    label: format!("{} — Capsule", item.name),
+                    image_url: logo.clone(),
+                    thumbnail_url: logo,
+                    label: format!("{} — Logo", item.name),
                 });
-                if let Some(tiny) = item.tiny_image.filter(|s| !s.trim().is_empty()) {
-                    options.push(ArtworkImageOption {
-                        source: ArtworkProviderKind::SteamStore,
-                        image_url: tiny.clone(),
-                        thumbnail_url: tiny,
-                        label: format!("{} — Tiny", item.name),
-                    });
-                }
             }
         }
     }
@@ -285,6 +343,33 @@ async fn fetch_steam_store_items(
         .map_err(|err| BackendError::Network(format!("Invalid Steam Store response: {err}")))?;
 
     Ok(parsed.items.into_iter().take(MAX_STEAM_CANDIDATES).collect())
+}
+
+async fn fetch_steam_appdetails_media(
+    http: &reqwest::Client,
+    app_id: u64,
+    endpoints: &ArtworkSearchEndpoints,
+) -> Option<SteamAppDetailsData> {
+    let base = endpoints.steam_store_base.trim_end_matches('/');
+    let url = format!("{base}/api/appdetails?appids={app_id}&filters=screenshots,background_raw");
+
+    let resp = http
+        .get(&url)
+        .timeout(STEAM_APPDETAILS_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+
+    let mut map: std::collections::HashMap<String, SteamAppDetailsEnvelope> =
+        resp.json().await.ok()?;
+    let env = map.remove(&app_id.to_string())?;
+    if !env.success {
+        return None;
+    }
+    env.data
 }
 
 async fn fetch_sgdb_autocomplete(
