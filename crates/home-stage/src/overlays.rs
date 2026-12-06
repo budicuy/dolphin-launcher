@@ -33,7 +33,7 @@ pub fn format_install_version_badge(ver: &str) -> String {
 /// Maps domain [`ButtonType`] to its semantic [`ButtonTone`].
 pub fn map_button_tone(button_type: ButtonType) -> ButtonTone {
     match button_type {
-        ButtonType::Launch => ButtonTone::Primary,
+        ButtonType::Launch => ButtonTone::Blue,
         ButtonType::Download => ButtonTone::Blue,
         ButtonType::Update => ButtonTone::Green,
         ButtonType::Resume => ButtonTone::Amber,
@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn primary_button_tone_and_presentation_cover_all_states() {
-        assert_eq!(map_button_tone(ButtonType::Launch), ButtonTone::Primary);
+        assert_eq!(map_button_tone(ButtonType::Launch), ButtonTone::Blue);
         assert_eq!(map_button_tone(ButtonType::Download), ButtonTone::Blue);
         assert_eq!(map_button_tone(ButtonType::Update), ButtonTone::Green);
         assert_eq!(map_button_tone(ButtonType::Resume), ButtonTone::Amber);
@@ -391,7 +391,7 @@ mod tests {
 
         let play = primary_button_presentation(ButtonType::Launch, RunningState::Idle, false, None);
         assert_eq!(play.label, "Play");
-        assert_eq!(play.tone, ButtonTone::Primary);
+        assert_eq!(play.tone, ButtonTone::Blue);
         assert!(!play.disabled);
         assert_eq!(play.action, Some(GameAction::Launch));
 

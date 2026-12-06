@@ -39,8 +39,8 @@ impl RootPalette {
     pub const SURFACE_GAMEPAD_CARD: Hsla = gpui::hsla(0.66, 0.18, 0.12, 0.92);
     pub const TRANSPARENT: Hsla = gpui::hsla(0.0, 0.0, 0.0, 0.0);
 
-    // Brand & Semantic Action Accents
-    pub const ACCENT_PRIMARY: Hsla = gpui::hsla(0.73, 0.85, 0.64, 1.0);
+    // Brand & Semantic Action Accents (Single Brand Accent #F038E8 from logo-horizontal.png)
+    pub const ACCENT_PRIMARY: Hsla = gpui::hsla(0.841, 0.86, 0.58, 1.0);
     pub const BLUE_500: Hsla = gpui::hsla(0.59, 0.88, 0.58, 1.0);
     pub const GREEN_500: Hsla = gpui::hsla(0.41, 0.76, 0.48, 1.0);
     pub const AMBER_500: Hsla = gpui::hsla(0.09, 0.90, 0.54, 1.0);
@@ -149,9 +149,7 @@ pub struct ColorTokens {
     pub accent_glow: Hsla,
     pub selection_bg: Hsla,
 
-    // Semantic Button / Action Colors
-    pub action_play: Hsla,
-    pub action_play_hover: Hsla,
+    // Semantic Button / Action Colors (Static)
     pub action_download: Hsla,
     pub action_download_hover: Hsla,
     pub action_update: Hsla,
@@ -240,8 +238,6 @@ impl ColorTokens {
             accent_glow: with_alpha(accent, 0.35),
             selection_bg: with_alpha(accent, 0.28),
 
-            action_play: accent,
-            action_play_hover: accent_hover,
             action_download: RootPalette::BLUE_500,
             action_download_hover: derive_hover(RootPalette::BLUE_500),
             action_update: RootPalette::GREEN_500,
@@ -337,7 +333,6 @@ pub struct ScaleTokens {
     pub list_item_height_sm_px: f32,
     pub list_item_height_md_px: f32,
     pub list_item_height_lg_px: f32,
-    pub color_swatch_size_px: f32,
     pub window_min_width_px: f32,
     pub window_min_height_px: f32,
     pub gamepad_badge_height_px: f32,
@@ -430,7 +425,6 @@ impl Default for ScaleTokens {
             list_item_height_sm_px: 40.0,
             list_item_height_md_px: 56.0,
             list_item_height_lg_px: 72.0,
-            color_swatch_size_px: 28.0,
             window_min_width_px: 1280.0,
             window_min_height_px: 720.0,
             gamepad_badge_height_px: 22.0,
@@ -805,10 +799,6 @@ impl ScaleTokens {
         px(self.list_item_height_lg_px)
     }
 
-    pub const fn color_swatch_size(&self) -> Pixels {
-        px(self.color_swatch_size_px)
-    }
-
     /// Converts raw pixel values dynamically derived from animation interpolations
     /// into logical GPUI `Pixels` without raw literals in widget files.
     pub const fn pixels(&self, val: f32) -> Pixels {
@@ -1027,38 +1017,6 @@ pub struct DesignTokens {
 
 impl Global for DesignTokens {}
 
-impl DesignTokens {
-    /// Curated set of brand and theme preset accents for live previewing.
-    pub const PRESET_ACCENTS: &'static [(&'static str, Hsla)] = &[
-        ("Dolphin Purple", RootPalette::ACCENT_PRIMARY),
-        ("Neon Blue", RootPalette::BLUE_500),
-        ("Emerald Green", RootPalette::GREEN_500),
-        ("Solar Amber", RootPalette::AMBER_500),
-        ("Crimson Red", RootPalette::RED_500),
-    ];
-
-    /// Returns a copy of these tokens with a custom accent color propagated across
-    /// all accent-dependent semantic slots (`accent_primary`, `accent_hover`,
-    /// `accent_active`, `accent_soft`, `accent_glow`, `border_focus`, `action_play`,
-    /// `chart_disk_*`, and `ring_fill`).
-    pub const fn with_accent(mut self, accent: Hsla) -> Self {
-        let hover = derive_hover(accent);
-        self.colors.accent_primary = accent;
-        self.colors.accent_hover = hover;
-        self.colors.accent_active = derive_active(accent);
-        self.colors.accent_soft = with_alpha(accent, 0.16);
-        self.colors.accent_glow = with_alpha(accent, 0.35);
-        self.colors.selection_bg = with_alpha(accent, 0.28);
-        self.colors.border_focus = with_alpha(accent, 0.88);
-        self.colors.action_play = accent;
-        self.colors.action_play_hover = hover;
-        self.colors.chart_disk_stroke = accent;
-        self.colors.chart_disk_fill = with_alpha(accent, 0.18);
-        self.colors.ring_fill = accent;
-        self
-    }
-}
-
 /// Observable theme entity that keeps the active `DesignTokens` global synchronized.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct ThemeEntity {
@@ -1075,11 +1033,6 @@ impl ThemeEntity {
         self.active = tokens;
         cx.set_global(tokens);
         cx.notify();
-    }
-
-    /// Convenience helper to update only the brand accent while preserving scale/typography.
-    pub fn set_accent(&mut self, accent: Hsla, cx: &mut Context<Self>) {
-        self.set_tokens(self.active.with_accent(accent), cx);
     }
 }
 
@@ -1167,16 +1120,6 @@ mod tests {
             t.scale.gamepad_scroll_step(),
             px(t.scale.gamepad_scroll_step_px)
         );
-    }
-
-    #[test]
-    fn custom_accent_override_updates_all_dependent_accent_tokens() {
-        let base = DesignTokens::default();
-        let red_accent = gpui::hsla(0.98, 0.85, 0.55, 1.0);
-        let themed = base.with_accent(red_accent);
-        assert_eq!(themed.colors.accent_primary, red_accent);
-        assert_ne!(themed.colors.accent_hover, base.colors.accent_hover);
-        assert_eq!(themed.colors.action_play, red_accent);
     }
 
     #[test]

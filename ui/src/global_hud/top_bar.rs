@@ -13,6 +13,9 @@ use gpui::{
     Styled, div, linear_color_stop, linear_gradient, svg,
 };
 
+/// Official Dolphin Launcher GitHub repository URL opened by the top-bar GitHub icon button.
+pub const GITHUB_REPO_URL: &str = "https://github.com/budicuy/dolphin-launcher";
+
 /// Returns `1` when a newer Dolphin Proton build is available, otherwise `0`.
 pub fn proton_update_badge_count(proton: &NativeProtonStatus) -> usize {
     usize::from(proton.update_available)
@@ -76,7 +79,7 @@ pub fn render_top_scrim(left_inset: Pixels, t: &DesignTokens) -> AnyElement {
         .into_any_element()
 }
 
-/// Renders the floating top-right HUD badges (Downloads, Settings, Notifications) and 12h AM/PM clock.
+/// Renders the floating top-right HUD badges (Downloads, Settings, Notifications, GitHub) and 12h AM/PM clock.
 /// Anchored at `top_0().right_0()` so clicks anywhere outside the badge cluster pass through cleanly.
 #[allow(clippy::too_many_arguments)]
 pub fn render_top_right_badges(
@@ -87,6 +90,7 @@ pub fn render_top_right_badges(
     on_toggle_downloads: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_toggle_settings: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_toggle_notifications: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
+    on_open_github: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     t: &DesignTokens,
 ) -> AnyElement {
     let time_str = format_clock_12h(Local::now());
@@ -123,6 +127,14 @@ pub fn render_top_right_badges(
             notification_count,
             None,
             on_toggle_notifications,
+            t,
+        ))
+        .child(render_top_icon_chip(
+            "global-hud-github-chip",
+            "icons/github.svg",
+            0,
+            None,
+            on_open_github,
             t,
         ))
         .child(
