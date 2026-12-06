@@ -1210,17 +1210,35 @@ fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
     }
 }
 
-/// Terminates processes for `info`. When `kill_wineserver == false`, only terminates
-/// PIDs matching `info.pgid` or `DOLPHIN_SESSION_ID == info.session_token` (no `WINEPREFIX` fallback,
-/// no `wineserver -k`), keeping sibling games in the same Shared Wine Prefix alive.
+/// Terminates processes for `info`.
+///
+/// When `kill_wineserver == false` (sibling game still active in the same Shared Wine Prefix):
+/// - Sends `SIGKILL` directly (never `SIGTERM`) because `Dolphin-Proton`'s `proton` wrapper
+///   installs a `SIGTERM` handler that executes `wineserver -k` across the entire shared prefix,
+///   which would kill sibling games.
+/// - Only targets `info.pgid` and non-daemon PIDs matching `DOLPHIN_SESSION_ID == info.session_token`
+///   (no `WINEPREFIX` fallback, no `wineserver -k`, and excludes `wineserver` / Wine system daemons).
+///
+/// When `kill_wineserver == true` (last game in prefix): performs graceful `SIGTERM` ->
+/// `wineserver -k` -> 150ms wait -> `SIGKILL` sweep.
 pub fn terminate_session_processes_with_options(
     info: &PersistedSessionInfo,
     kill_wineserver: bool,
 ) {
     let initial_pids = find_session_pids_scoped(info, kill_wineserver);
+    if !kill_wineserver {
+        send_signal_to_targets("-KILL", info.pgid, &initial_pids);
+        std::thread::sleep(Duration::from_millis(150));
+        let remaining = find_session_pids_scoped(info, false);
+        if !remaining.is_empty() {
+            send_signal_to_targets("-KILL", info.pgid, &remaining);
+        }
+        return;
+    }
+
     send_signal_to_targets("-TERM", info.pgid, &initial_pids);
 
-    if kill_wineserver && !info.proton_path.is_empty() && !info.wineprefix.is_empty() {
+    if !info.proton_path.is_empty() && !info.wineprefix.is_empty() {
         for rel in ["files/bin/wineserver", "dist/bin/wineserver"] {
             let wineserver = Path::new(&info.proton_path).join(rel);
             if wineserver.exists() {
@@ -1237,7 +1255,7 @@ pub fn terminate_session_processes_with_options(
     }
 
     std::thread::sleep(Duration::from_millis(150));
-    let remaining = find_session_pids_scoped(info, kill_wineserver);
+    let remaining = find_session_pids_scoped(info, true);
     if !remaining.is_empty() || info.pgid.is_some() {
         send_signal_to_targets("-KILL", info.pgid, &remaining);
     }
