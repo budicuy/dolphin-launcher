@@ -11,13 +11,13 @@ use gpui::{
     WindowOptions, size,
 };
 use dolphin_backend_api::LauncherBackend;
-use dolphin_backend_linux::{LinuxDirs, PersistedSessionInfo};
+use dolphin_backend_linux::{LinuxDirs, load_all_live_sessions};
 use dolphin_components::tokens::ThemeExt;
 use dolphin_domain::{AfterLaunchAction, RunningState};
 use dolphin_gamepad::{GamepadFocusGate, GamepadServiceEvent};
 use dolphin_system_tray::{
     AfterLaunchController, AfterLaunchEffect, ENV_SKIP_TRAY_SESSION_TOKEN, EXIT_HIDE_TO_TRAY,
-    EXIT_RESTART_FOR_UPDATE,
+    EXIT_RESTART_FOR_UPDATE, all_active_tokens_skipped, join_session_tokens,
 };
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use dolphin_ui::root_shell::RootShell;
@@ -143,7 +143,9 @@ pub fn init_after_launch_coordinator(
     let skip_token = std::env::var(ENV_SKIP_TRAY_SESSION_TOKEN)
         .ok()
         .filter(|s| !s.is_empty());
-    let session_file = LinuxDirs::resolve_from_env().active_session_file();
+    let dirs = LinuxDirs::resolve_from_env();
+    let sessions_dir = dirs.active_sessions_dir();
+    let legacy_session_file = dirs.active_session_file();
 
     let (initial_running_state, initial_action) = {
         let sess = deps.session.read(cx);
@@ -151,9 +153,8 @@ pub fn init_after_launch_coordinator(
     };
     let initial_has_downloads = deps.queue.read(cx).has_running_or_queued_downloads();
     let initial_active_token = (initial_running_state == RunningState::Running)
-        .then(|| PersistedSessionInfo::load_from_file(&session_file))
-        .flatten()
-        .map(|info| info.session_token);
+        .then(|| join_session_tokens(&load_all_live_sessions(&sessions_dir, &legacy_session_file)))
+        .flatten();
 
     let mut initial_controller = AfterLaunchController::new_with_skip_token(true, skip_token);
     let initial_effect = initial_controller.sync_session_with_options(
@@ -171,7 +172,7 @@ pub fn init_after_launch_coordinator(
     if initial_has_downloads
         && initial_action == AfterLaunchAction::SystemTray
         && initial_running_state == RunningState::Running
-        && initial_active_token.as_deref() != initial_controller.skip_tray_session_token()
+        && !initial_controller.is_active_token_skipped(initial_active_token.as_deref())
     {
         deps.session.update(cx, |sess, cx| {
             sess.push_toast(
@@ -221,9 +222,10 @@ pub fn init_after_launch_coordinator(
         }
         let has_active_downloads = queue_obs.read(cx).has_running_or_queued_downloads();
         let active_token = (running_state == RunningState::Running)
-            .then(|| PersistedSessionInfo::load_from_file(&session_file))
-            .flatten()
-            .map(|info| info.session_token);
+            .then(|| {
+                join_session_tokens(&load_all_live_sessions(&sessions_dir, &legacy_session_file))
+            })
+            .flatten();
 
         let manual_clicked = manual_hide_nonce != last_manual_hide_nonce;
         last_manual_hide_nonce = manual_hide_nonce;
@@ -269,7 +271,8 @@ pub fn init_after_launch_coordinator(
             let shared_timer = Rc::clone(&shared_obs);
             let sess_timer = sess_entity.clone();
             let queue_timer = queue_obs.clone();
-            let session_file_timer = session_file.clone();
+            let sessions_dir_timer = sessions_dir.clone();
+            let legacy_file_timer = legacy_session_file.clone();
             let expected_token = active_token.clone();
             let timer_task = cx.spawn(async move |cx| {
                 cx.background_executor().timer(AUTO_HIDE_TO_TRAY_GRACE).await;
@@ -280,9 +283,17 @@ pub fn init_after_launch_coordinator(
                     };
                     let downloads_active =
                         queue_timer.read(cx).has_running_or_queued_downloads();
-                    let current_token = PersistedSessionInfo::load_from_file(&session_file_timer)
-                        .map(|info| info.session_token);
-                    let token_matches = expected_token.is_none() || current_token == expected_token;
+                    let current_token = join_session_tokens(&load_all_live_sessions(
+                        &sessions_dir_timer,
+                        &legacy_file_timer,
+                    ));
+                    let token_matches = match (expected_token.as_deref(), current_token.as_deref()) {
+                        (None, _) => true,
+                        (Some(expected), Some(current)) => {
+                            all_active_tokens_skipped(current, expected)
+                        }
+                        (Some(_), None) => false,
+                    };
 
                     if still_running == RunningState::Running
                         && current_action == AfterLaunchAction::SystemTray
@@ -314,8 +325,10 @@ pub fn init_after_launch_coordinator(
             && running_state == RunningState::Running
             && (manual_clicked
                 || (entered_running
-                    && active_token.as_deref()
-                        != shared_obs.borrow().controller.skip_tray_session_token()))
+                    && !shared_obs
+                        .borrow()
+                        .controller
+                        .is_active_token_skipped(active_token.as_deref())))
         {
             let msg = if manual_clicked {
                 "Finish or pause active downloads before hiding to System Tray."
