@@ -5,7 +5,10 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncBufReadExt;
@@ -911,6 +914,71 @@ pub fn is_pid_alive_non_zombie(pid: u32) -> bool {
     read_live_ppid(pid).is_some()
 }
 
+/// Returns `true` if `cmdline` (NUL-delimited `/proc/<pid>/cmdline` or whitespace-delimited)
+/// belongs to `wineserver` or a shared Wine prefix system daemon (`services.exe`,
+/// `winedevice.exe`, `plugplay.exe`, `svchost.exe`, `lsass.exe`, `rpcss.exe`, `explorer.exe`,
+/// `conhost.exe`, `tabtip.exe`).
+///
+/// Used when terminating a single game inside a Shared Wine Prefix (`kill_wineserver == false`)
+/// so sibling games sharing the same prefix remain alive.
+pub fn is_shared_wine_daemon_cmdline(cmdline: &str) -> bool {
+    const SHARED_WINE_DAEMONS: &[&str] = &[
+        "wineserver",
+        "services.exe",
+        "winedevice.exe",
+        "plugplay.exe",
+        "svchost.exe",
+        "lsass.exe",
+        "rpcss.exe",
+        "explorer.exe",
+        "conhost.exe",
+        "tabtip.exe",
+    ];
+    const WINE_PRELOADERS: &[&str] = &["wine", "wine64", "wine-preloader", "wine64-preloader"];
+
+    fn extract_basename_lower(arg: &str) -> String {
+        let trimmed = arg.trim().trim_matches(|c| c == '"' || c == '\'');
+        trimmed
+            .rsplit(['/', '\\'])
+            .find(|seg| !seg.is_empty())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    }
+
+    let mut args = if cmdline.contains('\0') {
+        cmdline
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+    } else {
+        cmdline.split_whitespace().collect::<Vec<_>>()
+    };
+
+    if args.is_empty() {
+        return false;
+    }
+
+    let first_base = extract_basename_lower(args[0]);
+    if SHARED_WINE_DAEMONS.contains(&first_base.as_str()) {
+        return true;
+    }
+
+    if WINE_PRELOADERS.contains(&first_base.as_str()) && args.len() > 1 {
+        let second_base = extract_basename_lower(args.remove(1));
+        return SHARED_WINE_DAEMONS.contains(&second_base.as_str());
+    }
+
+    false
+}
+
+fn is_pid_shared_wine_daemon(pid: u32) -> bool {
+    let cmdline_path = Path::new("/proc").join(pid.to_string()).join("cmdline");
+    std::fs::read(cmdline_path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .is_some_and(|cmdline| is_shared_wine_daemon_cmdline(&cmdline))
+}
+
 fn find_session_pids_internal(
     info: &PersistedSessionInfo,
     stop_on_descendants: bool,
@@ -944,7 +1012,10 @@ fn find_session_pids_internal(
 
     if let Some(pgid) = info.pgid {
         for desc in collect_descendants(pgid, &pid_ppid_pairs) {
-            if desc != self_pid && live_pids.contains(&desc) {
+            if desc != self_pid
+                && live_pids.contains(&desc)
+                && (include_prefix_fallback || !is_pid_shared_wine_daemon(desc))
+            {
                 pids.insert(desc);
             }
         }
@@ -958,6 +1029,9 @@ fn find_session_pids_internal(
 
     for &pid in &live_pids {
         if pids.contains(&pid) {
+            continue;
+        }
+        if !include_prefix_fallback && is_pid_shared_wine_daemon(pid) {
             continue;
         }
         let env_path = Path::new("/proc").join(pid.to_string()).join("environ");
@@ -1179,6 +1253,7 @@ pub fn terminate_session_processes(info: &PersistedSessionInfo) {
 pub struct RunningProcessSession {
     pub handle: tokio::task::JoinHandle<()>,
     kill_tx: Option<tokio::sync::oneshot::Sender<bool>>,
+    terminated_flag: Arc<AtomicBool>,
     session_info: Option<PersistedSessionInfo>,
     session_file: Option<PathBuf>,
 }
@@ -1204,6 +1279,7 @@ impl RunningProcessSession {
     /// Terminates the running game process tree cleanly with explicit control over `wineserver -k`
     /// and `WINEPREFIX` fallback matching, and clears persisted session state.
     pub fn terminate_with_wineserver(&mut self, kill_wineserver: bool) {
+        self.terminated_flag.store(true, Ordering::SeqCst);
         if let Some(ref info) = self.session_info {
             terminate_session_processes_with_options(info, kill_wineserver);
         }
@@ -1314,6 +1390,7 @@ pub fn attach_persisted_session(
     RunningProcessSession {
         handle,
         kill_tx: Some(kill_tx),
+        terminated_flag: Arc::new(AtomicBool::new(false)),
         session_info: Some(info),
         session_file: Some(session_file),
     }
@@ -1479,6 +1556,7 @@ fn spawn_and_track_game_inner(
                 Ok(RunningProcessSession {
                     handle: tokio::spawn(async {}),
                     kill_tx: None,
+                    terminated_flag: Arc::new(AtomicBool::new(false)),
                     session_info: Some(info),
                     session_file: Some(session_file),
                 })
@@ -1563,6 +1641,8 @@ fn spawn_and_track_game_inner(
         let session_file_for_task = session_file.clone();
         let info_for_kill = session_info.clone();
         let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<bool>();
+        let terminated_flag = Arc::new(AtomicBool::new(false));
+        let terminated_flag_for_task = Arc::clone(&terminated_flag);
 
         on_event(BackendEvent::SessionChanged {
             connectivity,
@@ -1639,7 +1719,9 @@ fn spawn_and_track_game_inner(
                     }
                 }
             };
-            let was_terminated = terminated_by_caller || teardown_by_monitor;
+            let was_terminated = terminated_by_caller
+                || teardown_by_monitor
+                || terminated_flag_for_task.load(Ordering::SeqCst);
             let (_stdout_log, piped_stderr_log) = tokio::join!(stdout_task, stderr_task);
             let driver_error_log = if !was_terminated {
                 let wd = working_dir_for_task;
@@ -1725,6 +1807,7 @@ fn spawn_and_track_game_inner(
         Ok(RunningProcessSession {
             handle,
             kill_tx: Some(kill_tx),
+            terminated_flag,
             session_info: Some(session_info),
             session_file: Some(session_file),
         })
@@ -1877,5 +1960,48 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_shared_wine_daemon_cmdline_identifies_wine_daemons_and_excludes_games() {
+        // Positive cases: wineserver & Wine system daemons (Unix, Windows, NUL-delimited, preloader)
+        for cmd in [
+            "wineserver",
+            "/opt/dolphin-proton/files/bin/wineserver",
+            "/opt/dolphin-proton/files/bin/wineserver\0-p\0",
+            "C:\\windows\\system32\\services.exe",
+            "c:\\windows\\system32\\winedevice.exe",
+            "C:\\windows\\system32\\plugplay.exe",
+            "C:\\windows\\system32\\svchost.exe -k LocalServiceNetworkRestricted",
+            "C:\\windows\\system32\\lsass.exe",
+            "C:\\windows\\system32\\rpcss.exe",
+            "C:\\windows\\system32\\explorer.exe /desktop",
+            "C:\\windows\\system32\\conhost.exe --unix --width 80",
+            "C:\\windows\\system32\\tabtip.exe",
+            "/opt/proton/files/bin/wine64-preloader\0C:\\windows\\system32\\services.exe\0",
+        ] {
+            assert!(
+                is_shared_wine_daemon_cmdline(cmd),
+                "expected daemon match for cmdline: {cmd:?}"
+            );
+        }
+
+        // Negative cases: actual games, Proton wrapper, start.exe
+        for cmd in [
+            "ZenlessZoneZero.exe",
+            "Z:\\games\\ZenlessZoneZero\\ZenlessZoneZero.exe",
+            "C:\\games\\NTE\\HTGame.exe",
+            "NTEGlobalGame.exe",
+            "/opt/dolphin-proton/proton waitforexitandrun /games/game.exe",
+            "python3\0/opt/dolphin-proton/proton\0waitforexitandrun\0/games/game.exe\0",
+            "C:\\windows\\system32\\start.exe /exec /games/HTGame.exe",
+            "/opt/wineserver-tools/game.exe",
+            "",
+        ] {
+            assert!(
+                !is_shared_wine_daemon_cmdline(cmd),
+                "expected non-daemon for cmdline: {cmd:?}"
+            );
+        }
     }
 }
