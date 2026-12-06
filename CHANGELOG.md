@@ -6,6 +6,24 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-07
+
+### Added
+- **Gamepad Library Overlay (`crates/gamepad-ui-ctrl`, `ui/src/library_view`, `ui/src/gamepad_mode`, `ui/src/root_shell`):** Added `GamepadSurface::LibraryOverlay` reusing the Desktop `LibraryView` inside `GamepadShell` with a smooth 180ms *fade + slide-up* open/close animation, full 2D gamepad/keyboard focus navigation (`LibraryFocusTarget`, Two-Stage Edit + mouse-focus detection on `Search games...`, auto-scroll `ScrollHandle`), `Select/Back` (`GamepadCommand::OpenContextMenu`) & keyboard `L` toggle shortcuts, sibling drawer transitions with `GlobalHud`, and game selection opening Gamepad Mode Detail View directly without leaving Gamepad Mode.
+- **Guide Bar `LIBRARY` Prompt & Keycap SVG (`assets/icons/input/key-l.svg`, `ui/src/gamepad_mode/guide_bar.rs`):** Added `GuideIcon::GpSelect` (reusing `gp-back.svg`) and `GuideIcon::KeyL` (`key-l.svg`), displaying the **`LIBRARY`** prompt on `Home` & `Detail` surfaces and contextual `[NAVIGATE, SELECT, CLOSE]` prompts while `LibraryOverlay` is open.
+- **Gamepad Mode `AddLocalGameModal` Layer 3 Support (`ui/src/root_shell/mod.rs`):** Rendered `AddLocalGameModal` on Layer 3 when opened from `LibraryOverlay`, added `ActivePopup::AddLocalGame` to the `Escape` `has_top_modal` guard, and intercepted gamepad inputs (`Back` closes the modal while consuming other commands so they never leak to the background).
+- **Uninstalled Catalog Entries in Classic Sidebar (`ui/src/home_stage/sidebar.rs`):** Appended uninstalled catalog games to the Classic Mode sidebar dock rendered grayscale with subtle transparency (`opacity(0.65)`, hover `0.95`).
+
+### Changed
+- **Neon Dolphin Global Focus Ring (`components/src/tokens.rs`, `ui/src/gamepad.rs`):** Upgraded focus rings across gamepad/keyboard navigation to a crisp white border (`RootPalette::INK_50`) with a 2-layer magenta outer glow (`focus_glow_shadow()`).
+- **Settings Active Rail Highlight (`ui/src/global_hud/settings_panel.rs`):** Styled the active/focused Settings category rail item with a solid theme accent background (`accent_primary`) and crisp white icon & text (`text_on_accent`).
+- **Responsive `LibraryView` Grid & Solid Status Badges (`ui/src/library_view/mod.rs`):** Updated `LibraryView` to use responsive CSS Grid layout (`compute_library_grid_layout()`) and solid theme-colored status badges with white text (`Local`, version/`Installed`, `Catalog`).
+
+### Fixed
+- **Gamepad Appearance Search Auto-Scroll (`ui/src/popups/game_settings/tabs/appearance_tab.rs`):** Pressing **Search** in Gamepad Mode now automatically focuses and scrolls to the artwork search sub-panel, landing on `AppearanceSearchResult(0)` once results load.
+- **Launch Tab `Game Executable Path (.exe)` Focus Ring (`components/src/text_input/path_input.rs`, `ui/src/popups/game_settings/`):** Fixed the missing focus ring on first D-Pad Down press by syncing `PathInput::focus_rings()` outside `render()` and removing clipping `overflow_hidden()`.
+- **Classic Mode `"vLocal"` Label (`ui/src/home_stage/home_overlays.rs`):** Fixed local game badge text displaying `"vLocal"` instead of `"Local"`.
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
