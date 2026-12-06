@@ -543,6 +543,14 @@ impl GamepadShell {
         self.controller.surface()
     }
 
+    pub fn morph_phase(&self) -> CardMorphPhase {
+        self.controller.morph_phase()
+    }
+
+    pub fn focused_index(&self) -> usize {
+        self.controller.focused_index()
+    }
+
     pub fn active_detail_tab(&self) -> GamepadDetailTab {
         self.controller.active_detail_tab()
     }
@@ -561,6 +569,10 @@ impl GamepadShell {
 
     pub fn global_hud(&self) -> &Entity<GlobalHud> {
         &self.global_hud
+    }
+
+    pub fn library_view(&self) -> &Entity<LibraryView> {
+        &self.library_view
     }
 
     pub fn reset_overlays(&mut self, cx: &mut Context<Self>) {
@@ -654,7 +666,6 @@ impl GamepadShell {
                         v.handle_gamepad_command(GamepadCommand::Back, window, cx);
                     });
                     self.focus_handle.focus(window, cx);
-                    self.play_sfx(Some(UiSfxKind::Back));
                     cx.notify();
                     return true;
                 }
@@ -771,15 +782,17 @@ impl GamepadShell {
             &game_id,
         );
 
-        let _ = self.controller.toggle_library_overlay(false);
+        let close_res = self.controller.toggle_library_overlay(false);
         self.close_library_overlay_visual(cx);
         self.focus_handle.focus(window, cx);
 
         let Some(idx) = target_idx else {
+            self.play_sfx(close_res.sfx);
             cx.notify();
             return;
         };
         let Some(card) = cards.get(idx).cloned() else {
+            self.play_sfx(close_res.sfx);
             cx.notify();
             return;
         };
@@ -787,6 +800,7 @@ impl GamepadShell {
         if self.controller.surface() == GamepadSurface::Detail
             && idx == self.controller.focused_index()
         {
+            self.play_sfx(close_res.sfx);
             cx.notify();
             return;
         }
@@ -879,6 +893,9 @@ impl GamepadShell {
                 if self.library_anim_visible {
                     self.close_library_overlay_visual(cx);
                 }
+                if self.library_view.read(cx).is_capturing_back(window, cx) {
+                    self.focus_handle.focus(window, cx);
+                }
                 self.global_hud
                     .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Settings, cx));
             }
@@ -886,12 +903,18 @@ impl GamepadShell {
                 if self.library_anim_visible {
                     self.close_library_overlay_visual(cx);
                 }
+                if self.library_view.read(cx).is_capturing_back(window, cx) {
+                    self.focus_handle.focus(window, cx);
+                }
                 self.global_hud
                     .update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Downloads, cx));
             }
             GamepadUiEffect::OpenNotificationsDrawer => {
                 if self.library_anim_visible {
                     self.close_library_overlay_visual(cx);
+                }
+                if self.library_view.read(cx).is_capturing_back(window, cx) {
+                    self.focus_handle.focus(window, cx);
                 }
                 self.global_hud.update(cx, |hud, cx| {
                     hud.open_drawer(GlobalDrawer::Notifications, cx)
@@ -910,10 +933,12 @@ impl GamepadShell {
                 self.focus_handle.focus(window, cx);
             }
             GamepadUiEffect::DelegateToLibrary(sub_cmd) => {
-                self.library_view.update(cx, |v, cx| {
-                    v.handle_gamepad_command(sub_cmd, window, cx);
+                let outcome = self.library_view.update(cx, |v, cx| {
+                    v.handle_gamepad_command(sub_cmd, window, cx)
                 });
-                if sub_cmd == GamepadCommand::Back
+                if let Some((install_id, game_id)) = outcome.selected_game {
+                    self.handle_library_game_selected(install_id, game_id, window, cx);
+                } else if sub_cmd == GamepadCommand::Back
                     && !self.library_view.read(cx).is_capturing_back(window, cx)
                 {
                     self.focus_handle.focus(window, cx);
@@ -1572,9 +1597,16 @@ impl GamepadShell {
         if (is_arrow || keep_on_action) && set_directional_focus_visible(true, cx) {
             cx.notify();
         }
+        if self.controller.surface() != GamepadSurface::LibraryOverlay
+            && self.library_view.read(cx).is_capturing_back(window, cx)
+        {
+            self.focus_handle.focus(window, cx);
+        }
+        let library_capturing = self.controller.surface() == GamepadSurface::LibraryOverlay
+            && self.library_view.read(cx).is_capturing_back(window, cx);
         let is_editing = self.game_settings_modal.read(cx).is_editing_text()
             || self.global_hud.read(cx).is_editing_text(cx)
-            || self.library_view.read(cx).is_capturing_back(window, cx);
+            || library_capturing;
         if is_editing && key != "escape" {
             return;
         }
@@ -1717,6 +1749,11 @@ impl Focusable for GamepadShell {
 
 impl Render for GamepadShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.controller.surface() != GamepadSurface::LibraryOverlay
+            && self.library_view.read(cx).is_capturing_back(window, cx)
+        {
+            self.focus_handle.focus(window, cx);
+        }
         let t = *cx.global::<DesignTokens>();
         let viewport = window.viewport_size();
         let viewport_w = f32::from(viewport.width).max(t.scale.window_min_width_px);

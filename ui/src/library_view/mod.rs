@@ -66,6 +66,36 @@ impl std::hash::Hash for LibraryFocusTarget {
 pub type LibraryGameSelectCallback =
     Rc<dyn Fn(Option<InstallId>, String, &mut Window, &mut App)>;
 
+/// Result of handling a gamepad command inside [`LibraryView`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibraryGamepadOutcome {
+    pub handled: bool,
+    pub selected_game: Option<(Option<InstallId>, String)>,
+}
+
+impl LibraryGamepadOutcome {
+    const fn unhandled() -> Self {
+        Self {
+            handled: false,
+            selected_game: None,
+        }
+    }
+
+    const fn handled() -> Self {
+        Self {
+            handled: true,
+            selected_game: None,
+        }
+    }
+
+    fn selected(install_id: Option<InstallId>, game_id: String) -> Self {
+        Self {
+            handled: true,
+            selected_game: Some((install_id, game_id)),
+        }
+    }
+}
+
 /// Builds 2D spatial focus rows for [`LibraryView`].
 fn build_library_focus_rows(
     card_count: usize,
@@ -402,22 +432,26 @@ impl LibraryView {
     }
 
     /// Handles gamepad navigation, scrolling, confirmation, and search-edit exit for the Library overlay.
+    ///
+    /// When a game card is confirmed in `gamepad_overlay_mode`, the selection is returned in
+    /// [`LibraryGamepadOutcome::selected_game`] instead of invoking `on_game_selected` re-entrantly,
+    /// so the caller (`GamepadShell`) can handle the transition after releasing its `LibraryView` lease.
     pub fn handle_gamepad_command(
         &mut self,
         cmd: GamepadCommand,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> LibraryGamepadOutcome {
         if cmd == GamepadCommand::Back && self.is_capturing_back(window, cx) {
             self.search_edit_state.exit();
             window.blur(cx);
             crate::play_ui_sfx(cx, UiSfxKind::Back);
             cx.notify();
-            return true;
+            return LibraryGamepadOutcome::handled();
         }
 
         if self.is_capturing_back(window, cx) {
-            return true;
+            return LibraryGamepadOutcome::handled();
         }
 
         match cmd {
@@ -435,7 +469,7 @@ impl LibraryView {
                     }
                     cx.notify();
                 }
-                true
+                LibraryGamepadOutcome::handled()
             }
             GamepadCommand::Confirm => match self.focused_target {
                 Some(LibraryFocusTarget::AddLocalGame) => {
@@ -443,21 +477,21 @@ impl LibraryView {
                     NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
                         nav.open_popup(ActivePopup::AddLocalGame);
                     });
-                    true
+                    LibraryGamepadOutcome::handled()
                 }
                 Some(LibraryFocusTarget::SearchInput) => {
                     crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                     self.search_edit_state.enter();
                     self.search_input.focus_handle(cx).focus(window, cx);
                     cx.notify();
-                    true
+                    LibraryGamepadOutcome::handled()
                 }
                 Some(LibraryFocusTarget::Filter(filter)) => {
                     crate::play_ui_sfx(cx, UiSfxKind::Move);
                     self.active_filter = filter;
                     self.clamp_focus_to_current_items(cx);
                     cx.notify();
-                    true
+                    LibraryGamepadOutcome::handled()
                 }
                 Some(LibraryFocusTarget::ClearSearch) => {
                     crate::play_ui_sfx(cx, UiSfxKind::Back);
@@ -466,11 +500,17 @@ impl LibraryView {
                     });
                     self.clamp_focus_to_current_items(cx);
                     cx.notify();
-                    true
+                    LibraryGamepadOutcome::handled()
                 }
                 Some(LibraryFocusTarget::Card(idx)) => {
                     let items = self.filtered_items(cx);
                     if let Some(item) = items.get(idx) {
+                        if self.gamepad_overlay_mode {
+                            return LibraryGamepadOutcome::selected(
+                                item.install_id.clone(),
+                                item.game_id.clone(),
+                            );
+                        }
                         crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                         self.activate_game_item(
                             item.install_id.clone(),
@@ -479,17 +519,17 @@ impl LibraryView {
                             cx,
                         );
                     }
-                    true
+                    LibraryGamepadOutcome::handled()
                 }
-                None => false,
+                None => LibraryGamepadOutcome::unhandled(),
             },
             GamepadCommand::ScrollY(delta) => {
                 let step = cx.tokens().scale.gamepad_scroll_step();
                 scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
                 cx.notify();
-                true
+                LibraryGamepadOutcome::handled()
             }
-            _ => false,
+            _ => LibraryGamepadOutcome::unhandled(),
         }
     }
 
@@ -655,13 +695,13 @@ impl LibraryView {
                     ),
             )
             .on_click(move |_, window, cx| {
-                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 if overlay_mode {
                     if let Some(cb) = &on_game_selected {
                         cb(install_id.clone(), game_id.clone(), window, cx);
                     }
                     return;
                 }
+                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
                 NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
                     nav.show_game_stage();
                 });

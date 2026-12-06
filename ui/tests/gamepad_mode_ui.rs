@@ -2061,3 +2061,463 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
         .detach();
     });
 }
+
+#[test]
+fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_skips_remorph_on_same_game()
+{
+    use dolphin_gamepad_ui_ctrl::CardMorphPhase;
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, library) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let lib_w = library.clone();
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                lib_w,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
+                        assert_eq!(shell.focused_index(), 0);
+
+                        // Open LibraryOverlay from Home
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+
+                        // Move from Card(0) ("genshin") to Card(1) ("hsr") and confirm via gamepad
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+
+                        // Must close LibraryOverlay, enter Detail for "hsr", and begin Expanding morph without double-lease panic
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert_eq!(shell.focused_index(), 1);
+                        assert_eq!(shell.morph_phase(), CardMorphPhase::Expanding);
+                    })
+                    .expect("confirm card in library overlay succeeds");
+
+                assert_eq!(library.read(cx).active_install_id.as_deref(), Some("hsr"));
+
+                (shell_window, library)
+            });
+
+            // Wait for card morph animation to complete
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(540))
+                .await;
+
+            cx.update(|cx| {
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert_eq!(shell.morph_phase(), CardMorphPhase::Open);
+
+                        // Re-open LibraryOverlay from Detail and select the same game ("hsr", Card(1))
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+
+                        // Selecting the same game while return_surface == Detail closes overlay without re-morphing
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
+                        assert_eq!(shell.focused_index(), 1);
+                        assert_eq!(shell.morph_phase(), CardMorphPhase::Open);
+                    })
+                    .expect("same-game confirm closes overlay without remorph");
+
+                assert_eq!(library.read(cx).active_install_id.as_deref(), Some("hsr"));
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_library_overlay_search_edit_blocks_l_and_back_exits_edit_restoring_focus() {
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                let focus_handle = gamepad_shell.read(cx).focus_handle(cx);
+                shell_window
+                    .update(cx, |_, win, app| {
+                        focus_handle.focus(win, app);
+                    })
+                    .expect("focus gamepad shell succeeds");
+
+                (shell_window, gamepad_shell)
+            });
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("initial draw succeeds");
+                arena.clear(cx);
+
+                // Open LibraryOverlay via "l" keystroke
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("dispatch l opens library overlay");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::LibraryOverlay
+                );
+
+                // Draw so LibraryOverlay and its SearchInput are mounted
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("draw library overlay succeeds");
+                arena.clear(cx);
+
+                // Navigate Up from Card(0) to SearchInput, then Confirm to enter Two-Stage Edit
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(shell.library_view().read(app).is_capturing_back(win, app));
+                    })
+                    .expect("enter search edit succeeds");
+
+                // Keystroke "l" while editing SearchInput must NOT close LibraryOverlay
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("l").unwrap(), app);
+                })
+                .expect("dispatch l during search edit succeeds");
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::LibraryOverlay
+                );
+
+                // Escape exits SearchInput edit without closing LibraryOverlay and restores GamepadShell focus
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("escape").unwrap(), app);
+                })
+                .expect("dispatch escape exits search edit");
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                        assert!(!shell.library_view().read(app).is_capturing_back(win, app));
+                        assert!(shell.focus_handle(app).is_focused(win));
+                    })
+                    .expect("verify escape exited edit and restored focus");
+
+                // Re-enter edit and verify GamepadCommand::Back also exits edit without closing LibraryOverlay
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(shell.library_view().read(app).is_capturing_back(win, app));
+
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                        assert!(!shell.library_view().read(app).is_capturing_back(win, app));
+                        assert!(shell.focus_handle(app).is_focused(win));
+                    })
+                    .expect("verify gamepad Back exited edit and restored focus");
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn gamepad_library_overlay_mouse_drawer_switch_clears_stale_search_focus_trap() {
+    use dolphin_ui::global_hud::GlobalDrawer;
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (shell_window, gamepad_shell) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| SessionEntity::default());
+
+                let shell_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            GamepadShell::new(
+                                Arc::clone(&backend),
+                                navigation,
+                                library,
+                                queue,
+                                session,
+                                Arc::new(UiSfxEngine::noop()),
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless GamepadShell window opens");
+
+                let gamepad_shell = shell_window.entity(cx).expect("gamepad shell exists");
+                (shell_window, gamepad_shell)
+            });
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("initial draw succeeds");
+                arena.clear(cx);
+
+                // Open LibraryOverlay and focus SearchInput
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert!(shell.handle_gamepad_command(GamepadCommand::Confirm, win, app));
+                        assert!(shell.library_view().read(app).is_capturing_back(win, app));
+                    })
+                    .expect("focus search input succeeds");
+
+                // Simulate mouse click on GlobalHud Settings badge while SearchInput is focused
+                let global_hud = gamepad_shell.read(cx).global_hud().clone();
+                global_hud.update(cx, |hud, cx| hud.open_drawer(GlobalDrawer::Settings, cx));
+                any_win
+            });
+
+            cx.update(|cx| {
+                let any_win: AnyWindowHandle = shell_window.into();
+                assert_eq!(
+                    gamepad_shell.read(cx).active_surface(),
+                    GamepadSurface::SettingsDrawer
+                );
+
+                // Draw triggers render-time focus reclamation from stale search_input
+                let arena = cx
+                    .update_window(any_win, |_, win, app| win.draw(app))
+                    .expect("redraw after drawer switch succeeds");
+                arena.clear(cx);
+
+                shell_window
+                    .update(cx, |shell, win, app| {
+                        assert!(!shell.library_view().read(app).is_capturing_back(win, app));
+                        assert!(shell.focus_handle(app).is_focused(win));
+                    })
+                    .expect("stale search focus reclaimed");
+
+                // Keyboard shortcut "tab" must work normally (not trapped by stale search focus)
+                cx.update_window(any_win, |_, win, app| {
+                    win.dispatch_keystroke(Keystroke::parse("tab").unwrap(), app);
+                })
+                .expect("dispatch tab closes settings drawer");
+                assert_eq!(gamepad_shell.read(cx).active_surface(), GamepadSurface::Home);
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
+
+#[test]
+fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_closes_popup() {
+    use dolphin_domain::ActivePopup;
+
+    let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
+
+    gpui_platform::headless().run(move |cx: &mut App| {
+        cx.spawn(async move |cx| {
+            let snapshot = backend.bootstrap().await.expect("bootstrap succeeds");
+
+            let (root_window, navigation) = cx.update(|cx| {
+                cx.set_global(DesignTokens::default());
+                let navigation = cx.new(|_| NavigationEntity::default());
+                let library = cx.new(|_| {
+                    let mut lib = LibraryEntity::default();
+                    lib.apply_bootstrap(&snapshot);
+                    lib
+                });
+                let queue = cx.new(|_| QueueUiEntity::default());
+                let session = cx.new(|_| {
+                    let mut sess = SessionEntity::default();
+                    sess.global_settings.setup_completed = true;
+                    sess.global_settings.gamepad_mode_ui = true;
+                    sess
+                });
+
+                let nav_w = navigation.clone();
+                let root_window = cx
+                    .open_window(WindowOptions::default(), move |_window, cx| {
+                        cx.new(|cx| {
+                            RootShell::new(
+                                Arc::clone(&backend),
+                                nav_w,
+                                library,
+                                queue,
+                                session,
+                                cx,
+                            )
+                        })
+                    })
+                    .expect("headless RootShell window opens");
+
+                (root_window, navigation)
+            });
+
+            cx.update(|cx| {
+                root_window
+                    .update(cx, |shell, win, app| {
+                        // Open LibraryOverlay and navigate to "+ Add Local Game" button -> Confirm
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert_eq!(
+                            shell.gamepad_shell_surface(app),
+                            GamepadSurface::LibraryOverlay
+                        );
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert!(shell.dispatch_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            win,
+                            app
+                        ));
+                        assert!(shell.dispatch_gamepad_command(GamepadCommand::Confirm, win, app));
+                    })
+                    .expect("open AddLocalGame popup from LibraryOverlay succeeds");
+
+                assert_eq!(navigation.read(cx).popup, ActivePopup::AddLocalGame);
+
+                // Non-Back gamepad commands must be consumed by RootShell without leaking to GamepadShell
+                root_window
+                    .update(cx, |shell, win, app| {
+                        for cmd in [
+                            GamepadCommand::Navigate(Direction::Right),
+                            GamepadCommand::Confirm,
+                            GamepadCommand::Submit,
+                            GamepadCommand::OpenContextMenu,
+                        ] {
+                            assert!(
+                                shell.dispatch_gamepad_command(cmd, win, app),
+                                "AddLocalGame popup should consume {cmd:?}"
+                            );
+                            assert_eq!(
+                                shell.gamepad_shell_surface(app),
+                                GamepadSurface::LibraryOverlay,
+                                "{cmd:?} must not leak to GamepadShell while AddLocalGame is open"
+                            );
+                        }
+                    })
+                    .expect("non-Back commands consumed while popup active");
+                assert_eq!(navigation.read(cx).popup, ActivePopup::AddLocalGame);
+
+                // GamepadCommand::Back closes AddLocalGame popup without leaking to close LibraryOverlay
+                root_window
+                    .update(cx, |shell, win, app| {
+                        assert!(shell.dispatch_gamepad_command(GamepadCommand::Back, win, app));
+                        assert_eq!(
+                            shell.gamepad_shell_surface(app),
+                            GamepadSurface::LibraryOverlay
+                        );
+                    })
+                    .expect("Back closes AddLocalGame popup");
+                assert_eq!(navigation.read(cx).popup, ActivePopup::None);
+
+                cx.quit();
+            });
+        })
+        .detach();
+    });
+}
