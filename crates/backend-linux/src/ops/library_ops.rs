@@ -993,6 +993,13 @@ impl LinuxBackend {
                 };
                 let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
+                // Always clean up the per-install symlink overlay directory safely (never follows symlinks),
+                // regardless of `delete_prefix_data`, to avoid leaving orphaned overlays.
+                let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
+                    &default_prefix_dir,
+                    &target.id,
+                );
+
                 // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
                 if effective_opts.delete_prefix_data {
                     let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
@@ -1200,7 +1207,7 @@ async fn add_local_install(
 #[cfg(test)]
 mod tests {
     use dolphin_backend_api::LauncherBackend;
-    use dolphin_domain::{BackendEvent, CreateInstallRequest};
+    use dolphin_domain::{BackendEvent, CreateInstallRequest, UninstallOptions};
     use tempfile::tempdir;
 
     use crate::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
@@ -1289,6 +1296,77 @@ mod tests {
                 .any(|p| p == "quality_hd"),
             "expected quality_hd in {:?}",
             details_b.selected_optional_packages
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_install_cleans_game_overlay_symlink_safely_even_when_delete_prefix_data_false()
+    {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let prefixes_root = dirs.prefixes_dir();
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        let game_dir = tmp.path().join("WuWaGame");
+        std::fs::create_dir_all(&game_dir).expect("game_dir");
+        std::fs::write(game_dir.join("Wuthering Waves.exe"), b"exe").expect("exe");
+        let install_id = backend
+            .add_install(CreateInstallRequest {
+                game_id: "wuwa".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: "Wuthering Waves.exe".into(),
+                prefix_dir: String::new(),
+                existing_install: true,
+                skip_hash: true,
+                ..Default::default()
+            })
+            .await
+            .expect("import game");
+
+        // Seed SHARED/pfx with a sentinel file inside drive_c and create the per-install overlay.
+        let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&prefixes_root);
+        let shared_pfx = shared_prefix.join("pfx");
+        let sentinel = shared_pfx.join("drive_c").join("sentinel.txt");
+        std::fs::create_dir_all(sentinel.parent().expect("parent")).expect("drive_c");
+        std::fs::write(&sentinel, b"must-survive").expect("sentinel");
+        for reg in ["system.reg", "user.reg", "userdef.reg"] {
+            std::fs::write(shared_pfx.join(reg), b"WINE REGISTRY").expect(reg);
+        }
+
+        let overlay_pfx = dolphin_wine_prefix::ensure_game_overlay_prefix(
+            &prefixes_root,
+            &shared_prefix,
+            &install_id,
+        )
+        .expect("ensure overlay");
+        let overlay_dir = dolphin_wine_prefix::game_overlay_prefix_path(&prefixes_root, &install_id);
+        assert!(overlay_pfx.join("drive_c").symlink_metadata().is_ok());
+
+        backend
+            .remove_install(
+                &install_id,
+                UninstallOptions {
+                    delete_game_files: false,
+                    delete_prefix_data: false,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .expect("remove install");
+
+        assert!(
+            !overlay_dir.exists(),
+            "overlay dir {} should be removed on uninstall even when delete_prefix_data is false",
+            overlay_dir.display()
+        );
+        assert_eq!(
+            std::fs::read(&sentinel).expect("sentinel must still exist"),
+            b"must-survive",
+            "removing overlay must never follow drive_c symlink into SHARED"
         );
     }
 }
