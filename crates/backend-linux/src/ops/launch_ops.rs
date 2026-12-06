@@ -524,9 +524,11 @@ impl LinuxBackend {
                                 st.exited = true;
                                 st.token.clone()
                             };
-                            if let Some(token) = token_opt {
-                                inner_for_events
-                                    .remove_launch_handle_if_token(&exited_install_id, &token);
+                            if let Some(token) = token_opt
+                                && !inner_for_events
+                                    .remove_launch_handle_if_token(&exited_install_id, &token)
+                            {
+                                return;
                             }
                             spawn_refresh_install_size_task(
                                 Arc::clone(&inner_for_events),

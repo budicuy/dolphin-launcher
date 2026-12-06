@@ -137,7 +137,8 @@ impl LinuxBackendInner {
 
     /// Removes the launch handle for `install_id` only if its `session_token` matches `token`,
     /// preventing stale exit callbacks from evicting a newer relaunched session handle.
-    pub(crate) fn remove_launch_handle_if_token(&self, install_id: &str, token: &str) {
+    /// Returns `true` only when a matching handle was actually present and removed.
+    pub(crate) fn remove_launch_handle_if_token(&self, install_id: &str, token: &str) -> bool {
         let mut handles = self
             .active_launch_handles
             .lock()
@@ -148,6 +149,9 @@ impl LinuxBackendInner {
             == Some(token);
         if matches {
             handles.remove(install_id);
+            true
+        } else {
+            false
         }
     }
 
@@ -348,6 +352,87 @@ mod tests {
 
         states.remove("b");
         assert_eq!(aggregate_running_state(&states), RunningState::Idle);
+    }
+
+    #[test]
+    fn remove_launch_handle_if_token_preserves_newer_handle_on_mismatch_and_removes_on_match() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs.clone()))
+            .expect("construct LinuxBackend");
+
+        let info = PersistedSessionInfo {
+            install_id: "hsr".to_string(),
+            session_token: "tok-new".to_string(),
+            pgid: None,
+            wineprefix: tmp.path().join("pfx"),
+            proton_path: std::path::PathBuf::new(),
+            executable: std::path::PathBuf::from("/tmp/StarRail.exe"),
+            tracked_child_exe: None,
+        };
+        let session = {
+            let _guard = backend.inner.handle.enter();
+            attach_persisted_session(
+                info,
+                dirs.active_session_file_for("hsr"),
+                dolphin_domain::ConnectivityStatus::Online,
+                |_| {},
+            )
+        };
+        backend
+            .inner
+            .active_launch_handles
+            .lock()
+            .unwrap()
+            .insert("hsr".to_string(), session);
+
+        assert!(
+            !backend
+                .inner
+                .remove_launch_handle_if_token("hsr", "tok-old"),
+            "mismatched token must return false and preserve newer handle"
+        );
+        assert!(
+            !backend
+                .inner
+                .remove_launch_handle_if_token("wuwa", "tok-new"),
+            "mismatched install_id must return false"
+        );
+        assert_eq!(
+            backend
+                .inner
+                .active_launch_handles
+                .lock()
+                .unwrap()
+                .get("hsr")
+                .and_then(|s| s.session_token()),
+            Some("tok-new")
+        );
+
+        assert!(
+            backend
+                .inner
+                .remove_launch_handle_if_token("hsr", "tok-new"),
+            "matching token must remove handle and return true"
+        );
+        assert!(
+            !backend
+                .inner
+                .active_launch_handles
+                .lock()
+                .unwrap()
+                .contains_key("hsr")
+        );
+        assert!(
+            !backend
+                .inner
+                .remove_launch_handle_if_token("hsr", "tok-new"),
+            "subsequent removal after handle is gone must return false"
+        );
     }
 }
 

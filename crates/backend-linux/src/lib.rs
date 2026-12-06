@@ -245,12 +245,20 @@ impl LinuxBackend {
         });
 
         if !recovered_sessions.is_empty() {
+            struct RecoveredCallbackState {
+                token: Option<String>,
+                exited: bool,
+            }
             let _guard = handle.enter();
             for (session_file, info) in recovered_sessions {
+                let cb_state = Arc::new(std::sync::Mutex::new(RecoveredCallbackState {
+                    token: None,
+                    exited: false,
+                }));
+                let cb_state_for_events = Arc::clone(&cb_state);
                 let inner_for_events = Arc::clone(&inner);
                 let install_id = info.install_id.clone();
                 let event_install_id = install_id.clone();
-                let session_token = info.session_token.clone();
                 let session = attach_persisted_session(
                     info,
                     session_file,
@@ -266,10 +274,19 @@ impl LinuxBackend {
                                 .lock()
                                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
                             if running == RunningState::Idle {
-                                inner_for_events.remove_launch_handle_if_token(
-                                    &event_install_id,
-                                    &session_token,
-                                );
+                                let token_opt = {
+                                    let mut st = cb_state_for_events
+                                        .lock()
+                                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    st.exited = true;
+                                    st.token.clone()
+                                };
+                                if let Some(token) = token_opt
+                                    && !inner_for_events
+                                        .remove_launch_handle_if_token(&event_install_id, &token)
+                                {
+                                    return;
+                                }
                             }
                             inner_for_events.set_install_running_state(&event_install_id, running);
                         } else {
@@ -277,11 +294,19 @@ impl LinuxBackend {
                         }
                     },
                 );
-                inner
-                    .active_launch_handles
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .insert(install_id, session);
+                {
+                    let mut st = cb_state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    st.token = session.session_token().map(str::to_string);
+                    if !st.exited {
+                        inner
+                            .active_launch_handles
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .insert(install_id, session);
+                    }
+                }
             }
         }
 
