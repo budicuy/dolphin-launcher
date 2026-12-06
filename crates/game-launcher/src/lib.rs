@@ -825,33 +825,45 @@ pub fn collect_descendants(root_pid: u32, pid_ppid_pairs: &[(u32, u32)]) -> Vec<
     result
 }
 
-/// Returns true if a `/proc/<pid>/environ` NUL-delimited byte slice belongs to `info`.
-pub fn environ_matches_session(environ_bytes: &[u8], info: &PersistedSessionInfo) -> bool {
-    let token_entry = format!("DOLPHIN_SESSION_ID={}", info.session_token);
+fn environ_matches_session_scoped(
+    environ_bytes: &[u8],
+    info: &PersistedSessionInfo,
+    include_prefix_fallback: bool,
+) -> bool {
     let prefix_str = info.wineprefix.to_string_lossy();
-    let prefix_entry = (!prefix_str.is_empty()).then(|| format!("WINEPREFIX={prefix_str}"));
-    let compat_entry =
-        (!prefix_str.is_empty()).then(|| format!("STEAM_COMPAT_DATA_PATH={prefix_str}"));
+    let prefix_entry = (include_prefix_fallback && !prefix_str.is_empty())
+        .then(|| format!("WINEPREFIX={prefix_str}"));
+    let compat_entry = (include_prefix_fallback && !prefix_str.is_empty())
+        .then(|| format!("STEAM_COMPAT_DATA_PATH={prefix_str}"));
 
+    let mut matched_prefix = false;
     for entry in environ_bytes.split(|&b| b == 0) {
         let Ok(s) = std::str::from_utf8(entry) else {
             continue;
         };
-        if s == token_entry {
-            return true;
+        if let Some(session_id) = s.strip_prefix("DOLPHIN_SESSION_ID=") {
+            return session_id == info.session_token;
         }
         if let Some(ref p) = prefix_entry
             && s == p
         {
-            return true;
+            matched_prefix = true;
         }
         if let Some(ref c) = compat_entry
             && s == c
         {
-            return true;
+            matched_prefix = true;
         }
     }
-    false
+    matched_prefix
+}
+
+/// Returns true if a `/proc/<pid>/environ` NUL-delimited byte slice belongs to `info`.
+///
+/// If `DOLPHIN_SESSION_ID=<other>` is present and differs from `info.session_token`,
+/// this strictly returns `false` even when `WINEPREFIX` matches (Shared Wine Prefix isolation).
+pub fn environ_matches_session(environ_bytes: &[u8], info: &PersistedSessionInfo) -> bool {
+    environ_matches_session_scoped(environ_bytes, info, true)
 }
 
 fn read_live_ppid_from_status(status: &str) -> Option<u32> {
@@ -890,6 +902,7 @@ pub fn is_pid_alive_non_zombie(pid: u32) -> bool {
 fn find_session_pids_internal(
     info: &PersistedSessionInfo,
     stop_on_descendants: bool,
+    include_prefix_fallback: bool,
 ) -> Vec<u32> {
     let self_pid = std::process::id();
     let mut pids = HashSet::new();
@@ -937,7 +950,7 @@ fn find_session_pids_internal(
         }
         let env_path = Path::new("/proc").join(pid.to_string()).join("environ");
         if let Ok(environ) = std::fs::read(env_path)
-            && environ_matches_session(&environ, info)
+            && environ_matches_session_scoped(&environ, info, include_prefix_fallback)
         {
             pids.insert(pid);
         }
@@ -1018,14 +1031,26 @@ impl TrackedChildExitMonitor {
     }
 }
 
+/// Scans `/proc` for all live PIDs belonging to `info`.
+///
+/// When `include_prefix_fallback == false`, only descendants of `info.pgid` and processes
+/// carrying `DOLPHIN_SESSION_ID == info.session_token` are matched (no `WINEPREFIX` or
+/// `STEAM_COMPAT_DATA_PATH` fallback).
+pub fn find_session_pids_scoped(
+    info: &PersistedSessionInfo,
+    include_prefix_fallback: bool,
+) -> Vec<u32> {
+    find_session_pids_internal(info, false, include_prefix_fallback)
+}
+
 /// Scans `/proc` for all live PIDs belonging to `info` (descendants of `pgid` + env-matched Wine/Proton processes).
 pub fn find_session_pids(info: &PersistedSessionInfo) -> Vec<u32> {
-    find_session_pids_internal(info, false)
+    find_session_pids_scoped(info, true)
 }
 
 /// Returns a representative live PID (preferring leaf child processes) for fast O(1) polling.
 pub fn find_primary_session_pid(info: &PersistedSessionInfo) -> Option<u32> {
-    find_session_pids_internal(info, true).into_iter().max()
+    find_session_pids_internal(info, true, true).into_iter().max()
 }
 
 /// Returns `true` if any process belonging to `info` is still running.
@@ -1036,7 +1061,41 @@ pub fn is_session_alive(info: &PersistedSessionInfo) -> bool {
     {
         return true;
     }
-    !find_session_pids_internal(info, true).is_empty()
+    !find_session_pids_internal(info, true, true).is_empty()
+}
+
+/// Scans `sessions_dir/*.json` plus `legacy_file`, removing dead session files and returning live ones.
+pub fn load_all_live_sessions(
+    sessions_dir: &Path,
+    legacy_file: &Path,
+) -> Vec<(PathBuf, PersistedSessionInfo)> {
+    let mut candidate_paths = Vec::new();
+
+    if let Ok(entries) = std::fs::read_dir(sessions_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+                candidate_paths.push(path);
+            }
+        }
+    }
+    candidate_paths.sort();
+
+    if legacy_file.is_file() && !candidate_paths.iter().any(|p| p == legacy_file) {
+        candidate_paths.push(legacy_file.to_path_buf());
+    }
+
+    let mut live = Vec::new();
+    for path in candidate_paths {
+        if let Some(info) = PersistedSessionInfo::load_from_file(&path) {
+            if is_session_alive(&info) {
+                live.push((path, info));
+            } else {
+                PersistedSessionInfo::remove_file(&path);
+            }
+        }
+    }
+    live
 }
 
 fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
@@ -1065,12 +1124,17 @@ fn send_signal_to_targets(signal: &str, pgid: Option<u32>, pids: &[u32]) {
     }
 }
 
-/// Reliably terminates all processes associated with `info` (`proton`, `wineserver`, and the game `.exe`).
-pub fn terminate_session_processes(info: &PersistedSessionInfo) {
-    let initial_pids = find_session_pids(info);
+/// Terminates processes for `info`. When `kill_wineserver == false`, only terminates
+/// PIDs matching `info.pgid` or `DOLPHIN_SESSION_ID == info.session_token` (no `WINEPREFIX` fallback,
+/// no `wineserver -k`), keeping sibling games in the same Shared Wine Prefix alive.
+pub fn terminate_session_processes_with_options(
+    info: &PersistedSessionInfo,
+    kill_wineserver: bool,
+) {
+    let initial_pids = find_session_pids_scoped(info, kill_wineserver);
     send_signal_to_targets("-TERM", info.pgid, &initial_pids);
 
-    if !info.proton_path.is_empty() && !info.wineprefix.is_empty() {
+    if kill_wineserver && !info.proton_path.is_empty() && !info.wineprefix.is_empty() {
         for rel in ["files/bin/wineserver", "dist/bin/wineserver"] {
             let wineserver = Path::new(&info.proton_path).join(rel);
             if wineserver.exists() {
@@ -1087,41 +1151,75 @@ pub fn terminate_session_processes(info: &PersistedSessionInfo) {
     }
 
     std::thread::sleep(Duration::from_millis(150));
-    let remaining = find_session_pids(info);
+    let remaining = find_session_pids_scoped(info, kill_wineserver);
     if !remaining.is_empty() || info.pgid.is_some() {
         send_signal_to_targets("-KILL", info.pgid, &remaining);
     }
+}
+
+/// Reliably terminates all processes associated with `info` (`proton`, `wineserver`, and the game `.exe`).
+pub fn terminate_session_processes(info: &PersistedSessionInfo) {
+    terminate_session_processes_with_options(info, true);
 }
 
 /// Handle for a launched foreground game session that supports clean termination.
 #[derive(Debug)]
 pub struct RunningProcessSession {
     pub handle: tokio::task::JoinHandle<()>,
-    kill_tx: Option<tokio::sync::oneshot::Sender<()>>,
+    kill_tx: Option<tokio::sync::oneshot::Sender<bool>>,
     session_info: Option<PersistedSessionInfo>,
     session_file: Option<PathBuf>,
 }
 
 impl RunningProcessSession {
-    /// Terminates the running game process tree cleanly and clears persisted session state.
-    pub fn terminate(&mut self) {
+    pub fn session_token(&self) -> Option<&str> {
+        self.session_info
+            .as_ref()
+            .map(|info| info.session_token.as_str())
+    }
+
+    pub fn wineprefix(&self) -> Option<&str> {
+        self.session_info
+            .as_ref()
+            .and_then(|info| info.wineprefix.to_str())
+            .filter(|s| !s.is_empty())
+    }
+
+    pub fn is_attached(&self) -> bool {
+        self.kill_tx.is_some()
+    }
+
+    /// Terminates the running game process tree cleanly with explicit control over `wineserver -k`
+    /// and `WINEPREFIX` fallback matching, and clears persisted session state.
+    pub fn terminate_with_wineserver(&mut self, kill_wineserver: bool) {
         if let Some(ref info) = self.session_info {
-            terminate_session_processes(info);
+            terminate_session_processes_with_options(info, kill_wineserver);
         }
         if let Some(tx) = self.kill_tx.take() {
-            let _ = tx.send(());
+            let _ = tx.send(kill_wineserver);
         }
         if let Some(ref path) = self.session_file {
             PersistedSessionInfo::remove_file(path);
         }
     }
 
+    /// Terminates the running game process tree cleanly and clears persisted session state.
+    pub fn terminate(&mut self) {
+        self.terminate_with_wineserver(true);
+    }
+
+    /// Terminates the running game process tree only if it is an attached foreground session
+    /// (`exit_after_launch == false`, meaning `kill_tx.is_some()`), with explicit `kill_wineserver`.
+    pub fn terminate_if_attached_with_wineserver(&mut self, kill_wineserver: bool) {
+        if self.is_attached() {
+            self.terminate_with_wineserver(kill_wineserver);
+        }
+    }
+
     /// Terminates the running game process tree only if it is an attached foreground session
     /// (`exit_after_launch == false`, meaning `kill_tx.is_some()`). Detached sessions are left alive.
     pub fn terminate_if_attached(&mut self) {
-        if self.kill_tx.is_some() {
-            self.terminate();
-        }
+        self.terminate_if_attached_with_wineserver(true);
     }
 }
 
@@ -1132,7 +1230,7 @@ pub fn attach_persisted_session(
     connectivity: ConnectivityStatus,
     on_event: impl Fn(BackendEvent) + Send + Sync + 'static,
 ) -> RunningProcessSession {
-    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
+    let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<bool>();
     let info_clone = info.clone();
     let file_clone = session_file.clone();
 
@@ -1143,7 +1241,14 @@ pub fn attach_persisted_session(
             .map(|exe| TrackedChildExitMonitor::new(exe, 3));
         loop {
             tokio::select! {
-                _ = &mut kill_rx => {
+                kill_res = &mut kill_rx => {
+                    if let Ok(kill_wineserver) = kill_res {
+                        let info_kill = info_clone.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            terminate_session_processes_with_options(&info_kill, kill_wineserver);
+                        })
+                        .await;
+                    }
                     PersistedSessionInfo::remove_file(&file_clone);
                     return;
                 }
@@ -1155,7 +1260,7 @@ pub fn attach_persisted_session(
                         let should_teardown = if alive {
                             if let Some(ref mut mon) = mon_opt {
                                 if mon.poll_session(&check_info) {
-                                    terminate_session_processes(&check_info);
+                                    terminate_session_processes_with_options(&check_info, false);
                                     true
                                 } else {
                                     false
@@ -1435,7 +1540,7 @@ fn spawn_and_track_game_inner(
         session_info.save_to_file(&session_file);
         let session_file_for_task = session_file.clone();
         let info_for_kill = session_info.clone();
-        let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel();
+        let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<bool>();
 
         on_event(BackendEvent::SessionChanged {
             connectivity,
@@ -1478,11 +1583,12 @@ fn spawn_and_track_game_inner(
             let (wait_res, was_terminated) = loop {
                 tokio::select! {
                     res = child.wait() => break (res, false),
-                    _ = &mut kill_rx => {
+                    kill_res = &mut kill_rx => {
+                        let kill_wineserver = kill_res.unwrap_or(false);
                         let _ = child.start_kill();
                         let info_kill = info_for_kill.clone();
                         let _ = tokio::task::spawn_blocking(move || {
-                            terminate_session_processes(&info_kill);
+                            terminate_session_processes_with_options(&info_kill, kill_wineserver);
                         })
                         .await;
                         let res = child.wait().await;
@@ -1502,7 +1608,7 @@ fn spawn_and_track_game_inner(
                             let _ = child.start_kill();
                             let info_kill = info_for_kill.clone();
                             let _ = tokio::task::spawn_blocking(move || {
-                                terminate_session_processes(&info_kill);
+                                terminate_session_processes_with_options(&info_kill, false);
                             })
                             .await;
                             let res = child.wait().await;
@@ -1596,5 +1702,108 @@ fn spawn_and_track_game_inner(
             session_info: Some(session_info),
             session_file: Some(session_file),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session_info(install_id: &str, token: &str, prefix: &str) -> PersistedSessionInfo {
+        PersistedSessionInfo {
+            install_id: install_id.to_string(),
+            session_token: token.to_string(),
+            pgid: None,
+            wineprefix: PathBuf::from(prefix),
+            proton_path: PathBuf::from("/opt/proton"),
+            executable: PathBuf::from("/games/game.exe"),
+            tracked_child_exe: None,
+        }
+    }
+
+    #[test]
+    fn environ_matches_session_rejects_sibling_session_in_same_wineprefix() {
+        let info_a = sample_session_info("game_a", "tok_a", "/shared/prefix");
+
+        // WINEPREFIX appears before DOLPHIN_SESSION_ID=tok_b
+        let environ_b_first_prefix = b"WINEPREFIX=/shared/prefix\0DOLPHIN_SESSION_ID=tok_b\0";
+        assert!(
+            !environ_matches_session(environ_b_first_prefix, &info_a),
+            "must reject sibling session even when WINEPREFIX appears first"
+        );
+
+        // DOLPHIN_SESSION_ID=tok_b appears before WINEPREFIX
+        let environ_b_first_token = b"DOLPHIN_SESSION_ID=tok_b\0WINEPREFIX=/shared/prefix\0";
+        assert!(
+            !environ_matches_session(environ_b_first_token, &info_a),
+            "must reject sibling session when DOLPHIN_SESSION_ID appears first"
+        );
+
+        // Matching token in same prefix returns true
+        let environ_a = b"WINEPREFIX=/shared/prefix\0DOLPHIN_SESSION_ID=tok_a\0";
+        assert!(environ_matches_session(environ_a, &info_a));
+
+        // Legacy process without DOLPHIN_SESSION_ID still matches via WINEPREFIX fallback
+        let environ_no_token = b"WINEPREFIX=/shared/prefix\0PATH=/usr/bin\0";
+        assert!(environ_matches_session(environ_no_token, &info_a));
+    }
+
+    #[test]
+    fn environ_matches_session_scoped_respects_prefix_fallback_flag() {
+        let info_a = sample_session_info("game_a", "tok_a", "/shared/prefix");
+        let environ_prefix_only = b"WINEPREFIX=/shared/prefix\0STEAM_COMPAT_DATA_PATH=/shared/prefix\0";
+        assert!(environ_matches_session_scoped(environ_prefix_only, &info_a, true));
+        assert!(
+            !environ_matches_session_scoped(environ_prefix_only, &info_a, false),
+            "must not match prefix fallback when include_prefix_fallback == false"
+        );
+
+        let environ_matching_token = b"DOLPHIN_SESSION_ID=tok_a\0";
+        assert!(environ_matches_session_scoped(environ_matching_token, &info_a, false));
+    }
+
+    #[test]
+    fn load_all_live_sessions_prunes_dead_files_in_dir_and_legacy() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "dolphin-game-launcher-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let sessions_dir = root.join("active-sessions");
+        let legacy_file = root.join("active-session.json");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+
+        let dead_dir_file = sessions_dir.join("dead_game.json");
+        let dead_info = PersistedSessionInfo {
+            install_id: "dead_game".to_string(),
+            session_token: format!("dead-tok-{nanos}"),
+            pgid: Some(u32::MAX - 1),
+            wineprefix: root.join("nonexistent-prefix-dead-dir"),
+            proton_path: PathBuf::from("/opt/proton"),
+            executable: PathBuf::from("/games/dead.exe"),
+            tracked_child_exe: None,
+        };
+        dead_info.save_to_file(&dead_dir_file);
+
+        let dead_legacy_info = PersistedSessionInfo {
+            install_id: "dead_legacy".to_string(),
+            session_token: format!("dead-legacy-{nanos}"),
+            pgid: Some(u32::MAX - 2),
+            wineprefix: root.join("nonexistent-prefix-dead-legacy"),
+            proton_path: PathBuf::from("/opt/proton"),
+            executable: PathBuf::from("/games/legacy.exe"),
+            tracked_child_exe: None,
+        };
+        dead_legacy_info.save_to_file(&legacy_file);
+
+        let live = load_all_live_sessions(&sessions_dir, &legacy_file);
+        assert!(live.is_empty());
+        assert!(!dead_dir_file.exists(), "dead session in sessions_dir should be removed");
+        assert!(!legacy_file.exists(), "dead legacy session file should be removed");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
