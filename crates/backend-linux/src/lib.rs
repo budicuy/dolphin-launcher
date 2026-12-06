@@ -240,6 +240,7 @@ impl LinuxBackend {
             app_update_status: std::sync::Mutex::new(initial_app_update),
             cached_app_manifest: std::sync::Mutex::new(None),
             sync_cache_lock: std::sync::Mutex::new(()),
+            shared_prefix_bootstrap_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_sources,
         });
@@ -633,6 +634,7 @@ mod endfield_state_tests {
             backend.inner.endfield_runtime_sources.hgshim_manifest_url,
             custom_url
         );
+        assert!(backend.inner.shared_prefix_bootstrap_lock.try_lock().is_ok());
         assert!(backend.inner.endfield_runtime_lock.try_lock().is_ok());
     }
 
