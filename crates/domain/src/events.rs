@@ -32,6 +32,7 @@ pub struct BootstrapSnapshot {
     pub prefixes: Vec<PrefixEntryInfo>,
     pub connectivity: ConnectivityStatus,
     pub running_state: RunningState,
+    pub running_installs: HashMap<InstallId, RunningState>,
 }
 
 /// Network connectivity status of the launcher.
@@ -108,6 +109,7 @@ pub enum BackendEvent {
         connectivity: ConnectivityStatus,
         running: RunningState,
     },
+    InstallSessionsChanged(HashMap<InstallId, RunningState>),
     ExitRequested,
     Toast {
         message: String,
