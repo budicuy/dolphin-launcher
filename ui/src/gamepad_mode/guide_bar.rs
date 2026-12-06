@@ -10,6 +10,7 @@ use dolphin_gamepad_ui_ctrl::GamepadSurface;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuideIcon {
     GpStart,
+    GpSelect,
     GpDpad,
     GpDpadLr,
     GpA,
@@ -23,6 +24,7 @@ pub enum GuideIcon {
     KeyEsc,
     KeyD,
     KeyN,
+    KeyL,
 }
 
 impl GuideIcon {
@@ -30,6 +32,7 @@ impl GuideIcon {
     pub const fn svg_path(self) -> &'static str {
         match self {
             Self::GpStart => "icons/input/gp-start.svg",
+            Self::GpSelect => "icons/input/gp-back.svg",
             Self::GpDpad => "icons/input/gp-dpad.svg",
             Self::GpDpadLr => "icons/input/gp-dpad-lr.svg",
             Self::GpA => "icons/input/gp-btn-a.svg",
@@ -43,6 +46,7 @@ impl GuideIcon {
             Self::KeyEsc => "icons/input/key-esc.svg",
             Self::KeyD => "icons/input/key-d.svg",
             Self::KeyN => "icons/input/key-n.svg",
+            Self::KeyL => "icons/input/key-l.svg",
         }
     }
 
@@ -81,19 +85,22 @@ pub fn guide_prompts(
                 GamepadSurface::Home => vec![
                     GuidePrompt::new(GuideIcon::GpDpadLr, "BROWSE"),
                     GuidePrompt::new(GuideIcon::GpA, "OPEN GAME"),
+                    GuidePrompt::new(GuideIcon::GpSelect, "LIBRARY"),
                     GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
                     GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
                 ],
                 GamepadSurface::Detail => vec![
                     GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                    GuidePrompt::new(GuideIcon::GpSelect, "LIBRARY"),
                     GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
                     GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
                     GuidePrompt::new(GuideIcon::GpB, "BACK"),
                 ],
                 GamepadSurface::DownloadsDrawer
                 | GamepadSurface::SettingsDrawer
-                | GamepadSurface::NotificationsDrawer => vec![
+                | GamepadSurface::NotificationsDrawer
+                | GamepadSurface::LibraryOverlay => vec![
                     GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::GpA, "SELECT"),
                     GuidePrompt::new(GuideIcon::GpB, "CLOSE"),
@@ -107,19 +114,22 @@ pub fn guide_prompts(
                 GamepadSurface::Home => vec![
                     GuidePrompt::new(GuideIcon::KeyArrowsLr, "BROWSE"),
                     GuidePrompt::new(GuideIcon::KeyEnter, "OPEN GAME"),
+                    GuidePrompt::new(GuideIcon::KeyL, "LIBRARY"),
                     GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
                     GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
                 ],
                 GamepadSurface::Detail => vec![
                     GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                    GuidePrompt::new(GuideIcon::KeyL, "LIBRARY"),
                     GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
                     GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
                     GuidePrompt::new(GuideIcon::KeyEsc, "BACK"),
                 ],
                 GamepadSurface::DownloadsDrawer
                 | GamepadSurface::SettingsDrawer
-                | GamepadSurface::NotificationsDrawer => vec![
+                | GamepadSurface::NotificationsDrawer
+                | GamepadSurface::LibraryOverlay => vec![
                     GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
                     GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
                     GuidePrompt::new(GuideIcon::KeyEsc, "CLOSE"),
@@ -173,6 +183,7 @@ fn icon_color(icon: GuideIcon, t: &DesignTokens) -> gpui::Hsla {
         GuideIcon::GpB => t.colors.danger,
         GuideIcon::GpX => t.colors.info,
         GuideIcon::GpY | GuideIcon::GpStart => t.colors.warning,
+        GuideIcon::GpSelect => t.colors.text_secondary,
         GuideIcon::GpDpad
         | GuideIcon::GpDpadLr
         | GuideIcon::KeyTab
@@ -181,7 +192,8 @@ fn icon_color(icon: GuideIcon, t: &DesignTokens) -> gpui::Hsla {
         | GuideIcon::KeyEnter
         | GuideIcon::KeyEsc
         | GuideIcon::KeyD
-        | GuideIcon::KeyN => t.colors.text_primary,
+        | GuideIcon::KeyN
+        | GuideIcon::KeyL => t.colors.text_primary,
     }
 }
 
@@ -224,6 +236,7 @@ mod tests {
             vec![
                 GuidePrompt::new(GuideIcon::GpDpadLr, "BROWSE"),
                 GuidePrompt::new(GuideIcon::GpA, "OPEN GAME"),
+                GuidePrompt::new(GuideIcon::GpSelect, "LIBRARY"),
                 GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
                 GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
             ]
@@ -236,6 +249,7 @@ mod tests {
             vec![
                 GuidePrompt::new(GuideIcon::KeyArrowsLr, "BROWSE"),
                 GuidePrompt::new(GuideIcon::KeyEnter, "OPEN GAME"),
+                GuidePrompt::new(GuideIcon::KeyL, "LIBRARY"),
                 GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
                 GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
             ]
@@ -248,6 +262,7 @@ mod tests {
             vec![
                 GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
                 GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                GuidePrompt::new(GuideIcon::GpSelect, "LIBRARY"),
                 GuidePrompt::new(GuideIcon::GpY, "DOWNLOADS"),
                 GuidePrompt::new(GuideIcon::GpX, "NOTIFS"),
                 GuidePrompt::new(GuideIcon::GpB, "BACK"),
@@ -261,6 +276,7 @@ mod tests {
             vec![
                 GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
                 GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                GuidePrompt::new(GuideIcon::KeyL, "LIBRARY"),
                 GuidePrompt::new(GuideIcon::KeyD, "DOWNLOADS"),
                 GuidePrompt::new(GuideIcon::KeyN, "NOTIFS"),
                 GuidePrompt::new(GuideIcon::KeyEsc, "BACK"),
@@ -297,6 +313,33 @@ mod tests {
     }
 
     #[test]
+    fn library_overlay_guide_prompts_show_navigate_select_close() {
+        let (left_gp, right_gp) =
+            guide_prompts(GamepadSurface::LibraryOverlay, InputMode::Gamepad);
+        assert_eq!(left_gp, GuidePrompt::new(GuideIcon::GpStart, "SETTINGS"));
+        assert_eq!(
+            right_gp,
+            vec![
+                GuidePrompt::new(GuideIcon::GpDpad, "NAVIGATE"),
+                GuidePrompt::new(GuideIcon::GpA, "SELECT"),
+                GuidePrompt::new(GuideIcon::GpB, "CLOSE"),
+            ]
+        );
+
+        let (left_kb, right_kb) =
+            guide_prompts(GamepadSurface::LibraryOverlay, InputMode::Pointer);
+        assert_eq!(left_kb, GuidePrompt::new(GuideIcon::KeyTab, "SETTINGS"));
+        assert_eq!(
+            right_kb,
+            vec![
+                GuidePrompt::new(GuideIcon::KeyArrows4Way, "NAVIGATE"),
+                GuidePrompt::new(GuideIcon::KeyEnter, "SELECT"),
+                GuidePrompt::new(GuideIcon::KeyEsc, "CLOSE"),
+            ]
+        );
+    }
+
+    #[test]
     fn all_input_svgs_are_embedded_valid_and_free_of_text_tags() {
         let expected_svgs = [
             "icons/input/key-arrows-lr.svg",
@@ -306,6 +349,7 @@ mod tests {
             "icons/input/key-esc.svg",
             "icons/input/key-d.svg",
             "icons/input/key-n.svg",
+            "icons/input/key-l.svg",
             "icons/input/gp-dpad.svg",
             "icons/input/gp-dpad-lr.svg",
             "icons/input/gp-btn-a.svg",
@@ -346,6 +390,7 @@ mod tests {
         }
         for square in [
             GuideIcon::GpStart,
+            GuideIcon::GpSelect,
             GuideIcon::GpDpad,
             GuideIcon::GpDpadLr,
             GuideIcon::GpA,
@@ -354,6 +399,7 @@ mod tests {
             GuideIcon::GpY,
             GuideIcon::KeyD,
             GuideIcon::KeyN,
+            GuideIcon::KeyL,
         ] {
             assert!(
                 (square.width_multiplier() - 1.0).abs() < f32::EPSILON,
