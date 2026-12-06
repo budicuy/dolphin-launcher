@@ -14,7 +14,7 @@ use gpui::{
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::ThemeExt;
-use dolphin_components::button::{Button, ButtonSize};
+use dolphin_components::button::{Button, ButtonSize, ButtonTone};
 use dolphin_components::modal::{ModalBackdrop, PopupFrame};
 use dolphin_components::text_input::{PathInput, TextInput};
 use dolphin_components::tokens::DesignTokens;
@@ -44,8 +44,10 @@ pub struct AddLocalGameModal {
     show_recommendations: bool,
     search_generation: u64,
     active_image_search: Option<ArtworkSearchKind>,
+    image_search_provider: ArtworkProviderKind,
     image_search_results: Vec<ArtworkImageOption>,
     image_search_thumbnails: HashMap<String, String>,
+    image_search_error: Option<String>,
     is_searching_images: bool,
     image_search_generation: u64,
     is_submitting: bool,
@@ -71,6 +73,7 @@ impl AddLocalGameModal {
 
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
 
         cx.observe(&exe_path_input, |this, input, cx| {
             if this.suppress_exe_observer {
@@ -121,8 +124,10 @@ impl AddLocalGameModal {
             show_recommendations: false,
             search_generation: 0,
             active_image_search: None,
+            image_search_provider: ArtworkProviderKind::SteamStore,
             image_search_results: Vec::new(),
             image_search_thumbnails: HashMap::new(),
+            image_search_error: None,
             is_searching_images: false,
             image_search_generation: 0,
             is_submitting: false,
@@ -142,8 +147,10 @@ impl AddLocalGameModal {
         self.show_recommendations = false;
         self.search_generation = self.search_generation.wrapping_add(1);
         self.active_image_search = None;
+        self.image_search_provider = ArtworkProviderKind::SteamStore;
         self.image_search_results.clear();
         self.image_search_thumbnails.clear();
+        self.image_search_error = None;
         self.is_searching_images = false;
         self.image_search_generation = self.image_search_generation.wrapping_add(1);
         self.is_submitting = false;
@@ -307,6 +314,53 @@ impl AddLocalGameModal {
         .detach();
     }
 
+    fn is_steamgriddb_key_empty(&self, cx: &App) -> bool {
+        self.session
+            .read(cx)
+            .global_settings
+            .steamgriddb_api_key
+            .trim()
+            .is_empty()
+    }
+
+    fn open_steamgriddb_settings(&self, cx: &mut Context<Self>) {
+        crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+        NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
+            nav.close_popup();
+            nav.request_open_steamgriddb_settings();
+        });
+    }
+
+    fn select_image_search_provider(
+        &mut self,
+        provider: ArtworkProviderKind,
+        cx: &mut Context<Self>,
+    ) {
+        if self.image_search_provider == provider {
+            return;
+        }
+        self.image_search_provider = provider;
+        self.image_search_results.clear();
+        self.image_search_thumbnails.clear();
+        self.image_search_error = None;
+        self.is_searching_images = false;
+        self.image_search_generation = self.image_search_generation.wrapping_add(1);
+
+        if provider == ArtworkProviderKind::SteamGridDb && self.is_steamgriddb_key_empty(cx) {
+            cx.notify();
+            return;
+        }
+
+        if let Some(kind) = self.active_image_search {
+            let query = self.image_search_input.read(cx).text().trim().to_string();
+            if !query.is_empty() {
+                self.run_image_search(query, kind, cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
     fn open_image_search(&mut self, kind: ArtworkSearchKind, cx: &mut Context<Self>) {
         self.active_image_search = Some(kind);
         let initial_query = self.form_state.title.trim().to_string();
@@ -315,7 +369,12 @@ impl AddLocalGameModal {
         });
         self.image_search_results.clear();
         self.image_search_thumbnails.clear();
-        if !initial_query.is_empty() {
+        self.image_search_error = None;
+        self.is_searching_images = false;
+        self.image_search_generation = self.image_search_generation.wrapping_add(1);
+        let skip_sgdb = self.image_search_provider == ArtworkProviderKind::SteamGridDb
+            && self.is_steamgriddb_key_empty(cx);
+        if !initial_query.is_empty() && !skip_sgdb {
             self.run_image_search(initial_query, kind, cx);
         }
         cx.notify();
@@ -331,44 +390,80 @@ impl AddLocalGameModal {
         if trimmed.is_empty() {
             return;
         }
+        let provider = self.image_search_provider;
+        if provider == ArtworkProviderKind::SteamGridDb && self.is_steamgriddb_key_empty(cx) {
+            self.image_search_generation = self.image_search_generation.wrapping_add(1);
+            self.is_searching_images = false;
+            self.image_search_results.clear();
+            self.image_search_thumbnails.clear();
+            self.image_search_error = None;
+            cx.notify();
+            return;
+        }
+
         self.image_search_generation = self.image_search_generation.wrapping_add(1);
         let generation = self.image_search_generation;
         self.is_searching_images = true;
+        self.image_search_error = None;
         cx.notify();
 
         let backend = Arc::clone(&self.backend);
-        cx.spawn(async move |weak_self, cx| {
-            let results = backend
-                .search_artwork_images(&trimmed, kind)
+        let backend_for_search = Arc::clone(&backend);
+        let search_task = cx.background_executor().spawn(async move {
+            backend_for_search
+                .search_artwork_images_with_provider(&trimmed, kind, Some(provider))
                 .await
-                .unwrap_or_default();
-            let thumbs: Vec<String> = results.iter().map(|r| r.thumbnail_url.clone()).collect();
+        });
 
-            let active = weak_self
-                .update(cx, |this, cx| {
-                    if this.image_search_generation != generation {
-                        return false;
-                    }
-                    this.is_searching_images = false;
-                    this.image_search_results = results;
-                    cx.notify();
-                    true
-                })
-                .unwrap_or(false);
-
-            if !active {
-                return;
-            }
-
-            for thumb_url in thumbs {
-                let b = Arc::clone(&backend);
-                if let Ok(local_path) = b.fetch_artwork_preview(&thumb_url).await {
-                    let _ = weak_self.update(cx, |this, cx| {
-                        if this.image_search_generation == generation {
-                            this.image_search_thumbnails.insert(thumb_url, local_path);
+        cx.spawn(async move |weak_self, cx| {
+            let thumbs = match search_task.await {
+                Ok(results) => {
+                    let thumbs: Vec<String> =
+                        results.iter().map(|r| r.thumbnail_url.clone()).collect();
+                    let active = weak_self
+                        .update(cx, |this, cx| {
+                            if this.image_search_generation != generation {
+                                return false;
+                            }
+                            this.is_searching_images = false;
+                            this.image_search_error = None;
+                            this.image_search_results = results;
                             cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if active { Some(thumbs) } else { None }
+                }
+                Err(err) => {
+                    let _ = weak_self.update(cx, |this, cx| {
+                        if this.image_search_generation != generation {
+                            return;
                         }
+                        this.is_searching_images = false;
+                        this.image_search_results.clear();
+                        this.image_search_thumbnails.clear();
+                        this.image_search_error = Some(err.to_string());
+                        cx.notify();
                     });
+                    None
+                }
+            };
+
+            if let Some(thumbs) = thumbs {
+                for thumb_url in thumbs {
+                    let b = Arc::clone(&backend);
+                    let url_for_task = thumb_url.clone();
+                    let preview_task = cx
+                        .background_executor()
+                        .spawn(async move { b.fetch_artwork_preview(&url_for_task).await });
+                    if let Ok(local_path) = preview_task.await {
+                        let _ = weak_self.update(cx, |this, cx| {
+                            if this.image_search_generation == generation {
+                                this.image_search_thumbnails.insert(thumb_url, local_path);
+                                cx.notify();
+                            }
+                        });
+                    }
                 }
             }
         })
@@ -793,6 +888,10 @@ impl Render for AddLocalGameModal {
                 ArtworkSearchKind::Icon => "Search Icon Artwork",
                 ArtworkSearchKind::Background => "Search Background Artwork",
             };
+            let is_steam_store = self.image_search_provider == ArtworkProviderKind::SteamStore;
+            let is_sgdb = self.image_search_provider == ArtworkProviderKind::SteamGridDb;
+            let needs_sgdb_key = is_sgdb && self.is_steamgriddb_key_empty(cx);
+
             let mut panel = div()
                 .id("add_local_image_search_panel")
                 .p(t.scale.space_md())
@@ -822,11 +921,68 @@ impl Render for AddLocalGameModal {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     crate::play_ui_sfx(cx, UiSfxKind::Back);
                                     this.active_image_search = None;
+                                    this.is_searching_images = false;
+                                    this.image_search_error = None;
+                                    this.image_search_generation =
+                                        this.image_search_generation.wrapping_add(1);
                                     cx.notify();
                                 })),
                         ),
                 )
                 .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            Button::new("Steam Store")
+                                .id("add_local_img_provider_steam")
+                                .tone(if is_steam_store {
+                                    ButtonTone::Primary
+                                } else {
+                                    ButtonTone::Secondary
+                                })
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                                    this.select_image_search_provider(
+                                        ArtworkProviderKind::SteamStore,
+                                        cx,
+                                    );
+                                })),
+                        )
+                        .child(
+                            Button::new("SteamGridDB")
+                                .id("add_local_img_provider_sgdb")
+                                .tone(if is_sgdb {
+                                    ButtonTone::Primary
+                                } else {
+                                    ButtonTone::Secondary
+                                })
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                                    this.select_image_search_provider(
+                                        ArtworkProviderKind::SteamGridDb,
+                                        cx,
+                                    );
+                                })),
+                        ),
+                );
+
+            if needs_sgdb_key {
+                panel = panel.child(
+                    div().flex().items_center().child(
+                        Button::primary("Add SteamGridDB API Key")
+                            .id("add_local_img_add_sgdb_key")
+                            .size(ButtonSize::Sm)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_steamgriddb_settings(cx);
+                            })),
+                    ),
+                );
+            } else {
+                panel = panel.child(
                     div()
                         .flex()
                         .items_center()
@@ -844,86 +1000,113 @@ impl Render for AddLocalGameModal {
                         ),
                 );
 
-            if self.is_searching_images {
-                panel = panel.child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_muted)
-                        .child("Searching artwork..."),
-                );
-            } else if self.image_search_results.is_empty() {
-                panel = panel.child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_muted)
-                        .child("No artwork results yet. Enter a keyword and click Search."),
-                );
-            } else {
-                let mut grid = div()
-                    .id("add_local_img_grid")
-                    .flex()
-                    .flex_wrap()
-                    .gap(t.scale.space_xs())
-                    .max_h(t.scale.pixels(180.0))
-                    .overflow_y_scroll();
-
-                for (idx, opt) in self.image_search_results.iter().cloned().enumerate() {
-                    let thumb_local = self
-                        .image_search_thumbnails
-                        .get(&opt.thumbnail_url)
-                        .cloned();
-                    let (w, h) = if kind == ArtworkSearchKind::Icon {
-                        (t.scale.pixels(64.0), t.scale.pixels(64.0))
-                    } else {
-                        (t.scale.pixels(128.0), t.scale.pixels(72.0))
-                    };
-                    let thumb = match thumb_local {
-                        Some(path) => img(PathBuf::from(path))
-                            .size_full()
-                            .object_fit(ObjectFit::Cover)
-                            .into_any_element(),
-                        None => div()
-                            .size_full()
-                            .flex()
-                            .items_center()
-                            .justify_center()
+                if self.is_searching_images {
+                    panel = panel.child(
+                        div()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_muted)
-                            .child(opt.label.clone())
-                            .into_any_element(),
-                    };
-                    let chosen_url = opt.image_url.clone();
-                    grid = grid.child(
-                        div()
-                            .id(ElementId::Name(format!("add_local_img_opt_{idx}").into()))
-                            .w(w)
-                            .h(h)
-                            .rounded(t.radius.sm)
-                            .overflow_hidden()
-                            .bg(t.colors.bg_surface)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .cursor_pointer()
-                            .hover(|s| s.border_color(t.colors.accent_primary))
-                            .child(thumb)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                                let source = ArtworkSource::RemoteUrl(chosen_url.clone());
-                                match kind {
-                                    ArtworkSearchKind::Icon => {
-                                        this.form_state.set_custom_icon(source, None);
-                                    }
-                                    ArtworkSearchKind::Background => {
-                                        this.form_state.set_custom_background(source, None);
-                                    }
-                                }
-                                this.fetch_slot_preview(kind, chosen_url.clone(), cx);
-                                this.active_image_search = None;
-                                cx.notify();
-                            })),
+                            .child("Searching artwork..."),
                     );
+                } else if let Some(err) = &self.image_search_error {
+                    let mut err_box = div()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.danger)
+                                .child(err.clone()),
+                        );
+                    if is_sgdb {
+                        err_box = err_box.child(
+                            div().flex().items_center().child(
+                                Button::secondary("Open Settings")
+                                    .id("add_local_img_open_settings")
+                                    .size(ButtonSize::Sm)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_steamgriddb_settings(cx);
+                                    })),
+                            ),
+                        );
+                    }
+                    panel = panel.child(err_box);
+                } else if self.image_search_results.is_empty() {
+                    panel = panel.child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child("No artwork results yet. Enter a keyword and click Search."),
+                    );
+                } else {
+                    let mut grid = div()
+                        .id("add_local_img_grid")
+                        .flex()
+                        .flex_wrap()
+                        .gap(t.scale.space_xs())
+                        .max_h(t.scale.pixels(180.0))
+                        .overflow_y_scroll();
+
+                    for (idx, opt) in self.image_search_results.iter().cloned().enumerate() {
+                        let thumb_local = self
+                            .image_search_thumbnails
+                            .get(&opt.thumbnail_url)
+                            .cloned();
+                        let (w, h) = if kind == ArtworkSearchKind::Icon {
+                            (t.scale.pixels(64.0), t.scale.pixels(64.0))
+                        } else {
+                            (t.scale.pixels(128.0), t.scale.pixels(72.0))
+                        };
+                        let thumb = match thumb_local {
+                            Some(path) => img(PathBuf::from(path))
+                                .size_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element(),
+                            None => div()
+                                .size_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child(opt.label.clone())
+                                .into_any_element(),
+                        };
+                        let chosen_url = opt.image_url.clone();
+                        grid = grid.child(
+                            div()
+                                .id(ElementId::Name(format!("add_local_img_opt_{idx}").into()))
+                                .w(w)
+                                .h(h)
+                                .rounded(t.radius.sm)
+                                .overflow_hidden()
+                                .bg(t.colors.bg_surface)
+                                .border_1()
+                                .border_color(t.colors.border_subtle)
+                                .cursor_pointer()
+                                .hover(|s| s.border_color(t.colors.accent_primary))
+                                .child(thumb)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                                    let source = ArtworkSource::RemoteUrl(chosen_url.clone());
+                                    match kind {
+                                        ArtworkSearchKind::Icon => {
+                                            this.form_state.set_custom_icon(source, None);
+                                        }
+                                        ArtworkSearchKind::Background => {
+                                            this.form_state.set_custom_background(source, None);
+                                        }
+                                    }
+                                    this.fetch_slot_preview(kind, chosen_url.clone(), cx);
+                                    this.active_image_search = None;
+                                    this.is_searching_images = false;
+                                    this.image_search_error = None;
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    panel = panel.child(grid);
                 }
-                panel = panel.child(grid);
             }
 
             body = body.child(panel);
@@ -989,5 +1172,206 @@ impl Render for AddLocalGameModal {
                     });
                 }
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use dolphin_backend_api::BackendFuture;
+    use dolphin_domain::{
+        BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, ExternalTarget,
+        GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
+        InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
+        UninstallOptions, VerifyScope,
+    };
+
+    struct MockAddLocalBackend {
+        search_calls: AtomicUsize,
+        event_rx: async_channel::Receiver<BackendEvent>,
+    }
+
+    impl MockAddLocalBackend {
+        fn new() -> Self {
+            let (_tx, event_rx) = async_channel::unbounded();
+            Self {
+                search_calls: AtomicUsize::new(0),
+                event_rx,
+            }
+        }
+    }
+
+    impl LauncherBackend for MockAddLocalBackend {
+        fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn select_install(&self, _: &str) -> BackendFuture<Result<InstallDetails, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn add_install(&self, _: CreateInstallRequest) -> BackendFuture<Result<InstallId, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn reorder_installs(&self, _: Vec<InstallId>) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn update_install_setting(
+            &self,
+            _: &str,
+            _: InstallSettingPatch,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn remove_install(
+            &self,
+            _: &str,
+            _: UninstallOptions,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn resolve_game_preflight(
+            &self,
+            _: &str,
+            _: &str,
+        ) -> BackendFuture<Result<GamePreflightInfo, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn verify_install(&self, _: &str, _: VerifyScope) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn manage_optional_package(
+            &self,
+            _: &str,
+            _: &str,
+            _: OptionalPackAction,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn trigger_game_action(&self, _: &str, _: GameAction) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn queue_command(&self, _: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn delete_prefix(&self, _: &str) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn delete_game_data_in_prefix(&self, _: &str, _: &str) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn update_global_settings(
+            &self,
+            _: GlobalSettingsPatch,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn open_external(&self, _: ExternalTarget) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn get_shader_cache_info(&self, _: &str) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn open_shader_cache_dir(&self, _: &str) -> BackendFuture<Result<(), BackendError>> {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn clear_shader_cache(&self, _: &str) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn install_or_update_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+            Box::pin(std::future::ready(Err(BackendError::Runtime("unused".into()))))
+        }
+        fn search_artwork_images_with_provider(
+            &self,
+            _query: &str,
+            _kind: ArtworkSearchKind,
+            _provider: Option<ArtworkProviderKind>,
+        ) -> BackendFuture<Result<Vec<ArtworkImageOption>, BackendError>> {
+            self.search_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(std::future::ready(Ok(Vec::new())))
+        }
+        fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
+            self.event_rx.clone()
+        }
+    }
+
+    #[test]
+    fn add_local_game_provider_defaults_reset_and_empty_sgdb_skips_network() {
+        let backend = Arc::new(MockAddLocalBackend::new());
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let nav = cx.new(|_| NavigationEntity::new());
+                    let session = cx.new(|_| SessionEntity::default());
+                    let modal = cx.new(|cx| {
+                        AddLocalGameModal::new(
+                            backend_c.clone(),
+                            nav.clone(),
+                            session.clone(),
+                            cx,
+                        )
+                    });
+
+                    modal.update(cx, |m, cx| {
+                        // Default provider is SteamStore with no error
+                        assert_eq!(m.image_search_provider, ArtworkProviderKind::SteamStore);
+                        assert!(m.image_search_error.is_none());
+
+                        // Seed stale results and error, then switch to SteamGridDb with empty key
+                        m.active_image_search = Some(ArtworkSearchKind::Icon);
+                        m.image_search_input.update(cx, |ti, cx| {
+                            ti.set_text("Hades".to_string(), cx);
+                        });
+                        m.image_search_results.push(ArtworkImageOption {
+                            source: ArtworkProviderKind::SteamStore,
+                            label: "Old".to_string(),
+                            thumbnail_url: "https://example.com/thumb.png".to_string(),
+                            image_url: "https://example.com/img.png".to_string(),
+                        });
+                        m.image_search_error = Some("stale error".to_string());
+                        let gen_before = m.image_search_generation;
+
+                        m.select_image_search_provider(ArtworkProviderKind::SteamGridDb, cx);
+
+                        assert_eq!(m.image_search_provider, ArtworkProviderKind::SteamGridDb);
+                        assert!(m.image_search_results.is_empty());
+                        assert!(m.image_search_error.is_none());
+                        assert!(!m.is_searching_images);
+                        assert_ne!(m.image_search_generation, gen_before);
+                        assert_eq!(
+                            backend_c.search_calls.load(Ordering::SeqCst),
+                            0,
+                            "switching to SteamGridDB with empty key must not issue network calls"
+                        );
+
+                        // Redirect helper closes popup and sets one-shot SteamGridDB deep-link
+                        NavigationEntity::update_and_notify(&nav, cx, |n| {
+                            n.open_popup(dolphin_domain::ActivePopup::AddLocalGame);
+                        });
+                        m.open_steamgriddb_settings(cx);
+                        assert_eq!(nav.read(cx).popup, dolphin_domain::ActivePopup::None);
+                        assert!(nav.update(cx, |n, _| n.take_open_steamgriddb_settings()));
+
+                        // Reset restores SteamStore and clears error
+                        m.image_search_error = Some("some error".to_string());
+                        m.reset(cx);
+                        assert_eq!(m.image_search_provider, ArtworkProviderKind::SteamStore);
+                        assert!(m.image_search_error.is_none());
+                    });
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
     }
 }
