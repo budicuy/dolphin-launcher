@@ -312,14 +312,15 @@ pub fn validate_dolphin_proton_root_deep(
     Ok((resolved, status))
 }
 
-fn read_manifest_version_best_effort(root: &Path) -> Option<String> {
-    std::fs::read_to_string(root.join("dolphin-native.json"))
+/// Reads the installed Dolphin-Proton version string from `dolphin-native.json` or `version`.
+pub fn read_proton_version(proton_path: &Path) -> Option<String> {
+    std::fs::read_to_string(proton_path.join("dolphin-native.json"))
         .ok()
         .and_then(|raw| serde_json::from_str::<ProtonNativeManifest>(&raw).ok())
         .map(|m| m.version.trim().to_string())
         .filter(|v| !v.is_empty())
         .or_else(|| {
-            std::fs::read_to_string(root.join("version"))
+            std::fs::read_to_string(proton_path.join("version"))
                 .ok()
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
@@ -400,7 +401,7 @@ pub fn probe_dolphin_proton_for_settings(
             Ok((_, status)) => status,
             Err(err) => NativeProtonStatus {
                 installed: false,
-                version: read_manifest_version_best_effort(&override_root),
+                version: read_proton_version(&override_root),
                 path: Some(override_root.to_string_lossy().into_owned()),
                 health: if override_root.exists() {
                     ProtonHealth::Corrupted
@@ -420,7 +421,7 @@ pub fn probe_dolphin_proton_for_settings(
                 Ok((_, status)) => status,
                 Err(err) => NativeProtonStatus {
                     installed: false,
-                    version: read_manifest_version_best_effort(&candidate),
+                    version: read_proton_version(&candidate),
                     path: Some(candidate.to_string_lossy().into_owned()),
                     health: ProtonHealth::Corrupted,
                     issue_detail: Some(err.to_string()),
@@ -532,6 +533,11 @@ pub struct LaunchPlan {
     pub executable: PathBuf,
     pub working_dir: PathBuf,
     pub wineprefix: PathBuf,
+    /// Optional override for the default `STEAM_COMPAT_SHADER_PATH` applied BEFORE `env_pairs`.
+    /// When `None`, defaults to `<compat_data_path>/shadercache`.
+    /// Per-game shader env vars (`apply_shader_cache_env_vars`) and user `env_vars` in `env_pairs`
+    /// are applied afterward and therefore retain higher precedence.
+    pub shader_cache_path: Option<PathBuf>,
     pub proton_path: PathBuf,
     pub args: Vec<String>,
     pub env_pairs: Vec<(String, String)>,
@@ -673,6 +679,7 @@ pub fn prepare_launch_plan(
         executable,
         working_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args,
         env_pairs,
@@ -1535,7 +1542,11 @@ fn spawn_and_track_game_inner(
     cmd.env("STEAM_COMPAT_DATA_PATH", compat_data_path);
     cmd.env("STEAM_COMPAT_INSTALL_PATH", &plan.working_dir);
     cmd.env("STEAM_COMPAT_TOOL_PATHS", &plan.proton_path);
-    cmd.env("STEAM_COMPAT_SHADER_PATH", compat_data_path.join("shadercache"));
+    let default_shader_cache_path = plan
+        .shader_cache_path
+        .clone()
+        .unwrap_or_else(|| compat_data_path.join("shadercache"));
+    cmd.env("STEAM_COMPAT_SHADER_PATH", default_shader_cache_path);
     for (k, v) in &plan.env_pairs {
         cmd.env(k, v);
     }
@@ -1830,6 +1841,229 @@ fn spawn_and_track_game_inner(
             session_file: Some(session_file),
         })
     }
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Explicitly initializes or upgrades `shared_prefix_dir/pfx` by invoking
+/// `<proton_path>/proton waitforexitandrun cmd /c exit` with full Proton environment variables.
+///
+/// Timeout & cleanup contract:
+/// - Runs with `process_group(0)` and a 120s timeout.
+/// - On timeout: sends `SIGKILL` to `-pgid` and awaits `child.wait().await` to avoid zombies.
+/// - After `proton` exits with status 0: runs best-effort `wineserver -w` (only if
+///   `files/bin/wineserver` or `dist/bin/wineserver` exists and has executable permission `+x`,
+///   with a 15s timeout — errors/timeouts never fail bootstrap).
+/// - Validates that `shared_pfx = resolve_effective_wineprefix(shared_prefix_dir)` contains
+///   `drive_c` (dir) and `system.reg`, `user.reg`, `userdef.reg` (files).
+/// - If `read_proton_version(proton_path)` is `Some(ver)` and `shared_pfx/.dolphin-proton-version`
+///   was not written by the runner, writes `ver` atomically as fallback.
+pub async fn bootstrap_shared_prefix(
+    shared_prefix_dir: &Path,
+    proton_path: &Path,
+) -> Result<PathBuf, BackendError> {
+    const BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(120);
+    const WINESERVER_WAIT_TIMEOUT: Duration = Duration::from_secs(15);
+
+    let proton_bin = proton_path.join("proton");
+    if !proton_bin.is_file() {
+        return Err(BackendError::NotFound(format!(
+            "Dolphin Proton binary not found at {}",
+            proton_bin.display()
+        )));
+    }
+    if !is_executable_file(&proton_bin) {
+        return Err(BackendError::Validation(format!(
+            "Dolphin Proton binary at {} is not executable",
+            proton_bin.display()
+        )));
+    }
+
+    std::fs::create_dir_all(shared_prefix_dir).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to create shared prefix directory {}: {e}",
+            shared_prefix_dir.display()
+        ))
+    })?;
+
+    let pfx_dir = shared_prefix_dir.join("pfx");
+    let shader_cache_dir = shared_prefix_dir.join("shadercache");
+
+    let mut cmd = tokio::process::Command::new(&proton_bin);
+    cmd.args(["waitforexitandrun", "cmd", "/c", "exit"])
+        .current_dir(shared_prefix_dir)
+        .env("WINEARCH", "win64")
+        .env("WINEPREFIX", &pfx_dir)
+        .env("STEAM_COMPAT_DATA_PATH", shared_prefix_dir)
+        .env("STEAM_COMPAT_SHADER_PATH", &shader_cache_dir)
+        .env("STEAM_COMPAT_TOOL_PATHS", proton_path)
+        .env("STEAM_COMPAT_INSTALL_PATH", shared_prefix_dir)
+        .env("STEAM_COMPAT_APP_ID", "0")
+        .env("SteamAppId", "0")
+        .env("SteamGameId", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = cmd.spawn().map_err(|e| {
+        BackendError::Runtime(format!(
+            "Failed to spawn Dolphin Proton for shared prefix bootstrap: {e}"
+        ))
+    })?;
+    let pgid = child.id();
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let stdout_task = tokio::spawn(async move {
+        let mut buf = LogTailBuffer::new(200, 64 * 1024);
+        if let Some(stdout) = stdout {
+            let mut lines = tokio::io::BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                buf.push_line(line);
+            }
+        }
+        buf.into_string()
+    });
+
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = LogTailBuffer::new(200, 64 * 1024);
+        if let Some(stderr) = stderr {
+            let mut lines = tokio::io::BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                buf.push_line(line);
+            }
+        }
+        buf.into_string()
+    });
+
+    let status = match tokio::time::timeout(BOOTSTRAP_TIMEOUT, child.wait()).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(e)) => {
+            let _ = tokio::join!(stdout_task, stderr_task);
+            return Err(BackendError::Runtime(format!(
+                "Error waiting for shared Wine prefix bootstrap: {e}"
+            )));
+        }
+        Err(_) => {
+            send_signal_to_targets("-KILL", pgid, &[]);
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            let (_stdout_log, stderr_log) = tokio::join!(stdout_task, stderr_task);
+            let detail = stderr_log.unwrap_or_default();
+            let trimmed = detail.trim();
+            return Err(BackendError::Runtime(if trimmed.is_empty() {
+                format!(
+                    "Shared Wine prefix bootstrap timed out after {}s",
+                    BOOTSTRAP_TIMEOUT.as_secs()
+                )
+            } else {
+                format!(
+                    "Shared Wine prefix bootstrap timed out after {}s: {trimmed}",
+                    BOOTSTRAP_TIMEOUT.as_secs()
+                )
+            }));
+        }
+    };
+
+    let (_stdout_log, stderr_log) = tokio::join!(stdout_task, stderr_task);
+    if !status.success() {
+        let detail = stderr_log.unwrap_or_default();
+        let trimmed = detail.trim();
+        let code_desc = match status.code() {
+            Some(c) => format!("exit code {c}"),
+            None => "abnormal termination".to_string(),
+        };
+        return Err(BackendError::Runtime(if trimmed.is_empty() {
+            format!("Shared Wine prefix bootstrap failed ({code_desc})")
+        } else {
+            format!("Shared Wine prefix bootstrap failed ({code_desc}): {trimmed}")
+        }));
+    }
+
+    let shared_pfx = resolve_effective_wineprefix(shared_prefix_dir);
+
+    // Best-effort wineserver -w so registry hives are flushed to disk before creating overlays.
+    for rel in ["files/bin/wineserver", "dist/bin/wineserver"] {
+        let wineserver = proton_path.join(rel);
+        if is_executable_file(&wineserver) {
+            let mut ws_cmd = tokio::process::Command::new(&wineserver);
+            ws_cmd
+                .arg("-w")
+                .env("WINEPREFIX", &shared_pfx)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            #[cfg(unix)]
+            ws_cmd.process_group(0);
+
+            if let Ok(mut ws_child) = ws_cmd.spawn() {
+                let ws_pgid = ws_child.id();
+                if tokio::time::timeout(WINESERVER_WAIT_TIMEOUT, ws_child.wait())
+                    .await
+                    .is_err()
+                {
+                    send_signal_to_targets("-KILL", ws_pgid, &[]);
+                    let _ = ws_child.start_kill();
+                    let _ = ws_child.wait().await;
+                }
+            }
+            break;
+        }
+    }
+
+    let mut missing = Vec::new();
+    if !shared_pfx.join("drive_c").is_dir() {
+        missing.push("drive_c");
+    }
+    for reg in ["system.reg", "user.reg", "userdef.reg"] {
+        if !shared_pfx.join(reg).is_file() {
+            missing.push(reg);
+        }
+    }
+    if !missing.is_empty() {
+        return Err(BackendError::Runtime(format!(
+            "Shared Wine prefix bootstrap completed but prefix is incomplete at {} (missing: {})",
+            shared_pfx.display(),
+            missing.join(", ")
+        )));
+    }
+
+    if let Some(ver) = read_proton_version(proton_path) {
+        let version_file = shared_pfx.join(".dolphin-proton-version");
+        let existing = std::fs::read_to_string(&version_file)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if existing.as_deref() != Some(ver.as_str()) {
+            atomic_write_bytes(&version_file, format!("{ver}\n").as_bytes()).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to write fallback .dolphin-proton-version at {}: {e}",
+                    version_file.display()
+                ))
+            })?;
+        }
+    }
+
+    Ok(shared_pfx)
 }
 
 #[cfg(test)]
