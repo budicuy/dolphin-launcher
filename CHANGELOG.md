@@ -6,6 +6,27 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-06
+
+### Added
+- Added a unified `RootShell`-owned shared HUD module (`ui/src/global_hud/`) shared across both **Classic Mode** and **Gamepad Mode**, providing floating top-right status badges (Downloads with circular progress ring, Settings with combined `0/1/2` update badge, Notifications counter, and 12-hour AM/PM clock) plus the three reusable overlay drawers: **Settings** (left slide-in), **Downloads** (top slide-down), and **Notifications** (top-right slide-down).
+- Migrated the **SteamGridDB API Key** configuration (`TextInput` with Save/Clear actions, two-stage edit mode, and stale-focus cleanup) into the shared `SettingsPanel` (`General & UI` category).
+- Enabled **UI Sound Effects** (`UiSfxGlobal` & `play_ui_sfx`) across Classic Mode interactions (`Sidebar`, `HomeOverlaysView`, `InstallContextMenu`, `LibraryView`, `GameSettingsModal`, `DownloadGameModal`, `AddLocalGameModal`, `DialogOverlay`, and `GlobalHud`) honoring the `ui_sound_effects` toggle.
+- Added headless GPUI integration tests in `ui/tests/global_hud_classic.rs` covering Classic Mode drawers, modal-before-drawer `Esc` priority, `SteamGridDB API Key` edit/save/clear, top-scrim visibility in `LibraryView`, Setup Wizard without profile, and `UiSfxGlobal` synchronization.
+
+### Changed
+- Standardized Z-order across Classic Mode and Gamepad Mode: `top_scrim` renders at Layer 0.75 (above `BackgroundStage`, below top-left horizontal logos and `Sidebar`, and hidden on Classic `LibraryView`), `GlobalHud` renders at Layer 2 above mode content, and blocking modals/dialogs (`DownloadGameModal`, `GameSettingsModal`, `AddLocalGameModal`, `DialogOverlay`) always render above drawers and handle `Esc` first.
+- Simplified `GamepadShell` to delegate top-right badges, drawers, and clock ticks to the shared `GlobalHud` via idempotent synchronization (`cx.observe`), morph-lock guards, and single-owner drawer SFX.
+- Simplified the first-run Setup Wizard (`crates/setup-wizard`, `ui/src/setup_screen/mod.rs`) to focus strictly on default install/prefix directories and Dolphin Proton status without user profile fields.
+- Renamed remaining active design tokens (`top_bar_ring_size`, `downloads_chart_height`, `modal_scroll_max_height`) and replaced `GamepadHintContext::DynamicIsland` with `GamepadHintContext::GlobalDrawer`.
+
+### Removed
+- Permanently removed the User Profile and Dynamic Island features along with all dead/zombie crates, components, animations, tokens, and tests: `crates/user-profile`, `crates/dynamic-island`, `ui/src/dynamic_island/` (after moving `DownloadsPanel` to `ui/src/global_hud/`), `ui/src/notifications/`, `components/src/grab_scroll.rs` (`GrabScrollContainer`), dead `island_*`/`avatar_*`/`toast_*` tokens and `island_morph` animation, plus floating-toast dead UI (`PopupNotif`, `Clear Active`, `active_toasts`, `popup_notifications_enabled`, `is_toast_blurred`).
+
+### Fixed
+- Fixed drawer backdrop pointer occlusion in `ui/src/global_hud/drawers.rs` (`.occlude()`, left/right `on_mouse_down` & `on_click` propagation blocking, and `!closing` / active-drawer chip guards) so clicking anywhere on the blurred background closes the open drawer cleanly without clicking through to underlying UI or re-toggling the top-right icons.
+- Fixed stale `TextInput` focus and `text_edit` state persistence on `SteamGridDB API Key` when switching Settings categories or clicking Save/Clear.
+
 ## [0.3.0] - 2026-12-06
 
 ### Added
