@@ -6,6 +6,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
+### Added
+- **Gamepad Mode Appearance Parity (`crates/gamepad-ui-ctrl`, `ui/src/gamepad_mode`, `ui/src/popups/game_settings`):** Added `GamepadDetailTab::Appearance` (7 detail tabs: `Overview`, `Launch`, `Compatibility`, `Shader`, `Manage`, `Appearance`, `Uninstall`) reusing `GameSettingsModal::render_appearance_tab()` with full 2D gamepad focus navigation (`focus_rows_for_active_tab`, 14 `SettingsFocusTarget` entries, `TwoStageEditState` for text inputs, `B` closing the artwork search sub-panel before exiting Detail View) and embedded **Save** row (`render_embedded_save_row`).
+- **Artwork Source Filter (`Steam Store` / `SteamGridDB`) (`crates/local-game`, `crates/backend-api`, `crates/backend-linux`, `ui/src/popups`):** Added two clean source filter buttons (**`Steam Store`** default and **`SteamGridDB`**) to the icon & background image search sub-panels in both **Appearance** (Desktop & Gamepad) and **Add Local Game**, backed by `search_artwork_images_by_provider()` and `LauncherBackend::search_artwork_images_with_provider()` with explicit `401`/`403` (`Validation`) and `429`/network error propagation without leaking API keys.
+- **SteamGridDB API Key Onboarding & Hot-Reload (`ui/src/entities/navigation.rs`, `ui/src/global_hud/`):** Selecting **`SteamGridDB`** without an API key skips network calls and shows a clean **`Add SteamGridDB API Key`** button that deep-links directly to **Settings → General & UI → SteamGridDB API Key** via single-consumer `RootShell` routing (`NavigationEntity::request_open_steamgriddb_settings()` → `GlobalHud::open_settings_at_steamgriddb()`). Settings displays a concise HD artwork guide and clickable link (`https://www.steamgriddb.com/profile/preferences/api`, mouse + D-Pad `A` via `xdg-open`) that automatically hides once the API key is saved, with immediate hot-reload requiring no launcher restart.
+
+### Changed
+- **Official Gryphline API for Arknights: Endfield `Games.exe` Sync (`crates/game-cdn/src/endfield_launcher.rs`):** Migrated `Games.exe` metadata and binary sync to the official Gryphline API (`launcher.gryphline.com`) using HTTP Range ZIP extraction (`206 Partial Content`, EOCD → Central Directory CRC32 → DEFLATE + SHA-256 verification) with full-ZIP fallback and offline Play stamp compatibility.
+- **Settings → Dolphin Proton Status & Update Button (`ui/src/global_hud/settings_panel.rs`):** Renamed the healthy, up-to-date runtime status badge from `"Active"` to `"Up to Date"` and disabled the **Update** button (mouse and keyboard/gamepad) whenever Dolphin Proton is already installed, healthy, and up to date.
+
+### Fixed
+- **HD Steam Store Artwork Search (`crates/local-game/src/artwork_search.rs`, `artwork_store.rs`):** Fixed cropped/low-resolution icons and zoomed/blurry backgrounds in Local Game & Appearance search by using `library_600x900_2x.jpg` & `logo.png` for icons (replacing `460×215` `header.jpg` and `231×87` `tiny_image`), prioritizing `page_bg_raw.jpg` & native `1920×1080` `16:9` Steam `appdetails` screenshots with per-item thumbnails for backgrounds (removing duplicate `header.jpg` thumbnails), and adding Steam HD URL fallback on both install and preview cache.
+- **Add Local Game Image Search Error Handling (`ui/src/popups/add_local_game/mod.rs`):** Replaced silent `.unwrap_or_default()` error swallowing with explicit `image_search_error` display and an **`Open Settings`** shortcut when SteamGridDB authentication or network requests fail.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added
