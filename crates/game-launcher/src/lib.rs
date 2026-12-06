@@ -804,6 +804,18 @@ impl PersistedSessionInfo {
     pub fn remove_file(path: &Path) {
         let _ = std::fs::remove_file(path);
     }
+
+    /// Removes `path` only if the persisted session on disk matches `expected_token`
+    /// (or if the file is unreadable/corrupt). Leaves the file untouched if a newer
+    /// session with a different token has already replaced it.
+    pub fn remove_file_if_token(path: &Path, expected_token: &str) {
+        if let Some(on_disk) = Self::load_from_file(path)
+            && on_disk.session_token != expected_token
+        {
+            return;
+        }
+        Self::remove_file(path);
+    }
 }
 
 /// Collects all descendant PIDs of `root_pid` (including `root_pid` if present) from `(pid, ppid)` pairs.
@@ -1199,7 +1211,11 @@ impl RunningProcessSession {
             let _ = tx.send(kill_wineserver);
         }
         if let Some(ref path) = self.session_file {
-            PersistedSessionInfo::remove_file(path);
+            if let Some(ref info) = self.session_info {
+                PersistedSessionInfo::remove_file_if_token(path, &info.session_token);
+            } else {
+                PersistedSessionInfo::remove_file(path);
+            }
         }
     }
 
@@ -1249,7 +1265,10 @@ pub fn attach_persisted_session(
                         })
                         .await;
                     }
-                    PersistedSessionInfo::remove_file(&file_clone);
+                    PersistedSessionInfo::remove_file_if_token(
+                        &file_clone,
+                        &info_clone.session_token,
+                    );
                     return;
                 }
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {
@@ -1277,7 +1296,10 @@ pub fn attach_persisted_session(
                     .unwrap_or((false, None, false));
                     child_monitor = mon_opt;
                     if !alive || should_teardown {
-                        PersistedSessionInfo::remove_file(&file_clone);
+                        PersistedSessionInfo::remove_file_if_token(
+                            &file_clone,
+                            &info_clone.session_token,
+                        );
                         on_event(BackendEvent::SessionChanged {
                             connectivity,
                             running: RunningState::Idle,
@@ -1580,9 +1602,9 @@ fn spawn_and_track_game_inner(
             let mut child_poll_interval = tokio::time::interval(Duration::from_millis(1500));
             child_poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-            let (wait_res, was_terminated) = loop {
+            let (wait_res, terminated_by_caller, teardown_by_monitor) = loop {
                 tokio::select! {
-                    res = child.wait() => break (res, false),
+                    res = child.wait() => break (res, false, false),
                     kill_res = &mut kill_rx => {
                         let kill_wineserver = kill_res.unwrap_or(false);
                         let _ = child.start_kill();
@@ -1592,7 +1614,7 @@ fn spawn_and_track_game_inner(
                         })
                         .await;
                         let res = child.wait().await;
-                        break (res, true);
+                        break (res, true, false);
                     }
                     _ = child_poll_interval.tick(), if child_monitor.is_some() => {
                         let check_info = info_for_kill.clone();
@@ -1612,11 +1634,12 @@ fn spawn_and_track_game_inner(
                             })
                             .await;
                             let res = child.wait().await;
-                            break (res, true);
+                            break (res, false, true);
                         }
                     }
                 }
             };
+            let was_terminated = terminated_by_caller || teardown_by_monitor;
             let (_stdout_log, piped_stderr_log) = tokio::join!(stdout_task, stderr_task);
             let driver_error_log = if !was_terminated {
                 let wd = working_dir_for_task;
@@ -1640,7 +1663,10 @@ fn spawn_and_track_game_inner(
             } else {
                 piped_stderr_log.unwrap_or_default()
             };
-            PersistedSessionInfo::remove_file(&session_file_for_task);
+            PersistedSessionInfo::remove_file_if_token(
+                &session_file_for_task,
+                &info_for_kill.session_token,
+            );
 
             on_event(BackendEvent::SessionChanged {
                 connectivity,
@@ -1803,6 +1829,52 @@ mod tests {
         assert!(live.is_empty());
         assert!(!dead_dir_file.exists(), "dead session in sessions_dir should be removed");
         assert!(!legacy_file.exists(), "dead legacy session file should be removed");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_file_if_token_preserves_newer_session_and_removes_matching_or_corrupt() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "dolphin-remove-if-token-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let session_file = root.join("game_a.json");
+        let newer = sample_session_info("game_a", "tok_new", "/shared/prefix");
+        newer.save_to_file(&session_file);
+
+        // Stale token must NOT remove the newer session file
+        PersistedSessionInfo::remove_file_if_token(&session_file, "tok_old");
+        assert!(
+            session_file.exists(),
+            "session file with different token must not be deleted"
+        );
+        assert_eq!(
+            PersistedSessionInfo::load_from_file(&session_file)
+                .map(|i| i.session_token),
+            Some("tok_new".to_string())
+        );
+
+        // Matching token MUST remove the session file
+        PersistedSessionInfo::remove_file_if_token(&session_file, "tok_new");
+        assert!(
+            !session_file.exists(),
+            "session file with matching token must be deleted"
+        );
+
+        // Corrupt/unparseable session file MUST be cleaned up
+        std::fs::write(&session_file, b"{not valid json").unwrap();
+        PersistedSessionInfo::remove_file_if_token(&session_file, "tok_any");
+        assert!(
+            !session_file.exists(),
+            "corrupt session file should be removed"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -76,12 +76,15 @@ impl HomeOverlaysView {
 
         cx.observe(&session, |this, sess, cx| {
             let sess_read = sess.read(cx);
-            let prev_len = this.pending_launches.len();
             this.pending_launches
                 .retain(|id| sess_read.running_state_for(id) == RunningState::Idle);
-            if this.pending_launches.len() != prev_len
-                || sess_read.running_state != RunningState::Idle
-            {
+            let active_not_idle = this
+                .library
+                .read(cx)
+                .active_install_id
+                .as_deref()
+                .is_some_and(|id| sess_read.running_state_for(id) != RunningState::Idle);
+            if active_not_idle {
                 this.check_update.clear_up_to_date();
             }
             this.check_update_tooltip.update(cx, |_, cx| cx.notify());
