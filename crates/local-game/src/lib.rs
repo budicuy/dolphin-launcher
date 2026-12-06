@@ -6,7 +6,10 @@ pub mod artwork_store;
 pub mod exe;
 pub mod library_filter;
 
-pub use artwork_search::{ArtworkSearchEndpoints, search_artwork_images, search_game_artwork};
+pub use artwork_search::{
+    ArtworkSearchEndpoints, search_artwork_images, search_artwork_images_by_provider,
+    search_game_artwork,
+};
 pub use artwork_store::{LocalArtworkStore, MAX_ARTWORK_BYTES};
 pub use exe::{
     build_local_game_id, derive_title_from_exe_path, resolve_local_install_dir,

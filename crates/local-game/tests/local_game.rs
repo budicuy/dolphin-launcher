@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use dolphin_domain::{
     ArtworkProviderKind, ArtworkSearchKind, ArtworkSource, BackendError, GameEntry,
@@ -10,7 +11,8 @@ use dolphin_local_game::{
     ArtworkSearchEndpoints, LibraryFilter, LocalArtworkStore, MAX_ARTWORK_BYTES,
     build_local_game_id, derive_title_from_exe_path, filter_library_items,
     resolve_local_install_dir, sanitize_local_uninstall_options, search_artwork_images,
-    search_game_artwork, validate_local_exe_path, validate_local_exe_path_str,
+    search_artwork_images_by_provider, search_game_artwork, validate_local_exe_path,
+    validate_local_exe_path_str,
 };
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use tempfile::TempDir;
@@ -425,6 +427,213 @@ async fn test_steamgriddb_merges_and_degrades_gracefully_without_leaking_key() {
     assert!(degraded_imgs
         .iter()
         .all(|o| o.source == ArtworkProviderKind::SteamStore));
+}
+
+#[tokio::test]
+async fn test_search_artwork_images_by_provider_filters_and_reports_sgdb_errors() {
+    let secret_key = "super-secret-sgdb-key-777";
+    let sgdb_hits = Arc::new(AtomicUsize::new(0));
+
+    // Separate Steam Store mock server
+    let mut steam_routes = HashMap::new();
+    steam_routes.insert(
+        "/api/storesearch/?term=Hades&l=english&cc=US".to_string(),
+        MockResponse::json(
+            200,
+            r#"{"total":1,"items":[{"id":1145360,"name":"Hades","tiny_image":"https://cdn.example/hades.jpg"}]}"#,
+        ),
+    );
+    let steam_base = spawn_mock_server(steam_routes).await;
+
+    // Separate SteamGridDB mock server with hit counter
+    let sgdb_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind sgdb mock server");
+    let sgdb_addr = sgdb_listener.local_addr().expect("sgdb local addr");
+    let sgdb_hits_task = Arc::clone(&sgdb_hits);
+    tokio::spawn(async move {
+        let mut sgdb_routes = HashMap::new();
+        sgdb_routes.insert(
+            "/api/v2/search/autocomplete/Hades".to_string(),
+            MockResponse::json(
+                200,
+                r#"{"success":true,"data":[{"id":5248998,"name":"Hades (SGDB)"}]}"#,
+            ),
+        );
+        sgdb_routes.insert(
+            "/api/v2/icons/game/5248998".to_string(),
+            MockResponse::json(
+                200,
+                r#"{"success":true,"data":[{"url":"https://sgdb.example/icon.png","thumb":"https://sgdb.example/icon_thumb.png"}]}"#,
+            ),
+        );
+        let sgdb_routes = Arc::new(sgdb_routes);
+        loop {
+            let Ok((mut socket, _)) = sgdb_listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&sgdb_routes);
+            let hits = Arc::clone(&sgdb_hits_task);
+            tokio::spawn(async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let target = first_line.split_whitespace().nth(1).unwrap_or("/");
+                let resp = routes.get(target).cloned().unwrap_or_else(|| {
+                    MockResponse::bytes(404, "text/plain", b"not found".to_vec())
+                });
+                let header = format!(
+                    "HTTP/1.1 {} OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    resp.status,
+                    resp.content_type,
+                    resp.body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&resp.body).await;
+            });
+        }
+    });
+
+    let endpoints = ArtworkSearchEndpoints {
+        steam_store_base: steam_base.clone(),
+        steam_cdn_base: "https://cdn.example".to_string(),
+        steamgriddb_base: format!("http://{sgdb_addr}"),
+    };
+    let http = reqwest::Client::new();
+
+    // 1. SteamStore filter returns only SteamStore options and never hits SteamGridDB even with API key
+    let steam_only = search_artwork_images_by_provider(
+        &http,
+        "Hades",
+        ArtworkSearchKind::Icon,
+        Some(ArtworkProviderKind::SteamStore),
+        Some(secret_key),
+        &endpoints,
+    )
+    .await
+    .expect("steam store only search");
+    assert!(!steam_only.is_empty());
+    assert!(
+        steam_only
+            .iter()
+            .all(|o| o.source == ArtworkProviderKind::SteamStore)
+    );
+    assert_eq!(
+        sgdb_hits.load(Ordering::SeqCst),
+        0,
+        "SteamGridDB must not be called when SteamStore provider is selected"
+    );
+
+    // 2. SteamGridDb filter + valid key returns only SteamGridDb options
+    let sgdb_only = search_artwork_images_by_provider(
+        &http,
+        "Hades",
+        ArtworkSearchKind::Icon,
+        Some(ArtworkProviderKind::SteamGridDb),
+        Some(secret_key),
+        &endpoints,
+    )
+    .await
+    .expect("sgdb only search");
+    assert!(!sgdb_only.is_empty());
+    assert!(
+        sgdb_only
+            .iter()
+            .all(|o| o.source == ArtworkProviderKind::SteamGridDb)
+    );
+    assert_eq!(sgdb_only[0].image_url, "https://sgdb.example/icon.png");
+
+    // 3. SteamGridDb filter + missing/empty key returns BackendError::Validation
+    let missing_key_err = search_artwork_images_by_provider(
+        &http,
+        "Hades",
+        ArtworkSearchKind::Icon,
+        Some(ArtworkProviderKind::SteamGridDb),
+        None,
+        &endpoints,
+    )
+    .await;
+    assert!(matches!(missing_key_err, Err(BackendError::Validation(_))));
+
+    let blank_key_err = search_artwork_images_by_provider(
+        &http,
+        "Hades",
+        ArtworkSearchKind::Icon,
+        Some(ArtworkProviderKind::SteamGridDb),
+        Some("   "),
+        &endpoints,
+    )
+    .await;
+    assert!(matches!(blank_key_err, Err(BackendError::Validation(_))));
+
+    // 4a. SteamGridDb filter + HTTP 401 returns BackendError::Validation without leaking secret key
+    let mut routes_401 = HashMap::new();
+    routes_401.insert(
+        "/api/v2/search/autocomplete/Hades".to_string(),
+        MockResponse::json(401, r#"{"success":false,"errors":["Unauthorized"]}"#),
+    );
+    let base_401 = spawn_mock_server(routes_401).await;
+    let endpoints_401 = ArtworkSearchEndpoints {
+        steam_store_base: steam_base.clone(),
+        steam_cdn_base: "https://cdn.example".to_string(),
+        steamgriddb_base: base_401,
+    };
+    let err_401 = search_artwork_images_by_provider(
+        &http,
+        "Hades",
+        ArtworkSearchKind::Icon,
+        Some(ArtworkProviderKind::SteamGridDb),
+        Some(secret_key),
+        &endpoints_401,
+    )
+    .await
+    .expect_err("HTTP 401 must return error");
+    match err_401 {
+        BackendError::Validation(msg) => {
+            assert!(
+                !msg.contains(secret_key),
+                "error message must never leak API key"
+            );
+        }
+        other => panic!("expected BackendError::Validation for 401, got {other:?}"),
+    }
+
+    // 4b. SteamGridDb filter + HTTP 429 returns BackendError::Network without leaking secret key
+    let mut routes_429 = HashMap::new();
+    routes_429.insert(
+        "/api/v2/search/autocomplete/Hades".to_string(),
+        MockResponse::json(429, r#"{"success":false,"errors":["Too Many Requests"]}"#),
+    );
+    let base_429 = spawn_mock_server(routes_429).await;
+    let endpoints_429 = ArtworkSearchEndpoints {
+        steam_store_base: steam_base,
+        steam_cdn_base: "https://cdn.example".to_string(),
+        steamgriddb_base: base_429,
+    };
+    let err_429 = search_artwork_images_by_provider(
+        &http,
+        "Hades",
+        ArtworkSearchKind::Icon,
+        Some(ArtworkProviderKind::SteamGridDb),
+        Some(secret_key),
+        &endpoints_429,
+    )
+    .await
+    .expect_err("HTTP 429 must return error");
+    match err_429 {
+        BackendError::Network(msg) => {
+            assert!(
+                !msg.contains(secret_key),
+                "error message must never leak API key"
+            );
+        }
+        other => panic!("expected BackendError::Network for 429, got {other:?}"),
+    }
 }
 
 #[tokio::test]

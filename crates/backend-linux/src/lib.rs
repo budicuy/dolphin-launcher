@@ -562,6 +562,15 @@ impl LauncherBackend for LinuxBackend {
         query: &str,
         kind: dolphin_domain::ArtworkSearchKind,
     ) -> BackendFuture<Result<Vec<dolphin_domain::ArtworkImageOption>, BackendError>> {
+        self.search_artwork_images_with_provider(query, kind, None)
+    }
+
+    fn search_artwork_images_with_provider(
+        &self,
+        query: &str,
+        kind: dolphin_domain::ArtworkSearchKind,
+        provider: Option<dolphin_domain::ArtworkProviderKind>,
+    ) -> BackendFuture<Result<Vec<dolphin_domain::ArtworkImageOption>, BackendError>> {
         let query = query.to_string();
         self.bridge(move |inner| async move {
             let api_key = {
@@ -572,10 +581,11 @@ impl LauncherBackend for LinuxBackend {
                 let trimmed = guard.global.steamgriddb_api_key.trim().to_string();
                 (!trimmed.is_empty()).then_some(trimmed)
             };
-            dolphin_local_game::search_artwork_images(
+            dolphin_local_game::search_artwork_images_by_provider(
                 &inner.http,
                 &query,
                 kind,
+                provider,
                 api_key.as_deref(),
                 &dolphin_local_game::ArtworkSearchEndpoints::default(),
             )

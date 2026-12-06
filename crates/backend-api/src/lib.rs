@@ -8,11 +8,11 @@ use std::future::Future;
 use std::pin::Pin;
 
 use dolphin_domain::{
-    AppUpdateStatus, ArtworkCandidate, ArtworkImageOption, ArtworkSearchKind, BackendError,
-    BackendEvent, BootstrapSnapshot, CreateInstallRequest, ExternalTarget, GameAction,
-    GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId, InstallSettingPatch,
-    NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo, UninstallOptions,
-    VerifyScope,
+    AppUpdateStatus, ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind,
+    BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, ExternalTarget,
+    GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
+    InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
+    UninstallOptions, VerifyScope,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -121,6 +121,15 @@ pub trait LauncherBackend: Send + Sync {
         _kind: ArtworkSearchKind,
     ) -> BackendFuture<Result<Vec<ArtworkImageOption>, BackendError>> {
         Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+    fn search_artwork_images_with_provider(
+        &self,
+        query: &str,
+        kind: ArtworkSearchKind,
+        provider: Option<ArtworkProviderKind>,
+    ) -> BackendFuture<Result<Vec<ArtworkImageOption>, BackendError>> {
+        let _ = provider;
+        self.search_artwork_images(query, kind)
     }
     fn fetch_artwork_preview(&self, _url: &str) -> BackendFuture<Result<String, BackendError>> {
         Box::pin(std::future::ready(Err(BackendError::Runtime(

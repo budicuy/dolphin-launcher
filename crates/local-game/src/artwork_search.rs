@@ -183,7 +183,55 @@ pub async fn search_artwork_images(
     steamgriddb_api_key: Option<&str>,
     endpoints: &ArtworkSearchEndpoints,
 ) -> Result<Vec<ArtworkImageOption>, BackendError> {
+    search_artwork_images_by_provider(http, query, kind, None, steamgriddb_api_key, endpoints).await
+}
+
+/// Searches selectable icon or background image options, optionally filtered to a single provider.
+///
+/// - `provider == None`: preserves legacy merged behavior (Steam Store + graceful SteamGridDB).
+/// - `provider == Some(ArtworkProviderKind::SteamStore)`: queries Steam Store only.
+/// - `provider == Some(ArtworkProviderKind::SteamGridDb)`: requires an API key and propagates
+///   SteamGridDB auth (401/403) and network/rate-limit (429) errors without leaking the key.
+pub async fn search_artwork_images_by_provider(
+    http: &reqwest::Client,
+    query: &str,
+    kind: ArtworkSearchKind,
+    provider: Option<ArtworkProviderKind>,
+    steamgriddb_api_key: Option<&str>,
+    endpoints: &ArtworkSearchEndpoints,
+) -> Result<Vec<ArtworkImageOption>, BackendError> {
     let trimmed = query.trim();
+
+    if provider == Some(ArtworkProviderKind::SteamGridDb) {
+        let Some(key) = normalized_api_key(steamgriddb_api_key) else {
+            return Err(BackendError::Validation(
+                "SteamGridDB API key is required.".into(),
+            ));
+        };
+        if trimmed.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+
+        let sgdb_games = fetch_sgdb_autocomplete_strict(http, trimmed, key, endpoints).await?;
+        let mut options = Vec::new();
+        for game in sgdb_games.into_iter().take(MAX_SGDB_IMAGE_GAMES) {
+            let media = fetch_sgdb_media_strict(http, game.id, kind, key, endpoints).await?;
+            for item in media.into_iter().take(MAX_SGDB_IMAGES_PER_GAME) {
+                let thumb = item
+                    .thumb
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| item.url.clone());
+                options.push(ArtworkImageOption {
+                    source: ArtworkProviderKind::SteamGridDb,
+                    image_url: item.url,
+                    thumbnail_url: thumb,
+                    label: format!("{} (SteamGridDB)", game.name),
+                });
+            }
+        }
+        return Ok(options);
+    }
+
     if trimmed.chars().count() < 2 {
         return Ok(Vec::new());
     }
@@ -284,7 +332,8 @@ pub async fn search_artwork_images(
         }
     }
 
-    if let Some(key) = normalized_api_key(steamgriddb_api_key)
+    if provider.is_none()
+        && let Some(key) = normalized_api_key(steamgriddb_api_key)
         && let Some(sgdb_games) = fetch_sgdb_autocomplete(http, trimmed, key, endpoints).await
     {
         for game in sgdb_games.into_iter().take(MAX_SGDB_IMAGE_GAMES) {
@@ -372,12 +421,25 @@ async fn fetch_steam_appdetails_media(
     env.data
 }
 
-async fn fetch_sgdb_autocomplete(
+fn map_sgdb_http_error(status: reqwest::StatusCode) -> BackendError {
+    match status.as_u16() {
+        401 | 403 => BackendError::Validation(
+            "SteamGridDB API key is invalid or unauthorized. Please check your key in Settings."
+                .into(),
+        ),
+        429 => BackendError::Network(
+            "SteamGridDB rate limit reached. Please try again shortly.".into(),
+        ),
+        _ => BackendError::Network(format!("SteamGridDB returned HTTP {status}")),
+    }
+}
+
+async fn fetch_sgdb_autocomplete_strict(
     http: &reqwest::Client,
     query: &str,
     api_key: &str,
     endpoints: &ArtworkSearchEndpoints,
-) -> Option<Vec<SgdbGameItem>> {
+) -> Result<Vec<SgdbGameItem>, BackendError> {
     let base = endpoints.steamgriddb_base.trim_end_matches('/');
     let encoded = percent_encode_component(query);
     let url = format!("{base}/api/v2/search/autocomplete/{encoded}");
@@ -388,26 +450,31 @@ async fn fetch_sgdb_autocomplete(
         .timeout(SGDB_TIMEOUT)
         .send()
         .await
-        .ok()?;
+        .map_err(|err| BackendError::Network(format!("SteamGridDB search failed: {err}")))?;
 
     if !resp.status().is_success() {
-        return None;
+        return Err(map_sgdb_http_error(resp.status()));
     }
 
-    let parsed: SgdbAutocompleteResponse = resp.json().await.ok()?;
+    let parsed: SgdbAutocompleteResponse = resp
+        .json()
+        .await
+        .map_err(|err| BackendError::Network(format!("Invalid SteamGridDB response: {err}")))?;
     if !parsed.success {
-        return None;
+        return Err(BackendError::Network(
+            "SteamGridDB search returned an unsuccessful response.".into(),
+        ));
     }
-    Some(parsed.data)
+    Ok(parsed.data)
 }
 
-async fn fetch_sgdb_media(
+async fn fetch_sgdb_media_strict(
     http: &reqwest::Client,
     game_id: u64,
     kind: ArtworkSearchKind,
     api_key: &str,
     endpoints: &ArtworkSearchEndpoints,
-) -> Option<Vec<SgdbMediaItem>> {
+) -> Result<Vec<SgdbMediaItem>, BackendError> {
     let base = endpoints.steamgriddb_base.trim_end_matches('/');
     let endpoint = match kind {
         ArtworkSearchKind::Icon => "icons",
@@ -421,17 +488,45 @@ async fn fetch_sgdb_media(
         .timeout(SGDB_TIMEOUT)
         .send()
         .await
-        .ok()?;
+        .map_err(|err| BackendError::Network(format!("SteamGridDB media fetch failed: {err}")))?;
 
     if !resp.status().is_success() {
-        return None;
+        return Err(map_sgdb_http_error(resp.status()));
     }
 
-    let parsed: SgdbMediaResponse = resp.json().await.ok()?;
+    let parsed: SgdbMediaResponse = resp
+        .json()
+        .await
+        .map_err(|err| BackendError::Network(format!("Invalid SteamGridDB response: {err}")))?;
     if !parsed.success {
-        return None;
+        return Err(BackendError::Network(
+            "SteamGridDB media fetch returned an unsuccessful response.".into(),
+        ));
     }
-    Some(parsed.data)
+    Ok(parsed.data)
+}
+
+async fn fetch_sgdb_autocomplete(
+    http: &reqwest::Client,
+    query: &str,
+    api_key: &str,
+    endpoints: &ArtworkSearchEndpoints,
+) -> Option<Vec<SgdbGameItem>> {
+    fetch_sgdb_autocomplete_strict(http, query, api_key, endpoints)
+        .await
+        .ok()
+}
+
+async fn fetch_sgdb_media(
+    http: &reqwest::Client,
+    game_id: u64,
+    kind: ArtworkSearchKind,
+    api_key: &str,
+    endpoints: &ArtworkSearchEndpoints,
+) -> Option<Vec<SgdbMediaItem>> {
+    fetch_sgdb_media_strict(http, game_id, kind, api_key, endpoints)
+        .await
+        .ok()
 }
 
 fn percent_encode_component(input: &str) -> String {
