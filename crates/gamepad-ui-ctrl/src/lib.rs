@@ -31,16 +31,18 @@ pub enum GamepadDetailTab {
     Compatibility,
     Shader,
     Manage,
+    Appearance,
     Uninstall,
 }
 
 impl GamepadDetailTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Overview,
         Self::Launch,
         Self::Compatibility,
         Self::Shader,
         Self::Manage,
+        Self::Appearance,
         Self::Uninstall,
     ];
 
@@ -51,6 +53,7 @@ impl GamepadDetailTab {
             Self::Compatibility => "COMPATIBILITY",
             Self::Shader => "SHADER",
             Self::Manage => "MANAGE",
+            Self::Appearance => "APPEARANCE",
             Self::Uninstall => "UNINSTALL",
         }
     }
@@ -585,7 +588,59 @@ mod tests {
     }
 
     #[test]
-    fn detail_morph_lifecycle_and_six_tab_switching() {
+    fn detail_tab_all_includes_appearance_between_manage_and_uninstall() {
+        assert_eq!(GamepadDetailTab::ALL.len(), 7);
+        assert_eq!(
+            GamepadDetailTab::ALL,
+            [
+                GamepadDetailTab::Overview,
+                GamepadDetailTab::Launch,
+                GamepadDetailTab::Compatibility,
+                GamepadDetailTab::Shader,
+                GamepadDetailTab::Manage,
+                GamepadDetailTab::Appearance,
+                GamepadDetailTab::Uninstall,
+            ]
+        );
+        assert_eq!(GamepadDetailTab::Appearance.label(), "APPEARANCE");
+
+        // Verify stepping through GamepadDetailTab::ALL via D-Pad Right/Left + set_detail_tab
+        // traverses Manage -> Appearance -> Uninstall and back Uninstall -> Appearance -> Manage.
+        let mut ctrl = GamepadUiController::new();
+        ctrl.enter_detail(3);
+        ctrl.finish_morph_animation();
+        assert_eq!(ctrl.set_detail_tab(GamepadDetailTab::Manage), Some(UiSfxKind::Move));
+
+        let step = |ctrl: &mut GamepadUiController, dir: Direction| {
+            let res = ctrl.handle_command(GamepadCommand::Navigate(dir), 3, false);
+            assert_eq!(res.effect, GamepadUiEffect::DetailInput(GamepadCommand::Navigate(dir)));
+            let idx = GamepadDetailTab::ALL
+                .iter()
+                .position(|&t| t == ctrl.active_detail_tab())
+                .unwrap();
+            let next_idx = match dir {
+                Direction::Right => (idx + 1).min(GamepadDetailTab::ALL.len() - 1),
+                Direction::Left => idx.saturating_sub(1),
+                _ => idx,
+            };
+            ctrl.set_detail_tab(GamepadDetailTab::ALL[next_idx])
+        };
+
+        assert_eq!(step(&mut ctrl, Direction::Right), Some(UiSfxKind::Move));
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Appearance);
+
+        assert_eq!(step(&mut ctrl, Direction::Right), Some(UiSfxKind::Move));
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Uninstall);
+
+        assert_eq!(step(&mut ctrl, Direction::Left), Some(UiSfxKind::Move));
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Appearance);
+
+        assert_eq!(step(&mut ctrl, Direction::Left), Some(UiSfxKind::Move));
+        assert_eq!(ctrl.active_detail_tab(), GamepadDetailTab::Manage);
+    }
+
+    #[test]
+    fn detail_morph_lifecycle_and_seven_tab_switching() {
         let mut ctrl = GamepadUiController::new();
         let res = ctrl.handle_command(GamepadCommand::Confirm, 3, false);
         assert_eq!(res.effect, GamepadUiEffect::EnterDetail { card_idx: 0 });
@@ -601,6 +656,7 @@ mod tests {
             GamepadDetailTab::Compatibility,
             GamepadDetailTab::Shader,
             GamepadDetailTab::Manage,
+            GamepadDetailTab::Appearance,
             GamepadDetailTab::Uninstall,
             GamepadDetailTab::Overview,
         ] {
