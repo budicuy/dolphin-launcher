@@ -10,7 +10,7 @@ use gpui::{
     Styled, Window, div,
 };
 use dolphin_backend_api::LauncherBackend;
-use dolphin_domain::{ActivePopup, InstallId, MainView};
+use dolphin_domain::{InstallId, MainView};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::ThemeExt;
@@ -59,7 +59,6 @@ pub struct Sidebar {
     navigation: Entity<NavigationEntity>,
     install_context_menu: Entity<InstallContextMenu>,
     library_btn_tooltip: Entity<TooltipWrapper>,
-    add_local_btn_tooltip: Entity<TooltipWrapper>,
     card_tooltips: HashMap<String, Entity<TooltipWrapper>>,
 }
 
@@ -155,69 +154,12 @@ impl Sidebar {
             .placement(TooltipPlacement::Right)
         });
 
-        let nav_for_add_btn = navigation.clone();
-        let add_local_btn_tooltip = cx.new(|_| {
-            TooltipWrapper::new(
-                move |_, cx| {
-                    let t = *cx.tokens();
-                    let nav_click = nav_for_add_btn.clone();
-                    div()
-                        .id("sidebar_add_local_game_btn")
-                        .size(t.scale.sidebar_item_size())
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(t.radius.md)
-                        .bg(t.colors.bg_surface)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .cursor_pointer()
-                        .hover(|s| {
-                            s.bg(t.colors.bg_surface_hover)
-                                .border_color(t.colors.border_focus)
-                        })
-                        .child(
-                            div()
-                                .relative()
-                                .size(t.scale.icon_md())
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .w(t.scale.icon_md())
-                                        .h(t.scale.pixels(2.0))
-                                        .rounded(t.radius.full)
-                                        .bg(t.colors.text_primary),
-                                )
-                                .child(
-                                    div()
-                                        .absolute()
-                                        .w(t.scale.pixels(2.0))
-                                        .h(t.scale.icon_md())
-                                        .rounded(t.radius.full)
-                                        .bg(t.colors.text_primary),
-                                ),
-                        )
-                        .on_click(move |_, _, cx| {
-                            crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                            NavigationEntity::update_and_notify(&nav_click, cx, |nav| {
-                                nav.open_popup(ActivePopup::AddLocalGame);
-                            });
-                        })
-                },
-                "Add Local Game",
-            )
-            .placement(TooltipPlacement::Right)
-        });
-
         let mut sidebar = Self {
             backend,
             library: library.clone(),
             navigation: navigation.clone(),
             install_context_menu,
             library_btn_tooltip,
-            add_local_btn_tooltip,
             card_tooltips: HashMap::new(),
         };
 
@@ -240,7 +182,6 @@ impl Sidebar {
 
         cx.observe_global::<DesignTokens>(|this, cx| {
             this.library_btn_tooltip.update(cx, |_, cx| cx.notify());
-            this.add_local_btn_tooltip.update(cx, |_, cx| cx.notify());
             for tip in this.card_tooltips.values() {
                 tip.update(cx, |_, cx| cx.notify());
             }
@@ -561,12 +502,6 @@ impl Render for Sidebar {
             .flex_shrink_0()
             .bg(t.colors.border_divider);
 
-        let bottom_divider = div()
-            .w(t.scale.sidebar_item_size())
-            .h(t.scale.border_thin())
-            .flex_shrink_0()
-            .bg(t.colors.border_divider);
-
         let mut cards_container = div()
             .id("sidebar_game_list")
             .flex_1()
@@ -590,8 +525,6 @@ impl Render for Sidebar {
         rail.child(self.library_btn_tooltip.clone())
             .child(top_divider)
             .child(cards_container)
-            .child(bottom_divider)
-            .child(self.add_local_btn_tooltip.clone())
     }
 }
 
