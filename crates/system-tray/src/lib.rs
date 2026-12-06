@@ -1,6 +1,7 @@
 //! Pure headless After Launch lifecycle controller and lightweight `ksni` System Tray
 //! supervisor process (zero GPUI).
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::Mutex;
@@ -8,8 +9,8 @@ use std::time::Duration;
 
 use dolphin_domain::{AfterLaunchAction, RunningState};
 use dolphin_game_launcher::{
-    find_primary_session_pid, is_pid_alive_non_zombie, is_session_alive,
-    terminate_session_processes, PersistedSessionInfo, TrackedChildExitMonitor,
+    find_primary_session_pid, is_pid_alive_non_zombie, load_all_live_sessions,
+    terminate_session_processes_with_options, PersistedSessionInfo, TrackedChildExitMonitor,
 };
 use dolphin_storage::LinuxDirs;
 use ksni::blocking::TrayMethods;
@@ -33,6 +34,42 @@ pub const ENV_SKIP_TRAY_SESSION_TOKEN: &str = "DOLPHIN_SKIP_TRAY_SESSION_TOKEN";
 /// Environment flag set by the tray supervisor when respawning the GPUI UI child after
 /// `EXIT_HIDE_TO_TRAY`, distinguishing tray reopens from the initial cold launch.
 pub const ENV_TRAY_REOPEN: &str = "DOLPHIN_TRAY_REOPEN";
+
+/// Returns `true` when every non-empty token in comma-separated `active_tokens` is contained
+/// in comma-separated `skip_tokens`.
+pub fn all_active_tokens_skipped(skip_tokens: &str, active_tokens: &str) -> bool {
+    let skip_set: HashSet<&str> = skip_tokens
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if skip_set.is_empty() {
+        return false;
+    }
+    let mut saw_active = false;
+    for tok in active_tokens.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        saw_active = true;
+        if !skip_set.contains(tok) {
+            return false;
+        }
+    }
+    saw_active
+}
+
+/// Joins all non-empty session tokens from `sessions` into a deterministic comma-separated string.
+pub fn join_session_tokens(sessions: &[(PathBuf, PersistedSessionInfo)]) -> Option<String> {
+    let mut tokens: Vec<&str> = sessions
+        .iter()
+        .map(|(_, info)| info.session_token.as_str().trim())
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return None;
+    }
+    tokens.sort_unstable();
+    tokens.dedup();
+    Some(tokens.join(","))
+}
 
 fn parse_env_truthy(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_some_and(|v| !v.is_empty() && v != "0")
@@ -103,9 +140,19 @@ impl AfterLaunchController {
         self.skip_tray_session_token = token.filter(|s| !s.is_empty());
     }
 
-    /// Returns the currently skipped active-session token, if any.
+    /// Returns the currently skipped active-session token(s), if any.
     pub fn skip_tray_session_token(&self) -> Option<&str> {
         self.skip_tray_session_token.as_deref()
+    }
+
+    /// Returns `true` when `active_session_token` (single or comma-separated) is already covered
+    /// by the current `skip_tray_session_token` guard.
+    pub fn is_active_token_skipped(&self, active_session_token: Option<&str>) -> bool {
+        match (&self.skip_tray_session_token, active_session_token) {
+            (Some(skip), Some(active)) => all_active_tokens_skipped(skip, active),
+            (Some(_), None) => true,
+            (None, _) => false,
+        }
     }
 
     /// Returns whether the launcher window is currently open.
@@ -177,12 +224,7 @@ impl AfterLaunchController {
             && self.window_open
             && !has_active_downloads
         {
-            let skip_current = match (&self.skip_tray_session_token, active_session_token) {
-                (Some(skip), Some(active)) => skip == active,
-                (Some(_), None) => true,
-                (None, _) => false,
-            };
-            if skip_current {
+            if self.is_active_token_skipped(active_session_token) {
                 return AfterLaunchEffect::None;
             }
             self.window_open = false;
@@ -403,21 +445,111 @@ fn check_tray_session_active(
     if let Some(mon) = child_monitor.as_mut()
         && mon.poll_session(initial_info)
     {
-        terminate_session_processes(initial_info);
+        terminate_session_processes_with_options(initial_info, false);
         return false;
     }
     true
 }
 
-fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
-    let Some(initial_info) = PersistedSessionInfo::load_from_file(session_file) else {
-        return TrayStandbyOutcome::RespawnUi { skip_token: None };
-    };
-    let mut tracked_pid = find_primary_session_pid(&initial_info);
-    if tracked_pid.is_none() {
-        PersistedSessionInfo::remove_file(session_file);
+struct TrackedTraySession {
+    info: PersistedSessionInfo,
+    tracked_pid: Option<u32>,
+    child_monitor: Option<TrackedChildExitMonitor>,
+}
+
+impl TrackedTraySession {
+    fn from_info(info: PersistedSessionInfo) -> Self {
+        let tracked_pid = find_primary_session_pid(&info);
+        let child_monitor = info
+            .tracked_child_exe
+            .as_deref()
+            .map(|exe| TrackedChildExitMonitor::new(exe, 3));
+        Self {
+            info,
+            tracked_pid,
+            child_monitor,
+        }
+    }
+}
+
+fn kill_wineserver_for_prefix(proton_path: &Path, wineprefix: &Path) {
+    if proton_path.as_os_str().is_empty() || wineprefix.as_os_str().is_empty() {
+        return;
+    }
+    for rel in ["files/bin/wineserver", "dist/bin/wineserver"] {
+        let wineserver = proton_path.join(rel);
+        if wineserver.exists() {
+            let _ = std::process::Command::new(wineserver)
+                .arg("-k")
+                .env("WINEPREFIX", wineprefix)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+            break;
+        }
+    }
+}
+
+fn stop_all_live_sessions(sessions_dir: &Path, legacy_file: &Path) {
+    let sessions = load_all_live_sessions(sessions_dir, legacy_file);
+    for (_, info) in &sessions {
+        terminate_session_processes_with_options(info, false);
+    }
+    let mut killed_prefixes = HashSet::new();
+    for (_, info) in &sessions {
+        if !info.wineprefix.as_os_str().is_empty()
+            && killed_prefixes.insert(info.wineprefix.clone())
+        {
+            kill_wineserver_for_prefix(&info.proton_path, &info.wineprefix);
+        }
+    }
+    for (path, _) in &sessions {
+        PersistedSessionInfo::remove_file(path);
+    }
+    PersistedSessionInfo::remove_file(legacy_file);
+}
+
+fn poll_tray_sessions(
+    sessions_dir: &Path,
+    legacy_file: &Path,
+    tracked: &mut HashMap<PathBuf, TrackedTraySession>,
+) -> bool {
+    let mut dead_paths = Vec::new();
+    for (path, entry) in tracked.iter_mut() {
+        if !check_tray_session_active(
+            path,
+            &entry.info,
+            &mut entry.tracked_pid,
+            &mut entry.child_monitor,
+        ) {
+            dead_paths.push(path.clone());
+        }
+    }
+    for path in dead_paths {
+        tracked.remove(&path);
+        PersistedSessionInfo::remove_file(&path);
+    }
+    if !tracked.is_empty() {
+        return true;
+    }
+    let refreshed = load_all_live_sessions(sessions_dir, legacy_file);
+    for (path, info) in refreshed {
+        tracked.insert(path, TrackedTraySession::from_info(info));
+    }
+    !tracked.is_empty()
+}
+
+fn wait_in_tray_until_restore(sessions_dir: &Path, legacy_file: &Path) -> TrayStandbyOutcome {
+    let initial_sessions = load_all_live_sessions(sessions_dir, legacy_file);
+    if initial_sessions.is_empty() {
         return TrayStandbyOutcome::RespawnUi { skip_token: None };
     }
+
+    let mut tracked: HashMap<PathBuf, TrackedTraySession> = initial_sessions
+        .into_iter()
+        .map(|(path, info)| (path, TrackedTraySession::from_info(info)))
+        .collect();
 
     let (tx, rx) = mpsc::channel::<TrayCommand>();
     let tray = DolphinTray::new(tx, true, build_tray_icon_pixmap());
@@ -429,57 +561,32 @@ fn wait_in_tray_until_restore(session_file: &Path) -> TrayStandbyOutcome {
         }
     };
 
-    let mut child_monitor = initial_info
-        .tracked_child_exe
-        .as_deref()
-        .map(|exe| TrackedChildExitMonitor::new(exe, 3));
-
     let poll_interval = Duration::from_millis(1000);
-    let mut is_active_tick = || -> bool {
-        check_tray_session_active(
-            session_file,
-            &initial_info,
-            &mut tracked_pid,
-            &mut child_monitor,
-        )
-    };
 
     let outcome = loop {
         match rx.recv_timeout(poll_interval) {
             Ok(TrayCommand::ShowLauncher) => {
-                let skip_token = PersistedSessionInfo::load_from_file(session_file)
-                    .filter(is_session_alive)
-                    .map(|info| info.session_token);
-                if skip_token.is_none() {
-                    PersistedSessionInfo::remove_file(session_file);
-                }
+                let live = load_all_live_sessions(sessions_dir, legacy_file);
+                let skip_token = join_session_tokens(&live);
                 break TrayStandbyOutcome::RespawnUi { skip_token };
             }
             Ok(TrayCommand::StopGame) => {
-                if let Some(info) = PersistedSessionInfo::load_from_file(session_file) {
-                    terminate_session_processes(&info);
-                }
-                PersistedSessionInfo::remove_file(session_file);
+                stop_all_live_sessions(sessions_dir, legacy_file);
                 break TrayStandbyOutcome::RespawnUi { skip_token: None };
             }
             Ok(TrayCommand::Quit) => {
-                if let Some(info) = PersistedSessionInfo::load_from_file(session_file) {
-                    terminate_session_processes(&info);
-                }
-                PersistedSessionInfo::remove_file(session_file);
+                stop_all_live_sessions(sessions_dir, legacy_file);
                 break TrayStandbyOutcome::Quit(0);
             }
             Err(RecvTimeoutError::Timeout) => {
-                if !is_active_tick() {
-                    PersistedSessionInfo::remove_file(session_file);
+                if !poll_tray_sessions(sessions_dir, legacy_file, &mut tracked) {
                     break TrayStandbyOutcome::RespawnUi { skip_token: None };
                 }
             }
             Err(RecvTimeoutError::Disconnected) => {
                 loop {
                     std::thread::sleep(poll_interval);
-                    if !is_active_tick() {
-                        PersistedSessionInfo::remove_file(session_file);
+                    if !poll_tray_sessions(sessions_dir, legacy_file, &mut tracked) {
                         break;
                     }
                 }
@@ -533,7 +640,9 @@ pub fn run_tray_supervisor() -> i32 {
         }
     };
     let orig_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-    let session_file = LinuxDirs::resolve_from_env().active_session_file();
+    let dirs = LinuxDirs::resolve_from_env();
+    let sessions_dir = dirs.active_sessions_dir();
+    let legacy_session_file = dirs.active_session_file();
     let mut skip_token_for_next_child: Option<String> = None;
     let mut is_tray_reopen = false;
 
@@ -559,7 +668,7 @@ pub fn run_tray_supervisor() -> i32 {
         };
 
         if status.code() == Some(EXIT_HIDE_TO_TRAY) {
-            match wait_in_tray_until_restore(&session_file) {
+            match wait_in_tray_until_restore(&sessions_dir, &legacy_session_file) {
                 TrayStandbyOutcome::RespawnUi { skip_token } => {
                     skip_token_for_next_child = skip_token;
                     is_tray_reopen = true;
@@ -966,5 +1075,122 @@ mod tests {
             torn_down,
             "tray active tick should tear down background parent after tracked child exits"
         );
+    }
+
+    #[test]
+    fn after_launch_controller_handles_comma_separated_multi_session_skip_tokens() {
+        let mut ctrl = AfterLaunchController::new_with_skip_token(
+            true,
+            Some("tok-a,tok-b".to_string()),
+        );
+        assert!(ctrl.is_active_token_skipped(Some("tok-a,tok-b")));
+        assert!(ctrl.is_active_token_skipped(Some("tok-b,tok-a")));
+        assert!(ctrl.is_active_token_skipped(Some("tok-a")));
+        assert!(!ctrl.is_active_token_skipped(Some("tok-a,tok-c")));
+
+        // Reopening while both tok-a and tok-b are running must not auto-hide.
+        assert_eq!(
+            ctrl.sync_session_with_token(
+                RunningState::Running,
+                AfterLaunchAction::SystemTray,
+                Some("tok-b,tok-a"),
+            ),
+            AfterLaunchEffect::None
+        );
+        assert!(ctrl.is_window_open());
+
+        // Reset to Idle then transition back with a brand new session token -> hides to tray.
+        assert_eq!(
+            ctrl.sync_session(RunningState::Idle, AfterLaunchAction::SystemTray),
+            AfterLaunchEffect::None
+        );
+        assert_eq!(
+            ctrl.sync_session_with_token(
+                RunningState::Running,
+                AfterLaunchAction::SystemTray,
+                Some("tok-c"),
+            ),
+            AfterLaunchEffect::HideToTray
+        );
+        assert!(!ctrl.is_window_open());
+    }
+
+    #[test]
+    fn poll_tray_sessions_and_stop_all_handle_multiple_live_sessions() {
+        use std::process::{Command, Stdio};
+
+        let test_dir = std::env::temp_dir().join(format!(
+            "dolphin-tray-multi-test-{}",
+            std::process::id()
+        ));
+        let sessions_dir = test_dir.join("active-sessions");
+        let legacy_file = test_dir.join("active-session.json");
+        std::fs::create_dir_all(&sessions_dir).expect("create sessions_dir");
+
+        let mut proc_a = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn proc_a");
+        let mut proc_b = Command::new("sh")
+            .args(["-c", "sleep 30"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn proc_b");
+
+        let file_a = sessions_dir.join("game-a.json");
+        let file_b = sessions_dir.join("game-b.json");
+        let shared_pfx = test_dir.join("shared-pfx");
+
+        let info_a = PersistedSessionInfo {
+            install_id: "game-a".to_string(),
+            session_token: "tok-a".to_string(),
+            pgid: Some(proc_a.id()),
+            wineprefix: shared_pfx.clone(),
+            proton_path: PathBuf::new(),
+            executable: PathBuf::from("/runtime/game-a.exe"),
+            tracked_child_exe: None,
+        };
+        let info_b = PersistedSessionInfo {
+            install_id: "game-b".to_string(),
+            session_token: "tok-b".to_string(),
+            pgid: Some(proc_b.id()),
+            wineprefix: shared_pfx,
+            proton_path: PathBuf::new(),
+            executable: PathBuf::from("/runtime/game-b.exe"),
+            tracked_child_exe: None,
+        };
+        info_a.save_to_file(&file_a);
+        info_b.save_to_file(&file_b);
+
+        let live = load_all_live_sessions(&sessions_dir, &legacy_file);
+        assert_eq!(live.len(), 2);
+        assert_eq!(join_session_tokens(&live).as_deref(), Some("tok-a,tok-b"));
+
+        let mut tracked: HashMap<PathBuf, TrackedTraySession> = live
+            .into_iter()
+            .map(|(path, info)| (path, TrackedTraySession::from_info(info)))
+            .collect();
+
+        assert!(poll_tray_sessions(&sessions_dir, &legacy_file, &mut tracked));
+
+        // Kill proc_a; tray must remain active while proc_b is still running.
+        let _ = proc_a.kill();
+        let _ = proc_a.wait();
+        assert!(poll_tray_sessions(&sessions_dir, &legacy_file, &mut tracked));
+        assert!(!file_a.exists());
+        assert!(file_b.exists());
+
+        // Stop all live sessions must terminate proc_b and remove remaining session files.
+        stop_all_live_sessions(&sessions_dir, &legacy_file);
+        let _ = proc_b.wait();
+        assert!(!file_b.exists());
+        assert!(!poll_tray_sessions(&sessions_dir, &legacy_file, &mut tracked));
+
+        let _ = std::fs::remove_dir_all(&test_dir);
     }
 }
