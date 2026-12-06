@@ -2,14 +2,367 @@
 //! per-game AppData detection/cleanup, and prefix metadata scanning.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::io;
+use std::os::unix::fs as unix_fs;
+use std::path::{Component, Path, PathBuf};
 
 use dolphin_domain::{BackendError, PrefixEntryInfo};
-use dolphin_storage::{atomic_write_bytes, calculate_dir_size_bytes, ConfigFileSchema, LinuxDirs};
+use dolphin_storage::{
+    atomic_write_bytes, calculate_dir_size_bytes, normalize_path, sanitize_session_filename,
+    ConfigFileSchema, LinuxDirs,
+};
+
+/// Directory name under `<prefixes_root>` storing persistent per-game symlink overlays.
+pub const OVERLAYS_DIR_NAME: &str = "overlays";
+
+/// Regular file stored at `<overlay_dir>/.overlay-proton-version` (outside `pfx/`) tracking
+/// the last Dolphin-Proton version synced into this overlay.
+pub const OVERLAY_VERSION_MARKER_FILE: &str = ".overlay-proton-version";
 
 /// Returns the shared prefix directory path: `<base_dir>/SHARED`.
 pub fn shared_prefix_path(base_dir: &Path) -> PathBuf {
     base_dir.join("SHARED")
+}
+
+/// Returns `<base_dir>/overlays`.
+pub fn overlays_root_path(base_dir: &Path) -> PathBuf {
+    base_dir.join(OVERLAYS_DIR_NAME)
+}
+
+/// Returns `<base_dir>/overlays/<sanitized_install_id>` (compat data root; effective `WINEPREFIX` is `<dir>/pfx`).
+pub fn game_overlay_prefix_path(base_dir: &Path, install_id: &str) -> PathBuf {
+    overlays_root_path(base_dir).join(sanitize_session_filename(install_id))
+}
+
+fn read_trimmed_nonempty(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Returns `true` when `shared_prefix_dir` is missing its initialized `pfx` structure
+/// (`drive_c` dir, `system.reg`, `user.reg`, `userdef.reg` files) or when `expected_proton_version`
+/// is `Some(v)` (trimmed non-empty) and `<shared_pfx>/.dolphin-proton-version` is missing or differs from `v`.
+pub fn shared_prefix_needs_bootstrap(
+    shared_prefix_dir: &Path,
+    expected_proton_version: Option<&str>,
+) -> bool {
+    let shared_pfx = resolve_effective_wineprefix(shared_prefix_dir);
+    if !shared_pfx.join("drive_c").is_dir()
+        || !shared_pfx.join("system.reg").is_file()
+        || !shared_pfx.join("user.reg").is_file()
+        || !shared_pfx.join("userdef.reg").is_file()
+    {
+        return true;
+    }
+
+    if let Some(expected) = expected_proton_version
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+    {
+        let current = read_trimmed_nonempty(&shared_pfx.join(".dolphin-proton-version"));
+        if current.as_deref() != Some(expected) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn remove_real_dir_symlink_safe(dir: &Path) -> Result<(), BackendError> {
+    let entries = fs::read_dir(dir).map_err(|e| {
+        BackendError::Io(format!("Failed to read directory {}: {e}", dir.display()))
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|e| {
+            BackendError::Io(format!(
+                "Failed to read directory entry in {}: {e}",
+                dir.display()
+            ))
+        })?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| {
+            BackendError::Io(format!(
+                "Failed to inspect metadata for {}: {e}",
+                path.display()
+            ))
+        })?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            fs::remove_file(&path).map_err(|e| {
+                BackendError::Io(format!("Failed to remove {}: {e}", path.display()))
+            })?;
+        } else {
+            remove_real_dir_symlink_safe(&path)?;
+        }
+    }
+    fs::remove_dir(dir).map_err(|e| {
+        BackendError::Io(format!("Failed to remove directory {}: {e}", dir.display()))
+    })?;
+    Ok(())
+}
+
+fn ensure_symlink(link_path: &Path, target: &Path) -> Result<(), BackendError> {
+    match fs::symlink_metadata(link_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                if fs::read_link(link_path).ok().as_deref() == Some(target) {
+                    return Ok(());
+                }
+                fs::remove_file(link_path).map_err(|e| {
+                    BackendError::Io(format!(
+                        "Failed to remove stale symlink {}: {e}",
+                        link_path.display()
+                    ))
+                })?;
+            } else if meta.file_type().is_dir() {
+                remove_real_dir_symlink_safe(link_path)?;
+            } else {
+                fs::remove_file(link_path).map_err(|e| {
+                    BackendError::Io(format!(
+                        "Failed to remove file {} before symlinking: {e}",
+                        link_path.display()
+                    ))
+                })?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(BackendError::Io(format!(
+                "Failed to inspect {}: {e}",
+                link_path.display()
+            )));
+        }
+    }
+
+    unix_fs::symlink(target, link_path).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to create symlink {} -> {}: {e}",
+            link_path.display(),
+            target.display()
+        ))
+    })
+}
+
+/// Ensures `<base_dir>/overlays/<sanitized_install_id>/pfx` exists with valid symlinks pointing
+/// to normalized absolute paths under `<shared_pfx>`.
+///
+/// Returns the effective overlay `WINEPREFIX` path (`<overlay_dir>/pfx`).
+pub fn ensure_game_overlay_prefix(
+    base_dir: &Path,
+    shared_prefix_dir: &Path,
+    install_id: &str,
+) -> Result<PathBuf, BackendError> {
+    let raw_shared_pfx = resolve_effective_wineprefix(shared_prefix_dir);
+    let abs_shared_pfx = std::path::absolute(&raw_shared_pfx).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to resolve absolute path for shared prefix {}: {e}",
+            raw_shared_pfx.display()
+        ))
+    })?;
+    let shared_pfx = normalize_path(&abs_shared_pfx);
+    let shared_drive_c = shared_pfx.join("drive_c");
+    if !shared_drive_c.is_dir() {
+        return Err(BackendError::Validation(format!(
+            "Shared Wine prefix is not initialized: missing drive_c at {}",
+            shared_drive_c.display()
+        )));
+    }
+
+    let overlay_dir = game_overlay_prefix_path(base_dir, install_id);
+    let overlay_pfx = overlay_dir.join("pfx");
+    let dosdevices_dir = overlay_pfx.join("dosdevices");
+    fs::create_dir_all(&dosdevices_dir).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to create overlay prefix directory {}: {e}",
+            dosdevices_dir.display()
+        ))
+    })?;
+
+    ensure_symlink(&overlay_pfx.join("drive_c"), &shared_drive_c)?;
+    ensure_symlink(&dosdevices_dir.join("c:"), Path::new("../drive_c"))?;
+    ensure_symlink(&dosdevices_dir.join("z:"), Path::new("/"))?;
+
+    // Optional metadata files: never create dangling symlinks, and always restore regular files to symlinks.
+    for meta_name in [".dolphin-proton-version", ".update-timestamp"] {
+        let src = shared_pfx.join(meta_name);
+        let dst = overlay_pfx.join(meta_name);
+        if src.is_file() {
+            ensure_symlink(&dst, &src)?;
+        } else if fs::symlink_metadata(&dst).is_ok_and(|m| m.file_type().is_symlink()) {
+            fs::remove_file(&dst).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to remove dangling metadata symlink {}: {e}",
+                    dst.display()
+                ))
+            })?;
+        }
+    }
+
+    let shared_version = read_trimmed_nonempty(&shared_pfx.join(".dolphin-proton-version"));
+    let marker_path = overlay_dir.join(OVERLAY_VERSION_MARKER_FILE);
+    let overlay_marker = read_trimmed_nonempty(&marker_path);
+    let proton_upgraded = match (&shared_version, &overlay_marker) {
+        (Some(sv), Some(mv)) => sv != mv,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+
+    // Registry files: preserve Wine CoW regular files for user.reg & userdef.reg;
+    // refresh system.reg regular file only when a Proton upgrade is detected.
+    for reg_name in ["system.reg", "user.reg", "userdef.reg"] {
+        let src = shared_pfx.join(reg_name);
+        let dst = overlay_pfx.join(reg_name);
+        if !src.is_file() {
+            continue;
+        }
+        match fs::symlink_metadata(&dst) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                ensure_symlink(&dst, &src)?;
+            }
+            Err(e) => {
+                return Err(BackendError::Io(format!(
+                    "Failed to inspect registry file {}: {e}",
+                    dst.display()
+                )));
+            }
+            Ok(meta) if meta.file_type().is_symlink() => {
+                ensure_symlink(&dst, &src)?;
+            }
+            Ok(meta) if meta.file_type().is_file() => {
+                if reg_name == "system.reg" && proton_upgraded {
+                    ensure_symlink(&dst, &src)?;
+                }
+            }
+            Ok(_) => {
+                ensure_symlink(&dst, &src)?;
+            }
+        }
+    }
+
+    if let Some(ver) = shared_version.as_deref()
+        && overlay_marker.as_deref() != Some(ver)
+    {
+        atomic_write_bytes(&marker_path, ver.as_bytes()).map_err(|e| {
+            BackendError::Io(format!(
+                "Failed to write overlay Proton version marker {}: {e}",
+                marker_path.display()
+            ))
+        })?;
+    }
+
+    Ok(overlay_pfx)
+}
+
+fn has_parent_dir_component(path: &Path) -> bool {
+    path.components().any(|c| matches!(c, Component::ParentDir))
+}
+
+fn validate_safe_removal_path(path: &Path, label: &str) -> Result<PathBuf, BackendError> {
+    if path.as_os_str().is_empty() || has_parent_dir_component(path) {
+        return Err(BackendError::Validation(format!(
+            "Unsafe {label} path rejected: {}",
+            path.display()
+        )));
+    }
+    let normalized = normalize_path(path);
+    let normal_depth = normalized
+        .components()
+        .filter(|c| matches!(c, Component::Normal(_)))
+        .count();
+    if normalized == Path::new("/") || normalized == Path::new(".") || normal_depth < 2 {
+        return Err(BackendError::Validation(format!(
+            "Refusing symlink-safe removal on shallow or root {label} path: {}",
+            normalized.display()
+        )));
+    }
+    Ok(normalized)
+}
+
+/// Recursively deletes `target` without ever following symlinks (inspects `fs::symlink_metadata`
+/// on `target` itself and every descendant). Refuses removal unless `target` is either
+/// `root_guard` itself (when `allow_root_itself == true`) or a direct child of `root_guard`,
+/// and passes safe-path validation (non-root, depth >= 2, no `..`).
+///
+/// Returns `Ok(true)` if removed, `Ok(false)` if `target` did not exist.
+pub fn remove_dir_symlink_safe(
+    root_guard: &Path,
+    target: &Path,
+    allow_root_itself: bool,
+) -> Result<bool, BackendError> {
+    let norm_root = validate_safe_removal_path(root_guard, "root_guard")?;
+    let norm_target = validate_safe_removal_path(target, "target")?;
+
+    if norm_target == norm_root {
+        if !allow_root_itself {
+            return Err(BackendError::Validation(format!(
+                "Refusing to remove root guard directory directly: {}",
+                norm_target.display()
+            )));
+        }
+    } else {
+        if norm_target.parent() != Some(norm_root.as_path()) {
+            return Err(BackendError::Validation(format!(
+                "Refusing to remove target {} outside root guard {}",
+                norm_target.display(),
+                norm_root.display()
+            )));
+        }
+        match fs::symlink_metadata(root_guard) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => {
+                return Err(BackendError::Io(format!(
+                    "Failed to inspect root guard {}: {e}",
+                    root_guard.display()
+                )));
+            }
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(BackendError::Validation(format!(
+                    "Refusing to traverse symlinked root guard {}",
+                    root_guard.display()
+                )));
+            }
+            Ok(meta) if !meta.file_type().is_dir() => return Ok(false),
+            Ok(_) => {}
+        }
+    }
+
+    let meta = match fs::symlink_metadata(target) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => {
+            return Err(BackendError::Io(format!(
+                "Failed to inspect target {}: {e}",
+                target.display()
+            )));
+        }
+    };
+
+    if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+        fs::remove_file(target).map_err(|e| {
+            BackendError::Io(format!("Failed to remove {}: {e}", target.display()))
+        })?;
+        return Ok(true);
+    }
+
+    remove_real_dir_symlink_safe(target)?;
+    Ok(true)
+}
+
+/// Safely removes `<base_dir>/overlays/<sanitized_install_id>` without following symlinks.
+pub fn remove_game_overlay_prefix(
+    base_dir: &Path,
+    install_id: &str,
+) -> Result<bool, BackendError> {
+    let root = overlays_root_path(base_dir);
+    let target = game_overlay_prefix_path(base_dir, install_id);
+    remove_dir_symlink_safe(&root, &target, false)
+}
+
+/// Safely removes `<base_dir>/overlays` and all per-game overlays inside it without following symlinks.
+pub fn remove_all_overlay_prefixes(base_dir: &Path) -> Result<bool, BackendError> {
+    let root = overlays_root_path(base_dir);
+    remove_dir_symlink_safe(&root, &root, true)
 }
 
 /// Resolves the actual WINEPREFIX directory.
@@ -47,6 +400,9 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 continue;
             };
+            if name.eq_ignore_ascii_case(OVERLAYS_DIR_NAME) {
+                continue;
+            }
             let path_str = path.to_string_lossy().to_string();
             let used_by_install_ids: Vec<String> = schema
                 .installs
