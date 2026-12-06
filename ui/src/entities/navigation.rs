@@ -6,26 +6,29 @@ pub use dolphin_app_state::NavigationState;
 
 /// GPUI entity wrapper for [`NavigationState`].
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct NavigationEntity(pub NavigationState);
+pub struct NavigationEntity {
+    pub state: NavigationState,
+    pending_open_steamgriddb_settings: bool,
+}
 
 impl Deref for NavigationEntity {
     type Target = NavigationState;
 
     fn deref(&self) -> &Self::Target {
-        &self.0
+        &self.state
     }
 }
 
 impl DerefMut for NavigationEntity {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0
+        &mut self.state
     }
 }
 
 impl NavigationEntity {
     /// Creates a new navigation entity initialized to default.
     pub fn new() -> Self {
-        Self(NavigationState::default())
+        Self::default()
     }
 
     /// Mutates navigation state and notifies observers immediately.
@@ -42,6 +45,31 @@ impl NavigationEntity {
 
     /// Dismisses top layer delegating to inner state.
     pub fn dismiss_top_layer(&mut self) -> bool {
-        self.0.dismiss_top_layer()
+        self.state.dismiss_top_layer()
+    }
+
+    /// Requests a one-shot deep-link to Settings → General & UI → SteamGridDB API Key.
+    pub fn request_open_steamgriddb_settings(&mut self) {
+        self.pending_open_steamgriddb_settings = true;
+    }
+
+    /// Consumes the pending SteamGridDB Settings deep-link request (one-shot).
+    pub fn take_open_steamgriddb_settings(&mut self) -> bool {
+        std::mem::take(&mut self.pending_open_steamgriddb_settings)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn navigation_steamgriddb_deeplink_is_one_shot() {
+        let mut nav = NavigationEntity::new();
+        assert!(!nav.take_open_steamgriddb_settings());
+
+        nav.request_open_steamgriddb_settings();
+        assert!(nav.take_open_steamgriddb_settings());
+        assert!(!nav.take_open_steamgriddb_settings());
     }
 }

@@ -193,6 +193,13 @@ impl GlobalHud {
         cx.notify();
     }
 
+    /// Opens the Settings drawer and focuses `General & UI` → `SteamGridDbApiKey`.
+    pub fn open_settings_at_steamgriddb(&mut self, cx: &mut Context<Self>) {
+        self.open_drawer(GlobalDrawer::Settings, cx);
+        self.settings_panel
+            .update(cx, |p, cx| p.focus_steamgriddb_api_key(cx));
+    }
+
     /// Toggles the requested drawer: closes it if already active, otherwise opens it.
     pub fn toggle_drawer(&mut self, drawer: GlobalDrawer, cx: &mut Context<Self>) {
         if self.active_drawer == Some(drawer) {
@@ -585,13 +592,13 @@ mod tests {
                         hud.open_drawer(GlobalDrawer::Settings, cx);
                         assert!(hud.stale_input_focus_handles(cx).is_empty());
 
-                        // Navigate to SteamGridDbApiKey & enter text edit
+                        // Navigate to SteamGridDbApiKey (index 4) & enter text edit
                         assert!(hud.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             window,
                             cx
                         ));
-                        for _ in 0..5 {
+                        for _ in 0..4 {
                             assert!(hud.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -617,6 +624,49 @@ mod tests {
                         );
                         assert!(!hud.is_editing_text(cx));
                         assert_eq!(hud.stale_input_focus_handles(cx).len(), 1);
+                    })
+                    .expect("update GlobalHud window");
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn open_settings_at_steamgriddb_opens_drawer_and_focuses_key_row() {
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let win = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let backend = settings_panel::test_mock_backend();
+                    let library = cx.new(|_| LibraryEntity(LibraryState::default()));
+                    let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
+                    let session = cx.new(|_| SessionEntity(SessionState::default()));
+                    let opts = WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(bounds(
+                            point(Pixels::ZERO, Pixels::ZERO),
+                            size(Pixels::from(1280.0), Pixels::from(720.0)),
+                        ))),
+                        ..Default::default()
+                    };
+                    cx.open_window(opts, |_, cx| {
+                        cx.new(|cx| GlobalHud::new(backend, library, queue, session, cx))
+                    })
+                    .expect("open GlobalHud test window")
+                });
+
+                cx.update(|cx| {
+                    win.update(cx, |hud, _window, cx| {
+                        assert_eq!(hud.active_drawer(), None);
+                        hud.open_settings_at_steamgriddb(cx);
+                        assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
+                        let panel = hud.settings_panel().read(cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert!(panel.is_capturing_back());
                     })
                     .expect("update GlobalHud window");
                 });

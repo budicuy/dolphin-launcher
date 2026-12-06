@@ -32,6 +32,10 @@ use crate::gamepad::{
 
 use super::top_bar::{app_update_badge_count, proton_update_badge_count};
 
+/// Hardcoded SteamGridDB API key preferences URL opened in the default browser via `xdg-open`.
+pub const STEAMGRIDDB_API_PREFS_URL: &str =
+    "https://www.steamgriddb.com/profile/preferences/api";
+
 /// Returns the update badge counter (`0` or `1`) for a left-rail Settings category.
 pub(crate) fn settings_category_badge_count(
     cat: SettingsCategory,
@@ -122,6 +126,7 @@ pub enum SettingsRow {
     StartupVideo,
     AfterLaunch,
     SteamGridDbApiKey,
+    SteamGridDbApiHelpLink,
     DownloadWorkers,
     SpeedLimit,
     AllowWhilePlaying,
@@ -355,6 +360,23 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    /// Focuses `General & UI` → `SteamGridDbApiKey` inside the content pane and queues
+    /// scroll-into-view.
+    ///
+    /// Must be called after `GlobalHud::open_drawer(GlobalDrawer::Settings, cx)` so
+    /// `on_drawer_opened()` does not overwrite `active_zone` and `focused_row`.
+    pub fn focus_steamgriddb_api_key(&mut self, cx: &mut Context<Self>) {
+        self.active_category = SettingsCategory::General;
+        self.active_zone = SettingsFocusZone::Content;
+        self.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+        self.confirm_choice_confirm = false;
+        self.text_edit.reset();
+        self.state.cancel_delete_prefix();
+        self.state.cancel_delete_game_in_prefix();
+        self.pending_scroll_to_focus = true;
+        cx.notify();
+    }
+
     /// Resets category, focus zone, inline confirmation, text-edit state, and cached bounds.
     pub fn reset_state(&mut self) {
         self.active_category = SettingsCategory::General;
@@ -372,13 +394,26 @@ impl SettingsPanel {
     /// Returns the ordered focusable rows for the currently active category.
     pub fn focus_rows(&self, cx: &App) -> Vec<SettingsRow> {
         match self.active_category {
-            SettingsCategory::General => vec![
-                SettingsRow::GamepadModeUi,
-                SettingsRow::UiSoundEffects,
-                SettingsRow::StartupVideo,
-                SettingsRow::AfterLaunch,
-                SettingsRow::SteamGridDbApiKey,
-            ],
+            SettingsCategory::General => {
+                let mut rows = vec![
+                    SettingsRow::GamepadModeUi,
+                    SettingsRow::UiSoundEffects,
+                    SettingsRow::StartupVideo,
+                    SettingsRow::AfterLaunch,
+                    SettingsRow::SteamGridDbApiKey,
+                ];
+                if self
+                    .session
+                    .read(cx)
+                    .global_settings
+                    .steamgriddb_api_key
+                    .trim()
+                    .is_empty()
+                {
+                    rows.push(SettingsRow::SteamGridDbApiHelpLink);
+                }
+                rows
+            }
             SettingsCategory::Downloads => vec![
                 SettingsRow::DownloadWorkers,
                 SettingsRow::SpeedLimit,
@@ -760,6 +795,9 @@ impl SettingsPanel {
                     .focus_handle(cx)
                     .focus(window, cx);
             }
+            SettingsRow::SteamGridDbApiHelpLink => {
+                Self::open_steamgriddb_api_prefs_url();
+            }
             SettingsRow::DownloadWorkers => {
                 let current = self.session.read(cx).global_settings.download_workers;
                 let next = if current >= 8 {
@@ -914,6 +952,11 @@ impl SettingsPanel {
         if sgdb_changed {
             self.steamgriddb_api_key_input
                 .update(cx, |ti, cx| ti.set_text(next.steamgriddb_api_key.clone(), cx));
+            if !next.steamgriddb_api_key.trim().is_empty()
+                && self.focused_row == Some(SettingsRow::SteamGridDbApiHelpLink)
+            {
+                self.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+            }
         }
         cx.notify();
     }
@@ -990,6 +1033,12 @@ impl SettingsPanel {
         cx.notify();
     }
 
+    fn open_steamgriddb_api_prefs_url() {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(STEAMGRIDDB_API_PREFS_URL)
+            .spawn();
+    }
+
     /// Saves or clears the optional SteamGridDB API key in `config.json`.
     pub fn save_steamgriddb_api_key(&mut self, clear: bool, cx: &mut Context<Self>) {
         let key = if clear {
@@ -1008,6 +1057,10 @@ impl SettingsPanel {
             sess.global_settings.steamgriddb_api_key = key.clone();
             cx.notify();
         });
+
+        if !key.is_empty() && self.focused_row == Some(SettingsRow::SteamGridDbApiHelpLink) {
+            self.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+        }
 
         let patch = GlobalSettingsPatch {
             steamgriddb_api_key: Some(key),
@@ -1649,6 +1702,72 @@ impl SettingsPanel {
             )
             .into_any_element(),
         );
+
+        let sgdb_key_empty = self
+            .session
+            .read(cx)
+            .global_settings
+            .steamgriddb_api_key
+            .trim()
+            .is_empty();
+        if sgdb_key_empty {
+            items.push(
+                self.row_container(
+                    "global_set_row_steamgriddb_api_help_link",
+                    SettingsRow::SteamGridDbApiHelpLink,
+                    cx,
+                    t,
+                )
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xs())
+                .child(
+                    div()
+                        .text_size(t.typography.sm())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_primary)
+                        .child("How to get a free SteamGridDB API Key (HD Artwork)"),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child("1. Sign in to SteamGridDB  2. Open Preferences → API  3. Generate your API key, paste it above, and click Save (activates immediately without restart)."),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_sm())
+                        .child(
+                            div()
+                                .id("global_settings_sgdb_api_url_link")
+                                .flex_1()
+                                .min_w_0()
+                                .cursor_pointer()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.accent_primary)
+                                .truncate()
+                                .on_click(cx.listener(|_this, _, _, _cx| {
+                                    Self::open_steamgriddb_api_prefs_url();
+                                }))
+                                .child(STEAMGRIDDB_API_PREFS_URL),
+                        )
+                        .child(
+                            Button::new("Get API Key")
+                                .id("global_settings_sgdb_open_api_prefs")
+                                .tone(ButtonTone::Secondary)
+                                .size(ButtonSize::Sm)
+                                .on_click(cx.listener(|_this, _, _, _cx| {
+                                    Self::open_steamgriddb_api_prefs_url();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+            );
+        }
 
         items
     }
@@ -3905,6 +4024,7 @@ mod tests {
                                 SettingsRow::StartupVideo,
                                 SettingsRow::AfterLaunch,
                                 SettingsRow::SteamGridDbApiKey,
+                                SettingsRow::SteamGridDbApiHelpLink,
                             ]
                         );
                         assert!(panel.startup_video_toggle.read(cx).checked);
@@ -4173,13 +4293,13 @@ mod tests {
                         assert!(!panel.is_editing_text());
                         assert_eq!(panel.text_input_focus_handles(cx).len(), 1);
 
-                        // Navigate to SteamGridDbApiKey (last row in General)
+                        // Navigate to SteamGridDbApiKey (index 4 in General)
                         assert!(panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
                             window,
                             cx
                         ));
-                        for _ in 0..5 {
+                        for _ in 0..4 {
                             assert!(panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -4297,6 +4417,78 @@ mod tests {
                         panel.save_steamgriddb_api_key(true, cx);
                         assert!(panel.exit_text_edit(window, cx));
                         assert!(!panel.is_editing_text());
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn steamgriddb_help_link_hides_when_key_saved_and_focus_helper_targets_key_row() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let (win, _session) =
+                    cx.update(|cx| open_test_panel(cx, backend_c, Vec::new(), Vec::new()));
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        // (a) When API key is empty, focus_rows() includes SteamGridDbApiHelpLink
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert!(
+                            panel
+                                .focus_rows(cx)
+                                .contains(&SettingsRow::SteamGridDbApiHelpLink),
+                            "help link row must be focusable when API key is empty"
+                        );
+
+                        // Focus the help link row, then save a non-empty API key
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiHelpLink);
+                        panel.steamgriddb_api_key_input.update(cx, |ti, cx| {
+                            ti.set_text("sgdb-valid-key", cx);
+                        });
+                        panel.save_steamgriddb_api_key(false, cx);
+
+                        // (b) Help link disappears and focused_row stays valid (not stuck on help link)
+                        let rows_after_save = panel.focus_rows(cx);
+                        assert!(
+                            !rows_after_save.contains(&SettingsRow::SteamGridDbApiHelpLink),
+                            "help link row must hide immediately when API key is saved"
+                        );
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::SteamGridDbApiKey),
+                            "focused_row must fall back safely to SteamGridDbApiKey"
+                        );
+
+                        // (c) Clearing the key restores SteamGridDbApiHelpLink
+                        panel.save_steamgriddb_api_key(true, cx);
+                        assert!(
+                            panel
+                                .focus_rows(cx)
+                                .contains(&SettingsRow::SteamGridDbApiHelpLink),
+                            "help link row must reappear when API key is cleared"
+                        );
+
+                        // (d) focus_steamgriddb_api_key() jumps from another category/rail directly to key row
+                        panel.select_category(SettingsCategory::Downloads, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+
+                        panel.focus_steamgriddb_api_key(cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::SteamGridDbApiKey)
+                        );
+                        assert!(panel.pending_scroll_to_focus);
                     })
                     .expect("panel update succeeds");
                 });
