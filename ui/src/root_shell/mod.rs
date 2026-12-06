@@ -29,6 +29,7 @@ use crate::gamepad::{
     should_switch_to_pointer,
 };
 use crate::gamepad_mode::GamepadShell;
+use crate::global_hud::top_bar::render_top_scrim;
 use crate::global_hud::{GlobalDrawer, GlobalHud};
 use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, Sidebar};
 use crate::library_view::LibraryView;
@@ -555,6 +556,12 @@ impl RootShell {
     /// Returns whether Gamepad Mode UI is currently enabled in global settings.
     pub fn is_gamepad_mode_ui(&self, cx: &App) -> bool {
         self._session.read(cx).global_settings.gamepad_mode_ui
+    }
+
+    /// Returns whether the Layer 0.75 top dark scrim should be rendered behind Layer 1 logos
+    /// and Layer 2 HUD badges (enabled on Gamepad Mode and Classic `GameStage`, hidden on Classic `LibraryView`).
+    pub fn should_render_top_scrim(&self, cx: &App) -> bool {
+        self.displayed_gamepad_mode || self.navigation.read(cx).main_view != MainView::Library
     }
 
     /// Returns which UI tree (`Classic` vs `Gamepad`) is currently displayed on screen.
@@ -1111,6 +1118,16 @@ impl Render for RootShell {
                 .bg(glass_tint)
                 .child(div().size_full().bg(glass_glow).opacity(0.30));
             root = root.child(glass_overlay);
+        }
+
+        // Layer 0.75: Top dark vignette scrim (above BackgroundStage, below Layer 1 logos/content & Layer 2 HUD badges)
+        if self.should_render_top_scrim(cx) {
+            let left_inset = if self.displayed_gamepad_mode {
+                gpui::Pixels::ZERO
+            } else {
+                t.scale.sidebar_width()
+            };
+            root = root.child(render_top_scrim(left_inset, &t));
         }
 
         if self.displayed_gamepad_mode {

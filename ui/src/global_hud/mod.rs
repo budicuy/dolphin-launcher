@@ -34,7 +34,7 @@ use self::drawers::{
 };
 use self::top_bar::{
     compute_download_ring_progress, pending_download_count, render_top_right_badges,
-    render_top_scrim, total_settings_update_badge_count,
+    total_settings_update_badge_count,
 };
 
 /// Active overlay drawer managed by [`GlobalHud`].
@@ -129,7 +129,7 @@ impl GlobalHud {
         }
     }
 
-    /// Sets the active mode layout (`left_inset` for top scrim & `bottom_inset` for drawers).
+    /// Sets the active mode layout (`bottom_inset` for drawers).
     /// Idempotent: does not notify when unchanged.
     pub fn set_mode_layout(&mut self, is_gamepad_mode: bool, cx: &mut Context<Self>) {
         if self.is_gamepad_mode == is_gamepad_mode {
@@ -407,11 +407,6 @@ impl Render for GlobalHud {
             total_settings_update_badge_count(&sess.native_proton, &sess.app_update);
         let notification_count = sess.notification_history().len();
 
-        let left_inset = if self.is_gamepad_mode {
-            Pixels::ZERO
-        } else {
-            t.scale.sidebar_width()
-        };
         let bottom_inset = if self.is_gamepad_mode {
             t.scale.gamepad_guide_bar_height()
         } else {
@@ -432,7 +427,6 @@ impl Render for GlobalHud {
             .left_0()
             .right_0()
             .when(has_drawer, |d| d.bottom_0())
-            .child(render_top_scrim(left_inset, &t))
             .child(render_top_right_badges(
                 active_download_count,
                 download_progress,
@@ -440,7 +434,10 @@ impl Render for GlobalHud {
                 notification_count,
                 move |_, cx| {
                     hud_dl.update(cx, |this, cx| {
-                        if this.interactions_blocked {
+                        if this.interactions_blocked
+                            || this.active_drawer.is_some()
+                            || this.closing_drawer.is_some()
+                        {
                             return;
                         }
                         this.toggle_drawer(GlobalDrawer::Downloads, cx);
@@ -448,7 +445,10 @@ impl Render for GlobalHud {
                 },
                 move |_, cx| {
                     hud_set.update(cx, |this, cx| {
-                        if this.interactions_blocked {
+                        if this.interactions_blocked
+                            || this.active_drawer.is_some()
+                            || this.closing_drawer.is_some()
+                        {
                             return;
                         }
                         this.toggle_drawer(GlobalDrawer::Settings, cx);
@@ -456,7 +456,10 @@ impl Render for GlobalHud {
                 },
                 move |_, cx| {
                     hud_notif.update(cx, |this, cx| {
-                        if this.interactions_blocked {
+                        if this.interactions_blocked
+                            || this.active_drawer.is_some()
+                            || this.closing_drawer.is_some()
+                        {
                             return;
                         }
                         this.toggle_drawer(GlobalDrawer::Notifications, cx);
