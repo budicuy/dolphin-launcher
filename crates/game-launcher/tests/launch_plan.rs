@@ -5,12 +5,12 @@ use tempfile::TempDir;
 
 use dolphin_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
 use dolphin_game_launcher::{
-    collect_descendants, environ_matches_session, find_primary_session_pid,
-    is_pid_alive_non_zombie, is_session_alive, parse_env_vars, parse_launch_args,
-    prepare_launch_plan, probe_dolphin_proton, resolve_dolphin_proton_root_with_candidates,
-    session_has_matching_process, spawn_and_track_game, spawn_and_track_game_to_log,
-    spawn_and_track_game_with_options, terminate_session_processes, LaunchPlan,
-    PersistedSessionInfo, TrackedChildExitMonitor,
+    bootstrap_shared_prefix, collect_descendants, environ_matches_session,
+    find_primary_session_pid, is_pid_alive_non_zombie, is_session_alive, parse_env_vars,
+    parse_launch_args, prepare_launch_plan, probe_dolphin_proton, read_proton_version,
+    resolve_dolphin_proton_root_with_candidates, session_has_matching_process,
+    spawn_and_track_game, spawn_and_track_game_to_log, spawn_and_track_game_with_options,
+    terminate_session_processes, LaunchPlan, PersistedSessionInfo, TrackedChildExitMonitor,
 };
 use dolphin_storage::LinuxDirs;
 
@@ -303,6 +303,7 @@ exit 0
         executable: game_exe.clone(),
         working_dir: game_dir.clone(),
         wineprefix: wineprefix.clone(),
+        shader_cache_path: None,
         proton_path: proton_path.clone(),
         args: vec![
             "--windowed".to_string(),
@@ -398,6 +399,7 @@ exit 0
         executable: game_exe,
         working_dir: game_dir,
         wineprefix: base.join("prefix"),
+        shader_cache_path: None,
         proton_path,
         args: vec!["--fail".to_string()],
         env_pairs: vec![],
@@ -479,6 +481,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
         executable: game_exe,
         working_dir: game_dir,
         wineprefix: base.join("prefix"),
+        shader_cache_path: None,
         proton_path,
         args: vec![],
         env_pairs: vec![],
@@ -540,6 +543,7 @@ async fn test_terminate_running_process_session() {
         executable: exe,
         working_dir: tmp.path().to_path_buf(),
         wineprefix: prefix,
+        shader_cache_path: None,
         proton_path: proton,
         args: Vec::new(),
         env_pairs: Vec::new(),
@@ -645,6 +649,7 @@ async fn test_drop_running_session_terminates_process_group() {
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args: vec![],
         env_pairs: vec![],
@@ -695,6 +700,7 @@ async fn test_detached_exit_after_launch_survives_terminate_if_attached() {
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args: vec![],
         env_pairs: vec![],
@@ -765,6 +771,7 @@ done
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args: vec![],
         env_pairs: vec![(
@@ -921,6 +928,7 @@ echo "stderr diagnostic line" >&2
         executable: game_exe.clone(),
         working_dir: game_dir.clone(),
         wineprefix: wineprefix.clone(),
+        shader_cache_path: None,
         proton_path: proton_path.clone(),
         args: vec![],
         env_pairs: vec![(
@@ -961,6 +969,7 @@ echo "stderr diagnostic line" >&2
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args: vec![],
         env_pairs: vec![],
@@ -1021,6 +1030,7 @@ exit 0
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args: vec![],
         env_pairs: vec![],
@@ -1193,6 +1203,7 @@ exit 0
         executable: game_exe,
         working_dir: game_dir,
         wineprefix,
+        shader_cache_path: None,
         proton_path,
         args: vec![
             "/launcher".to_string(),
@@ -1249,5 +1260,205 @@ exit 0
             .any(|ev| matches!(ev, BackendEvent::Toast { is_error: true, .. })),
         "auto-teardown must not emit any error toast, got: {:?}",
         recorded
+    );
+}
+
+#[tokio::test]
+async fn spawn_respects_shader_cache_path_default_and_allows_env_pairs_override() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let out_file = base.join("shader_env.txt");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
+    let script = format!(
+        r#"#!/bin/sh
+echo "STEAM_COMPAT_SHADER_PATH=$STEAM_COMPAT_SHADER_PATH" > "{out}"
+exit 0
+"#,
+        out = out_file.display()
+    );
+    create_mock_dolphin_proton(&proton_path, "dolphin-proton-11.0", &script);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+
+    let overlay_pfx = base.join("prefixes/overlays/hsr/pfx");
+    fs::create_dir_all(&overlay_pfx).unwrap();
+    let shared_shader_root = base.join("prefixes/SHARED/shadercache");
+    let per_game_shader_dir = shared_shader_root.join("star-rail");
+
+    // Case 1: shader_cache_path is Some(...) and env_pairs does not set STEAM_COMPAT_SHADER_PATH
+    let plan_default = LaunchPlan {
+        executable: game_exe.clone(),
+        working_dir: game_dir.clone(),
+        wineprefix: overlay_pfx.clone(),
+        shader_cache_path: Some(shared_shader_root.clone()),
+        proton_path: proton_path.clone(),
+        args: vec![],
+        env_pairs: vec![],
+        exit_after_launch: false,
+        tracked_child_exe: None,
+    };
+    let session = spawn_and_track_game(
+        "hsr-default-shader".to_string(),
+        base.join("session-1.json"),
+        plan_default,
+        ConnectivityStatus::Online,
+        |_| {},
+    )
+    .expect("spawn_and_track_game default shader");
+    session.handle.await.unwrap();
+
+    let recorded_default = fs::read_to_string(&out_file).expect("read default shader env");
+    assert_eq!(
+        recorded_default.trim(),
+        format!("STEAM_COMPAT_SHADER_PATH={}", shared_shader_root.display()),
+        "STEAM_COMPAT_SHADER_PATH should use plan.shader_cache_path when not overridden in env_pairs"
+    );
+
+    // Case 2: env_pairs sets STEAM_COMPAT_SHADER_PATH -> must override plan.shader_cache_path
+    let plan_override = LaunchPlan {
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix: overlay_pfx,
+        shader_cache_path: Some(shared_shader_root),
+        proton_path,
+        args: vec![],
+        env_pairs: vec![(
+            "STEAM_COMPAT_SHADER_PATH".to_string(),
+            per_game_shader_dir.to_string_lossy().to_string(),
+        )],
+        exit_after_launch: false,
+        tracked_child_exe: None,
+    };
+    let session = spawn_and_track_game(
+        "hsr-override-shader".to_string(),
+        base.join("session-2.json"),
+        plan_override,
+        ConnectivityStatus::Online,
+        |_| {},
+    )
+    .expect("spawn_and_track_game override shader");
+    session.handle.await.unwrap();
+
+    let recorded_override = fs::read_to_string(&out_file).expect("read override shader env");
+    assert_eq!(
+        recorded_override.trim(),
+        format!("STEAM_COMPAT_SHADER_PATH={}", per_game_shader_dir.display()),
+        "env_pairs STEAM_COMPAT_SHADER_PATH must override plan.shader_cache_path"
+    );
+}
+
+#[tokio::test]
+async fn bootstrap_shared_prefix_succeeds_with_non_executable_dummy_wineserver_and_writes_fallback_version()
+{
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let env_dump = base.join("bootstrap_env.txt");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
+    let script = format!(
+        r#"#!/bin/sh
+set -e
+cat <<EOF > "{out}"
+WINEARCH=$WINEARCH
+WINEPREFIX=$WINEPREFIX
+STEAM_COMPAT_DATA_PATH=$STEAM_COMPAT_DATA_PATH
+STEAM_COMPAT_SHADER_PATH=$STEAM_COMPAT_SHADER_PATH
+STEAM_COMPAT_TOOL_PATHS=$STEAM_COMPAT_TOOL_PATHS
+STEAM_COMPAT_INSTALL_PATH=$STEAM_COMPAT_INSTALL_PATH
+STEAM_COMPAT_APP_ID=$STEAM_COMPAT_APP_ID
+SteamAppId=$SteamAppId
+SteamGameId=$SteamGameId
+ARGS=$*
+EOF
+mkdir -p "$WINEPREFIX/drive_c"
+touch "$WINEPREFIX/system.reg" "$WINEPREFIX/user.reg" "$WINEPREFIX/userdef.reg"
+exit 0
+"#,
+        out = env_dump.display()
+    );
+    create_mock_dolphin_proton(&proton_path, "dolphin-proton-11.0-test", &script);
+
+    // Create a non-executable dummy wineserver (mode 0o644) - must be skipped without error
+    let dummy_ws = proton_path.join("files/bin/wineserver");
+    fs::create_dir_all(dummy_ws.parent().unwrap()).unwrap();
+    fs::write(&dummy_ws, "#!/bin/sh\nexit 99\n").unwrap();
+    fs::set_permissions(&dummy_ws, fs::Permissions::from_mode(0o644)).unwrap();
+
+    assert_eq!(
+        read_proton_version(&proton_path).as_deref(),
+        Some("dolphin-proton-11.0-test")
+    );
+
+    let shared_dir = base.join("prefixes/SHARED");
+    let effective_pfx = bootstrap_shared_prefix(&shared_dir, &proton_path)
+        .await
+        .expect("bootstrap_shared_prefix should succeed");
+
+    assert_eq!(effective_pfx, shared_dir.join("pfx"));
+    assert!(effective_pfx.join("drive_c").is_dir());
+    assert!(effective_pfx.join("system.reg").is_file());
+    assert!(effective_pfx.join("user.reg").is_file());
+    assert!(effective_pfx.join("userdef.reg").is_file());
+
+    // Fallback .dolphin-proton-version must be written atomically since mock runner did not write it
+    let version_marker = fs::read_to_string(effective_pfx.join(".dolphin-proton-version"))
+        .expect("fallback .dolphin-proton-version should exist");
+    assert_eq!(version_marker.trim(), "dolphin-proton-11.0-test");
+
+    // Verify all required env vars and command arguments
+    let dumped = fs::read_to_string(&env_dump).expect("read bootstrap_env.txt");
+    assert!(dumped.contains("WINEARCH=win64\n"));
+    assert!(dumped.contains(&format!("WINEPREFIX={}\n", shared_dir.join("pfx").display())));
+    assert!(dumped.contains(&format!("STEAM_COMPAT_DATA_PATH={}\n", shared_dir.display())));
+    assert!(dumped.contains(&format!(
+        "STEAM_COMPAT_SHADER_PATH={}\n",
+        shared_dir.join("shadercache").display()
+    )));
+    assert!(dumped.contains(&format!("STEAM_COMPAT_TOOL_PATHS={}\n", proton_path.display())));
+    assert!(dumped.contains(&format!("STEAM_COMPAT_INSTALL_PATH={}\n", shared_dir.display())));
+    assert!(dumped.contains("STEAM_COMPAT_APP_ID=0\n"));
+    assert!(dumped.contains("SteamAppId=0\n"));
+    assert!(dumped.contains("SteamGameId=0\n"));
+    assert!(dumped.contains("ARGS=waitforexitandrun cmd /c exit\n"));
+}
+
+#[tokio::test]
+async fn bootstrap_shared_prefix_fails_when_proton_exits_nonzero_or_prefix_incomplete() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    // Case 1: proton exits non-zero
+    let proton_fail = base.join("proton-fail");
+    create_mock_dolphin_proton(
+        &proton_fail,
+        "1.0",
+        "#!/bin/sh\necho 'mock bootstrap failure stderr' >&2\nexit 42\n",
+    );
+    let err = bootstrap_shared_prefix(&base.join("shared-fail"), &proton_fail)
+        .await
+        .expect_err("non-zero exit must fail bootstrap");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("42") || msg.contains("mock bootstrap failure stderr"),
+        "error should include exit code or stderr detail: {msg}"
+    );
+
+    // Case 2: proton exits 0 but does not create required drive_c / *.reg files
+    let proton_incomplete = base.join("proton-incomplete");
+    create_mock_dolphin_proton(
+        &proton_incomplete,
+        "1.0",
+        "#!/bin/sh\nmkdir -p \"$WINEPREFIX/drive_c\"\nexit 0\n",
+    );
+    let err = bootstrap_shared_prefix(&base.join("shared-incomplete"), &proton_incomplete)
+        .await
+        .expect_err("incomplete prefix must fail bootstrap");
+    assert!(
+        matches!(err, BackendError::Runtime(_)),
+        "expected BackendError::Runtime for incomplete prefix, got: {err:?}"
     );
 }
