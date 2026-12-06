@@ -93,6 +93,7 @@ impl GameSettingsModal {
                 Some(ArtworkSearchKind::Background) => SettingsFocusTarget::AppearanceBgSearch,
                 _ => SettingsFocusTarget::AppearanceIconSearch,
             });
+            self.pending_scroll_to_focus = true;
         }
         cx.notify();
     }
@@ -166,8 +167,24 @@ impl GameSettingsModal {
             && self.is_sgdb_api_key_empty(cx)
         {
             self.appearance_search_loading = false;
+            if self.embedded_mode || self.gamepad_focus.is_some() {
+                self.gamepad_focus = Some(SettingsFocusTarget::AppearanceAddSgdbKey);
+                self.pending_scroll_to_focus = true;
+            }
             cx.notify();
             return;
+        }
+
+        if self.embedded_mode || self.gamepad_focus.is_some() {
+            self.gamepad_focus = Some(match self.appearance_search_provider {
+                ArtworkProviderKind::SteamGridDb => {
+                    SettingsFocusTarget::AppearanceSearchProviderSgdb
+                }
+                ArtworkProviderKind::SteamStore => {
+                    SettingsFocusTarget::AppearanceSearchProviderSteam
+                }
+            });
+            self.pending_scroll_to_focus = true;
         }
 
         self.run_appearance_artwork_search(cx);
@@ -225,7 +242,25 @@ impl GameSettingsModal {
                             .map(|o| o.thumbnail_url.clone())
                             .filter(|u| !u.is_empty() && !this.appearance_preview_cache.contains_key(u))
                             .collect();
+                        let has_results = !options.is_empty();
                         this.appearance_search_results = options;
+                        if has_results
+                            && (this.embedded_mode || this.gamepad_focus.is_some())
+                            && matches!(
+                                this.gamepad_focus,
+                                Some(
+                                    SettingsFocusTarget::AppearanceIconSearch
+                                        | SettingsFocusTarget::AppearanceBgSearch
+                                        | SettingsFocusTarget::AppearanceSearchProviderSteam
+                                        | SettingsFocusTarget::AppearanceSearchProviderSgdb
+                                        | SettingsFocusTarget::AppearanceSearchSubmit
+                                )
+                            )
+                        {
+                            this.gamepad_focus =
+                                Some(SettingsFocusTarget::AppearanceSearchResult(0));
+                            this.pending_scroll_to_focus = true;
+                        }
                         cx.notify();
 
                         for url in preview_urls {

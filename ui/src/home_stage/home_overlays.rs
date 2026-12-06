@@ -323,7 +323,9 @@ impl HomeOverlaysView {
         ]);
 
         let is_installed = installed_ver != "0.0.0";
-        let version_label = if is_installed {
+        let version_label = if card.is_local_game || installed_ver.eq_ignore_ascii_case("local") {
+            "Local".to_string()
+        } else if is_installed {
             format_install_version_badge(&installed_ver)
         } else {
             "Not Installed".to_string()

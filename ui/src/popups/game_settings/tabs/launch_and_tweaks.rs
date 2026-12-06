@@ -52,9 +52,17 @@ impl GameSettingsModal {
                             .is_gamepad_target_focused(SettingsFocusTarget::ExecutableText, cx);
                         let browse_focused = self
                             .is_gamepad_target_focused(SettingsFocusTarget::ExecutableBrowse, cx);
-                        self.executable_path_input
-                            .read(cx)
-                            .set_focus_rings(text_focused, browse_focused);
+                        if self.executable_path_input.read(cx).focus_rings()
+                            != (text_focused, browse_focused)
+                        {
+                            self.executable_path_input
+                                .read(cx)
+                                .set_focus_rings(text_focused, browse_focused);
+                            let path_input = self.executable_path_input.clone();
+                            cx.defer(move |cx| {
+                                path_input.update(cx, |_, cx| cx.notify());
+                            });
+                        }
                         self.executable_path_input.clone()
                     }),
             )

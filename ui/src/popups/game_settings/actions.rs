@@ -719,6 +719,18 @@ impl GameSettingsModal {
             .collect()
     }
 
+    pub(crate) fn sync_executable_path_focus_rings(&self, cx: &mut Context<Self>) {
+        let text_focused = self.is_gamepad_target_focused(SettingsFocusTarget::ExecutableText, cx);
+        let browse_focused =
+            self.is_gamepad_target_focused(SettingsFocusTarget::ExecutableBrowse, cx);
+        if self.executable_path_input.read(cx).focus_rings() != (text_focused, browse_focused) {
+            self.executable_path_input.update(cx, |pi, cx| {
+                pi.set_focus_rings(text_focused, browse_focused);
+                cx.notify();
+            });
+        }
+    }
+
     pub fn focus_first_control(&mut self, cx: &mut Context<Self>) -> bool {
         let rows = self.focus_rows_for_active_tab(cx);
         let Some(first) = rows.into_iter().flatten().next() else {
@@ -728,6 +740,7 @@ impl GameSettingsModal {
         self.pending_scroll_to_focus = true;
         self.body_scroll
             .set_offset(Point::new(Pixels::ZERO, Pixels::ZERO));
+        self.sync_executable_path_focus_rings(cx);
         cx.notify();
         true
     }
@@ -735,6 +748,7 @@ impl GameSettingsModal {
     pub fn clear_gamepad_focus(&mut self, cx: &mut Context<Self>) {
         self.pending_scroll_to_focus = false;
         if self.gamepad_focus.take().is_some() {
+            self.sync_executable_path_focus_rings(cx);
             cx.notify();
         }
     }
@@ -764,6 +778,7 @@ impl GameSettingsModal {
                 self.gamepad_focus = Some(next);
                 self.pending_scroll_to_focus = true;
                 self.ensure_focused_visible(next, cx);
+                self.sync_executable_path_focus_rings(cx);
                 cx.notify();
                 EmbeddedNavOutcome::Handled
             }
@@ -953,6 +968,7 @@ impl GameSettingsModal {
                     self.gamepad_focus = Some(next);
                     self.pending_scroll_to_focus = true;
                     self.ensure_focused_visible(next, cx);
+                    self.sync_executable_path_focus_rings(cx);
                     cx.notify();
                 }
                 true

@@ -62,6 +62,11 @@ impl PathInput {
         self.focus_rings.set(text_focused, browse_focused);
     }
 
+    /// Returns `(text_focused, browse_focused)` currently stored for focus ring rendering.
+    pub fn focus_rings(&self) -> (bool, bool) {
+        (self.focus_rings.text.get(), self.focus_rings.browse.get())
+    }
+
     /// Registers callbacks invoked during prepaint with the actual bounds of the text field and `Browse` button.
     pub fn set_bounds_callbacks(
         &mut self,
@@ -223,7 +228,6 @@ impl Render for PathInput {
                     .id("path-input-text")
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
                     .rounded(t.radius.md)
                     .border_2()
                     .border_color(if text_ring {

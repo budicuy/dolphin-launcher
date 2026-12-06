@@ -223,9 +223,11 @@ impl Sidebar {
                                 navigation.read(cx).main_view == MainView::GameStage;
                             let active =
                                 in_game_stage && lib_read.active_install_id.as_ref() == Some(&card.id);
+                            let is_really_installed =
+                                card.is_local_game || card.installed_version != "0.0.0";
                             let icon = lib_read.icon_for_install(&card.id);
                             (
-                                true,
+                                is_really_installed,
                                 active,
                                 card.display_name.clone(),
                                 pos,
@@ -267,11 +269,19 @@ impl Sidebar {
                         card_item = card_item
                             .bg(t.colors.bg_surface)
                             .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .hover(|s| {
+                            .border_color(t.colors.border_subtle);
+                        if !is_installed {
+                            card_item = card_item.opacity(0.65).hover(|s| {
+                                s.bg(t.colors.bg_surface_hover)
+                                    .border_color(t.colors.border_focus)
+                                    .opacity(0.95)
+                            });
+                        } else {
+                            card_item = card_item.hover(|s| {
                                 s.bg(t.colors.bg_surface_hover)
                                     .border_color(t.colors.border_focus)
                             });
+                        }
                     }
 
                     let icon_radius = inner_corner_radius(
@@ -396,18 +406,7 @@ impl Sidebar {
 
     fn dock_entries(&self, cx: &Context<Self>) -> Vec<(String, String, Option<InstallId>, String)> {
         let lib_read = self.library.read(cx);
-        lib_read
-            .installs
-            .iter()
-            .map(|card| {
-                (
-                    format!("inst:{}", card.id),
-                    card.game_id.clone(),
-                    Some(card.id.clone()),
-                    card.display_name.clone(),
-                )
-            })
-            .collect()
+        build_sidebar_dock_entries(&lib_read.installs, &lib_read.catalog)
     }
 
     /// Selects the adjacent game in the sidebar dock (installed games followed by uninstalled catalog games).
@@ -528,6 +527,37 @@ impl Render for Sidebar {
     }
 }
 
+fn build_sidebar_dock_entries(
+    installs: &[dolphin_domain::InstallCard],
+    catalog: &[dolphin_domain::GameEntry],
+) -> Vec<(String, String, Option<InstallId>, String)> {
+    let mut entries: Vec<(String, String, Option<InstallId>, String)> = installs
+        .iter()
+        .map(|card| {
+            (
+                format!("inst:{}", card.id),
+                card.game_id.clone(),
+                Some(card.id.clone()),
+                card.display_name.clone(),
+            )
+        })
+        .collect();
+
+    let installed_game_ids: HashSet<&str> = installs.iter().map(|c| c.game_id.as_str()).collect();
+    for game in catalog {
+        if !installed_game_ids.contains(game.id.as_str()) {
+            entries.push((
+                format!("cat:{}", game.id),
+                game.id.clone(),
+                None,
+                game.title.clone(),
+            ));
+        }
+    }
+
+    entries
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,5 +569,56 @@ mod tests {
         assert_eq!(cycle_index(Some(0), 1, -1), Some(0));
         assert_eq!(cycle_index(Some(0), 4, -1), Some(3));
         assert_eq!(cycle_index(Some(3), 4, 1), Some(0));
+    }
+
+    #[test]
+    fn sidebar_dock_entries_append_uninstalled_catalog_games_without_duplicates() {
+        let installs = vec![dolphin_domain::InstallCard {
+            id: "hsr-1".to_string(),
+            game_id: "hsr".to_string(),
+            display_name: "Honkai: Star Rail".to_string(),
+            installed_version: "4.2.0".to_string(),
+            latest_version: "4.2.0".to_string(),
+            icon_path: None,
+            background_image_path: None,
+            has_custom_background: false,
+            sort_order: 0,
+            is_local_game: false,
+            last_played_at: None,
+        }];
+        let catalog = vec![
+            dolphin_domain::GameEntry {
+                id: "hsr".to_string(),
+                title: "Honkai: Star Rail".to_string(),
+                description: String::new(),
+                icon_url: None,
+                background_image_path: None,
+                latest_version: "4.2.0".to_string(),
+                installed: true,
+                overview: Default::default(),
+                download_size_bytes: 0,
+                installed_size_bytes: 0,
+            },
+            dolphin_domain::GameEntry {
+                id: "genshin".to_string(),
+                title: "Genshin Impact".to_string(),
+                description: String::new(),
+                icon_url: None,
+                background_image_path: None,
+                latest_version: "5.6.0".to_string(),
+                installed: false,
+                overview: Default::default(),
+                download_size_bytes: 0,
+                installed_size_bytes: 0,
+            },
+        ];
+
+        let entries = build_sidebar_dock_entries(&installs, &catalog);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "inst:hsr-1");
+        assert_eq!(entries[0].2.as_deref(), Some("hsr-1"));
+        assert_eq!(entries[1].0, "cat:genshin");
+        assert_eq!(entries[1].1, "genshin");
+        assert_eq!(entries[1].2, None);
     }
 }

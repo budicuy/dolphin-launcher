@@ -842,9 +842,11 @@ mod tests {
     }
 
     #[test]
-    fn focus_glow_shadow_returns_empty_without_glow() {
+    fn focus_glow_shadow_returns_magenta_outer_glow() {
         let t = dolphin_components::tokens::DesignTokens::default();
-        assert!(focus_glow_shadow(&t).is_empty());
+        let shadows = focus_glow_shadow(&t);
+        assert!(!shadows.is_empty());
+        assert!(shadows[0].blur_radius > gpui::px(0.0));
     }
 
     #[test]

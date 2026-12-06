@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui::{
     AppContext, Context, ElementId, Entity, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Render, StatefulInteractiveElement, Styled, StyledImage, Window, div, img,
-    linear_color_stop, linear_gradient,
+    linear_color_stop, linear_gradient, px,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::ThemeExt;
@@ -26,6 +26,31 @@ const FILTER_OPTIONS: [(LibraryFilter, &str); 4] = [
     (LibraryFilter::Local, "Local"),
     (LibraryFilter::Catalog, "Catalog"),
 ];
+
+/// Computes responsive `(columns, card_height_px)` for the Library card grid so cards
+/// always fill the full available width without leaving trailing empty space on wide/fullscreen windows.
+fn compute_library_grid_layout(
+    viewport_width_px: f32,
+    sidebar_width_px: f32,
+    horizontal_padding_px: f32,
+    min_card_width_px: f32,
+    gap_px: f32,
+) -> (u16, f32) {
+    let available = (viewport_width_px - sidebar_width_px - horizontal_padding_px * 2.0).max(0.0);
+    let cols = if available <= min_card_width_px {
+        1
+    } else {
+        (((available + gap_px) / (min_card_width_px + gap_px)).floor() as u16).clamp(1, 8)
+    };
+    let col_width = if cols > 0 {
+        ((available - gap_px * f32::from(cols.saturating_sub(1))) / f32::from(cols))
+            .max(min_card_width_px)
+    } else {
+        min_card_width_px
+    };
+    let card_height = (col_width * 0.58).clamp(min_card_width_px * 0.54, min_card_width_px * 0.78);
+    (cols, card_height)
+}
 
 /// Full-stage Library workspace showing installed, local, and catalog games.
 pub struct LibraryView {
@@ -70,10 +95,14 @@ impl LibraryView {
         }
     }
 
-    fn render_card(&self, item: LibraryGridItem, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_card(
+        &self,
+        item: LibraryGridItem,
+        card_height_px: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = *cx.tokens();
-        let card_width = t.scale.pixels(280.0);
-        let card_height = t.scale.pixels(168.0);
+        let card_height = px(card_height_px);
 
         let bg_layer = match item
             .background_image_path
@@ -104,7 +133,7 @@ impl LibraryView {
         };
 
         let (status_label, status_bg, status_fg) = if item.is_local_game {
-            ("Local", t.colors.accent_soft, t.colors.accent_primary)
+            ("Local", t.colors.accent_primary, t.colors.text_on_accent)
         } else if item.is_installed {
             (
                 if item.version_label.trim().is_empty() {
@@ -112,11 +141,11 @@ impl LibraryView {
                 } else {
                     item.version_label.as_str()
                 },
-                t.colors.success_soft,
                 t.colors.success,
+                t.colors.text_on_accent,
             )
         } else {
-            ("Catalog", t.colors.bg_surface_elevated, t.colors.text_muted)
+            ("Catalog", t.colors.bg_surface_elevated, t.colors.text_on_accent)
         };
 
         let status_badge = div()
@@ -150,7 +179,7 @@ impl LibraryView {
         div()
             .id(ElementId::Name(format!("library_card_{}", item.id).into()))
             .relative()
-            .w(card_width)
+            .w_full()
             .h(card_height)
             .rounded(t.radius.lg)
             .overflow_hidden()
@@ -233,8 +262,15 @@ impl LibraryView {
 }
 
 impl Render for LibraryView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = *cx.tokens();
+        let viewport_w: f32 = window.viewport_size().width.into();
+        let sidebar_w: f32 = t.scale.sidebar_width().into();
+        let pad_x: f32 = t.scale.space_xl().into();
+        let min_card_w: f32 = t.scale.pixels(268.0).into();
+        let gap_px: f32 = t.scale.space_md().into();
+        let (grid_cols, card_height_px) =
+            compute_library_grid_layout(viewport_w, sidebar_w, pad_x, min_card_w, gap_px);
         let query = self.search_input.read(cx).text().to_string();
         let items = {
             let lib = self.library.read(cx);
@@ -373,12 +409,13 @@ impl Render for LibraryView {
         } else {
             let mut grid = div()
                 .id("library_cards_grid")
-                .flex()
-                .flex_wrap()
+                .w_full()
+                .grid()
+                .grid_cols(grid_cols)
                 .gap(t.scale.space_md())
                 .pb(t.scale.space_xl());
             for item in items {
-                grid = grid.child(self.render_card(item, cx));
+                grid = grid.child(self.render_card(item, card_height_px, cx));
             }
             grid.into_any_element()
         };
@@ -402,5 +439,27 @@ impl Render for LibraryView {
                     .overflow_y_scroll()
                     .child(content),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_library_grid_layout;
+
+    #[test]
+    fn compute_library_grid_layout_scales_columns_responsively_across_viewports() {
+        let (cols_compact, h_compact) =
+            compute_library_grid_layout(960.0, 64.0, 32.0, 268.0, 16.0);
+        let (cols_medium, _) = compute_library_grid_layout(1024.0, 64.0, 32.0, 268.0, 16.0);
+        let (cols_hd, _) = compute_library_grid_layout(1280.0, 64.0, 32.0, 268.0, 16.0);
+        let (cols_fhd, h_fhd) = compute_library_grid_layout(1920.0, 64.0, 32.0, 268.0, 16.0);
+        let (cols_qhd, _) = compute_library_grid_layout(2560.0, 64.0, 32.0, 268.0, 16.0);
+
+        assert_eq!(cols_compact, 2);
+        assert_eq!(cols_medium, 3);
+        assert_eq!(cols_hd, 4);
+        assert!(cols_fhd >= 6, "1080p fullscreen should fit at least 6 columns, got {cols_fhd}");
+        assert!(cols_qhd >= 8, "1440p fullscreen should clamp cleanly at 8 columns, got {cols_qhd}");
+        assert!(h_compact >= 140.0 && h_fhd >= 140.0);
     }
 }

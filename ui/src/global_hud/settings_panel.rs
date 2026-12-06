@@ -3163,7 +3163,9 @@ impl Render for SettingsPanel {
                 .flex()
                 .items_center()
                 .gap(t.scale.space_sm())
-                .bg(if is_active {
+                .bg(if is_focused {
+                    t.colors.accent_primary
+                } else if is_active {
                     t.colors.accent_soft
                 } else {
                     t.colors.transparent
@@ -3176,12 +3178,7 @@ impl Render for SettingsPanel {
                     }
                 });
 
-            if is_focused {
-                item = item
-                    .border_2()
-                    .border_color(t.colors.border_focus)
-                    .shadow(focus_glow_shadow(&t));
-            } else if is_active {
+            if is_focused || is_active {
                 item = item.border_1().border_color(t.colors.accent_primary);
             } else {
                 item = item.border_1().border_color(t.colors.transparent);
@@ -3195,7 +3192,9 @@ impl Render for SettingsPanel {
                     svg()
                         .path(cat.icon_path())
                         .size(t.scale.icon_sm())
-                        .text_color(if is_active {
+                        .text_color(if is_focused {
+                            t.colors.text_on_accent
+                        } else if is_active {
                             t.colors.accent_primary
                         } else {
                             t.colors.text_secondary
@@ -3211,7 +3210,9 @@ impl Render for SettingsPanel {
                         } else {
                             gpui::FontWeight::MEDIUM
                         })
-                        .text_color(if is_active {
+                        .text_color(if is_focused {
+                            t.colors.text_on_accent
+                        } else if is_active {
                             t.colors.text_primary
                         } else {
                             t.colors.text_secondary

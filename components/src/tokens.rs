@@ -228,7 +228,7 @@ impl ColorTokens {
 
             border_subtle: RootPalette::HAIRLINE_SUBTLE,
             border_strong: RootPalette::HAIRLINE_STRONG,
-            border_focus: with_alpha(accent, 0.88),
+            border_focus: RootPalette::INK_50,
             border_divider: RootPalette::HAIRLINE_DIVIDER,
 
             accent_primary: accent,
@@ -1054,9 +1054,25 @@ pub fn init_design_system(cx: &mut App) {
     }
 }
 
-/// Returns an empty `BoxShadow` stack for active D-Pad / keyboard focus rings (outer glow disabled).
-pub fn focus_glow_shadow(_t: &DesignTokens) -> Vec<gpui::BoxShadow> {
-    Vec::new()
+/// Returns a magenta outer-glow `BoxShadow` stack for active D-Pad / keyboard focus rings
+/// (paired with high-contrast white `border_focus` so focus stands out on all button colors).
+pub fn focus_glow_shadow(t: &DesignTokens) -> Vec<gpui::BoxShadow> {
+    vec![
+        gpui::BoxShadow {
+            color: with_alpha(t.colors.accent_primary, 0.55).into(),
+            offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+            blur_radius: t.scale.pixels(12.0),
+            spread_radius: t.scale.pixels(2.0),
+            inset: false,
+        },
+        gpui::BoxShadow {
+            color: with_alpha(t.colors.accent_primary, 0.35).into(),
+            offset: gpui::point(gpui::px(0.0), gpui::px(0.0)),
+            blur_radius: t.scale.pixels(4.0),
+            spread_radius: t.scale.pixels(1.0),
+            inset: false,
+        },
+    ]
 }
 
 #[cfg(test)]
@@ -1089,9 +1105,13 @@ mod tests {
     }
 
     #[test]
-    fn focus_glow_shadow_returns_empty_without_outer_glow() {
+    fn focus_glow_shadow_returns_magenta_outer_glow_stack() {
         let t = DesignTokens::default();
-        assert!(focus_glow_shadow(&t).is_empty());
+        let shadows = focus_glow_shadow(&t);
+        assert_eq!(shadows.len(), 2);
+        assert!(shadows[0].blur_radius > gpui::px(0.0));
+        assert!(!shadows[0].inset);
+        assert_eq!(t.colors.border_focus, RootPalette::INK_50);
     }
 
     #[test]
@@ -1182,6 +1202,6 @@ mod tests {
         assert_eq!(t.scale.drawer_backdrop_blur(), px(16.0));
         assert_eq!(t.scale.detail_backdrop_blur(), px(16.0));
         assert_eq!(t.motion.bg_ambient_cycle(), Duration::from_secs(24));
-        assert!(focus_glow_shadow(&t).is_empty());
+        assert!(!focus_glow_shadow(&t).is_empty());
     }
 }
