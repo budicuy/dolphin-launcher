@@ -1927,7 +1927,7 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
     use dolphin_gamepad_ui_ctrl::GamepadDetailTab;
     use dolphin_ui::gamepad_mode::overview_tab::OverviewViewModel;
 
-    assert_eq!(GamepadDetailTab::ALL.len(), 6);
+    assert_eq!(GamepadDetailTab::ALL.len(), 7);
 
     let local_vm = OverviewViewModel::for_local_game("Local", "—");
     assert_eq!(local_vm.publisher, "Local Game");

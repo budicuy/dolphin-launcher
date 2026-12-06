@@ -392,11 +392,11 @@ impl RootShell {
         let sess_for_nav = session.clone();
         let mut last_popup = navigation.read(cx).popup.clone();
 
-        cx.observe(&navigation, move |_this, nav_entity, cx| {
-            let nav = nav_entity.read(cx);
-            if nav.popup != last_popup {
-                last_popup = nav.popup.clone();
-                match &nav.popup {
+        cx.observe(&navigation, move |this, nav_entity, cx| {
+            let popup = nav_entity.read(cx).popup.clone();
+            if popup != last_popup {
+                last_popup = popup.clone();
+                match &popup {
                     ActivePopup::DownloadGame { game_id } => {
                         let sess = sess_for_nav.read(cx);
                         let def_install = sess.global_settings.default_install_dir.clone();
@@ -423,6 +423,12 @@ impl RootShell {
                     }
                     ActivePopup::None => {}
                 }
+            }
+            let open_sgdb_settings =
+                nav_entity.update(cx, |nav, _| nav.take_open_steamgriddb_settings());
+            if open_sgdb_settings {
+                this.global_hud
+                    .update(cx, |hud, cx| hud.open_settings_at_steamgriddb(cx));
             }
             cx.notify();
         })

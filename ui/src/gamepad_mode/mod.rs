@@ -269,6 +269,20 @@ impl GamepadShell {
         })
         .detach();
 
+        if owns_local_hud {
+            cx.observe(&navigation, |this, nav_entity, cx| {
+                let open_sgdb_settings =
+                    nav_entity.update(cx, |nav, _| nav.take_open_steamgriddb_settings());
+                if open_sgdb_settings {
+                    this.global_hud
+                        .update(cx, |hud, cx| hud.open_settings_at_steamgriddb(cx));
+                    this.sync_controller_from_global_hud(cx);
+                    cx.notify();
+                }
+            })
+            .detach();
+        }
+
         cx.observe(&library, |this, library, cx| {
             this.check_update.clear_up_to_date_if_updated(library.read(cx));
             let (game_count, mut opened_exists, upgrade_install_id) = {
@@ -1979,6 +1993,7 @@ fn map_detail_tab_to_game_setting_tab(tab: GamepadDetailTab) -> Option<GameSetti
         GamepadDetailTab::Compatibility => Some(GameSettingTab::Compat),
         GamepadDetailTab::Shader => Some(GameSettingTab::Shader),
         GamepadDetailTab::Manage => Some(GameSettingTab::Manage),
+        GamepadDetailTab::Appearance => Some(GameSettingTab::Appearance),
         GamepadDetailTab::Uninstall => Some(GameSettingTab::Uninstall),
     }
 }
@@ -2148,5 +2163,13 @@ mod tests {
     fn library_sync_does_not_clobber_active_carousel_slide_when_index_matches() {
         assert!(!should_snap_focus_from_library(1, 1));
         assert!(should_snap_focus_from_library(0, 2));
+    }
+
+    #[test]
+    fn detail_tab_appearance_maps_to_game_setting_tab_appearance() {
+        assert_eq!(
+            map_detail_tab_to_game_setting_tab(GamepadDetailTab::Appearance),
+            Some(GameSettingTab::Appearance)
+        );
     }
 }
