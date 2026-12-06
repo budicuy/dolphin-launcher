@@ -846,7 +846,7 @@ mod tests {
         let t = dolphin_components::tokens::DesignTokens::default();
         let shadows = focus_glow_shadow(&t);
         assert!(!shadows.is_empty());
-        assert!(shadows[0].blur_radius > gpui::px(0.0));
+        assert!(shadows[0].blur_radius > gpui::Pixels::ZERO);
     }
 
     #[test]

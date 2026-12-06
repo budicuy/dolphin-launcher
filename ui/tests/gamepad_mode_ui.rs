@@ -429,6 +429,10 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
                 label: "OPEN GAME",
             },
             GuidePrompt {
+                icon: GuideIcon::KeyL,
+                label: "LIBRARY",
+            },
+            GuidePrompt {
                 icon: GuideIcon::KeyD,
                 label: "DOWNLOADS",
             },
@@ -442,6 +446,10 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
     let (home_gp_left, home_gp_right) = guide_prompts(GamepadSurface::Home, InputMode::Gamepad);
     assert_eq!(home_gp_left.icon, GuideIcon::GpStart);
     assert!(home_gp_right.contains(&GuidePrompt {
+        icon: GuideIcon::GpSelect,
+        label: "LIBRARY",
+    }));
+    assert!(home_gp_right.contains(&GuidePrompt {
         icon: GuideIcon::GpX,
         label: "NOTIFS",
     }));
@@ -449,6 +457,10 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
     let (detail_left, detail_right) = guide_prompts(GamepadSurface::Detail, InputMode::Gamepad);
     assert_eq!(detail_left.icon, GuideIcon::GpStart);
     assert_eq!(detail_left.label, "SETTINGS");
+    assert!(detail_right.contains(&GuidePrompt {
+        icon: GuideIcon::GpSelect,
+        label: "LIBRARY",
+    }));
     assert!(detail_right.contains(&GuidePrompt {
         icon: GuideIcon::GpY,
         label: "DOWNLOADS",
@@ -461,6 +473,10 @@ fn guide_prompts_use_svg_icons_and_include_downloads_on_detail() {
     let (detail_ptr_left, detail_ptr_right) =
         guide_prompts(GamepadSurface::Detail, InputMode::Pointer);
     assert_eq!(detail_ptr_left.icon, GuideIcon::KeyTab);
+    assert!(detail_ptr_right.contains(&GuidePrompt {
+        icon: GuideIcon::KeyL,
+        label: "LIBRARY",
+    }));
     assert!(detail_ptr_right.contains(&GuidePrompt {
         icon: GuideIcon::KeyD,
         label: "DOWNLOADS",
@@ -662,11 +678,18 @@ fn gamepad_shell_ignores_select_and_bumpers_on_home_and_detail() {
 
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(!shell.handle_gamepad_command(
+                        assert!(shell.handle_gamepad_command(
                             GamepadCommand::OpenContextMenu,
                             win,
                             app
                         ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Home);
                         assert!(!shell.handle_gamepad_command(GamepadCommand::PrevTab, win, app));
                         assert!(!shell.handle_gamepad_command(GamepadCommand::NextTab, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::Home);
@@ -686,11 +709,18 @@ fn gamepad_shell_ignores_select_and_bumpers_on_home_and_detail() {
             cx.update(|cx| {
                 shell_window
                     .update(cx, |shell, win, app| {
-                        assert!(!shell.handle_gamepad_command(
+                        assert!(shell.handle_gamepad_command(
                             GamepadCommand::OpenContextMenu,
                             win,
                             app
                         ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::LibraryOverlay);
+                        assert!(shell.handle_gamepad_command(
+                            GamepadCommand::OpenContextMenu,
+                            win,
+                            app
+                        ));
+                        assert_eq!(shell.active_surface(), GamepadSurface::Detail);
                         assert!(!shell.handle_gamepad_command(GamepadCommand::PrevTab, win, app));
                         assert!(!shell.handle_gamepad_command(GamepadCommand::NextTab, win, app));
                         assert_eq!(shell.active_detail_tab(), GamepadDetailTab::Overview);

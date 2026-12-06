@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::{
     App, AppContext, Context, ElementId, Entity, Focusable, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, Render, ScrollHandle, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, linear_color_stop, linear_gradient, point, px,
+    StyledImage, Window, div, img, linear_color_stop, linear_gradient, point,
 };
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::ThemeExt;
@@ -306,7 +306,8 @@ impl LibraryView {
         });
         self.active_filter = LibraryFilter::All;
         self.search_edit_state.reset();
-        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.scroll_handle
+            .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
         let item_count = self.filtered_items(cx).len();
         self.focused_target = Some(if item_count > 0 {
             LibraryFocusTarget::Card(0)
@@ -340,7 +341,8 @@ impl LibraryView {
             LibraryFocusTarget::AddLocalGame
             | LibraryFocusTarget::SearchInput
             | LibraryFocusTarget::Filter(_) => {
-                self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                self.scroll_handle
+            .set_offset(point(gpui::Pixels::ZERO, gpui::Pixels::ZERO));
                 self.pending_scroll_to_focus = false;
                 true
             }
@@ -482,7 +484,8 @@ impl LibraryView {
                 None => false,
             },
             GamepadCommand::ScrollY(delta) => {
-                scroll_handle_by_gamepad(&self.scroll_handle, delta, px(96.0));
+                let step = cx.tokens().scale.gamepad_scroll_step();
+                scroll_handle_by_gamepad(&self.scroll_handle, delta, step);
                 cx.notify();
                 true
             }
@@ -499,7 +502,7 @@ impl LibraryView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let t = *cx.tokens();
-        let card_height = px(card_height_px);
+        let card_height = gpui::Pixels::from(card_height_px);
 
         let bg_layer = match item
             .background_image_path
