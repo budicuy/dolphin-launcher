@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
+### Added
+- **Per-Game Multi-Session Launch & End Session (`crates/domain`, `crates/storage`, `crates/game-launcher`, `crates/backend-linux`, `crates/system-tray`, `crates/app-state`, `ui`, `app`):** Added per-install `running_installs: HashMap<InstallId, RunningState>`, `BackendEvent::InstallSessionsChanged`, and per-install crash-recovery session files (`data_dir/active-sessions/<sanitized_id>.json`) so launching one game no longer turns every other game's **Play** button into **End Session** and users can launch or end sessions independently per game in both Classic Mode and Gamepad Mode.
+- **Unified Shared Action Bar (`ui/src/shared_actions/mod.rs`):** Consolidated **Play / Install / Update / End Session**, **Check Update** (with 3-second `"Up to Date"` feedback in both Classic and Gamepad modes), and silent **Hide to Tray** controls into a single shared module.
+- **GitHub Repository Button (`assets/icons/github.svg`, `ui/src/global_hud/top_bar.rs`):** Added a GitHub icon button to the right of the Notifications icon in the shared top bar that opens `https://github.com/budicuy/dolphin-launcher`.
+
+### Changed
+- **Single Brand Accent & Static Action Palette (`components/src/tokens.rs`, `ui`):** Standardized the global brand accent (`RootPalette::ACCENT_PRIMARY`) to logo magenta `#F038E8`, set the primary **Play / Install** CTA to static blue (`ButtonTone::Blue`), and preserved static tones for Download, Update, End Session, and Hide to Tray buttons.
+- **System Tray & Window Lifecycle (`crates/system-tray`, `app/src/window_lifecycle.rs`):** Updated multi-session monitoring via `load_all_live_sessions` and comma-separated `ENV_SKIP_TRAY_SESSION_TOKEN` handling.
+
+### Removed
+- Removed the duplicate bottom-left `+` **Add Local Game** button (`add_local_btn_tooltip`, `bottom_divider`, and unused `ActivePopup` import) from `Sidebar` (`ui/src/home_stage/sidebar.rs`), as Add Local Game is already provided in `LibraryView`.
+- Removed the unused **Accent Theme** customization setting and dead palette tokens (`PRESET_ACCENTS`, `with_accent`, `set_accent`, `color_swatch_size`, `action_play*`).
+
+### Fixed
+- Fixed scoped multi-game session termination (`crates/game-launcher/src/lib.rs`) by excluding shared Wine system daemons (`wineserver`, `services.exe`, `winedevice.exe`, `plugplay.exe`, `svchost.exe`, `lsass.exe`, `rpcss.exe`, `explorer.exe`, `conhost.exe`, `tabtip.exe`) and using direct `SIGKILL` when `kill_wineserver == false` so Proton's `SIGTERM` handler never invokes `wineserver -k` across sibling sessions.
+- Fixed false `"Game process terminated abnormally"` / exit code `143` error toasts on **End Session** via a shared `terminated_flag: Arc<AtomicBool>` in `RunningProcessSession`.
+- Fixed stale `Idle` exit callbacks and session file cleanup races during rapid End Session → relaunch via `remove_launch_handle_if_token -> bool` and `PersistedSessionInfo::remove_file_if_token`, and scoped `clear_up_to_date()` to the active game only.
+
 ## [0.4.0] - 2026-12-06
 
 ### Added
