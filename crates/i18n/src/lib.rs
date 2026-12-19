@@ -3,9 +3,11 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 const EN_JSON: &str = include_str!("../locales/en.json");
+const ZH_CN_JSON: &str = include_str!("../locales/zh_CN.json");
 const ID_JSON: &str = include_str!("../locales/id.json");
 
 static EN_CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
+static ZH_CN_CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
 static ID_CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -13,14 +15,18 @@ pub enum AppLocale {
     #[default]
     EnUs,
     IdId,
+    ZhCn,
 }
 
 impl AppLocale {
-    pub const ALL: &'static [AppLocale] = &[AppLocale::EnUs, AppLocale::IdId];
+    pub const ALL: &'static [AppLocale] = &[AppLocale::EnUs, AppLocale::IdId, AppLocale::ZhCn];
 
     pub fn from_code(code: &str) -> AppLocale {
         match code.trim().to_ascii_lowercase().as_str() {
             "id" | "id_id" | "id-id" => AppLocale::IdId,
+            "zh" | "zh_cn" | "zh-cn" | "zh_hans" | "zh-hans" | "zh-hans-cn" | "zh_hans_cn" => {
+                AppLocale::ZhCn
+            }
             _ => AppLocale::EnUs,
         }
     }
@@ -29,6 +35,7 @@ impl AppLocale {
         match self {
             AppLocale::EnUs => "en_US",
             AppLocale::IdId => "id_ID",
+            AppLocale::ZhCn => "zh_CN",
         }
     }
 
@@ -36,6 +43,7 @@ impl AppLocale {
         match self {
             AppLocale::EnUs => "English",
             AppLocale::IdId => "Bahasa Indonesia",
+            AppLocale::ZhCn => "简体中文",
         }
     }
 }
@@ -49,6 +57,7 @@ fn catalog_for(locale: AppLocale) -> &'static HashMap<String, String> {
     match locale {
         AppLocale::EnUs => EN_CATALOG.get_or_init(|| parse_catalog(EN_JSON)),
         AppLocale::IdId => ID_CATALOG.get_or_init(|| parse_catalog(ID_JSON)),
+        AppLocale::ZhCn => ZH_CN_CATALOG.get_or_init(|| parse_catalog(ZH_CN_JSON)),
     }
 }
 
@@ -148,6 +157,25 @@ mod tests {
         assert_eq!(AppLocale::IdId.code(), "id_ID");
         assert_eq!(AppLocale::EnUs.native_label(), "English");
         assert_eq!(AppLocale::IdId.native_label(), "Bahasa Indonesia");
+    }
+
+    #[test]
+    fn simplified_chinese_is_selectable_and_formats_values() {
+        assert!(AppLocale::ALL.contains(&AppLocale::ZhCn));
+        for code in ["zh_CN", "zh-CN", "zh", "zh_Hans", "ZH-HANS-CN"] {
+            assert_eq!(AppLocale::from_code(code), AppLocale::ZhCn);
+        }
+        assert_eq!(AppLocale::ZhCn.code(), "zh_CN");
+        assert_eq!(AppLocale::ZhCn.native_label(), "简体中文");
+        assert_eq!(tr(AppLocale::ZhCn, "home.play"), "开始游戏");
+        assert_eq!(
+            tf(
+                AppLocale::ZhCn,
+                "home.update_ready_badge",
+                &[("version", "2.1.0")]
+            ),
+            "可更新至 v2.1.0"
+        );
     }
 
     #[test]

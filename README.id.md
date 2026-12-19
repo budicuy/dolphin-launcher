@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="README.md">🇺🇸 English</a> · <strong>🇮🇩 Bahasa Indonesia</strong>
+  <a href="README.md">🇺🇸 English</a> · <strong>🇮🇩 Bahasa Indonesia</strong> · <a href="README.zh-CN.md">🇨🇳 简体中文</a>
 </p>
 
 <p align="center">
