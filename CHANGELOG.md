@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-20
+
+### Added
+- **Simplified Chinese (`zh_CN`) localization:** Added full Simplified Chinese UI translations (`crates/i18n/locales/zh_CN.json`) and a Simplified Chinese README (`README.zh-CN.md`) linked across English, Indonesian, and Chinese documentation (PR #2 — thanks to @Fuck-GH-Admin!).
+
+### Fixed
+- **Neverness to Everness (`NTE`) direct launch with Dolphin-Proton 0.2.2+:** Added `ensure_runtime_drive_symlink` in `crates/wine-prefix` and wired it into NTE bridge launch in `crates/backend-linux` to map a non-`Z:` drive (preferring `dosdevices/h:`) to `runtime/` (grandparent of `NTEGlobal/`). Automatically removes stale symlinks pointing directly to `NTEGlobal/` or `nte-launcher/` while preserving `c:`, `g:`, `z:`, and any unrelated user drive mappings, and refuses to map `/`. Fixes the official launcher displaying `安装游戏` (missing `Client/`), `initPatcherConfig err:-4`, and the disk-root warning dialog aborting `HTGame.exe` on attach.
+
 ## [0.15.1] - 2026-12-19
 
 ### Added
