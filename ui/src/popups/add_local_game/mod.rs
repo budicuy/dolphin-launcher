@@ -630,6 +630,7 @@ impl AddLocalGameModal {
                 };
                 image
                     .size_full()
+                    .rounded(t.radius.md)
                     .object_fit(ObjectFit::Cover)
                     .into_any_element()
             }
@@ -644,6 +645,7 @@ impl AddLocalGameModal {
                 "backgrounds/setup-wall.jpg"
             })
             .size_full()
+            .rounded(t.radius.md)
             .object_fit(ObjectFit::Cover)
             .into_any_element(),
         };
