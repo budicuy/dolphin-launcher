@@ -4725,7 +4725,7 @@ impl SettingsPanel {
                     let keycap = |label: &'static str| {
                         div()
                             .px(t.scale.space_xs())
-                            .py(t.scale.space_xxs())
+                            .py(gpui::px(2.0))
                             .rounded(t.radius.sm)
                             .bg(t.colors.accent_soft)
                             .border_1()
@@ -4735,18 +4735,34 @@ impl SettingsPanel {
                             .text_color(t.colors.accent_primary)
                             .child(label)
                     };
+                    let shortcut_item = |key: &'static str, desc: &'static str| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(keycap(key))
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_secondary)
+                                    .child(desc),
+                            )
+                    };
                     div()
+                        .py(gpui::px(2.0))
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(t.scale.space_xxs())
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_secondary)
-                        .child(cx.tr("settings.hud_beta_shortcut_prefix"))
-                        .child(keycap("INSERT"))
-                        .child(cx.tr("settings.hud_beta_shortcut_middle"))
-                        .child(keycap("ALT + INSERT"))
-                        .child(cx.tr("settings.hud_beta_shortcut_suffix"))
+                        .gap_x(t.scale.space_md())
+                        .gap_y(t.scale.space_xxs())
+                        .child(shortcut_item(
+                            "INSERT",
+                            cx.tr("settings.hud_beta_shortcut_open"),
+                        ))
+                        .child(shortcut_item(
+                            "ALT + INSERT",
+                            cx.tr("settings.hud_beta_shortcut_toggle"),
+                        ))
                 })
                 .child(
                     div()
