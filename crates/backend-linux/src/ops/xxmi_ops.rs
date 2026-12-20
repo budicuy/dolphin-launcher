@@ -757,16 +757,19 @@ pub fn extract_xxmi_zip_preserving_user_data(
         let entry = archive
             .by_index(i)
             .map_err(|e| BackendError::Io(format!("Failed reading ZIP entry #{i}: {e}")))?;
+        let entry_name = entry
+            .name()
+            .map_err(|e| BackendError::Validation(format!("Invalid XXMI ZIP entry name: {e}")))?
+            .into_owned();
         if let Some(mode) = entry.unix_mode()
             && (mode & 0o170000) == 0o120000
         {
             return Err(BackendError::Validation(format!(
-                "Refusing to extract symlink entry from XXMI ZIP: {}",
-                entry.name()
+                "Refusing to extract symlink entry from XXMI ZIP: {entry_name}"
             )));
         }
-        let rel = validate_zip_relative_path(entry.name())?;
-        let is_dir = entry.is_dir() || entry.name().ends_with('/') || entry.name().ends_with('\\');
+        let rel = validate_zip_relative_path(&entry_name)?;
+        let is_dir = entry.is_dir() || entry_name.ends_with('/') || entry_name.ends_with('\\');
         if !rel.as_os_str().is_empty() {
             validated.push((i, rel, is_dir));
         }

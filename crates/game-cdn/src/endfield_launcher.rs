@@ -713,7 +713,7 @@ fn extract_games_exe_from_full_zip_blocking(
             archive
                 .by_index(i)
                 .ok()
-                .is_some_and(|e| is_games_exe_zip_entry(e.name()))
+                .is_some_and(|e| e.name().is_ok_and(|name| is_games_exe_zip_entry(&name)))
         })
         .ok_or_else(|| {
             BackendError::Validation(format!(

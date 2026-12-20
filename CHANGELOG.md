@@ -14,6 +14,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Fixed
 - **Neverness to Everness (`NTE`) direct launch with Dolphin-Proton 0.2.2+:** Added `ensure_runtime_drive_symlink` in `crates/wine-prefix` and wired it into NTE bridge launch in `crates/backend-linux` to map a non-`Z:` drive (preferring `dosdevices/h:`) to `runtime/` (grandparent of `NTEGlobal/`). Automatically removes stale symlinks pointing directly to `NTEGlobal/` or `nte-launcher/` while preserving `c:`, `g:`, `z:`, and any unrelated user drive mappings, and refuses to map `/`. Fixes the official launcher displaying `安装游戏` (missing `Client/`), `initPatcherConfig err:-4`, and the disk-root warning dialog aborting `HTGame.exe` on attach.
 
+### Security
+- **Upgraded `zip` (`2.6.1` → `9.10.0`):** Resolves Dependabot alerts `CVE-2026-115905` (critical zip cloaking parser differential), `CVE-2026-115909` (high unbounded symlink-target handling), and `CVE-2026-115906` (medium AES HMAC bypass on premature EOF), updating `entry.name()` handling in `endfield_launcher`, `split_zip_worker`, and `xxmi_ops` to validate and propagate invalid UTF-8 entry name errors.
+
 ## [0.15.1] - 2026-12-19
 
 ### Added

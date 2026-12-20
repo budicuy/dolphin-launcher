@@ -414,17 +414,21 @@ pub(super) async fn run_split_zip_job(
                 .by_index(i)
                 .map_err(|e| BackendError::Validation(format!("Corrupt zip entry: {e}")))?;
 
+            let entry_name = entry
+                .name()
+                .map_err(|e| BackendError::Validation(format!("Invalid zip entry name: {e}")))?
+                .into_owned();
+
             if entry
                 .unix_mode()
                 .is_some_and(|m| (m & 0o170000) == 0o120000)
             {
                 return Err(BackendError::Validation(format!(
-                    "Symlink entries are forbidden in split-zip archives: {}",
-                    entry.name()
+                    "Symlink entries are forbidden in split-zip archives: {entry_name}"
                 )));
             }
 
-            let normalized = entry.name().replace('\\', "/");
+            let normalized = entry_name.replace('\\', "/");
             if entry.is_dir() || normalized.ends_with('/') {
                 let trimmed = normalized.trim_end_matches('/');
                 if !trimmed.is_empty() {
