@@ -897,17 +897,6 @@ impl LocalRuntimeRequiredModal {
             );
         }
 
-        let py_indicator = if status.has_python3 {
-            ("\u{2713}", t.colors.success)
-        } else {
-            ("\u{2022}", t.colors.danger)
-        };
-        let runtime_dir_display = if status.runtime_dir.trim().is_empty() {
-            "-".to_string()
-        } else {
-            status.runtime_dir.clone()
-        };
-
         let mut container = div().flex().flex_col().gap(t.scale.space_sm()).child(
             div()
                 .p(t.scale.space_md())
@@ -956,47 +945,6 @@ impl LocalRuntimeRequiredModal {
                                 .text_size(t.typography.xs())
                                 .text_color(t.colors.text_secondary)
                                 .child(cx.tr("local_runtime.umu_desc")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .gap(t.scale.space_sm())
-                                .pt(t.scale.pixels(4.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(t.scale.pixels(4.0))
-                                        .text_size(t.typography.xs())
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::BOLD)
-                                                .text_color(py_indicator.1)
-                                                .child(py_indicator.0),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_color(t.colors.text_secondary)
-                                                .child(cx.tr("local_runtime.req_python3")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .max_w_full()
-                                        .px(t.scale.space_xs())
-                                        .py(t.scale.pixels(2.0))
-                                        .rounded(t.radius.xs)
-                                        .bg(t.colors.bg_input)
-                                        .border_1()
-                                        .border_color(t.colors.border_subtle)
-                                        .font_family("monospace")
-                                        .text_size(t.typography.xs())
-                                        .text_color(t.colors.text_secondary)
-                                        .truncate()
-                                        .child(runtime_dir_display),
-                                ),
                         ),
                 )
                 .child(actions),
@@ -1254,6 +1202,7 @@ impl LocalRuntimeRequiredModal {
                     .child(cx.tr("local_runtime.wizard_proton_hint")),
             );
         } else {
+            let mut cells: Vec<AnyElement> = Vec::with_capacity(entries.len());
             for (idx, release) in entries.iter().enumerate() {
                 let rank = idx + 1;
                 let is_latest = rank == 1;
@@ -1328,9 +1277,9 @@ impl LocalRuntimeRequiredModal {
                     })
                     .child(rank.to_string());
 
-                grid = grid.child(
+                cells.push(
                     div()
-                        .w_full()
+                        .flex_1()
                         .min_w_0()
                         .px(t.scale.space_sm())
                         .py(t.scale.space_xs())
@@ -1357,42 +1306,49 @@ impl LocalRuntimeRequiredModal {
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(t.scale.space_xs())
+                                        .flex_1()
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(t.scale.space_xs())
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .text_size(t.typography.xs())
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(t.colors.text_primary)
-                                                        .truncate()
-                                                        .child(display_name),
-                                                )
-                                                .when(is_latest, |el| {
-                                                    el.child(render_badge(
-                                                        cx.tr("local_runtime.badge_latest"),
-                                                        BadgeKind::Ok,
-                                                        t,
-                                                    ))
-                                                }),
+                                                .text_size(t.typography.xs())
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.colors.text_primary)
+                                                .truncate()
+                                                .child(display_name),
                                         )
+                                        .when(is_latest, |el| {
+                                            el.child(render_badge(
+                                                cx.tr("local_runtime.badge_latest"),
+                                                BadgeKind::Ok,
+                                                t,
+                                            ))
+                                        })
                                         .when(!size_label.is_empty(), |el| {
-                                            el.child(
-                                                div()
-                                                    .text_size(t.typography.xs())
-                                                    .text_color(t.colors.text_muted)
-                                                    .child(size_label),
-                                            )
+                                            el.child(render_badge(
+                                                size_label,
+                                                BadgeKind::Muted,
+                                                t,
+                                            ))
                                         }),
                                 ),
                         )
-                        .child(right_el),
+                        .child(right_el)
+                        .into_any_element(),
                 );
+            }
+
+            let mut iter = cells.into_iter();
+            while let Some(left) = iter.next() {
+                let mut row = div().flex().w_full().gap(t.scale.space_xs()).child(left);
+                if let Some(right) = iter.next() {
+                    row = row.child(right);
+                } else {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                grid = grid.child(row);
             }
         }
 

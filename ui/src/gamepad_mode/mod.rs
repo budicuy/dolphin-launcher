@@ -1402,17 +1402,28 @@ impl GamepadShell {
             },
             DetailFocusZone::Tab(tab) => match cmd {
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) if is_installed => {
-                    let cur_idx = GamepadDetailTab::ALL
+                    let is_local_game = match self.opened_target.as_ref() {
+                        Some(GamepadCardRef::Installed(install_id)) => self
+                            .library
+                            .read(cx)
+                            .installs
+                            .iter()
+                            .find(|i| &i.id == install_id)
+                            .is_some_and(|i| i.is_local_game),
+                        _ => false,
+                    };
+                    let tabs = GamepadDetailTab::tabs_for(is_local_game);
+                    let cur_idx = tabs
                         .iter()
                         .position(|&t| t == tab)
                         .unwrap_or(0);
                     let next_idx = if matches!(cmd, GamepadCommand::Navigate(Direction::Left)) {
                         cur_idx.saturating_sub(1)
                     } else {
-                        (cur_idx + 1).min(GamepadDetailTab::ALL.len() - 1)
+                        (cur_idx + 1).min(tabs.len() - 1)
                     };
                     if next_idx != cur_idx {
-                        let next_tab = GamepadDetailTab::ALL[next_idx];
+                        let next_tab = tabs[next_idx];
                         let sfx = self.controller.set_detail_tab(next_tab);
                         self.play_sfx(sfx);
                         if let Some(mapped) = map_detail_tab_to_game_setting_tab(next_tab) {
@@ -2649,6 +2660,7 @@ fn map_detail_tab_to_game_setting_tab(tab: GamepadDetailTab) -> Option<GameSetti
         GamepadDetailTab::Overview => None,
         GamepadDetailTab::Launch => Some(GameSettingTab::Launch),
         GamepadDetailTab::Compatibility => Some(GameSettingTab::Compat),
+        GamepadDetailTab::LocalRuntime => Some(GameSettingTab::LocalRuntime),
         GamepadDetailTab::Shader => Some(GameSettingTab::Shader),
         GamepadDetailTab::Manage => Some(GameSettingTab::Manage),
         GamepadDetailTab::Appearance => Some(GameSettingTab::Appearance),

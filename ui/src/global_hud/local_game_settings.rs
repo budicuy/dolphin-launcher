@@ -126,12 +126,26 @@ pub(super) fn build_default_proton_dropdown(
     })
 }
 
+fn build_default_steamrt_items(overview: &LocalRuntimeOverview) -> Vec<SteamRtVariant> {
+    let mut items = Vec::new();
+    if overview.status.steamrt4_installed {
+        items.push(SteamRtVariant::SteamRt4);
+    }
+    if overview.status.steamrt3_installed {
+        items.push(SteamRtVariant::SteamRt3);
+    }
+    if items.is_empty() {
+        items.push(SteamRtVariant::SteamRt4);
+    }
+    items
+}
+
 pub(super) fn build_default_steamrt_dropdown(
     overview: &LocalRuntimeOverview,
     panel_weak: WeakEntity<SettingsPanel>,
     cx: &mut Context<SettingsPanel>,
 ) -> Entity<SelectDropdown<SteamRtVariant>> {
-    let items = vec![SteamRtVariant::SteamRt4, SteamRtVariant::SteamRt3];
+    let items = build_default_steamrt_items(overview);
     let selected_idx = items
         .iter()
         .position(|&v| v == overview.settings.default_steamrt)
@@ -498,14 +512,26 @@ impl SettingsPanel {
                 }
             });
 
-        let next_steamrt_idx = match overview.settings.default_steamrt {
-            SteamRtVariant::SteamRt4 => Some(0),
-            SteamRtVariant::SteamRt3 => Some(1),
-        };
+        let next_steamrt_items = build_default_steamrt_items(&overview);
+        let next_steamrt_idx = next_steamrt_items
+            .iter()
+            .position(|&v| v == overview.settings.default_steamrt)
+            .or(Some(0));
         self.local_game_default_steamrt_dropdown
             .update(cx, |dd, cx| {
+                let mut changed = false;
+                if dd.items != next_steamrt_items {
+                    dd.items = next_steamrt_items;
+                    dd.highlighted_index = dd
+                        .highlighted_index
+                        .min(dd.items.len().saturating_sub(1));
+                    changed = true;
+                }
                 if dd.selected_index != next_steamrt_idx {
                     dd.selected_index = next_steamrt_idx;
+                    changed = true;
+                }
+                if changed {
                     cx.notify();
                 }
             });
@@ -755,7 +781,15 @@ impl SettingsPanel {
         variant: SteamRtVariant,
         cx: &mut Context<Self>,
     ) {
-        let mut next = self.session.read(cx).local_runtime.settings.clone();
+        let overview = &self.session.read(cx).local_runtime;
+        let is_installed = match variant {
+            SteamRtVariant::SteamRt4 => overview.status.steamrt4_installed,
+            SteamRtVariant::SteamRt3 => overview.status.steamrt3_installed,
+        };
+        if !is_installed {
+            return;
+        }
+        let mut next = overview.settings.clone();
         if next.default_steamrt != variant {
             next.default_steamrt = variant;
             self.update_local_runtime_settings(next, cx);
@@ -1500,6 +1534,27 @@ impl SettingsPanel {
             .into_any_element()
     }
 
+    fn render_inline_uninstall_confirm(
+        &self,
+        expected: &LocalGameUninstallPrompt,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let prompt = self.local_game_uninstall_prompt.as_ref()?;
+        if prompt != expected {
+            return None;
+        }
+        let (title, msg, confirm_label) = uninstall_prompt_copy(prompt, cx);
+        Some(self.render_confirm_banner(
+            "gp_set_local_game_uninstall_confirm_banner",
+            format!("{title} {msg}"),
+            confirm_label,
+            t.colors.danger,
+            t,
+            cx,
+        ))
+    }
+
     fn render_summary_cards(
         &self,
         overview: &LocalRuntimeOverview,
@@ -1653,13 +1708,7 @@ impl SettingsPanel {
         } else {
             badge_not_installed(cx, t)
         };
-        let rt4_subtitle = if !steamrt_ready_deps {
-            cx.tr("local_runtime.steamrt_requires_umu").to_string()
-        } else if overview.settings.default_steamrt == SteamRtVariant::SteamRt4 {
-            cx.tr("local_runtime.badge_default").to_string()
-        } else {
-            cx.tr("local_runtime.badge_recommended").to_string()
-        };
+        let rt4_is_default = overview.settings.default_steamrt == SteamRtVariant::SteamRt4;
         let mut rt4_actions = div()
             .flex()
             .flex_wrap()
@@ -1762,6 +1811,16 @@ impl SettingsPanel {
                                     .child(SteamRtVariant::SteamRt4.folder_name()),
                             )
                             .child(rt4_badge)
+                            .child(if rt4_is_default {
+                                badge_default(cx, t)
+                            } else {
+                                badge_pill(
+                                    cx.tr("local_runtime.badge_recommended"),
+                                    t.colors.text_secondary,
+                                    None,
+                                    t,
+                                )
+                            })
                             .when_some(
                                 status.steamrt4_download_size_bytes.filter(|&s| s > 0),
                                 |el, sz| {
@@ -1774,16 +1833,14 @@ impl SettingsPanel {
                                 },
                             ),
                     )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(if !steamrt_ready_deps {
-                                t.colors.warning
-                            } else {
-                                t.colors.text_secondary
-                            })
-                            .child(rt4_subtitle),
-                    ),
+                    .when(!steamrt_ready_deps, |el| {
+                        el.child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.warning)
+                                .child(cx.tr("local_runtime.steamrt_requires_umu")),
+                        )
+                    }),
             )
             .child(rt4_actions.flex_shrink_0());
 
@@ -1835,13 +1892,23 @@ impl SettingsPanel {
                     .child(self.local_game_default_proton_dropdown.clone()),
             );
 
+        let umu_confirm =
+            self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Umu, t, cx);
+        let rt4_confirm = self.render_inline_uninstall_confirm(
+            &LocalGameUninstallPrompt::SteamRt(SteamRtVariant::SteamRt4),
+            t,
+            cx,
+        );
+
         div()
             .w_full()
             .flex()
             .flex_col()
             .gap(t.scale.space_sm())
             .child(umu_card)
+            .when_some(umu_confirm, |el, confirm| el.child(confirm))
             .child(rt4_card)
+            .when_some(rt4_confirm, |el, confirm| el.child(confirm))
             .child(proton_card)
             .into_any_element()
     }
@@ -1943,7 +2010,8 @@ impl SettingsPanel {
                 } else {
                     SettingsRow::LocalGameInstallProton(active_variant, tag.clone())
                 };
-                let action_btn = if let Some(folder) = folder_for_rm {
+                let action_btn = if let Some(ref folder) = folder_for_rm {
+                    let folder_btn = folder.clone();
                     Button::new(cx.tr("local_runtime.action_uninstall"))
                         .id(format!("gp_set_local_game_rm_proton_{folder}"))
                         .size(ButtonSize::Sm)
@@ -1951,7 +2019,7 @@ impl SettingsPanel {
                         .disabled(op_active)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.activate_local_game_row(
-                                SettingsRow::LocalGameRemoveProton(folder.clone()),
+                                SettingsRow::LocalGameRemoveProton(folder_btn.clone()),
                                 cx,
                             );
                         }))
@@ -2003,8 +2071,26 @@ impl SettingsPanel {
                     })
                     .child(rank.to_string());
 
-                cells.push(
-                    self.record_bounds_div(
+                let confirm_for_rel = folder_for_rm.clone().and_then(|folder| {
+                    self.render_inline_uninstall_confirm(
+                        &LocalGameUninstallPrompt::Proton(folder),
+                        t,
+                        cx,
+                    )
+                });
+                let size_badge = if rel.size_bytes > 0 {
+                    Some(badge_pill(
+                        format_bytes_compact(rel.size_bytes),
+                        t.colors.text_secondary,
+                        Some("icons/download.svg"),
+                        t,
+                    ))
+                } else {
+                    None
+                };
+
+                let row_card = self
+                    .record_bounds_div(
                         format!(
                             "gp_set_local_game_rel_{}_{}",
                             active_variant.slug(),
@@ -2042,44 +2128,39 @@ impl SettingsPanel {
                                     .flex_1()
                                     .min_w_0()
                                     .flex()
-                                    .flex_col()
-                                    .gap(Pixels::from(2.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(t.scale.space_xs())
-                                            .child(
-                                                div()
-                                                    .text_size(t.typography.xs())
-                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                    .text_color(t.colors.text_primary)
-                                                    .truncate()
-                                                    .child(rel.display_name.clone()),
-                                            )
-                                            .when(is_latest, |el| {
-                                                el.child(badge_latest(cx, t))
-                                            })
-                                            .when(is_installed, |el| {
-                                                el.child(badge_installed(cx, t))
-                                            })
-                                            .when(is_default, |el| {
-                                                el.child(badge_default(cx, t))
-                                            }),
-                                    )
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
                                     .child(
                                         div()
                                             .text_size(t.typography.xs())
-                                            .text_color(t.colors.text_muted)
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.colors.text_primary)
                                             .truncate()
-                                            .child(format_bytes_compact(rel.size_bytes)),
-                                    ),
+                                            .child(rel.display_name.clone()),
+                                    )
+                                    .when(is_latest, |el| el.child(badge_latest(cx, t)))
+                                    .when(is_installed, |el| el.child(badge_installed(cx, t)))
+                                    .when(is_default, |el| el.child(badge_default(cx, t)))
+                                    .when_some(size_badge, |el, b| el.child(b)),
                             ),
                     )
-                    .child(action_btn)
-                    .into_any_element(),
-                );
+                    .child(action_btn);
+
+                if let Some(confirm) = confirm_for_rel {
+                    cells.push(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xs())
+                            .child(row_card)
+                            .child(confirm)
+                            .into_any_element(),
+                    );
+                } else {
+                    cells.push(row_card.into_any_element());
+                }
             }
 
             for cell in cells {
@@ -2110,6 +2191,21 @@ impl SettingsPanel {
                 let folder = p.folder_name.clone();
                 let is_default = overview.settings.default_proton_name.as_deref()
                     == Some(p.folder_name.as_str());
+                let confirm_for_p = self.render_inline_uninstall_confirm(
+                    &LocalGameUninstallPrompt::Proton(folder.clone()),
+                    t,
+                    cx,
+                );
+                let size_badge = if p.size_bytes > 0 {
+                    Some(badge_pill(
+                        format_bytes_compact(p.size_bytes),
+                        t.colors.text_secondary,
+                        Some("icons/download.svg"),
+                        t,
+                    ))
+                } else {
+                    None
+                };
                 items.push(
                     self.row_container(
                         format!("gp_set_local_game_inst_proton_{folder}"),
@@ -2126,30 +2222,20 @@ impl SettingsPanel {
                             .flex_1()
                             .min_w_0()
                             .flex()
-                            .flex_col()
-                            .gap(Pixels::from(2.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.xs())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .truncate()
-                                            .child(p.folder_name.clone()),
-                                    )
-                                    .child(badge_installed(cx, t))
-                                    .when(is_default, |el| el.child(badge_default(cx, t))),
-                            )
+                            .flex_wrap()
+                            .items_center()
+                            .gap(t.scale.space_xs())
                             .child(
                                 div()
                                     .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .child(format_bytes_compact(p.size_bytes)),
-                            ),
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .truncate()
+                                    .child(p.folder_name.clone()),
+                            )
+                            .child(badge_installed(cx, t))
+                            .when(is_default, |el| el.child(badge_default(cx, t)))
+                            .when_some(size_badge, |el, b| el.child(b)),
                     )
                     .child(
                         Button::new(cx.tr("local_runtime.action_uninstall"))
@@ -2166,6 +2252,9 @@ impl SettingsPanel {
                     )
                     .into_any_element(),
                 );
+                if let Some(confirm) = confirm_for_p {
+                    items.push(confirm);
+                }
             }
         }
 
@@ -2433,7 +2522,19 @@ impl SettingsPanel {
             )
             .into_any_element();
 
-        vec![anticheat_card, voices_card]
+        let mut out = vec![anticheat_card];
+        if let Some(confirm) =
+            self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Anticheat, t, cx)
+        {
+            out.push(confirm);
+        }
+        out.push(voices_card);
+        if let Some(confirm) =
+            self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Voices, t, cx)
+        {
+            out.push(confirm);
+        }
+        out
     }
 
     fn render_legacy_steamrt3_tab(
@@ -2598,7 +2699,15 @@ impl SettingsPanel {
             )
             .into_any_element();
 
-        vec![card]
+        let mut out = vec![card];
+        if let Some(confirm) = self.render_inline_uninstall_confirm(
+            &LocalGameUninstallPrompt::SteamRt(SteamRtVariant::SteamRt3),
+            t,
+            cx,
+        ) {
+            out.push(confirm);
+        }
+        out
     }
 
     pub(super) fn render_local_game_category(
@@ -2636,23 +2745,10 @@ impl SettingsPanel {
             items.push(op_el);
         }
 
-        // 4. 3 compact summary cards: umu-run | steamrt4 | Default Proton (SelectDropdown)
+        // 4. 3 summary cards: umu-run | steamrt4 | Default Proton (SelectDropdown)
         items.push(self.render_summary_cards(&overview, t, cx));
 
-        // 5. In-panel uninstall confirmation prompt (always immediately visible above tabs)
-        if let Some(ref prompt) = self.local_game_uninstall_prompt {
-            let (title, msg, confirm_label) = uninstall_prompt_copy(prompt, cx);
-            items.push(self.render_confirm_banner(
-                "gp_set_local_game_uninstall_confirm_banner",
-                format!("{title} {msg}"),
-                confirm_label,
-                t.colors.danger,
-                t,
-                cx,
-            ));
-        }
-
-        // 6. Full-width segmented tab bar (ZERO Refresh buttons, ZERO cooldown text!)
+        // 5. Full-width segmented tab bar (ZERO Refresh buttons, ZERO cooldown text!)
         let mut main_tabs = div()
             .w_full()
             .p(Pixels::from(4.0))
@@ -2688,6 +2784,9 @@ impl SettingsPanel {
                 items.extend(self.render_legacy_steamrt3_tab(&overview, t, cx));
             }
         }
+
+        // Extra bottom scroll space so dropdowns near the bottom (e.g. Default SteamRT) are never clipped.
+        items.push(div().h(Pixels::from(140.0)).flex_shrink_0().into_any_element());
 
         items
     }
