@@ -115,12 +115,11 @@ impl PersistedXxmiSettings {
 
 /// Persisted Steam Linux Runtime variant serialized in `config.json`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum PersistedSteamRtVariant {
     #[default]
-    #[serde(alias = "steamrt4")]
+    #[serde(rename = "steamrt4", alias = "steam_rt4")]
     SteamRt4,
-    #[serde(alias = "steamrt3", alias = "sniper")]
+    #[serde(rename = "steamrt3", alias = "steam_rt3", alias = "sniper")]
     SteamRt3,
 }
 
@@ -1308,6 +1307,7 @@ mod tests {
         };
         let persisted_global = PersistedGlobalSettings::from(&global);
         let raw_global = serde_json::to_string(&persisted_global).expect("serialize global");
+        assert!(raw_global.contains("\"default_steamrt\":\"steamrt3\""));
         let decoded_global: PersistedGlobalSettings =
             serde_json::from_str(&raw_global).expect("deserialize global");
         assert_eq!(decoded_global.to_domain().local_runtime, global.local_runtime);
@@ -1325,6 +1325,7 @@ mod tests {
         };
         let persisted_inst = PersistedInstallSettings::from_domain(&inst);
         let raw_inst = serde_json::to_string(&persisted_inst).expect("serialize inst");
+        assert!(raw_inst.contains("\"steamrt\":\"steamrt4\""));
         let decoded_inst: PersistedInstallSettings =
             serde_json::from_str(&raw_inst).expect("deserialize inst");
         assert_eq!(
