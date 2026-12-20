@@ -4707,7 +4707,7 @@ impl SettingsPanel {
                 .rounded(t.radius.md)
                 .flex()
                 .flex_col()
-                .gap(t.scale.space_xxs())
+                .gap(t.scale.space_xs())
                 .child(
                     div()
                         .text_size(t.typography.sm())
@@ -4720,6 +4720,39 @@ impl SettingsPanel {
                         .text_size(t.typography.xs())
                         .text_color(t.colors.text_secondary)
                         .child(cx.tr("settings.hud_beta_notice")),
+                )
+                .child({
+                    let keycap = |label: &'static str| {
+                        div()
+                            .px(t.scale.space_xs())
+                            .py(t.scale.space_xxs())
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.accent_soft)
+                            .border_1()
+                            .border_color(t.colors.accent_primary)
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.accent_primary)
+                            .child(label)
+                    };
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(t.scale.space_xxs())
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child(cx.tr("settings.hud_beta_shortcut_prefix"))
+                        .child(keycap("INSERT"))
+                        .child(cx.tr("settings.hud_beta_shortcut_middle"))
+                        .child(keycap("ALT + INSERT"))
+                        .child(cx.tr("settings.hud_beta_shortcut_suffix"))
+                })
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child(cx.tr("settings.hud_beta_sensor_note")),
                 )
                 .into_any_element(),
         );
