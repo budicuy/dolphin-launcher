@@ -871,10 +871,10 @@ impl GameSettingsModal {
             .map(|d| d.is_local_game)
             .or_else(|| card_opt.map(|c| c.is_local_game))
             .unwrap_or(false);
-        let safe_initial_tab = if (!is_local_game && initial_tab == GameSettingTab::LocalRuntime)
-            || (is_local_game && initial_tab == GameSettingTab::Overview)
-        {
+        let safe_initial_tab = if !is_local_game && initial_tab == GameSettingTab::LocalRuntime {
             GameSettingTab::Launch
+        } else if is_local_game && initial_tab == GameSettingTab::Overview {
+            GameSettingTab::LocalRuntime
         } else {
             initial_tab
         };
@@ -2017,10 +2017,10 @@ impl GameSettingsModal {
     pub fn set_active_tab(&mut self, tab: GameSettingTab, cx: &mut Context<Self>) {
         self.flush_auto_save(cx);
         let is_local_game = self.is_active_local_game(cx);
-        let safe_tab = if (!is_local_game && tab == GameSettingTab::LocalRuntime)
-            || (is_local_game && tab == GameSettingTab::Overview)
-        {
+        let safe_tab = if !is_local_game && tab == GameSettingTab::LocalRuntime {
             GameSettingTab::Launch
+        } else if is_local_game && tab == GameSettingTab::Overview {
+            GameSettingTab::LocalRuntime
         } else {
             tab
         };

@@ -22,9 +22,9 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
 
 /// Complete canonical list of visible Linux GameSettings tabs for local `.exe` games.
 pub const GAME_SETTING_TABS_LOCAL: [GameSettingTab; 7] = [
+    GameSettingTab::LocalRuntime,
     GameSettingTab::Launch,
     GameSettingTab::Compat,
-    GameSettingTab::LocalRuntime,
     GameSettingTab::Shader,
     GameSettingTab::Manage,
     GameSettingTab::Appearance,
@@ -529,9 +529,9 @@ mod tests {
         assert_eq!(local_tabs.len(), 7);
         assert!(!local_tabs.contains(&GameSettingTab::Overview));
         assert!(local_tabs.contains(&GameSettingTab::LocalRuntime));
-        assert_eq!(local_tabs[0], GameSettingTab::Launch);
-        assert_eq!(local_tabs[1], GameSettingTab::Compat);
-        assert_eq!(local_tabs[2], GameSettingTab::LocalRuntime);
+        assert_eq!(local_tabs[0], GameSettingTab::LocalRuntime);
+        assert_eq!(local_tabs[1], GameSettingTab::Launch);
+        assert_eq!(local_tabs[2], GameSettingTab::Compat);
         assert_eq!(
             game_setting_tab_label(GameSettingTab::LocalRuntime),
             "Local Runtime"
@@ -541,9 +541,9 @@ mod tests {
         ctrl.active_tab = GameSettingTab::Compat;
         assert_eq!(ctrl.step_tab_for(false, false), GameSettingTab::Shader);
 
-        ctrl.active_tab = GameSettingTab::Compat;
-        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::LocalRuntime);
-        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::Shader);
+        ctrl.active_tab = GameSettingTab::LocalRuntime;
+        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::Launch);
+        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::Compat);
     }
 
     #[test]

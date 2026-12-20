@@ -991,12 +991,20 @@ impl GamepadShell {
                 self.opened_target = Some(card.clone());
                 self.sync_selected_card(card, cx);
                 self.game_settings_modal.update(cx, |modal, cx| {
-                    modal.sync_for_install(install_id, GameSettingTab::Launch, cx);
+                    modal.sync_for_install(
+                        install_id,
+                        if is_local_game {
+                            GameSettingTab::LocalRuntime
+                        } else {
+                            GameSettingTab::Launch
+                        },
+                        cx,
+                    );
                 });
                 self.start_morph_timer(false, cx);
                 if is_local_game {
-                    self.controller.set_detail_tab(GamepadDetailTab::Launch);
-                    self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Launch);
+                    self.controller.set_detail_tab(GamepadDetailTab::LocalRuntime);
+                    self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::LocalRuntime);
                 }
             }
             GamepadCardRef::Catalog(game_id) => {

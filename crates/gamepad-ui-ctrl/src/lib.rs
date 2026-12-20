@@ -49,9 +49,9 @@ impl GamepadDetailTab {
     ];
 
     pub const ALL_LOCAL: [Self; 7] = [
+        Self::LocalRuntime,
         Self::Launch,
         Self::Compatibility,
-        Self::LocalRuntime,
         Self::Shader,
         Self::Manage,
         Self::Appearance,
@@ -739,9 +739,9 @@ mod tests {
         let local_tabs = GamepadDetailTab::tabs_for(true);
         assert_eq!(local_tabs.len(), 7);
         assert!(!local_tabs.contains(&GamepadDetailTab::Overview));
-        assert_eq!(local_tabs[0], GamepadDetailTab::Launch);
-        assert_eq!(local_tabs[1], GamepadDetailTab::Compatibility);
-        assert_eq!(local_tabs[2], GamepadDetailTab::LocalRuntime);
+        assert_eq!(local_tabs[0], GamepadDetailTab::LocalRuntime);
+        assert_eq!(local_tabs[1], GamepadDetailTab::Launch);
+        assert_eq!(local_tabs[2], GamepadDetailTab::Compatibility);
         assert_eq!(GamepadDetailTab::LocalRuntime.label(), "LOCAL RUNTIME");
     }
 
