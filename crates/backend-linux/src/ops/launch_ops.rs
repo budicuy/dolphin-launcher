@@ -421,14 +421,21 @@ impl LinuxBackend {
                 )));
             }
 
+            let mut nte_drive_mapping: Option<(PathBuf, PathBuf, PathBuf)> = None;
             let (executable, working_dir, args, tracked_child_exe) =
                 if inst.game_id.eq_ignore_ascii_case("nte") {
+                    let nte_launcher_dir = inner.config.dirs.nte_launcher_dir();
                     if let Some(bridge) = prepare_nte_launcher_bridge(
-                        &inner.config.dirs.nte_launcher_dir(),
+                        &nte_launcher_dir,
                         Path::new(&inst.install_path),
                         &raw_executable,
                         &user_args,
                     )? {
+                        if let Some(runtime_root) = nte_launcher_dir.parent().map(Path::to_path_buf)
+                        {
+                            nte_drive_mapping =
+                                Some((runtime_root, nte_launcher_dir, bridge.working_dir.clone()));
+                        }
                         (
                             bridge.executable,
                             bridge.working_dir,
@@ -551,6 +558,19 @@ impl LinuxBackend {
                         "[launch_ops] failed to map dosdevices/g: for {}: {err}",
                         overlay_game_dir.display()
                     );
+                }
+                if let Some((runtime_root, nte_launcher_dir, runtime_dir)) = nte_drive_mapping {
+                    let stale_targets = [runtime_dir.as_path(), nte_launcher_dir.as_path()];
+                    if let Err(err) = dolphin_wine_prefix::ensure_runtime_drive_symlink(
+                        &pfx,
+                        &runtime_root,
+                        &stale_targets,
+                    ) {
+                        eprintln!(
+                            "[launch_ops] failed to map NTE runtime drive for {}: {err}",
+                            runtime_root.display()
+                        );
+                    }
                 }
                 let _ = dolphin_wine_prefix::ensure_unity_arial_font(&pfx);
                 if hide_systray {

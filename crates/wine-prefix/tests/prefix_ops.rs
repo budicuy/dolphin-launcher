@@ -587,3 +587,117 @@ fn calculate_game_prefix_data_size_sums_appdata_and_overlay_without_following_dr
         "drive_c symlink (64 KB shared dll) must NOT be followed/counted, got {size}"
     );
 }
+
+#[test]
+fn ensure_runtime_drive_symlink_maps_grandparent_and_cleans_stale_links() {
+    let tmp = tempdir().expect("tempdir");
+    let prefixes_root = tmp.path().join("prefixes");
+    let shared = shared_prefix_path(&prefixes_root);
+    seed_shared_prefix(&shared, Some("10.0-1"), true);
+    let overlay_pfx =
+        ensure_game_overlay_prefix(&prefixes_root, &shared, "nte").expect("overlay");
+
+    let game_dir = tmp.path().join("games/nte");
+    let runtime_root = tmp.path().join("runtime");
+    let launcher_dir = runtime_root.join("nte-launcher");
+    let nte_global_dir = launcher_dir.join("NTEGlobal");
+    fs::create_dir_all(&game_dir).unwrap();
+    fs::create_dir_all(&nte_global_dir).unwrap();
+
+    dolphin_wine_prefix::ensure_game_drive_symlink(&overlay_pfx, &game_dir).expect("map g:");
+
+    // Simulate stale h: -> NTEGlobal/ (from dolphin-proton 0.2.2) and stale i: -> nte-launcher/
+    let dosdevices = overlay_pfx.join("dosdevices");
+    std::os::unix::fs::symlink(
+        fs::canonicalize(&nte_global_dir).unwrap(),
+        dosdevices.join("h:"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        fs::canonicalize(&launcher_dir).unwrap(),
+        dosdevices.join("i:"),
+    )
+    .unwrap();
+
+    let stale = [nte_global_dir.as_path(), launcher_dir.as_path()];
+    let mapped = dolphin_wine_prefix::ensure_runtime_drive_symlink(
+        &overlay_pfx,
+        &runtime_root,
+        &stale,
+    )
+    .expect("map runtime root")
+    .expect("some drive");
+
+    assert_eq!(mapped, dosdevices.join("h:"));
+    assert_eq!(
+        fs::read_link(&mapped).unwrap(),
+        fs::canonicalize(&runtime_root).unwrap()
+    );
+    assert!(
+        fs::symlink_metadata(dosdevices.join("i:")).is_err(),
+        "stale launcher_dir symlink i: must be removed"
+    );
+    assert_eq!(
+        fs::read_link(dosdevices.join("g:")).unwrap(),
+        fs::canonicalize(&game_dir).unwrap(),
+        "g: game dir mapping must stay untouched"
+    );
+
+    // Idempotent second call
+    let mapped_again = dolphin_wine_prefix::ensure_runtime_drive_symlink(
+        &overlay_pfx,
+        &runtime_root,
+        &stale,
+    )
+    .expect("idempotent remap")
+    .expect("some drive");
+    assert_eq!(mapped_again, dosdevices.join("h:"));
+}
+
+#[test]
+fn ensure_runtime_drive_symlink_preserves_unrelated_h_drive_and_refuses_root() {
+    let tmp = tempdir().expect("tempdir");
+    let prefixes_root = tmp.path().join("prefixes");
+    let shared = shared_prefix_path(&prefixes_root);
+    seed_shared_prefix(&shared, Some("10.0-1"), true);
+    let overlay_pfx =
+        ensure_game_overlay_prefix(&prefixes_root, &shared, "nte-custom").expect("overlay");
+
+    let other_dir = tmp.path().join("other");
+    let runtime_root = tmp.path().join("runtime");
+    let launcher_dir = runtime_root.join("nte-launcher");
+    let nte_global_dir = launcher_dir.join("NTEGlobal");
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::create_dir_all(&nte_global_dir).unwrap();
+
+    // Refuse mapping "/"
+    assert!(
+        dolphin_wine_prefix::ensure_runtime_drive_symlink(&overlay_pfx, Path::new("/"), &[])
+            .expect("refuse root")
+            .is_none()
+    );
+
+    let dosdevices = overlay_pfx.join("dosdevices");
+    std::os::unix::fs::symlink(fs::canonicalize(&other_dir).unwrap(), dosdevices.join("h:"))
+        .unwrap();
+
+    let stale = [nte_global_dir.as_path(), launcher_dir.as_path()];
+    let mapped = dolphin_wine_prefix::ensure_runtime_drive_symlink(
+        &overlay_pfx,
+        &runtime_root,
+        &stale,
+    )
+    .expect("map runtime root")
+    .expect("some drive");
+
+    assert_eq!(mapped, dosdevices.join("i:"));
+    assert_eq!(
+        fs::read_link(dosdevices.join("h:")).unwrap(),
+        fs::canonicalize(&other_dir).unwrap(),
+        "unrelated h: mapping must be preserved"
+    );
+    assert_eq!(
+        fs::read_link(&mapped).unwrap(),
+        fs::canonicalize(&runtime_root).unwrap()
+    );
+}

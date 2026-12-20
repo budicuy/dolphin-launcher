@@ -175,6 +175,106 @@ pub fn ensure_game_drive_symlink(
     Ok(Some(link_path))
 }
 
+/// Maps a non-`Z:` DOS drive symlink (preferring `h:`) to `drive_root`, removing
+/// any stale drive symlink pointing directly to one of `stale_targets`.
+///
+/// NTE's `NTEGlobalGame.exe` resolves `[Patcher] ResRoot=/../Client` relative
+/// to its own path and rejects running from or placing `Client/` directly at a
+/// drive root (`err:-4` + root-directory warning dialog that aborts launch).
+/// Mapping `runtime/` (grandparent of `NTEGlobal/`) ensures it runs as
+/// `H:\nte-launcher\NTEGlobal\NTEGlobalGame.exe` with `H:\nte-launcher\Client`
+/// inside a subdirectory.
+///
+/// Never modifies `c:`, `g:`, `z:`, or any symlink pointing to an unrelated
+/// directory. Refuses to map `/` (returns `Ok(None)`).
+pub fn ensure_runtime_drive_symlink(
+    overlay_pfx: &Path,
+    drive_root: &Path,
+    stale_targets: &[&Path],
+) -> Result<Option<PathBuf>, BackendError> {
+    if !drive_root.is_dir() {
+        return Ok(None);
+    }
+    let canon_root =
+        fs::canonicalize(drive_root).unwrap_or_else(|_| drive_root.to_path_buf());
+    if canon_root == Path::new("/") {
+        return Ok(None);
+    }
+    let dosdevices_dir = overlay_pfx.join("dosdevices");
+    fs::create_dir_all(&dosdevices_dir).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to create dosdevices directory {}: {e}",
+            dosdevices_dir.display()
+        ))
+    })?;
+    let canon_stale: Vec<PathBuf> = stale_targets
+        .iter()
+        .filter_map(|p| fs::canonicalize(p).ok())
+        .filter(|p| p != &canon_root)
+        .collect();
+
+    let mut existing_root_link: Option<PathBuf> = None;
+    for letter in 'd'..='y' {
+        if letter == 'g' {
+            continue;
+        }
+        let link_path = dosdevices_dir.join(format!("{letter}:"));
+        let Ok(meta) = fs::symlink_metadata(&link_path) else {
+            continue;
+        };
+        if !meta.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(target) = fs::read_link(&link_path) else {
+            continue;
+        };
+        let resolved = if target.is_absolute() {
+            target
+        } else {
+            dosdevices_dir.join(target)
+        };
+        let Ok(canon_target) = fs::canonicalize(&resolved) else {
+            continue;
+        };
+        if canon_stale.iter().any(|s| s == &canon_target) {
+            fs::remove_file(&link_path).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to remove stale runtime drive symlink {}: {e}",
+                    link_path.display()
+                ))
+            })?;
+        } else if canon_target == canon_root && existing_root_link.is_none() {
+            existing_root_link = Some(link_path);
+        }
+    }
+
+    if let Some(existing) = existing_root_link {
+        return Ok(Some(existing));
+    }
+
+    for letter in ('h'..='y').chain('d'..='f') {
+        let link_path = dosdevices_dir.join(format!("{letter}:"));
+        match fs::symlink_metadata(&link_path) {
+            Ok(meta) => {
+                if !meta.file_type().is_symlink() || link_path.exists() {
+                    continue;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(BackendError::Io(format!(
+                    "Failed to inspect drive symlink {}: {e}",
+                    link_path.display()
+                )));
+            }
+        }
+        ensure_symlink(&link_path, &canon_root)?;
+        return Ok(Some(link_path));
+    }
+
+    Ok(None)
+}
+
 /// Ensures `<base_dir>/overlays/<sanitized_install_id>/pfx` exists with valid symlinks pointing
 /// to normalized absolute paths under `<shared_pfx>`.
 ///
