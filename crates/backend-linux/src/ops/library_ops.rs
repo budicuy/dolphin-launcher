@@ -146,7 +146,8 @@ impl LinuxBackend {
                     installs.push(card);
                     settings_map.insert(
                         inst.id.clone(),
-                        inst.settings.to_domain(&inst.id, &inst.executable_path),
+                        inst.settings
+                            .to_domain_for_game(&inst.id, &inst.game_id, &inst.executable_path),
                     );
                     let mut details = inst.to_details(Some(latest));
                     apply_cached_media_to_details(&mut details, &inner.media_cache);
@@ -728,7 +729,11 @@ impl LinuxBackend {
                 let is_selected = guard.selected_install_id.as_deref() == Some(&id);
                 let mut new_details = install.to_details(Some(install.installed_version.clone()));
                 apply_cached_media_to_details(&mut new_details, &inner.media_cache);
-                let install_settings = install.settings.to_domain(&id, &install.executable_path);
+                let install_settings = install.settings.to_domain_for_game(
+                    &id,
+                    &install.game_id,
+                    &install.executable_path,
+                );
                 let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
                 (id, cards, new_details, is_selected, install_settings, prefixes)
             };
@@ -882,40 +887,44 @@ impl LinuxBackend {
                 if let Some(raw_name) = patch.display_name {
                     let trimmed = raw_name.trim();
                     if !trimmed.is_empty() && trimmed != inst.display_name {
-                        let old_slug = dolphin_domain::shader_cache_slug(
-                            &inst.display_name,
-                            &inst.game_id,
-                            &inst.id,
-                        );
-                        let new_slug = dolphin_domain::shader_cache_slug(
-                            trimmed,
-                            &inst.game_id,
-                            &inst.id,
-                        );
-                        if old_slug != new_slug {
-                            let is_idle = *inner
-                                .running_state
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                == dolphin_domain::RunningState::Idle;
-                            if is_idle {
-                                let shared_prefix =
-                                    dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
-                                let shader_root = shared_prefix.join("shadercache");
-                                let old_dir = shader_root.join(&old_slug);
-                                let new_dir = shader_root.join(&new_slug);
-                                if old_dir.exists()
-                                    && !new_dir.exists()
-                                    && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                        &shader_root,
-                                        &old_dir,
-                                    )
-                                    && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                        &shader_root,
-                                        &new_dir,
-                                    )
-                                {
-                                    let _ = std::fs::rename(&old_dir, &new_dir);
+                        // Local game shader caches live at `<local_prefix>/shadercache/`,
+                        // keyed by prefix path rather than display_name slug.
+                        if !inst.is_local_game {
+                            let old_slug = dolphin_domain::shader_cache_slug(
+                                &inst.display_name,
+                                &inst.game_id,
+                                &inst.id,
+                            );
+                            let new_slug = dolphin_domain::shader_cache_slug(
+                                trimmed,
+                                &inst.game_id,
+                                &inst.id,
+                            );
+                            if old_slug != new_slug {
+                                let is_idle = *inner
+                                    .running_state
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    == dolphin_domain::RunningState::Idle;
+                                if is_idle {
+                                    let shared_prefix =
+                                        dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
+                                    let shader_root = shared_prefix.join("shadercache");
+                                    let old_dir = shader_root.join(&old_slug);
+                                    let new_dir = shader_root.join(&new_slug);
+                                    if old_dir.exists()
+                                        && !new_dir.exists()
+                                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                            &shader_root,
+                                            &old_dir,
+                                        )
+                                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                            &shader_root,
+                                            &new_dir,
+                                        )
+                                    {
+                                        let _ = std::fs::rename(&old_dir, &new_dir);
+                                    }
                                 }
                             }
                         }
@@ -975,8 +984,23 @@ impl LinuxBackend {
                     inst.settings.shader_cache_size_gb =
                         dolphin_domain::normalize_shader_cache_size_gb(gb);
                 }
+                if let Some(local_runtime) = patch.local_runtime {
+                    let prev_explicit_wayland = inst.settings.enable_wayland;
+                    inst.settings.local_runtime = (&local_runtime).into();
+                    if let Some(explicit) = prev_explicit_wayland {
+                        inst.settings.local_runtime.enable_wayland = explicit;
+                    }
+                }
+                if let Some(b) = patch.enable_wayland {
+                    inst.settings.enable_wayland = Some(b);
+                    inst.settings.local_runtime.enable_wayland = b;
+                }
 
-                let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
+                let updated = inst.settings.to_domain_for_game(
+                    &inst.id,
+                    &inst.game_id,
+                    &inst.executable_path,
+                );
                 let latest_fallback = inst.installed_version.clone();
                 let inst_snapshot = inst.clone();
 
@@ -1032,6 +1056,17 @@ impl LinuxBackend {
                 ));
             }
 
+            // Snapshot running state before locking `schema` to keep lock ordering consistent.
+            let is_target_running = {
+                let running = inner
+                    .running_installs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                running
+                    .get(&id)
+                    .is_some_and(|st| *st != dolphin_domain::RunningState::Idle)
+            };
+
             let (removed_display_name, cards, next_details) = {
                 let mut guard = inner
                     .schema
@@ -1066,45 +1101,74 @@ impl LinuxBackend {
                 };
                 let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
-                // Always clean up the per-install symlink overlay directory safely (never follows symlinks),
-                // regardless of `delete_prefix_data`, to avoid leaving orphaned overlays.
-                let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
-                    &default_prefix_dir,
-                    &target.id,
-                );
-
-                // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
-                if effective_opts.delete_prefix_data {
-                    let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
-                        &shared_prefix,
-                        &target.game_id,
+                if !target.is_local_game {
+                    // Always clean up the per-install symlink overlay directory safely (never follows symlinks),
+                    // regardless of `delete_prefix_data`, to avoid leaving orphaned overlays.
+                    let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
+                        &default_prefix_dir,
+                        &target.id,
                     );
-                }
 
-                // Clean per-game shader cache if no remaining install shares the same slug
-                let target_slug = dolphin_domain::shader_cache_slug(
-                    &target.display_name,
-                    &target.game_id,
-                    &target.id,
-                );
-                let slug_shared = guard.installs.iter().any(|other| {
-                    dolphin_domain::shader_cache_slug(
-                        &other.display_name,
-                        &other.game_id,
-                        &other.id,
-                    ) == target_slug
-                });
-                if !slug_shared {
-                    let shader_root = shared_prefix.join("shadercache");
-                    let target_shader_dir = shader_root.join(&target_slug);
-                    if target_shader_dir.exists()
-                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                            &shader_root,
-                            &target_shader_dir,
-                        )
-                    {
-                        let _ = std::fs::remove_dir_all(&target_shader_dir);
+                    // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
+                    if effective_opts.delete_prefix_data {
+                        let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
+                            &shared_prefix,
+                            &target.game_id,
+                        );
                     }
+
+                    // Clean per-game shader cache if no remaining catalog install shares the same slug
+                    let target_slug = dolphin_domain::shader_cache_slug(
+                        &target.display_name,
+                        &target.game_id,
+                        &target.id,
+                    );
+                    let slug_shared = guard.installs.iter().any(|other| {
+                        !other.is_local_game
+                            && dolphin_domain::shader_cache_slug(
+                                &other.display_name,
+                                &other.game_id,
+                                &other.id,
+                            ) == target_slug
+                    });
+                    if !slug_shared {
+                        let shader_root = shared_prefix.join("shadercache");
+                        let target_shader_dir = shader_root.join(&target_slug);
+                        if target_shader_dir.exists()
+                            && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                &shader_root,
+                                &target_shader_dir,
+                            )
+                        {
+                            let _ = std::fs::remove_dir_all(&target_shader_dir);
+                        }
+                    }
+                } else if effective_opts.delete_prefix_data
+                    && !is_target_running
+                    && let Ok(local_prefix) =
+                        dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
+                            &default_prefix_dir,
+                            &target.id,
+                            target.settings.local_runtime.prefix_path.as_deref(),
+                        )
+                    && local_prefix.exists()
+                    && !guard.installs.iter().any(|other| {
+                        other.is_local_game
+                            && dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
+                                &default_prefix_dir,
+                                &other.id,
+                                other.settings.local_runtime.prefix_path.as_deref(),
+                            )
+                            .is_ok_and(|other_prefix| same_prefix_path(&local_prefix, &other_prefix))
+                    })
+                    && is_safe_local_prefix_to_delete(
+                        &local_prefix,
+                        &default_prefix_dir,
+                        &shared_prefix,
+                        Path::new(&target.executable_path),
+                    )
+                {
+                    let _ = std::fs::remove_dir_all(&local_prefix);
                 }
 
                 // Handle game files removal (never delete shared local game parent folders)
@@ -1194,14 +1258,7 @@ async fn add_local_install(
         (id, pfx_dir)
     };
 
-    let prefix_path = dolphin_wine_prefix::shared_prefix_path(&default_pfx_dir);
-    std::fs::create_dir_all(&prefix_path).map_err(|e| {
-        BackendError::Io(format!(
-            "Failed to create prefix directory {}: {e}",
-            prefix_path.display()
-        ))
-    })?;
-
+    let prefix_path = LinuxDirs::local_game_prefix_path(&default_pfx_dir, &id);
     let artwork_store =
         dolphin_local_game::LocalArtworkStore::new(inner.config.dirs.media_cache_dir());
     let icon_path = if let Some(ref src) = req.custom_icon_source {
@@ -1227,11 +1284,24 @@ async fn add_local_install(
         None
     };
 
+    let created_prefix_dir = !prefix_path.exists();
+    if let Err(e) = std::fs::create_dir_all(&prefix_path) {
+        let _ = artwork_store.remove_install_media_dir(&id);
+        return Err(BackendError::Io(format!(
+            "Failed to create local prefix directory {}: {e}",
+            prefix_path.display()
+        )));
+    }
+
     let (cards, details, install_settings, prefixes) = {
         let mut guard = inner
             .schema
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut settings = PersistedInstallSettings::default();
+        settings.local_runtime.enable_anticheat =
+            guard.global.local_runtime.default_anticheat_enabled;
+        settings.local_runtime.enable_voices = guard.global.local_runtime.default_voices_enabled;
         let install = PersistedInstall {
             id: id.clone(),
             game_id: id.clone(),
@@ -1246,11 +1316,19 @@ async fn add_local_install(
             is_local_game: true,
             background_image_path,
             last_played_at: None,
-            settings: PersistedInstallSettings::default(),
+            settings,
         };
         guard.installs.push(install.clone());
-        guard.selected_install_id = Some(id.clone());
-        inner.store.save_atomic(&guard)?;
+        let prev_selected = guard.selected_install_id.replace(id.clone());
+        if let Err(err) = inner.store.save_atomic(&guard) {
+            guard.installs.pop();
+            guard.selected_install_id = prev_selected;
+            let _ = artwork_store.remove_install_media_dir(&id);
+            if created_prefix_dir {
+                let _ = std::fs::remove_dir(&prefix_path);
+            }
+            return Err(err.into());
+        }
 
         let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
         let new_details = selected_details.unwrap_or_else(|| {
@@ -1258,7 +1336,11 @@ async fn add_local_install(
             apply_cached_media_to_details(&mut d, &inner.media_cache);
             d
         });
-        let install_settings = install.settings.to_domain(&id, &install.executable_path);
+        let install_settings = install.settings.to_domain_for_game(
+            &id,
+            &install.game_id,
+            &install.executable_path,
+        );
         let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
         (cards, new_details, install_settings, prefixes)
     };
@@ -1275,6 +1357,128 @@ async fn add_local_install(
     inner.emit(BackendEvent::info_toast(format!("Added {display_name}")));
 
     Ok(id)
+}
+
+fn same_prefix_path(a: &Path, b: &Path) -> bool {
+    let na = dolphin_storage::normalize_path(a);
+    let nb = dolphin_storage::normalize_path(b);
+    if na == nb {
+        return true;
+    }
+    match (std::fs::canonicalize(&na), std::fs::canonicalize(&nb)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
+}
+
+/// Verifies whether `target` is an isolated local game Wine prefix safe to remove recursively.
+///
+/// Rejects empty/relative paths, `/`, `$HOME`, system roots, `default_prefix_dir` (or ancestors),
+/// `<default_prefix_dir>/local` itself, `shared_prefix` (or any child/ancestor), symlinks, and
+/// any path equal to or ancestor of `game_exe_path`.
+///
+/// Accepts paths strictly inside `<default_prefix_dir>/local/`, or custom directories containing
+/// a Wine prefix marker (`pfx`, `drive_c`, or `system.reg`) that do not contain `game_exe_path`.
+pub(crate) fn is_safe_local_prefix_to_delete(
+    target: &Path,
+    default_prefix_dir: &Path,
+    shared_prefix: &Path,
+    game_exe_path: &Path,
+) -> bool {
+    let raw = target.to_string_lossy();
+    if raw.trim().is_empty() || !target.is_absolute() {
+        return false;
+    }
+
+    let norm_target = dolphin_storage::normalize_path(target);
+    if !is_safe_user_subdir_for_removal(&norm_target) {
+        return false;
+    }
+
+    // Refuse to recursively delete a symlink root.
+    if let Ok(meta) = std::fs::symlink_metadata(&norm_target)
+        && meta.file_type().is_symlink()
+    {
+        return false;
+    }
+
+    let norm_default = dolphin_storage::normalize_path(default_prefix_dir);
+    let norm_local_root = norm_default.join("local");
+    let norm_shared = dolphin_storage::normalize_path(shared_prefix);
+    let norm_exe = (!game_exe_path.as_os_str().is_empty() && game_exe_path.is_absolute())
+        .then(|| dolphin_storage::normalize_path(game_exe_path));
+
+    let violates_boundaries = |t: &Path, def: &Path, local_root: &Path, shared: &Path, exe: Option<&Path>| {
+        if !is_safe_user_subdir_for_removal(t) {
+            return true;
+        }
+        // Reject default_prefix_dir itself, its ancestors, or `<default_prefix_dir>/local` root.
+        if t == def || def.starts_with(t) || t == local_root {
+            return true;
+        }
+        // Reject shared_prefix, any child inside shared_prefix, or any ancestor of shared_prefix.
+        if t.starts_with(shared) || shared.starts_with(t) {
+            return true;
+        }
+        // Reject any path equal to or ancestor of the game executable.
+        if let Some(exe_path) = exe
+            && (exe_path == t || exe_path.starts_with(t))
+        {
+            return true;
+        }
+        false
+    };
+
+    if violates_boundaries(
+        &norm_target,
+        &norm_default,
+        &norm_local_root,
+        &norm_shared,
+        norm_exe.as_deref(),
+    ) {
+        return false;
+    }
+
+    let canon_target = std::fs::canonicalize(&norm_target).ok();
+    let canon_default = std::fs::canonicalize(&norm_default)
+        .unwrap_or_else(|_| norm_default.clone());
+    let canon_local_root = std::fs::canonicalize(&norm_local_root)
+        .unwrap_or_else(|_| canon_default.join("local"));
+    let canon_shared = std::fs::canonicalize(&norm_shared)
+        .unwrap_or_else(|_| norm_shared.clone());
+    let canon_exe = norm_exe
+        .as_deref()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()));
+
+    if let Some(ref ct) = canon_target
+        && violates_boundaries(
+            ct,
+            &canon_default,
+            &canon_local_root,
+            &canon_shared,
+            canon_exe.as_deref(),
+        )
+    {
+        return false;
+    }
+
+    let in_default_local = norm_target.starts_with(&norm_local_root)
+        && norm_target != norm_local_root
+        && match canon_target {
+            Some(ref ct) => ct.starts_with(&canon_local_root) && ct != &canon_local_root,
+            None => true,
+        };
+    if in_default_local {
+        return true;
+    }
+
+    // Custom prefix outside `<default_prefix_dir>/local/`: require a Wine prefix marker.
+    if !norm_target.is_dir() {
+        return false;
+    }
+    norm_target.join("pfx").is_dir()
+        || norm_target.join("drive_c").is_dir()
+        || norm_target.join("system.reg").is_file()
 }
 
 #[cfg(test)]
@@ -1441,5 +1645,345 @@ mod tests {
             b"must-survive",
             "removing overlay must never follow drive_c symlink into SHARED"
         );
+    }
+
+    #[test]
+    fn is_safe_local_prefix_to_delete_enforces_strict_isolation_guards() {
+        let tmp = tempdir().expect("tempdir");
+        let default_prefix_dir = tmp.path().join("prefixes");
+        let shared_prefix = default_prefix_dir.join("shared");
+        let local_root = default_prefix_dir.join("local");
+        let local_game_prefix = local_root.join("my-local-game");
+        let game_dir = tmp.path().join("games/demo");
+        let game_exe = game_dir.join("game.exe");
+        let custom_valid = tmp.path().join("custom-prefixes/demo-pfx");
+        let custom_no_marker = tmp.path().join("custom-prefixes/random-folder");
+        let custom_contains_exe = tmp.path().join("games/demo");
+
+        std::fs::create_dir_all(&shared_prefix).unwrap();
+        std::fs::create_dir_all(shared_prefix.join("pfx")).unwrap();
+        std::fs::create_dir_all(&local_game_prefix).unwrap();
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::write(&game_exe, b"MZ").unwrap();
+        std::fs::create_dir_all(custom_valid.join("drive_c")).unwrap();
+        std::fs::create_dir_all(&custom_no_marker).unwrap();
+        std::fs::create_dir_all(custom_contains_exe.join("pfx")).unwrap();
+
+        // Rejected unsafe paths
+        assert!(!super::is_safe_local_prefix_to_delete(
+            std::path::Path::new(""),
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            std::path::Path::new("relative/path"),
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            std::path::Path::new("/"),
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        if let Ok(home) = std::env::var("HOME") {
+            assert!(!super::is_safe_local_prefix_to_delete(
+                std::path::Path::new(&home),
+                &default_prefix_dir,
+                &shared_prefix,
+                &game_exe,
+            ));
+        }
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &default_prefix_dir,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &local_root,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &shared_prefix,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &shared_prefix.join("pfx"),
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &custom_contains_exe,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &game_exe,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(!super::is_safe_local_prefix_to_delete(
+            &custom_no_marker,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+
+        // Symlink inside local/ pointing to shared_prefix must be rejected
+        #[cfg(unix)]
+        {
+            let sym_link = local_root.join("evil-link");
+            std::os::unix::fs::symlink(&shared_prefix, &sym_link).unwrap();
+            assert!(!super::is_safe_local_prefix_to_delete(
+                &sym_link,
+                &default_prefix_dir,
+                &shared_prefix,
+                &game_exe,
+            ));
+        }
+
+        // Accepted safe paths
+        assert!(super::is_safe_local_prefix_to_delete(
+            &local_game_prefix,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+        assert!(super::is_safe_local_prefix_to_delete(
+            &custom_valid,
+            &default_prefix_dir,
+            &shared_prefix,
+            &game_exe,
+        ));
+    }
+
+    #[tokio::test]
+    async fn remove_local_install_deletes_isolated_prefix_only_when_requested_and_keeps_exe() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let prefixes_root = dirs.prefixes_dir();
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        let game_dir = tmp.path().join("LocalGame");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("MyGame.exe");
+        std::fs::write(&exe_path, b"MZ-game").unwrap();
+
+        let install_id = backend
+            .add_install(CreateInstallRequest {
+                game_id: "local-game".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                prefix_dir: String::new(),
+                is_local_game: true,
+                display_name: Some("My Local Game".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("add local game");
+
+        let local_prefix = dolphin_storage::LinuxDirs::local_game_prefix_path(&prefixes_root, &install_id);
+        let shader_file = local_prefix.join("shadercache/vkd3d/test.bin");
+        std::fs::create_dir_all(shader_file.parent().unwrap()).unwrap();
+        std::fs::write(&shader_file, b"cache").unwrap();
+
+        let shared_sentinel = dolphin_wine_prefix::shared_prefix_path(&prefixes_root).join("pfx/keep.txt");
+        std::fs::create_dir_all(shared_sentinel.parent().unwrap()).unwrap();
+        std::fs::write(&shared_sentinel, b"shared").unwrap();
+
+        // Even when delete_game_files = true, sanitize_local_uninstall_options keeps exe safe.
+        backend
+            .remove_install(
+                &install_id,
+                UninstallOptions {
+                    delete_game_files: true,
+                    delete_prefix_data: true,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .expect("remove local game");
+
+        assert!(exe_path.is_file(), "local game executable must never be deleted");
+        assert!(
+            !local_prefix.exists(),
+            "isolated local prefix {} should be removed when delete_prefix_data = true",
+            local_prefix.display()
+        );
+        assert!(shared_sentinel.is_file(), "shared prefix must remain untouched");
+    }
+
+    #[tokio::test]
+    async fn add_local_install_inherits_global_addon_defaults_and_cleans_up_on_artwork_failure() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let prefixes_root = dirs.prefixes_dir();
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        backend
+            .update_global_settings(dolphin_domain::GlobalSettingsPatch {
+                local_runtime: Some(dolphin_domain::LocalRuntimeSettings {
+                    default_anticheat_enabled: true,
+                    default_voices_enabled: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .expect("update global local runtime defaults");
+
+        let game_dir = tmp.path().join("LocalAddons");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("AddonsGame.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        // Failing artwork must not leave an empty `prefixes/local/<id>` dir behind.
+        let err = backend
+            .add_install(CreateInstallRequest {
+                game_id: "local-fail".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Broken Art".into()),
+                custom_icon_source: Some(dolphin_domain::ArtworkSource::LocalFile(
+                    "/nonexistent/icon.png".into(),
+                )),
+                ..Default::default()
+            })
+            .await;
+        assert!(err.is_err());
+        let local_root = prefixes_root.join("local");
+        assert!(
+            !local_root.exists() || std::fs::read_dir(&local_root).unwrap().next().is_none(),
+            "failed add_local_install must not leave empty prefix dir"
+        );
+
+        let install_id = backend
+            .add_install(CreateInstallRequest {
+                game_id: "local-ok".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Addons Game".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("add local game");
+
+        let snap = backend.bootstrap().await.expect("bootstrap");
+        let settings = snap
+            .install_settings
+            .get(&install_id)
+            .expect("install settings");
+        assert!(settings.local_runtime.enable_anticheat);
+        assert!(settings.local_runtime.enable_voices);
+    }
+
+    #[tokio::test]
+    async fn remove_local_install_preserves_prefix_when_shared_or_running() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        let game_dir = tmp.path().join("SharedLocal");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("Game.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let shared_custom = tmp.path().join("shared-custom-pfx");
+        std::fs::create_dir_all(shared_custom.join("drive_c")).unwrap();
+        std::fs::write(shared_custom.join("drive_c/save.dat"), b"keep").unwrap();
+
+        let id_a = backend
+            .add_install(CreateInstallRequest {
+                game_id: "a".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Game A".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let id_b = backend
+            .add_install(CreateInstallRequest {
+                game_id: "b".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Game B".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        for id in [&id_a, &id_b] {
+            backend
+                .update_install_setting(
+                    id,
+                    dolphin_domain::InstallSettingPatch {
+                        local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
+                            prefix_path: Some(shared_custom.to_string_lossy().to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        // Removing Game A must keep the custom prefix because Game B still references it.
+        backend
+            .remove_install(
+                &id_a,
+                UninstallOptions {
+                    delete_game_files: false,
+                    delete_prefix_data: true,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(shared_custom.join("drive_c/save.dat").is_file());
+
+        // Mark Game B running: removing it must also preserve the prefix while running.
+        backend
+            .inner
+            .set_install_running_state(&id_b, dolphin_domain::RunningState::Running);
+        backend
+            .remove_install(
+                &id_b,
+                UninstallOptions {
+                    delete_game_files: false,
+                    delete_prefix_data: true,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(shared_custom.join("drive_c/save.dat").is_file());
     }
 }

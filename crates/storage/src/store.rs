@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 use dolphin_domain::{
     AfterLaunchAction, BackendError, FontSize, GlobalSettings, GraphicsApi, InstallCard,
-    InstallDetails, InstallSettings, UiScale, UpdateChannel, WuwaQualityTier, XxmiSettings,
-    is_version_synced,
+    InstallDetails, InstallSettings, LocalGameRuntimeSettings, LocalRuntimeSettings,
+    SteamRtVariant, UiScale, UpdateChannel, WuwaQualityTier, XxmiSettings, is_version_synced,
 };
 
 use crate::fs_ops::atomic_write_bytes;
@@ -109,6 +109,120 @@ impl PersistedXxmiSettings {
             enabled: self.enabled,
             enabled_games: self.enabled_games.clone(),
             nrmm_auto_launch: self.nrmm_auto_launch,
+        }
+    }
+}
+
+/// Persisted Steam Linux Runtime variant serialized in `config.json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersistedSteamRtVariant {
+    #[default]
+    #[serde(rename = "steamrt4", alias = "steam_rt4")]
+    SteamRt4,
+    #[serde(rename = "steamrt3", alias = "steam_rt3", alias = "sniper")]
+    SteamRt3,
+}
+
+impl From<SteamRtVariant> for PersistedSteamRtVariant {
+    fn from(value: SteamRtVariant) -> Self {
+        match value {
+            SteamRtVariant::SteamRt4 => Self::SteamRt4,
+            SteamRtVariant::SteamRt3 => Self::SteamRt3,
+        }
+    }
+}
+
+impl From<PersistedSteamRtVariant> for SteamRtVariant {
+    fn from(value: PersistedSteamRtVariant) -> Self {
+        match value {
+            PersistedSteamRtVariant::SteamRt4 => Self::SteamRt4,
+            PersistedSteamRtVariant::SteamRt3 => Self::SteamRt3,
+        }
+    }
+}
+
+/// Persisted global local game runtime defaults serialized in `config.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedLocalRuntimeSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_proton_name: Option<String>,
+    #[serde(default)]
+    pub default_steamrt: PersistedSteamRtVariant,
+    #[serde(default)]
+    pub default_anticheat_enabled: bool,
+    #[serde(default)]
+    pub default_voices_enabled: bool,
+}
+
+impl From<&LocalRuntimeSettings> for PersistedLocalRuntimeSettings {
+    fn from(s: &LocalRuntimeSettings) -> Self {
+        Self {
+            default_proton_name: s.default_proton_name.clone(),
+            default_steamrt: s.default_steamrt.into(),
+            default_anticheat_enabled: s.default_anticheat_enabled,
+            default_voices_enabled: s.default_voices_enabled,
+        }
+    }
+}
+
+impl PersistedLocalRuntimeSettings {
+    pub fn to_domain(&self) -> LocalRuntimeSettings {
+        LocalRuntimeSettings {
+            default_proton_name: self.default_proton_name.clone(),
+            default_steamrt: self.default_steamrt.into(),
+            default_anticheat_enabled: self.default_anticheat_enabled,
+            default_voices_enabled: self.default_voices_enabled,
+        }
+    }
+}
+
+/// Persisted per-install local game runtime overrides serialized in `config.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistedLocalGameRuntimeSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proton_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steamrt: Option<PersistedSteamRtVariant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix_path: Option<String>,
+    #[serde(default)]
+    pub enable_wayland: bool,
+    #[serde(default)]
+    pub prefer_sdl: bool,
+    #[serde(default)]
+    pub use_wow64: bool,
+    #[serde(default)]
+    pub enable_anticheat: bool,
+    #[serde(default)]
+    pub enable_voices: bool,
+}
+
+impl From<&LocalGameRuntimeSettings> for PersistedLocalGameRuntimeSettings {
+    fn from(s: &LocalGameRuntimeSettings) -> Self {
+        Self {
+            proton_name: s.proton_name.clone(),
+            steamrt: s.steamrt.map(Into::into),
+            prefix_path: s.prefix_path.clone(),
+            enable_wayland: s.enable_wayland,
+            prefer_sdl: s.prefer_sdl,
+            use_wow64: s.use_wow64,
+            enable_anticheat: s.enable_anticheat,
+            enable_voices: s.enable_voices,
+        }
+    }
+}
+
+impl PersistedLocalGameRuntimeSettings {
+    pub fn to_domain(&self) -> LocalGameRuntimeSettings {
+        LocalGameRuntimeSettings {
+            proton_name: self.proton_name.clone(),
+            steamrt: self.steamrt.map(Into::into),
+            prefix_path: self.prefix_path.clone(),
+            enable_wayland: self.enable_wayland,
+            prefer_sdl: self.prefer_sdl,
+            use_wow64: self.use_wow64,
+            enable_anticheat: self.enable_anticheat,
+            enable_voices: self.enable_voices,
         }
     }
 }
@@ -301,6 +415,8 @@ pub struct PersistedGlobalSettings {
     pub steamgriddb_api_key: String,
     #[serde(default)]
     pub xxmi: PersistedXxmiSettings,
+    #[serde(default)]
+    pub local_runtime: PersistedLocalRuntimeSettings,
 }
 
 fn default_ui_sound_effects() -> bool {
@@ -347,6 +463,7 @@ impl Default for PersistedGlobalSettings {
             auto_check_updates: true,
             steamgriddb_api_key: String::new(),
             xxmi: PersistedXxmiSettings::default(),
+            local_runtime: PersistedLocalRuntimeSettings::default(),
         }
     }
 }
@@ -375,6 +492,7 @@ impl From<&GlobalSettings> for PersistedGlobalSettings {
             auto_check_updates: s.auto_check_updates,
             steamgriddb_api_key: s.steamgriddb_api_key.clone(),
             xxmi: PersistedXxmiSettings::from(&s.xxmi),
+            local_runtime: PersistedLocalRuntimeSettings::from(&s.local_runtime),
         }
     }
 }
@@ -414,6 +532,7 @@ impl PersistedGlobalSettings {
             auto_check_updates: self.auto_check_updates,
             steamgriddb_api_key: self.steamgriddb_api_key.clone(),
             xxmi: self.xxmi.to_domain(),
+            local_runtime: self.local_runtime.to_domain(),
         }
     }
 }
@@ -441,12 +560,16 @@ pub struct PersistedInstallSettings {
     pub resolution: String,
     #[serde(default)]
     pub gamescope_args: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_wayland: Option<bool>,
     #[serde(default)]
     pub wuwa_quality: String,
     #[serde(default)]
     pub graphics_api: String,
     #[serde(default = "default_shader_cache_size_gb")]
     pub shader_cache_size_gb: u8,
+    #[serde(default)]
+    pub local_runtime: PersistedLocalGameRuntimeSettings,
 }
 
 impl Default for PersistedInstallSettings {
@@ -460,15 +583,38 @@ impl Default for PersistedInstallSettings {
             gamescope: false,
             resolution: String::new(),
             gamescope_args: String::new(),
+            enable_wayland: None,
             wuwa_quality: String::new(),
             graphics_api: String::new(),
             shader_cache_size_gb: dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
+            local_runtime: PersistedLocalGameRuntimeSettings::default(),
         }
     }
 }
 
 impl PersistedInstallSettings {
+    /// Resolves effective `enable_wayland`, migrating legacy `local_runtime.enable_wayland`
+    /// or falling back to [`dolphin_domain::default_enable_wayland_for_game`].
+    pub fn resolved_enable_wayland(&self, game_id: &str) -> bool {
+        self.enable_wayland.unwrap_or_else(|| {
+            if self.local_runtime.enable_wayland {
+                true
+            } else {
+                dolphin_domain::default_enable_wayland_for_game(game_id)
+            }
+        })
+    }
+
     pub fn to_domain(&self, install_id: &str, executable_path: &str) -> InstallSettings {
+        self.to_domain_for_game(install_id, "", executable_path)
+    }
+
+    pub fn to_domain_for_game(
+        &self,
+        install_id: &str,
+        game_id: &str,
+        executable_path: &str,
+    ) -> InstallSettings {
         InstallSettings {
             install_id: install_id.to_string(),
             executable_path: executable_path.to_string(),
@@ -479,11 +625,13 @@ impl PersistedInstallSettings {
             enable_gamemode: self.gamemode,
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
+            enable_wayland: self.resolved_enable_wayland(game_id),
             wuwa_quality: WuwaQualityTier::from_str_lossy(&self.wuwa_quality),
             graphics_api: GraphicsApi::from_str_lossy(&self.graphics_api),
             shader_cache_size_gb: dolphin_domain::normalize_shader_cache_size_gb(
                 self.shader_cache_size_gb,
             ),
+            local_runtime: self.local_runtime.to_domain(),
         }
     }
 
@@ -497,6 +645,7 @@ impl PersistedInstallSettings {
             gamescope: s.enable_gamescope,
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
+            enable_wayland: Some(s.enable_wayland),
             wuwa_quality: s
                 .wuwa_quality
                 .map(|q| q.as_str().to_string())
@@ -509,6 +658,7 @@ impl PersistedInstallSettings {
             shader_cache_size_gb: dolphin_domain::normalize_shader_cache_size_gb(
                 s.shader_cache_size_gb,
             ),
+            local_runtime: PersistedLocalGameRuntimeSettings::from(&s.local_runtime),
         }
     }
 }
@@ -1139,5 +1289,137 @@ mod tests {
             roundtrip.font_size,
             dolphin_domain::FontSize::from_percent(75)
         );
+    }
+
+    #[test]
+    fn legacy_config_without_local_runtime_loads_with_defaults() {
+        let legacy_json = r#"{
+            "schema_version": 1,
+            "global": { "locale": "en_US" },
+            "installs": [
+                {
+                    "id": "local-1",
+                    "game_id": "local-foo",
+                    "display_name": "My Local Game",
+                    "install_path": "/games/foo",
+                    "executable_path": "/games/foo/game.exe",
+                    "is_local_game": true,
+                    "settings": { "launch_args": "-windowed" }
+                }
+            ]
+        }"#;
+        let legacy: ConfigFileSchema =
+            serde_json::from_str(legacy_json).expect("deserialize legacy config");
+        let global_domain = legacy.global.to_domain();
+        assert_eq!(
+            global_domain.local_runtime,
+            dolphin_domain::LocalRuntimeSettings::default()
+        );
+        let inst_domain = legacy.installs[0].settings.to_domain("local-1", "/games/foo/game.exe");
+        assert_eq!(
+            inst_domain.local_runtime,
+            dolphin_domain::LocalGameRuntimeSettings::default()
+        );
+    }
+
+    #[test]
+    fn local_runtime_settings_round_trip() {
+        let mut global = GlobalSettings::default();
+        global.local_runtime = dolphin_domain::LocalRuntimeSettings {
+            default_proton_name: Some("GE-Proton9-25".into()),
+            default_steamrt: dolphin_domain::SteamRtVariant::SteamRt3,
+            default_anticheat_enabled: true,
+            default_voices_enabled: true,
+        };
+        let persisted_global = PersistedGlobalSettings::from(&global);
+        let raw_global = serde_json::to_string(&persisted_global).expect("serialize global");
+        assert!(raw_global.contains("\"default_steamrt\":\"steamrt3\""));
+        let decoded_global: PersistedGlobalSettings =
+            serde_json::from_str(&raw_global).expect("deserialize global");
+        assert_eq!(decoded_global.to_domain().local_runtime, global.local_runtime);
+
+        let mut inst = InstallSettings::default();
+        inst.local_runtime = dolphin_domain::LocalGameRuntimeSettings {
+            proton_name: Some("DW-Proton-10.0-1".into()),
+            steamrt: Some(dolphin_domain::SteamRtVariant::SteamRt4),
+            prefix_path: Some("/custom/prefix".into()),
+            enable_wayland: true,
+            prefer_sdl: true,
+            use_wow64: true,
+            enable_anticheat: true,
+            enable_voices: false,
+        };
+        let persisted_inst = PersistedInstallSettings::from_domain(&inst);
+        let raw_inst = serde_json::to_string(&persisted_inst).expect("serialize inst");
+        assert!(raw_inst.contains("\"steamrt\":\"steamrt4\""));
+        let decoded_inst: PersistedInstallSettings =
+            serde_json::from_str(&raw_inst).expect("deserialize inst");
+        assert_eq!(
+            decoded_inst.to_domain("local-1", "/exe").local_runtime,
+            inst.local_runtime
+        );
+    }
+
+    #[test]
+    fn enable_wayland_migration_and_explicit_override_roundtrip() {
+        // 1. Legacy catalog installs with enable_wayland absent migrate from game_id default.
+        let empty: PersistedInstallSettings = serde_json::from_str("{}").expect("empty");
+        assert_eq!(empty.enable_wayland, None);
+        assert!(empty.to_domain_for_game("pp-1", "petit_planet", "/exe").enable_wayland);
+        assert!(empty.to_domain_for_game("pp-1", "PETIT_PLANET", "/exe").enable_wayland);
+        assert!(empty.to_domain_for_game("gf-1", "gfl2", "/exe").enable_wayland);
+        assert!(!empty.to_domain_for_game("gi-1", "genshin", "/exe").enable_wayland);
+        assert!(!empty.to_domain_for_game("wu-1", "wuwa", "/exe").enable_wayland);
+        assert!(!empty.to_domain_for_game("lc-1", "local-demo", "/exe").enable_wayland);
+
+        // 2. Legacy local game with local_runtime.enable_wayland = true migrates to true.
+        let legacy_local: PersistedInstallSettings =
+            serde_json::from_str(r#"{"local_runtime":{"enable_wayland":true}}"#)
+                .expect("legacy local");
+        assert_eq!(legacy_local.enable_wayland, None);
+        assert!(
+            legacy_local
+                .to_domain_for_game("lc-1", "local-demo", "/exe")
+                .enable_wayland
+        );
+
+        // 3. Explicit enable_wayland = Some(false) always wins over both game default and legacy field.
+        let explicit_false: PersistedInstallSettings =
+            serde_json::from_str(r#"{"enable_wayland":false,"local_runtime":{"enable_wayland":true}}"#)
+                .expect("explicit false");
+        assert!(
+            !explicit_false
+                .to_domain_for_game("pp-1", "petit_planet", "/exe")
+                .enable_wayland
+        );
+        assert!(
+            !explicit_false
+                .to_domain_for_game("gf-1", "gfl2", "/exe")
+                .enable_wayland
+        );
+        assert!(
+            !explicit_false
+                .to_domain_for_game("lc-1", "local-demo", "/exe")
+                .enable_wayland
+        );
+
+        // 4. Explicit enable_wayland = Some(true) enables Wayland for any game and round-trips.
+        let mut settings = InstallSettings::default();
+        settings.enable_wayland = true;
+        let persisted = PersistedInstallSettings::from_domain(&settings);
+        assert_eq!(persisted.enable_wayland, Some(true));
+        let json = serde_json::to_string(&persisted).expect("serialize");
+        assert!(json.contains(r#""enable_wayland":true"#));
+        let decoded: PersistedInstallSettings = serde_json::from_str(&json).expect("deserialize");
+        assert!(
+            decoded
+                .to_domain_for_game("gi-1", "genshin", "/exe")
+                .enable_wayland
+        );
+
+        // 5. None is omitted at the top level on serialization.
+        let omitted_val =
+            serde_json::to_value(PersistedInstallSettings::default()).expect("to_value");
+        assert!(omitted_val.get("enable_wayland").is_none());
     }
 }

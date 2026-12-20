@@ -445,8 +445,8 @@ impl Default for ScaleTokens {
             gamepad_card_gap_px: 18.0,
             gamepad_hero_icon_px: 64.0,
             gamepad_detail_icon_px: 52.0,
-            gamepad_settings_drawer_width_px: 760.0,
-            gamepad_settings_rail_width_px: 205.0,
+            gamepad_settings_drawer_width_px: 900.0,
+            gamepad_settings_rail_width_px: 250.0,
             gamepad_notifications_drawer_width_px: 440.0,
             gamepad_notifications_drawer_max_height_px: 480.0,
             gamepad_overview_audio_card_width_px: 420.0,
@@ -548,9 +548,9 @@ impl ScaleTokens {
             gamepad_hero_icon_px: base.gamepad_hero_icon_px * ui_scale,
             gamepad_detail_icon_px: base.gamepad_detail_icon_px * ui_scale,
             gamepad_settings_drawer_width_px: (base.gamepad_settings_drawer_width_px * ui_scale)
-                .min(960.0),
+                .min(1160.0),
             gamepad_settings_rail_width_px: (base.gamepad_settings_rail_width_px * ui_scale)
-                .min(300.0),
+                .min(340.0),
             gamepad_notifications_drawer_width_px: (base.gamepad_notifications_drawer_width_px
                 * ui_scale)
                 .min(560.0),
@@ -1467,9 +1467,9 @@ mod tests {
         assert_eq!(t.scale.gamepad_card_focused_width_px, 356.0);
         assert_eq!(t.scale.gamepad_card_height_px, 155.0);
         assert_eq!(t.scale.gamepad_card_focused_height_px, 222.0);
-        assert_eq!(t.scale.gamepad_settings_drawer_width_px, 760.0);
-        assert_eq!(t.scale.gamepad_settings_rail_width_px, 205.0);
-        assert_eq!(t.scale.gamepad_settings_rail_width(), px(205.0));
+        assert_eq!(t.scale.gamepad_settings_drawer_width_px, 900.0);
+        assert_eq!(t.scale.gamepad_settings_rail_width_px, 250.0);
+        assert_eq!(t.scale.gamepad_settings_rail_width(), px(250.0));
         assert_eq!(t.scale.gamepad_notifications_drawer_width_px, 440.0);
         assert_eq!(t.scale.gamepad_notifications_drawer_width(), px(440.0));
         assert_eq!(t.scale.gamepad_notifications_drawer_max_height_px, 480.0);

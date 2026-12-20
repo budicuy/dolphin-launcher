@@ -20,12 +20,13 @@ use dolphin_components::{ActiveLocale, LocaleExt};
 use dolphin_domain::{GameSettingTab, SHADER_CACHE_SIZE_OPTIONS_GB, ShaderCacheInfo};
 use dolphin_game_settings_ctrl::{
     GameSettingsController, default_install_settings, format_shader_cache_size_mb,
-    resolve_active_wuwa_quality, shader_cache_size_index, shader_cache_size_option_label,
+    game_setting_tabs_for, resolve_active_wuwa_quality, shader_cache_size_index,
+    shader_cache_size_option_label,
 };
 use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui_sfx::UiSfxKind;
 
-use super::{cycle_modal_focus, focusable_button, GAME_SETTING_TABS};
+use super::{cycle_modal_focus, focusable_button};
 use crate::entities::{LibraryEntity, NavigationEntity, SessionEntity};
 use crate::gamepad::{
     FocusBoundsMap, TwoStageEditState, new_focus_bounds_map, record_focus_bounds,
@@ -52,6 +53,7 @@ pub enum SettingsFocusTarget {
     EnvVars,
     WuwaQuality(usize),
     GraphicsApiDropdown,
+    EnableWayland,
     // Compatibility tab
     DolphinHudPreview,
     DolphinHud,
@@ -59,6 +61,16 @@ pub enum SettingsFocusTarget {
     Gamemode,
     Gamescope,
     GamescopeArgs,
+    // Local Runtime tab (local games only)
+    LocalRuntimeProtonDropdown,
+    LocalRuntimeSteamRtDropdown,
+    LocalRuntimePrefixBrowse,
+    LocalRuntimePrefixReset,
+    LocalRuntimePrefixOpen,
+    LocalRuntimeSdl,
+    LocalRuntimeWow64,
+    LocalRuntimeAnticheat,
+    LocalRuntimeVoices,
     // Shader tab
     ShaderSizeDropdown,
     ShaderOpenFolder,
@@ -106,6 +118,7 @@ impl std::hash::Hash for SettingsFocusTarget {
                     GameSettingTab::Overview => 0,
                     GameSettingTab::Launch => 1,
                     GameSettingTab::Compat => 2,
+                    GameSettingTab::LocalRuntime => 7,
                     GameSettingTab::Shader => 3,
                     GameSettingTab::Manage => 4,
                     GameSettingTab::Appearance => 5,
@@ -135,7 +148,7 @@ pub struct GameSettingsModal {
     pub(crate) library: Entity<LibraryEntity>,
     pub(crate) ctrl: GameSettingsController,
     pub(crate) focus_handle: FocusHandle,
-    pub(crate) tab_focus_handles: [FocusHandle; 7],
+    pub(crate) tab_focus_handles: [FocusHandle; 8],
     pub(crate) dolphin_hud_toggle_focus: FocusHandle,
     #[allow(dead_code)]
     pub(crate) mangohud_toggle_focus: FocusHandle,
@@ -143,6 +156,15 @@ pub struct GameSettingsModal {
     pub(crate) gamemode_toggle_focus: FocusHandle,
     #[allow(dead_code)]
     pub(crate) gamescope_toggle_focus: FocusHandle,
+    // Local Runtime tab focus handles
+    pub(crate) local_prefix_browse_focus: FocusHandle,
+    pub(crate) local_prefix_reset_focus: FocusHandle,
+    pub(crate) local_prefix_open_focus: FocusHandle,
+    pub(crate) enable_wayland_toggle_focus: FocusHandle,
+    pub(crate) local_sdl_toggle_focus: FocusHandle,
+    pub(crate) local_wow64_toggle_focus: FocusHandle,
+    pub(crate) local_anticheat_toggle_focus: FocusHandle,
+    pub(crate) local_voices_toggle_focus: FocusHandle,
     pub(crate) shader_open_folder_focus: FocusHandle,
     pub(crate) shader_clear_cache_focus: FocusHandle,
     pub(crate) open_install_dir_focus: FocusHandle,
@@ -160,6 +182,9 @@ pub struct GameSettingsModal {
     pub(crate) is_syncing_install: bool,
     pub(crate) last_synced_exe_path: String,
     pub(crate) last_synced_toggles: (bool, bool, bool, bool),
+    pub(crate) last_synced_enable_wayland: bool,
+    pub(crate) last_synced_local_toggles: (bool, bool, bool, bool),
+    pub(crate) last_synced_installed_protons: Vec<String>,
     pub(crate) edit_state: TwoStageEditState,
     pub(crate) confirm_overlay_confirm_selected: bool,
     pub(crate) gamepad_focus: Option<SettingsFocusTarget>,
@@ -178,6 +203,16 @@ pub struct GameSettingsModal {
     pub(crate) mangohud_toggle: Entity<ToggleSwitch>,
     pub(crate) gamemode_toggle: Entity<ToggleSwitch>,
     pub(crate) gamescope_toggle: Entity<ToggleSwitch>,
+
+    // Local Runtime tab controls (allocated once in `new()`)
+    pub(crate) local_proton_dropdown: Entity<SelectDropdown<Option<String>>>,
+    pub(crate) local_steamrt_dropdown: Entity<SelectDropdown<Option<dolphin_domain::SteamRtVariant>>>,
+    pub(crate) enable_wayland_toggle: Entity<ToggleSwitch>,
+    pub(crate) local_sdl_toggle: Entity<ToggleSwitch>,
+    pub(crate) local_wow64_toggle: Entity<ToggleSwitch>,
+    pub(crate) local_anticheat_toggle: Entity<ToggleSwitch>,
+    pub(crate) local_voices_toggle: Entity<ToggleSwitch>,
+    pub(crate) local_prefix_tooltip: Entity<TooltipWrapper>,
 
     // Uninstall tab confirmation controls
     pub(crate) delete_game_files_toggle: Entity<ToggleSwitch>,
@@ -235,6 +270,8 @@ impl GameSettingsModal {
             this.graphics_api_dropdown.update(cx, |_, cx| cx.notify());
             this.shader_cache_size_dropdown
                 .update(cx, |_, cx| cx.notify());
+            this.local_proton_dropdown.update(cx, |_, cx| cx.notify());
+            this.local_steamrt_dropdown.update(cx, |_, cx| cx.notify());
             cx.notify();
         })
         .detach();
@@ -253,6 +290,20 @@ impl GameSettingsModal {
                     );
                     this.ctrl.active_wuwa_quality = resolved;
                 }
+                let is_local_game = lib
+                    .details
+                    .get(&id)
+                    .map(|d| d.is_local_game)
+                    .unwrap_or_else(|| {
+                        lib.installs
+                            .iter()
+                            .find(|c| c.id == id)
+                            .is_some_and(|c| c.is_local_game)
+                    });
+                if !is_local_game && this.ctrl.active_tab == GameSettingTab::LocalRuntime {
+                    this.ctrl.select_tab(GameSettingTab::Launch);
+                    this.gamepad_focus = Some(SettingsFocusTarget::Tab(GameSettingTab::Launch));
+                }
             }
             cx.notify();
         })
@@ -264,6 +315,14 @@ impl GameSettingsModal {
         let mangohud_toggle_focus = cx.focus_handle();
         let gamemode_toggle_focus = cx.focus_handle();
         let gamescope_toggle_focus = cx.focus_handle();
+        let local_prefix_browse_focus = cx.focus_handle();
+        let local_prefix_reset_focus = cx.focus_handle();
+        let local_prefix_open_focus = cx.focus_handle();
+        let enable_wayland_toggle_focus = cx.focus_handle();
+        let local_sdl_toggle_focus = cx.focus_handle();
+        let local_wow64_toggle_focus = cx.focus_handle();
+        let local_anticheat_toggle_focus = cx.focus_handle();
+        let local_voices_toggle_focus = cx.focus_handle();
         let shader_open_folder_focus = cx.focus_handle();
         let shader_clear_cache_focus = cx.focus_handle();
         let open_install_dir_focus = cx.focus_handle();
@@ -361,6 +420,12 @@ impl GameSettingsModal {
         let gamemode_toggle = cx.new(|_| ToggleSwitch::new(false));
         let gamescope_toggle = cx.new(|_| ToggleSwitch::new(false));
 
+        let enable_wayland_toggle = cx.new(|_| ToggleSwitch::new(false));
+        let local_sdl_toggle = cx.new(|_| ToggleSwitch::new(false));
+        let local_wow64_toggle = cx.new(|_| ToggleSwitch::new(false));
+        let local_anticheat_toggle = cx.new(|_| ToggleSwitch::new(false));
+        let local_voices_toggle = cx.new(|_| ToggleSwitch::new(false));
+
         let delete_game_files_toggle = cx.new(|_| ToggleSwitch::new(true));
         let delete_prefix_toggle = cx.new(|_| ToggleSwitch::new(false));
         let ack_toggle = cx.new(|_| ToggleSwitch::new(false));
@@ -391,8 +456,114 @@ impl GameSettingsModal {
         for toggle in [&delete_game_files_toggle, &delete_prefix_toggle, &ack_toggle] {
             cx.observe(toggle, |_, _, cx| cx.notify()).detach();
         }
+        cx.observe(&enable_wayland_toggle, |this, _, cx| {
+            if !this.is_syncing_install && !this.ctrl.install_id.is_empty() {
+                let current = this.enable_wayland_toggle.read(cx).checked;
+                if current != this.last_synced_enable_wayland {
+                    this.last_synced_enable_wayland = current;
+                    this.save_settings_silent(cx);
+                }
+            }
+            cx.notify();
+        })
+        .detach();
+        for toggle in [
+            &local_sdl_toggle,
+            &local_wow64_toggle,
+            &local_anticheat_toggle,
+            &local_voices_toggle,
+        ] {
+            cx.observe(toggle, |this, _, cx| {
+                if !this.is_syncing_install && !this.ctrl.install_id.is_empty() {
+                    let current = (
+                        this.local_sdl_toggle.read(cx).checked,
+                        this.local_wow64_toggle.read(cx).checked,
+                        this.local_anticheat_toggle.read(cx).checked,
+                        this.local_voices_toggle.read(cx).checked,
+                    );
+                    if current != this.last_synced_local_toggles {
+                        this.last_synced_local_toggles = current;
+                        let mut next = this.active_local_runtime_settings(cx);
+                        next.prefer_sdl = current.0;
+                        next.use_wow64 = current.1;
+                        next.enable_anticheat = current.2;
+                        next.enable_voices = current.3;
+                        this.save_local_runtime_setting(next, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .detach();
+        }
 
-        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        cx.observe(&session, |this, _, cx| {
+            this.sync_local_runtime_from_session(cx);
+            cx.notify();
+        })
+        .detach();
+
+        let local_proton_dropdown = cx.new(|cx| {
+            let mut dd = SelectDropdown::new(
+                vec![None::<String>],
+                |opt: &Option<String>| {
+                    opt.clone()
+                        .map(SharedString::from)
+                        .unwrap_or_else(|| SharedString::from("Use Global Default"))
+                },
+                cx,
+            )
+            .with_localized_label_fn(|opt: &Option<String>, cx| match opt {
+                None => SharedString::from(cx.tr("local_runtime.game_use_global_default")),
+                Some(name) => SharedString::from(name.clone()),
+            });
+            dd.set_selected_index(Some(0), cx);
+            let weak = modal_weak.clone();
+            dd.on_select = Some(std::rc::Rc::new(
+                move |opt: &Option<String>, _window, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    let val = opt.clone();
+                    let _ = weak.update(cx, |modal, cx| {
+                        let mut next = modal.active_local_runtime_settings(cx);
+                        next.proton_name = val;
+                        modal.save_local_runtime_setting(next, cx);
+                    });
+                },
+            ));
+            dd
+        });
+        let local_steamrt_dropdown = cx.new(|cx| {
+            let items = vec![None];
+            let mut dd = SelectDropdown::new(
+                items,
+                |opt: &Option<dolphin_domain::SteamRtVariant>| match opt {
+                    None => SharedString::from("Use Global Default"),
+                    Some(v) => SharedString::from(v.folder_name()),
+                },
+                cx,
+            )
+            .with_localized_label_fn(|opt: &Option<dolphin_domain::SteamRtVariant>, cx| match opt {
+                None => SharedString::from(cx.tr("local_runtime.game_use_global_default")),
+                Some(v) => SharedString::from(v.folder_name()),
+            });
+            dd.set_selected_index(Some(0), cx);
+            let weak = modal_weak.clone();
+            dd.on_select = Some(std::rc::Rc::new(
+                move |opt: &Option<dolphin_domain::SteamRtVariant>, _window, cx| {
+                    crate::play_ui_sfx(cx, UiSfxKind::Confirm);
+                    let val = *opt;
+                    let _ = weak.update(cx, |modal, cx| {
+                        let mut next = modal.active_local_runtime_settings(cx);
+                        next.steamrt = val;
+                        modal.save_local_runtime_setting(next, cx);
+                    });
+                },
+            ));
+            dd
+        });
+        let default_prefix_tip = cx.tr("local_runtime.game_prefix_default");
+        let local_prefix_tooltip = cx.new(|_| {
+            TooltipWrapper::new(|_window, _cx| div(), default_prefix_tip)
+        });
         let graphics_api_dropdown = cx.new(|cx| {
             let mut dd = SelectDropdown::new(
                 dolphin_domain::GraphicsApi::ALL.to_vec(),
@@ -452,6 +623,26 @@ impl GameSettingsModal {
             }));
             dd
         });
+        Self::wire_standalone_dropdown_focus_restore(
+            &local_proton_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
+        Self::wire_standalone_dropdown_focus_restore(
+            &local_steamrt_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
+        Self::wire_standalone_dropdown_focus_restore(
+            &graphics_api_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
+        Self::wire_standalone_dropdown_focus_restore(
+            &shader_cache_size_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
 
         let shader_size_tooltip =
             make_info_tooltip(cx, cx.tr("game_settings.shader_cache_limit_tooltip"));
@@ -487,6 +678,14 @@ impl GameSettingsModal {
             mangohud_toggle_focus,
             gamemode_toggle_focus,
             gamescope_toggle_focus,
+            local_prefix_browse_focus,
+            local_prefix_reset_focus,
+            local_prefix_open_focus,
+            enable_wayland_toggle_focus,
+            local_sdl_toggle_focus,
+            local_wow64_toggle_focus,
+            local_anticheat_toggle_focus,
+            local_voices_toggle_focus,
             shader_open_folder_focus,
             shader_clear_cache_focus,
             open_install_dir_focus,
@@ -504,6 +703,9 @@ impl GameSettingsModal {
             is_syncing_install: false,
             last_synced_exe_path: String::new(),
             last_synced_toggles: (false, false, false, false),
+            last_synced_enable_wayland: false,
+            last_synced_local_toggles: (false, false, false, false),
+            last_synced_installed_protons: Vec::new(),
             edit_state: TwoStageEditState::default(),
             confirm_overlay_confirm_selected: false,
             gamepad_focus: None,
@@ -521,6 +723,15 @@ impl GameSettingsModal {
             mangohud_toggle,
             gamemode_toggle,
             gamescope_toggle,
+
+            local_proton_dropdown,
+            local_steamrt_dropdown,
+            enable_wayland_toggle,
+            local_sdl_toggle,
+            local_wow64_toggle,
+            local_anticheat_toggle,
+            local_voices_toggle,
+            local_prefix_tooltip,
 
             delete_game_files_toggle,
             delete_prefix_toggle,
@@ -549,6 +760,49 @@ impl GameSettingsModal {
         }
     }
 
+    fn wire_standalone_dropdown_focus_restore<T: Clone + 'static>(
+        dropdown: &Entity<SelectDropdown<T>>,
+        modal_focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let modal_weak = cx.weak_entity();
+        let dd_focus = dropdown.read(cx).focus_handle.clone();
+        dropdown.update(cx, |dd, _| {
+            let prev_on_close = dd.on_close.clone();
+            dd.on_close = Some(std::rc::Rc::new(move |window, cx| {
+                if let Some(ref prev) = prev_on_close {
+                    prev(window, cx);
+                }
+                let modal_focus = modal_focus.clone();
+                let dd_focus = dd_focus.clone();
+                let modal_weak = modal_weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let still_on_dropdown_or_none =
+                        dd_focus.is_focused(window) || window.focused(cx).is_none();
+                    if still_on_dropdown_or_none {
+                        let should_restore = modal_weak
+                            .read_with(cx, |modal, cx| {
+                                !modal.embedded_mode
+                                    && !modal.is_editing_text()
+                                    && !modal.has_open_dropdown(cx)
+                            })
+                            .unwrap_or(false);
+                        if should_restore {
+                            modal_focus.focus(window, cx);
+                        }
+                    }
+                });
+            }));
+        });
+    }
+
+    pub(crate) fn has_open_dropdown(&self, cx: &App) -> bool {
+        self.shader_cache_size_dropdown.read(cx).is_open()
+            || self.graphics_api_dropdown.read(cx).is_open()
+            || self.local_proton_dropdown.read(cx).is_open()
+            || self.local_steamrt_dropdown.read(cx).is_open()
+    }
+
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
         self.gamepad_focus = Some(SettingsFocusTarget::Tab(self.ctrl.active_tab));
@@ -569,6 +823,48 @@ impl GameSettingsModal {
     /// Returns the Graphics API dropdown entity (for reactive testing).
     pub fn graphics_api_dropdown(&self) -> &Entity<SelectDropdown<dolphin_domain::GraphicsApi>> {
         &self.graphics_api_dropdown
+    }
+
+    /// Returns the Local Runtime Proton dropdown entity.
+    pub fn local_proton_dropdown(&self) -> &Entity<SelectDropdown<Option<String>>> {
+        &self.local_proton_dropdown
+    }
+
+    /// Returns the Local Runtime SteamRT dropdown entity.
+    pub fn local_steamrt_dropdown(
+        &self,
+    ) -> &Entity<SelectDropdown<Option<dolphin_domain::SteamRtVariant>>> {
+        &self.local_steamrt_dropdown
+    }
+
+    /// Returns the `Enable Wayland` toggle entity (shown on the `LAUNCH` tab for all games).
+    pub fn enable_wayland_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.enable_wayland_toggle
+    }
+
+    /// Returns the Local Runtime Prefer SDL toggle entity.
+    pub fn local_sdl_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.local_sdl_toggle
+    }
+
+    /// Returns the Local Runtime Use WoW64 toggle entity.
+    pub fn local_wow64_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.local_wow64_toggle
+    }
+
+    /// Returns the Local Runtime Anti-Cheat toggle entity.
+    pub fn local_anticheat_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.local_anticheat_toggle
+    }
+
+    /// Returns the Local Runtime Voice Files toggle entity.
+    pub fn local_voices_toggle(&self) -> &Entity<ToggleSwitch> {
+        &self.local_voices_toggle
+    }
+
+    /// Returns the tabs visible for the currently active installation.
+    pub fn visible_tabs(&self, cx: &App) -> &'static [GameSettingTab] {
+        game_setting_tabs_for(self.is_active_local_game(cx))
     }
 
     /// Returns the currently loaded shader cache info (for reactive testing).
@@ -643,9 +939,21 @@ impl GameSettingsModal {
             .as_ref()
             .map(|d| d.selected_optional_packages.clone())
             .unwrap_or_default();
+        let is_local_game = details_opt
+            .as_ref()
+            .map(|d| d.is_local_game)
+            .or_else(|| card_opt.map(|c| c.is_local_game))
+            .unwrap_or(false);
+        let safe_initial_tab = if !is_local_game && initial_tab == GameSettingTab::LocalRuntime {
+            GameSettingTab::Launch
+        } else if is_local_game && initial_tab == GameSettingTab::Overview {
+            GameSettingTab::LocalRuntime
+        } else {
+            initial_tab
+        };
         let gen_id = self.ctrl.begin_sync_for_install(
             install_id,
-            initial_tab,
+            safe_initial_tab,
             installed_packs,
             game_id_opt.is_some(),
         );
@@ -710,6 +1018,7 @@ impl GameSettingsModal {
             current_settings.enable_gamemode,
             current_settings.enable_gamescope,
         );
+        self.last_synced_enable_wayland = current_settings.enable_wayland;
         self.executable_path_input.update(cx, |pi, cx| {
             pi.set_path(current_settings.executable_path, cx);
         });
@@ -740,6 +1049,13 @@ impl GameSettingsModal {
             t.checked = current_settings.enable_gamescope;
             cx.notify();
         });
+        self.enable_wayland_toggle.update(cx, |t, cx| {
+            t.checked = current_settings.enable_wayland;
+            cx.notify();
+        });
+
+        // 2b. Local Runtime controls (dropdowns + toggles)
+        self.sync_local_runtime_controls(&current_settings.local_runtime, cx);
 
         // 3. Uninstall toggles reset
         self.delete_game_files_toggle.update(cx, |t, cx| {
@@ -781,14 +1097,28 @@ impl GameSettingsModal {
 
     /// Cycles focus through tabs, active tab inputs/toggles/actions, and footer buttons.
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let mut handles: Vec<FocusHandle> = self.tab_focus_handles.to_vec();
+        let is_local_game = self.is_active_local_game(cx);
+        let visible_tabs = game_setting_tabs_for(is_local_game);
+        let mut handles: Vec<FocusHandle> = self.tab_focus_handles[..visible_tabs.len()].to_vec();
         let tab_controls: Vec<FocusHandle> = match self.ctrl.active_tab {
             GameSettingTab::Overview => vec![],
             GameSettingTab::Launch => vec![
+                self.enable_wayland_toggle_focus.clone(),
                 self.launch_args_input.read(cx).focus_handle(cx),
                 self.env_vars_input.read(cx).focus_handle(cx),
             ],
             GameSettingTab::Compat => vec![self.dolphin_hud_toggle_focus.clone()],
+            GameSettingTab::LocalRuntime => vec![
+                self.local_proton_dropdown.read(cx).focus_handle(cx),
+                self.local_steamrt_dropdown.read(cx).focus_handle(cx),
+                self.local_prefix_browse_focus.clone(),
+                self.local_prefix_reset_focus.clone(),
+                self.local_prefix_open_focus.clone(),
+                self.local_sdl_toggle_focus.clone(),
+                self.local_wow64_toggle_focus.clone(),
+                self.local_anticheat_toggle_focus.clone(),
+                self.local_voices_toggle_focus.clone(),
+            ],
             GameSettingTab::Shader => vec![
                 self.shader_cache_size_dropdown.read(cx).focus_handle(cx),
                 self.shader_open_folder_focus.clone(),
@@ -800,12 +1130,16 @@ impl GameSettingsModal {
                 self.open_prefix_dir_focus.clone(),
             ],
             GameSettingTab::Appearance => Vec::new(),
-            GameSettingTab::Uninstall => vec![
-                self.delete_game_files_toggle_focus.clone(),
-                self.delete_prefix_toggle_focus.clone(),
-                self.ack_toggle_focus.clone(),
-                self.confirm_uninstall_focus.clone(),
-            ],
+            GameSettingTab::Uninstall => {
+                let mut v = Vec::new();
+                if !is_local_game {
+                    v.push(self.delete_game_files_toggle_focus.clone());
+                }
+                v.push(self.delete_prefix_toggle_focus.clone());
+                v.push(self.ack_toggle_focus.clone());
+                v.push(self.confirm_uninstall_focus.clone());
+                v
+            }
         };
         handles.extend(tab_controls);
         handles.push(self.close_button_focus.clone());
@@ -841,7 +1175,15 @@ impl Render for GameSettingsModal {
         }
         let t = *cx.tokens();
 
-        let active_tab = self.ctrl.active_tab;
+        let is_local_game = self.is_active_local_game(cx);
+        let active_tab = if !is_local_game && self.ctrl.active_tab == GameSettingTab::LocalRuntime {
+            GameSettingTab::Launch
+        } else if is_local_game && self.ctrl.active_tab == GameSettingTab::Overview {
+            GameSettingTab::LocalRuntime
+        } else {
+            self.ctrl.active_tab
+        };
+        let visible_tabs = game_setting_tabs_for(is_local_game);
         let install_id = self.ctrl.install_id.clone();
         let lib_read = self.library.read(cx);
         let card = lib_read.installs.iter().find(|c| c.id == install_id);
@@ -868,8 +1210,9 @@ impl Render for GameSettingsModal {
             .border_color(t.colors.border_divider)
             .pb(t.scale.space_xs());
 
-        for (tab_idx, tab) in GAME_SETTING_TABS.iter().copied().enumerate() {
+        for (tab_idx, tab) in visible_tabs.iter().copied().enumerate() {
             let is_selected = active_tab == tab;
+            let is_local_rt_tab = tab == GameSettingTab::LocalRuntime;
             let tab_focus = &self.tab_focus_handles[tab_idx];
             let is_tab_focused = self.is_gamepad_target_focused(SettingsFocusTarget::Tab(tab), cx);
             let tab_label = localized_game_setting_tab_label(tab, cx);
@@ -881,7 +1224,13 @@ impl Render for GameSettingsModal {
                 .rounded(t.radius.sm)
                 .cursor_pointer()
                 .bg(if is_selected {
-                    t.colors.bg_surface_elevated
+                    if is_local_rt_tab {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.bg_surface_elevated
+                    }
+                } else if is_local_rt_tab {
+                    t.colors.accent_soft
                 } else {
                     t.colors.transparent
                 })
@@ -892,12 +1241,14 @@ impl Render for GameSettingsModal {
                     } else {
                         t.colors.accent_primary
                     }
+                } else if is_local_rt_tab {
+                    t.colors.accent_primary
                 } else {
                     t.colors.transparent
                 })
                 .hover(|s| s.bg(t.colors.bg_surface_hover))
                 .text_size(t.typography.xs())
-                .font_weight(if is_selected {
+                .font_weight(if is_selected || is_local_rt_tab {
                     gpui::FontWeight::BOLD
                 } else {
                     gpui::FontWeight::NORMAL
@@ -905,9 +1256,13 @@ impl Render for GameSettingsModal {
                 .text_color(if is_selected {
                     if tab == GameSettingTab::Uninstall {
                         t.colors.danger
+                    } else if is_local_rt_tab {
+                        t.colors.text_on_accent
                     } else {
                         t.colors.text_primary
                     }
+                } else if is_local_rt_tab {
+                    t.colors.accent_primary
                 } else {
                     t.colors.text_muted
                 })
@@ -952,8 +1307,10 @@ impl Render for GameSettingsModal {
                         cx.stop_propagation();
                     } else if event.keystroke.key == "right" {
                         crate::play_ui_sfx(cx, UiSfxKind::Move);
-                        let next_tab = this.ctrl.step_tab(false);
-                        let next_idx = GAME_SETTING_TABS
+                        let is_local = this.is_active_local_game(cx);
+                        let tabs = game_setting_tabs_for(is_local);
+                        let next_tab = this.ctrl.step_tab_for(false, is_local);
+                        let next_idx = tabs
                             .iter()
                             .position(|&t| t == next_tab)
                             .unwrap_or(0);
@@ -966,8 +1323,10 @@ impl Render for GameSettingsModal {
                         cx.stop_propagation();
                     } else if event.keystroke.key == "left" {
                         crate::play_ui_sfx(cx, UiSfxKind::Move);
-                        let prev_tab = this.ctrl.step_tab(true);
-                        let prev_idx = GAME_SETTING_TABS
+                        let is_local = this.is_active_local_game(cx);
+                        let tabs = game_setting_tabs_for(is_local);
+                        let prev_tab = this.ctrl.step_tab_for(true, is_local);
+                        let prev_idx = tabs
                             .iter()
                             .position(|&t| t == prev_tab)
                             .unwrap_or(0);
@@ -992,6 +1351,9 @@ impl Render for GameSettingsModal {
             GameSettingTab::Overview => self.render_overview_tab_in_modal(&t, cx),
             GameSettingTab::Launch => self.render_launch_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Compat => self.render_compat_tab(&t, window, cx).into_any_element(),
+            GameSettingTab::LocalRuntime => self
+                .render_local_runtime_tab(&t, window, cx)
+                .into_any_element(),
             GameSettingTab::Shader => self.render_shader_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Manage => self.render_manage_tab(&t, window, cx).into_any_element(),
             GameSettingTab::Appearance => self.render_appearance_tab(&t, window, cx).into_any_element(),
@@ -1589,6 +1951,7 @@ fn localized_game_setting_tab_label(tab: GameSettingTab, cx: &App) -> &'static s
         GameSettingTab::Overview => cx.tr("game_settings.tab_overview"),
         GameSettingTab::Launch => cx.tr("game_settings.tab_launch"),
         GameSettingTab::Compat => cx.tr("game_settings.tab_compat"),
+        GameSettingTab::LocalRuntime => cx.tr("game_settings.tab_local_runtime"),
         GameSettingTab::Shader => cx.tr("game_settings.tab_shader"),
         GameSettingTab::Manage => cx.tr("game_settings.tab_manage"),
         GameSettingTab::Appearance => cx.tr("game_settings.tab_appearance"),
@@ -1737,14 +2100,28 @@ impl GameSettingsModal {
     /// Switches the active settings tab programmatically.
     pub fn set_active_tab(&mut self, tab: GameSettingTab, cx: &mut Context<Self>) {
         self.flush_auto_save(cx);
-        self.ctrl.select_tab(tab);
-        if tab == GameSettingTab::Shader {
+        let is_local_game = self.is_active_local_game(cx);
+        let safe_tab = if !is_local_game && tab == GameSettingTab::LocalRuntime {
+            GameSettingTab::Launch
+        } else if is_local_game && tab == GameSettingTab::Overview {
+            GameSettingTab::LocalRuntime
+        } else {
+            tab
+        };
+        self.ctrl.select_tab(safe_tab);
+        if safe_tab == GameSettingTab::Shader {
             self.refresh_shader_cache_info(cx);
         }
         self.shader_cache_size_dropdown.update(cx, |dd, cx| {
             dd.close(cx);
         });
         self.graphics_api_dropdown.update(cx, |dd, cx| {
+            dd.close(cx);
+        });
+        self.local_proton_dropdown.update(cx, |dd, cx| {
+            dd.close(cx);
+        });
+        self.local_steamrt_dropdown.update(cx, |dd, cx| {
             dd.close(cx);
         });
         self.edit_state.reset();
@@ -1763,6 +2140,8 @@ impl GameSettingsModal {
                 && self.appearance_search_kind.is_some())
             || self.shader_cache_size_dropdown.read(cx).is_open()
             || self.graphics_api_dropdown.read(cx).is_open()
+            || self.local_proton_dropdown.read(cx).is_open()
+            || self.local_steamrt_dropdown.read(cx).is_open()
     }
 
     /// Dismisses any active confirmation overlay, open dropdown, text edit state, or
@@ -1789,6 +2168,20 @@ impl GameSettingsModal {
         }
         if self.graphics_api_dropdown.read(cx).is_open() {
             self.graphics_api_dropdown.update(cx, |dd, cx| {
+                dd.close(cx);
+            });
+            cx.notify();
+            return true;
+        }
+        if self.local_proton_dropdown.read(cx).is_open() {
+            self.local_proton_dropdown.update(cx, |dd, cx| {
+                dd.close(cx);
+            });
+            cx.notify();
+            return true;
+        }
+        if self.local_steamrt_dropdown.read(cx).is_open() {
+            self.local_steamrt_dropdown.update(cx, |dd, cx| {
                 dd.close(cx);
             });
             cx.notify();
@@ -1832,12 +2225,24 @@ impl GameSettingsModal {
         match ctrl.active_tab {
             GameSettingTab::Overview => {}
             GameSettingTab::Launch => {
+                targets.push(SettingsFocusTarget::EnableWayland);
                 targets.push(SettingsFocusTarget::LaunchArgs);
                 targets.push(SettingsFocusTarget::EnvVars);
             }
             GameSettingTab::Compat => {
                 targets.push(SettingsFocusTarget::DolphinHudPreview);
                 targets.push(SettingsFocusTarget::DolphinHud);
+            }
+            GameSettingTab::LocalRuntime => {
+                targets.push(SettingsFocusTarget::LocalRuntimeProtonDropdown);
+                targets.push(SettingsFocusTarget::LocalRuntimeSteamRtDropdown);
+                targets.push(SettingsFocusTarget::LocalRuntimePrefixBrowse);
+                targets.push(SettingsFocusTarget::LocalRuntimePrefixReset);
+                targets.push(SettingsFocusTarget::LocalRuntimePrefixOpen);
+                targets.push(SettingsFocusTarget::LocalRuntimeSdl);
+                targets.push(SettingsFocusTarget::LocalRuntimeWow64);
+                targets.push(SettingsFocusTarget::LocalRuntimeAnticheat);
+                targets.push(SettingsFocusTarget::LocalRuntimeVoices);
             }
             GameSettingTab::Shader => {
                 targets.push(SettingsFocusTarget::ShaderSizeDropdown);

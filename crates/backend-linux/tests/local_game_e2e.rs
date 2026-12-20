@@ -1,8 +1,8 @@
 use dolphin_backend_api::LauncherBackend;
 use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
 use dolphin_domain::{
-    ArtworkSource, BackendError, BackendEvent, CreateInstallRequest, GlobalSettingsPatch,
-    InstallSettingPatch, UninstallOptions, shader_cache_slug,
+    ArtworkSource, BackendError, BackendEvent, CreateInstallRequest, GameAction,
+    GlobalSettingsPatch, InstallSettingPatch, UninstallOptions, shader_cache_slug,
 };
 use tempfile::tempdir;
 
@@ -155,14 +155,26 @@ async fn rename_display_name_migrates_shader_cache_and_rotates_or_clears_artwork
         .clone()
         .expect("initial bg");
 
+    let local_prefix = LinuxDirs::local_game_prefix_path(&dirs.prefixes_dir(), &id);
+    assert!(local_prefix.is_dir(), "add_local_install must create prefixes/local/<id>/");
     let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&dirs.prefixes_dir());
-    let old_slug = shader_cache_slug("Alpha Title", &id, &id);
-    let new_slug = shader_cache_slug("Beta Title", &id, &id);
-    assert_ne!(old_slug, new_slug);
+    assert!(
+        !shared_prefix.exists(),
+        "local game must never create or touch prefixes/shared/"
+    );
 
-    let old_shader_dir = shared_prefix.join("shadercache").join(&old_slug);
-    std::fs::create_dir_all(&old_shader_dir).expect("create old shader dir");
-    std::fs::write(old_shader_dir.join("cache.bin"), b"shader-data").expect("write shader marker");
+    let local_shader_dir = local_prefix.join("shadercache");
+    std::fs::create_dir_all(&local_shader_dir).expect("create local shader dir");
+    std::fs::write(local_shader_dir.join("cache.bin"), b"shader-data").expect("write shader marker");
+
+    // Verify shader cache info resolves to `<local_prefix>/shadercache`.
+    let info_before = backend
+        .get_shader_cache_info(&id)
+        .await
+        .expect("get_shader_cache_info");
+    assert_eq!(info_before.path, local_shader_dir.to_string_lossy());
+    assert!(info_before.exists);
+    assert_eq!(info_before.size_bytes, b"shader-data".len() as u64);
 
     backend
         .update_install_setting(
@@ -181,12 +193,30 @@ async fn rename_display_name_migrates_shader_cache_and_rotates_or_clears_artwork
         .await
         .expect("update display_name and artwork");
 
-    let new_shader_dir = shared_prefix.join("shadercache").join(&new_slug);
-    assert!(!old_shader_dir.exists(), "old shader cache dir should move");
+    // Local shader cache is keyed by prefix path (not display_name slug), so rename keeps it in place.
     assert!(
-        new_shader_dir.join("cache.bin").exists(),
-        "new shader cache dir should contain migrated data"
+        local_shader_dir.join("cache.bin").exists(),
+        "local shader cache must remain inside <local_prefix>/shadercache after rename"
     );
+    assert!(
+        !shared_prefix.exists(),
+        "renaming local game must never touch prefixes/shared/"
+    );
+    // Sanity check: catalog slug logic still differs across names.
+    assert_ne!(
+        shader_cache_slug("Alpha Title", &id, &id),
+        shader_cache_slug("Beta Title", &id, &id)
+    );
+
+    // Clearing shader cache removes only `<local_prefix>/shadercache`.
+    let cleared_cache = backend
+        .clear_shader_cache(&id)
+        .await
+        .expect("clear_shader_cache");
+    assert_eq!(cleared_cache.path, local_shader_dir.to_string_lossy());
+    assert!(!cleared_cache.exists);
+    assert!(!local_shader_dir.exists());
+    assert!(local_prefix.exists(), "clearing shader cache must preserve local prefix root");
 
     let updated = backend.select_install(&id).await.expect("select updated");
     assert_eq!(updated.display_name, "Beta Title");
@@ -249,6 +279,10 @@ async fn uninstall_local_game_never_deletes_shared_parent_folder_but_removes_med
     let install_media_dir = dirs.media_cache_dir().join(&id);
     assert!(install_media_dir.exists(), "install media dir should exist");
 
+    let local_runtime_sentinel = dirs.local_runtime_bin_dir().join("umu-run");
+    std::fs::create_dir_all(dirs.local_runtime_bin_dir()).expect("create local runtime bin");
+    std::fs::write(&local_runtime_sentinel, b"keep-runtime").expect("write runtime sentinel");
+
     backend
         .remove_install(
             &id,
@@ -265,9 +299,112 @@ async fn uninstall_local_game_never_deletes_shared_parent_folder_but_removes_med
     assert!(exe_path.exists(), "exe file must remain intact");
     assert!(sibling_file.exists(), "sibling file must remain intact");
     assert!(
+        local_runtime_sentinel.exists(),
+        "local-runtime/ must never be deleted when uninstalling a local game"
+    );
+    assert!(
         !install_media_dir.exists(),
         "install media dir must be removed on uninstall"
     );
+}
+
+#[tokio::test]
+async fn launch_local_game_when_runtime_not_ready_fails_without_touching_shared_prefix() {
+    let tmp = tempdir().expect("tempdir");
+    let (backend, dirs) = make_test_backend(tmp.path());
+
+    let game_dir = tmp.path().join("NotReadyGame");
+    std::fs::create_dir_all(&game_dir).expect("create game_dir");
+    let exe_path = game_dir.join("Game.exe");
+    std::fs::write(&exe_path, b"MZ").expect("write exe");
+
+    let id = backend
+        .add_install(CreateInstallRequest {
+            is_local_game: true,
+            executable_path: exe_path.to_string_lossy().into_owned(),
+            ..Default::default()
+        })
+        .await
+        .expect("add local game");
+
+    let local_prefix = LinuxDirs::local_game_prefix_path(&dirs.prefixes_dir(), &id);
+    let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&dirs.prefixes_dir());
+    assert!(local_prefix.is_dir(), "local prefix should be created");
+    assert!(!shared_prefix.exists(), "shared prefix must not be created");
+
+    let overview = backend
+        .get_local_runtime_overview()
+        .await
+        .expect("get_local_runtime_overview");
+    assert!(!overview.status.is_ready, "fresh temp dirs must not be ready");
+
+    let runners_dir = dirs.data_dir.join("runners");
+    let runners_before: Vec<_> = if runners_dir.exists() {
+        std::fs::read_dir(&runners_dir)
+            .expect("read runners dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let err = backend
+        .trigger_game_action(&id, GameAction::Launch)
+        .await
+        .expect_err("launching local game without local runtime must fail");
+    assert!(
+        matches!(err, BackendError::Validation(ref msg) if msg.contains("Setup Local Game") || msg.contains("not ready")),
+        "expected Setup Local Game validation error, got {err:?}"
+    );
+    assert!(
+        !shared_prefix.exists(),
+        "failed local launch must never touch prefixes/shared/"
+    );
+    let runners_after: Vec<_> = if runners_dir.exists() {
+        std::fs::read_dir(&runners_dir)
+            .expect("read runners dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    assert_eq!(
+        runners_before, runners_after,
+        "failed local launch must never touch Dolphin-Proton runners dir"
+    );
+}
+
+#[tokio::test]
+async fn catalog_game_shader_cache_stays_on_shared_prefix_slug() {
+    let tmp = tempdir().expect("tempdir");
+    let (backend, dirs) = make_test_backend(tmp.path());
+
+    let game_dir = tmp.path().join("Genshin");
+    std::fs::create_dir_all(&game_dir).expect("create game_dir");
+    std::fs::write(game_dir.join("GenshinImpact.exe"), b"MZ").expect("write exe");
+
+    let id = backend
+        .add_install(CreateInstallRequest {
+            game_id: "genshin".into(),
+            install_dir: game_dir.to_string_lossy().to_string(),
+            executable_path: "GenshinImpact.exe".into(),
+            existing_install: true,
+            skip_hash: true,
+            ..Default::default()
+        })
+        .await
+        .expect("add catalog install");
+
+    let expected_dir = dolphin_wine_prefix::shared_prefix_path(&dirs.prefixes_dir())
+        .join("shadercache")
+        .join(shader_cache_slug("Genshin Impact", "genshin", &id));
+    let info = backend
+        .get_shader_cache_info(&id)
+        .await
+        .expect("catalog shader cache info");
+    assert_eq!(info.path, expected_dir.to_string_lossy());
 }
 
 #[tokio::test]

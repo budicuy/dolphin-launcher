@@ -72,6 +72,13 @@ pub struct LinuxBackendInner {
     pub(crate) endfield_runtime_lock: tokio::sync::Mutex<()>,
     pub(crate) endfield_runtime_sources: crate::game_cdn::endfield_launcher::EndfieldRuntimeSources,
     pub(crate) xxmi_runtime: std::sync::Mutex<crate::ops::xxmi_ops::XxmiRuntimeState>,
+    pub(crate) local_runtime_op_in_progress: std::sync::atomic::AtomicBool,
+    pub(crate) local_runtime_cancel:
+        std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    pub(crate) local_runtime_state:
+        std::sync::Mutex<crate::ops::local_runtime_ops::LocalRuntimeInnerState>,
+    pub(crate) active_local_runtimes:
+        std::sync::Mutex<HashMap<InstallId, crate::ops::local_runtime_ops::ActiveLocalRuntime>>,
 }
 
 impl LinuxBackendInner {
@@ -119,6 +126,10 @@ impl LinuxBackendInner {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             if state == RunningState::Idle {
                 installs.remove(install_id);
+                self.active_local_runtimes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .remove(install_id);
             } else {
                 installs.insert(install_id.to_string(), state);
             }

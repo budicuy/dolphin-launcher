@@ -19,6 +19,7 @@ dolphin-game-downloader = { workspace = true }
 dolphin-game-import = { workspace = true }
 dolphin-media-cache = { workspace = true }
 dolphin-local-game = { workspace = true }
+dolphin-local-runtime = { workspace = true }
 dolphin-wine-prefix = { workspace = true }
 dolphin-game-launcher = { workspace = true }
 dolphin-silver-palace-bridge = { workspace = true }

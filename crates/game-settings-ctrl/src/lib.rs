@@ -9,7 +9,7 @@ use dolphin_domain::{
     UninstallOptions, WuwaQualityTier, normalize_shader_cache_size_gb,
 };
 
-/// Complete canonical list of visible Linux GameSettings tabs.
+/// Complete canonical list of visible Linux GameSettings tabs for catalog games.
 pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
     GameSettingTab::Overview,
     GameSettingTab::Launch,
@@ -20,12 +20,35 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
     GameSettingTab::Uninstall,
 ];
 
+/// Complete canonical list of visible Linux GameSettings tabs for local `.exe` games.
+pub const GAME_SETTING_TABS_LOCAL: [GameSettingTab; 7] = [
+    GameSettingTab::LocalRuntime,
+    GameSettingTab::Launch,
+    GameSettingTab::Compat,
+    GameSettingTab::Shader,
+    GameSettingTab::Manage,
+    GameSettingTab::Appearance,
+    GameSettingTab::Uninstall,
+];
+
+/// Returns the ordered GameSettings tabs for a catalog or local game.
+///
+/// Catalog games never include [`GameSettingTab::LocalRuntime`].
+pub fn game_setting_tabs_for(is_local_game: bool) -> &'static [GameSettingTab] {
+    if is_local_game {
+        &GAME_SETTING_TABS_LOCAL
+    } else {
+        &GAME_SETTING_TABS
+    }
+}
+
 /// Returns the display label for a [`GameSettingTab`].
 pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
     match tab {
         GameSettingTab::Overview => "Overview",
         GameSettingTab::Launch => "Launch",
         GameSettingTab::Compat => "Compatibility",
+        GameSettingTab::LocalRuntime => "Local Runtime",
         GameSettingTab::Shader => "Shader",
         GameSettingTab::Manage => "Manage",
         GameSettingTab::Appearance => "Appearance",
@@ -35,7 +58,14 @@ pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
 
 /// Computes the next tab index under Left / Right arrow wrapping.
 pub fn next_tab_index(current_idx: usize, reverse: bool) -> usize {
-    let len = GAME_SETTING_TABS.len();
+    next_tab_index_for(current_idx, reverse, GAME_SETTING_TABS.len())
+}
+
+/// Computes the next tab index under Left / Right arrow wrapping for an arbitrary tab count.
+pub fn next_tab_index_for(current_idx: usize, reverse: bool, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
     let idx = current_idx % len;
     if reverse {
         if idx == 0 {
@@ -135,9 +165,11 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         enable_gamemode: false,
         enable_gamescope: false,
         gamescope_args: String::new(),
+        enable_wayland: false,
         wuwa_quality: None,
         graphics_api: GraphicsApi::Auto,
         shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
+        local_runtime: Default::default(),
     }
 }
 
@@ -163,12 +195,14 @@ pub fn build_install_setting_patch(
         enable_gamemode: Some(enable_gamemode),
         enable_gamescope: Some(enable_gamescope),
         gamescope_args: Some(gamescope_args.to_string()),
+        enable_wayland: None,
         wuwa_quality: Some(wuwa_quality),
         graphics_api: None,
         shader_cache_size_gb: Some(normalize_shader_cache_size_gb(shader_cache_size_gb)),
         display_name: None,
         custom_icon: None,
         custom_background: None,
+        local_runtime: None,
     }
 }
 
@@ -198,6 +232,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     if let Some(ref gsa) = patch.gamescope_args {
         settings.gamescope_args = gsa.clone();
     }
+    if let Some(ew) = patch.enable_wayland {
+        settings.enable_wayland = ew;
+    }
     if let Some(wq) = patch.wuwa_quality {
         settings.wuwa_quality = wq;
     }
@@ -206,6 +243,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(sc) = patch.shader_cache_size_gb {
         settings.shader_cache_size_gb = normalize_shader_cache_size_gb(sc);
+    }
+    if let Some(ref lr) = patch.local_runtime {
+        settings.local_runtime = lr.clone();
     }
 }
 
@@ -388,14 +428,17 @@ impl GameSettingsController {
         self.active_tab = tab;
     }
 
-    /// Steps active tab forward or backward with wrap-around.
+    /// Steps active tab forward or backward with wrap-around across catalog tabs.
     pub fn step_tab(&mut self, reverse: bool) -> GameSettingTab {
-        let current_idx = GAME_SETTING_TABS
-            .iter()
-            .position(|&t| t == self.active_tab)
-            .unwrap_or(0);
-        let next_idx = next_tab_index(current_idx, reverse);
-        self.active_tab = GAME_SETTING_TABS[next_idx];
+        self.step_tab_for(reverse, false)
+    }
+
+    /// Steps active tab forward or backward with wrap-around for catalog or local games.
+    pub fn step_tab_for(&mut self, reverse: bool, is_local_game: bool) -> GameSettingTab {
+        let tabs = game_setting_tabs_for(is_local_game);
+        let current_idx = tabs.iter().position(|&t| t == self.active_tab).unwrap_or(0);
+        let next_idx = next_tab_index_for(current_idx, reverse, tabs.len());
+        self.active_tab = tabs[next_idx];
         self.active_tab
     }
 }
@@ -482,6 +525,35 @@ mod tests {
 
         assert_eq!(next_tab_index(0, true), 6);
         assert_eq!(next_tab_index(6, false), 0);
+    }
+
+    #[test]
+    fn game_setting_tabs_for_filters_local_runtime_tab() {
+        let catalog_tabs = game_setting_tabs_for(false);
+        assert_eq!(catalog_tabs.len(), 7);
+        assert!(!catalog_tabs.contains(&GameSettingTab::LocalRuntime));
+
+        let local_tabs = game_setting_tabs_for(true);
+        assert_eq!(local_tabs.len(), 7);
+        assert!(!local_tabs.contains(&GameSettingTab::Overview));
+        assert!(local_tabs.contains(&GameSettingTab::LocalRuntime));
+        assert_eq!(local_tabs[0], GameSettingTab::LocalRuntime);
+        assert_eq!(local_tabs[1], GameSettingTab::Launch);
+        assert_eq!(local_tabs[2], GameSettingTab::Compat);
+        assert_eq!(
+            game_setting_tab_label(GameSettingTab::LocalRuntime),
+            "Local Runtime"
+        );
+
+        let mut ctrl = GameSettingsController {
+            active_tab: GameSettingTab::Compat,
+            ..Default::default()
+        };
+        assert_eq!(ctrl.step_tab_for(false, false), GameSettingTab::Shader);
+
+        ctrl.active_tab = GameSettingTab::LocalRuntime;
+        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::Launch);
+        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::Compat);
     }
 
     #[test]
@@ -689,5 +761,47 @@ mod tests {
         );
         apply_install_setting_patch(&mut settings, &patch_invalid);
         assert_eq!(settings.shader_cache_size_gb, 2);
+    }
+
+    #[test]
+    fn apply_patch_updates_enable_wayland() {
+        let mut settings = default_install_settings("pp-1");
+        assert!(!settings.enable_wayland);
+        let patch_on = InstallSettingPatch {
+            enable_wayland: Some(true),
+            ..Default::default()
+        };
+        apply_install_setting_patch(&mut settings, &patch_on);
+        assert!(settings.enable_wayland);
+
+        let patch_off = InstallSettingPatch {
+            enable_wayland: Some(false),
+            ..Default::default()
+        };
+        apply_install_setting_patch(&mut settings, &patch_off);
+        assert!(!settings.enable_wayland);
+    }
+
+    #[test]
+    fn apply_patch_updates_local_runtime() {
+        let mut settings = default_install_settings("local-1");
+        let patch = InstallSettingPatch {
+            local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
+                proton_name: Some("GE-Proton9-25".into()),
+                enable_anticheat: true,
+                enable_voices: true,
+                prefer_sdl: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        apply_install_setting_patch(&mut settings, &patch);
+        assert_eq!(
+            settings.local_runtime.proton_name.as_deref(),
+            Some("GE-Proton9-25")
+        );
+        assert!(settings.local_runtime.enable_anticheat);
+        assert!(settings.local_runtime.enable_voices);
+        assert!(settings.local_runtime.prefer_sdl);
     }
 }

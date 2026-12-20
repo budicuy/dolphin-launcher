@@ -144,6 +144,10 @@ pub fn dispatch_backend_event_sync(
             session.set_xxmi(overview);
             DispatchTarget::Session
         }
+        BackendEvent::LocalRuntimeUpdated(overview) => {
+            session.set_local_runtime(overview);
+            DispatchTarget::Session
+        }
         BackendEvent::ExitRequested => DispatchTarget::Exit,
     }
 }

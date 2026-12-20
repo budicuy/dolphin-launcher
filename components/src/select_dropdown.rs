@@ -15,12 +15,18 @@ use crate::LocaleExt;
 /// Selection callback handler type for `SelectDropdown`.
 pub type DropdownSelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut Context<SelectDropdown<T>>)>;
 
+/// Close callback handler type for `SelectDropdown`.
+pub type DropdownCloseHandler<T> = Rc<dyn Fn(&mut Window, &mut Context<SelectDropdown<T>>)>;
+
+/// Localized label formatter type for `SelectDropdown`.
+pub type DropdownLocalizedLabelFn<T> = Rc<dyn Fn(&T, &App) -> SharedString>;
+
 /// Generic searchable dropdown selector powered by `anchored().deferred()` and `uniform_list`.
 pub struct SelectDropdown<T: Clone + 'static> {
     pub focus_handle: FocusHandle,
     pub items: Vec<T>,
     pub label_fn: Rc<dyn Fn(&T) -> SharedString>,
-    localized_label_fn: Option<Rc<dyn Fn(&T, &App) -> SharedString>>,
+    localized_label_fn: Option<DropdownLocalizedLabelFn<T>>,
     pub selected_index: Option<usize>,
     pub highlighted_index: usize,
     pub open: bool,
@@ -28,6 +34,7 @@ pub struct SelectDropdown<T: Clone + 'static> {
     pub placeholder: SharedString,
     has_custom_placeholder: bool,
     pub on_select: Option<DropdownSelectHandler<T>>,
+    pub on_close: Option<DropdownCloseHandler<T>>,
     scroll_handle: UniformListScrollHandle,
     trigger_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     menu_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -54,6 +61,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             placeholder: SharedString::from(cx.tr("components.select_placeholder")),
             has_custom_placeholder: false,
             on_select: None,
+            on_close: None,
             scroll_handle: UniformListScrollHandle::new(),
             trigger_bounds: Rc::new(Cell::new(None)),
             menu_bounds: Rc::new(Cell::new(None)),
@@ -95,6 +103,22 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         self
     }
 
+    /// Attaches close callback fired when the dropdown closes via selection, Escape, Enter, Tab,
+    /// trigger toggle, or clicking outside.
+    pub fn on_close(
+        mut self,
+        handler: impl Fn(&mut Window, &mut Context<Self>) + 'static,
+    ) -> Self {
+        self.on_close = Some(Rc::new(handler));
+        self
+    }
+
+    fn fire_on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ref handler) = self.on_close.clone() {
+            handler(window, cx);
+        }
+    }
+
     /// Returns the currently selected item reference.
     pub fn selected_item(&self) -> Option<&T> {
         self.selected_index.and_then(|idx| self.items.get(idx))
@@ -125,7 +149,12 @@ impl<T: Clone + 'static> SelectDropdown<T> {
         self.open = !self.open;
         if self.open {
             self.filter_query.clear();
-            self.highlighted_index = self.selected_index.unwrap_or(0);
+            self.highlighted_index = self
+                .selected_index
+                .unwrap_or(0)
+                .min(self.items.len().saturating_sub(1));
+            self.scroll_handle
+                .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
         } else {
             self.menu_bounds.set(None);
         }
@@ -179,6 +208,7 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             Some(item)
         } else {
             self.close(cx);
+            self.fire_on_close(window, cx);
             None
         }
     }
@@ -222,7 +252,93 @@ impl<T: Clone + 'static> SelectDropdown<T> {
             if let Some(ref handler) = self.on_select.clone() {
                 handler(&item, window, cx);
             }
+            self.fire_on_close(window, cx);
             cx.notify();
+        }
+    }
+
+    fn handle_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
+                self.open_menu(cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+
+        let filtered = self.filtered_indices(cx);
+        let count = filtered.len();
+
+        match event.keystroke.key.as_str() {
+            "escape" => {
+                self.close(cx);
+                self.fire_on_close(window, cx);
+                cx.stop_propagation();
+            }
+            "tab" => {
+                // Close cleanly and let Tab continue/bubble for focus traversal.
+                self.close(cx);
+                self.fire_on_close(window, cx);
+            }
+            "up" => {
+                self.highlighted_index = self.highlighted_index.saturating_sub(1);
+                self.scroll_handle
+                    .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "down" => {
+                if count > 0 && self.highlighted_index + 1 < count {
+                    self.highlighted_index += 1;
+                    self.scroll_handle
+                        .scroll_to_item(self.highlighted_index, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+                cx.stop_propagation();
+            }
+            "enter" => {
+                if count > 0 && self.highlighted_index < count {
+                    self.select_filtered(self.highlighted_index, window, cx);
+                } else {
+                    self.close(cx);
+                    self.fire_on_close(window, cx);
+                }
+                cx.stop_propagation();
+            }
+            "backspace" => {
+                self.filter_query.pop();
+                self.highlighted_index = 0;
+                self.scroll_handle
+                    .scroll_to_item(0, ScrollStrategy::Nearest);
+                cx.notify();
+                cx.stop_propagation();
+            }
+            _ => {
+                let has_modifiers = event.keystroke.modifiers.control
+                    || event.keystroke.modifiers.alt
+                    || event.keystroke.modifiers.platform;
+                if has_modifiers {
+                    return;
+                }
+                if let Some(ref char_str) = event.keystroke.key_char
+                    && !char_str.is_empty()
+                    && !char_str.chars().any(char::is_control)
+                {
+                    self.filter_query.push_str(char_str);
+                    self.highlighted_index = 0;
+                    self.scroll_handle
+                        .scroll_to_item(0, ScrollStrategy::Nearest);
+                    cx.notify();
+                    cx.stop_propagation();
+                } else if event.keystroke.key.chars().count() == 1 {
+                    self.filter_query.push_str(&event.keystroke.key);
+                    self.highlighted_index = 0;
+                    self.scroll_handle
+                        .scroll_to_item(0, ScrollStrategy::Nearest);
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+            }
         }
     }
 }
@@ -283,63 +399,14 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _event: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus_handle, cx);
+                    let was_open = this.open;
                     this.toggle_open(cx);
+                    if was_open && !this.open {
+                        this.fire_on_close(window, cx);
+                    }
                 }),
             )
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.open {
-                    if event.keystroke.key == "enter" || event.keystroke.key == "down" {
-                        this.open = true;
-                        cx.notify();
-                    }
-                    return;
-                }
-
-                let filtered = this.filtered_indices(cx);
-                let count = filtered.len();
-
-                match event.keystroke.key.as_str() {
-                    "escape" => {
-                        this.close(cx);
-                        cx.stop_propagation();
-                    }
-                    "up" => {
-                        this.highlighted_index = this.highlighted_index.saturating_sub(1);
-                        this.scroll_handle
-                            .scroll_to_item(this.highlighted_index, ScrollStrategy::Nearest);
-                        cx.notify();
-                    }
-                    "down" => {
-                        if count > 0 && this.highlighted_index + 1 < count {
-                            this.highlighted_index += 1;
-                            this.scroll_handle
-                                .scroll_to_item(this.highlighted_index, ScrollStrategy::Nearest);
-                        }
-                        cx.notify();
-                    }
-                    "enter" => {
-                        if count > 0 && this.highlighted_index < count {
-                            this.select_filtered(this.highlighted_index, window, cx);
-                        }
-                    }
-                    "backspace" => {
-                        this.filter_query.pop();
-                        this.highlighted_index = 0;
-                        cx.notify();
-                    }
-                    _ => {
-                        if let Some(ref char_str) = event.keystroke.key_char {
-                            this.filter_query.push_str(char_str);
-                            this.highlighted_index = 0;
-                            cx.notify();
-                        } else if event.keystroke.key.chars().count() == 1 {
-                            this.filter_query.push_str(&event.keystroke.key);
-                            this.highlighted_index = 0;
-                            cx.notify();
-                        }
-                    }
-                }
-            }))
+            .on_key_down(cx.listener(Self::handle_key_down))
             .child(
                 div()
                     .flex_1()
@@ -494,7 +561,7 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                             .border_1()
                             .border_color(t.colors.border_subtle)
                             .rounded(t.radius.md)
-                            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, window, cx| {
                                 if this
                                     .trigger_bounds
                                     .get()
@@ -503,8 +570,12 @@ impl<T: Clone + 'static> Render for SelectDropdown<T> {
                                     // Trigger's own on_mouse_down toggles open -> closed cleanly.
                                     return;
                                 }
-                                this.open = false;
-                                cx.notify();
+                                if this.open {
+                                    this.open = false;
+                                    this.menu_bounds.set(None);
+                                    this.fire_on_close(window, cx);
+                                    cx.notify();
+                                }
                             }))
                             .children(filter_hint)
                             .child(menu_body),
@@ -677,6 +748,186 @@ mod tests {
                             dropdown.read(cx).format_item(&"auto", cx),
                             dolphin_i18n::tr(AppLocale::IdId, "game_settings.launch_graphics_api_auto")
                         );
+                        cx.quit();
+                    });
+                })
+                .detach();
+            });
+    }
+
+    #[test]
+    fn select_dropdown_keyboard_sync_stop_propagation_tab_and_on_close() {
+        use gpui::{Entity, Keystroke, Modifiers};
+        use std::cell::RefCell;
+
+        struct ParentHost {
+            dropdown: Entity<SelectDropdown<String>>,
+            bubbled_keys: Rc<RefCell<Vec<String>>>,
+        }
+
+        impl Render for ParentHost {
+            fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+                let bubbled = Rc::clone(&self.bubbled_keys);
+                div()
+                    .id("parent-host")
+                    .size_full()
+                    .on_key_down(move |ev: &KeyDownEvent, _w, _cx| {
+                        bubbled.borrow_mut().push(ev.keystroke.key.clone());
+                    })
+                    .child(self.dropdown.clone())
+            }
+        }
+
+        let bubbled_keys = Rc::new(RefCell::new(Vec::<String>::new()));
+        let close_count = Rc::new(Cell::new(0usize));
+        let selected_item = Rc::new(RefCell::new(None::<String>));
+
+        let bubbled_for_host = Rc::clone(&bubbled_keys);
+        let close_for_dd = Rc::clone(&close_count);
+        let selected_for_dd = Rc::clone(&selected_item);
+
+        gpui_platform::headless()
+            .with_quit_mode(QuitMode::Explicit)
+            .run(move |cx| {
+                cx.set_global(DesignTokens::default());
+                let bubbled_for_host = Rc::clone(&bubbled_for_host);
+                let bubbled_keys = Rc::clone(&bubbled_keys);
+                let close_for_dd = Rc::clone(&close_for_dd);
+                let close_count = Rc::clone(&close_count);
+                let selected_for_dd = Rc::clone(&selected_for_dd);
+                let selected_item = Rc::clone(&selected_item);
+                cx.spawn(async move |cx| {
+                    cx.update(|cx| {
+                        let dropdown_holder = Rc::new(RefCell::new(None));
+                        let dropdown_holder_cb = Rc::clone(&dropdown_holder);
+                        let window = cx
+                            .open_window(WindowOptions::default(), move |window, cx| {
+                                let dd = cx.new(|cx| {
+                                    let mut d = SelectDropdown::new(
+                                        vec![
+                                            "Alpha".to_string(),
+                                            "Beta".to_string(),
+                                            "Gamma".to_string(),
+                                        ],
+                                        |s| SharedString::from(s.clone()),
+                                        cx,
+                                    )
+                                    .on_select(move |item, _w, _cx| {
+                                        *selected_for_dd.borrow_mut() = Some(item.clone());
+                                    })
+                                    .on_close(move |_w, _cx| {
+                                        close_for_dd.set(close_for_dd.get() + 1);
+                                    });
+                                    d.set_selected_index(Some(2), cx);
+                                    d
+                                });
+                                let dd_focus = dd.read(cx).focus_handle.clone();
+                                window.focus(&dd_focus, cx);
+                                *dropdown_holder_cb.borrow_mut() = Some(dd.clone());
+                                cx.new(|_| ParentHost {
+                                    dropdown: dd,
+                                    bubbled_keys: bubbled_for_host,
+                                })
+                            })
+                            .expect("headless host window opens");
+                        let dropdown = dropdown_holder
+                            .borrow_mut()
+                            .take()
+                            .expect("dropdown created");
+
+                        let dispatch_key =
+                            |cx: &mut App, key: &str, key_char: Option<&str>| {
+                                let any_window: gpui::AnyWindowHandle = window.into();
+                                any_window
+                                    .update(cx, |_root, window, cx| {
+                                        window.dispatch_keystroke(
+                                            Keystroke {
+                                                modifiers: Modifiers::default(),
+                                                key: key.to_string(),
+                                                key_char: key_char.map(str::to_string),
+                                            },
+                                            cx,
+                                        );
+                                    })
+                                    .expect("dispatch keystroke succeeds");
+                            };
+
+                        // 1. Opening with `space` syncs highlighted_index to selected_index (2) and stops propagation.
+                        dispatch_key(cx, "space", Some(" "));
+                        {
+                            let dd = dropdown.read(cx);
+                            assert!(dd.is_open());
+                            assert_eq!(dd.highlighted_index, 2);
+                        }
+                        assert!(
+                            bubbled_keys.borrow().is_empty(),
+                            "space while closed must stop propagation"
+                        );
+
+                        // 2. While open, up/down/filter/backspace must stop propagation and update state.
+                        dispatch_key(cx, "up", None);
+                        dispatch_key(cx, "down", None);
+                        dispatch_key(cx, "b", Some("b"));
+                        {
+                            let dd = dropdown.read(cx);
+                            assert_eq!(dd.filter_query, "b");
+                            assert_eq!(dd.highlighted_index, 0);
+                        }
+                        dispatch_key(cx, "backspace", None);
+                        assert_eq!(dropdown.read(cx).filter_query, "");
+                        assert!(
+                            bubbled_keys.borrow().is_empty(),
+                            "open dropdown keys must not bubble to parent: {:?}",
+                            bubbled_keys.borrow()
+                        );
+
+                        // 3. `enter` selects highlighted item, stops propagation, closes, and fires on_close.
+                        dispatch_key(cx, "enter", None);
+                        assert!(!dropdown.read(cx).is_open());
+                        assert_eq!(selected_item.borrow().as_deref(), Some("Alpha"));
+                        assert_eq!(close_count.get(), 1);
+                        assert!(bubbled_keys.borrow().is_empty());
+
+                        // 4. `down` opens and syncs highlight to newly selected index (0), `escape` closes & fires on_close.
+                        dispatch_key(cx, "down", None);
+                        {
+                            let dd = dropdown.read(cx);
+                            assert!(dd.is_open());
+                            assert_eq!(dd.highlighted_index, 0);
+                        }
+                        dispatch_key(cx, "escape", None);
+                        assert!(!dropdown.read(cx).is_open());
+                        assert_eq!(close_count.get(), 2);
+                        assert!(bubbled_keys.borrow().is_empty());
+
+                        // 5. `enter` opens, `tab` closes, fires on_close, AND bubbles to parent.
+                        dispatch_key(cx, "enter", None);
+                        assert!(dropdown.read(cx).is_open());
+                        dispatch_key(cx, "tab", None);
+                        assert!(!dropdown.read(cx).is_open());
+                        assert_eq!(close_count.get(), 3);
+                        assert_eq!(bubbled_keys.borrow().as_slice(), &["tab".to_string()]);
+
+                        // 6. Trigger `toggle_open` also syncs highlighted_index to selected_index (0) and clamps.
+                        dropdown.update(cx, |d, cx| {
+                            d.set_selected_index(Some(99), cx);
+                            d.toggle_open(cx);
+                        });
+                        assert!(dropdown.read(cx).is_open());
+                        assert_eq!(dropdown.read(cx).highlighted_index, 2);
+
+                        // 7. `select_filtered` closes menu and fires on_close.
+                        window
+                            .update(cx, |_root, window, cx| {
+                                dropdown.update(cx, |d, cx| {
+                                    d.select_filtered(1, window, cx);
+                                });
+                            })
+                            .expect("select_filtered succeeds");
+                        assert!(!dropdown.read(cx).is_open());
+                        assert_eq!(selected_item.borrow().as_deref(), Some("Beta"));
+                        assert_eq!(close_count.get(), 4);
+
                         cx.quit();
                     });
                 })

@@ -10,6 +10,7 @@ pub struct NavigationEntity {
     pub state: NavigationState,
     pending_open_steamgriddb_settings: bool,
     pending_open_dolphin_hud_settings: bool,
+    pending_open_local_game_settings: bool,
     pending_open_hud_preview_lightbox: bool,
     pending_download_import_mode: bool,
 }
@@ -71,6 +72,16 @@ impl NavigationEntity {
         std::mem::take(&mut self.pending_open_dolphin_hud_settings)
     }
 
+    /// Requests a one-shot deep-link to Settings → Setup Local Game.
+    pub fn request_open_local_game_settings(&mut self) {
+        self.pending_open_local_game_settings = true;
+    }
+
+    /// Consumes the pending Setup Local Game Settings deep-link request (one-shot).
+    pub fn take_open_local_game_settings(&mut self) -> bool {
+        std::mem::take(&mut self.pending_open_local_game_settings)
+    }
+
     /// Requests opening the frameless full-window Dolphin HUD overview preview lightbox.
     pub fn request_open_hud_preview_lightbox(&mut self) {
         self.pending_open_hud_preview_lightbox = true;
@@ -114,5 +125,15 @@ mod tests {
         nav.request_open_dolphin_hud_settings();
         assert!(nav.take_open_dolphin_hud_settings());
         assert!(!nav.take_open_dolphin_hud_settings());
+    }
+
+    #[test]
+    fn navigation_local_game_settings_deeplink_is_one_shot() {
+        let mut nav = NavigationEntity::new();
+        assert!(!nav.take_open_local_game_settings());
+
+        nav.request_open_local_game_settings();
+        assert!(nav.take_open_local_game_settings());
+        assert!(!nav.take_open_local_game_settings());
     }
 }

@@ -11,7 +11,8 @@ use dolphin_domain::{
     AppUpdateStatus, ArtworkCandidate, ArtworkImageOption, ArtworkProviderKind, ArtworkSearchKind,
     BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, DolphinHudStatus,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
-    InstallSettingPatch, NativeProtonStatus, OptionalPackAction, QueueCommand, ShaderCacheInfo,
+    InstallSettingPatch, LocalRuntimeOverview, LocalRuntimeSettings, NativeProtonStatus,
+    OptionalPackAction, ProtonVariant, QueueCommand, ShaderCacheInfo, SteamRtVariant,
     UninstallOptions, VerifyScope, XxmiDeleteMode, XxmiOverview, XxmiPackageId,
 };
 
@@ -216,6 +217,104 @@ pub trait LauncherBackend: Send + Sync {
         _enabled: bool,
     ) -> BackendFuture<Result<XxmiOverview, BackendError>> {
         Box::pin(std::future::ready(Ok(XxmiOverview::default())))
+    }
+
+    // Local Game Runtime Management (isolated umu-run / SteamRT / Proton)
+    fn get_local_runtime_overview(
+        &self,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Ok(LocalRuntimeOverview::default())))
+    }
+    fn refresh_local_runtime_releases(
+        &self,
+        _variant: Option<ProtonVariant>,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn install_or_update_umu(&self) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn remove_umu(&self) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn install_or_update_steamrt(
+        &self,
+        _variant: SteamRtVariant,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn remove_steamrt(
+        &self,
+        _variant: SteamRtVariant,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn install_proton_release(
+        &self,
+        _variant: ProtonVariant,
+        _tag: String,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn remove_proton(
+        &self,
+        _folder_name: String,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn install_or_update_anticheat(
+        &self,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn remove_anticheat(&self) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn install_or_update_voices(&self) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn remove_voices(&self) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn cancel_local_runtime_operation(&self) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn open_local_runtime_dir(&self) -> BackendFuture<Result<(), BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
+    fn update_local_runtime_settings(
+        &self,
+        _settings: LocalRuntimeSettings,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
     }
 
     // Event Stream (Backend -> UI)

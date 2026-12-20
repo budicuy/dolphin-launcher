@@ -27,6 +27,7 @@ fn detail_tab_label_key(tab: GamepadDetailTab) -> &'static str {
         GamepadDetailTab::Overview => "home.detail_tab_overview",
         GamepadDetailTab::Launch => "home.detail_tab_launch",
         GamepadDetailTab::Compatibility => "home.detail_tab_compatibility",
+        GamepadDetailTab::LocalRuntime => "home.detail_tab_local_runtime",
         GamepadDetailTab::Shader => "home.detail_tab_shader",
         GamepadDetailTab::Manage => "home.detail_tab_manage",
         GamepadDetailTab::Appearance => "home.detail_tab_appearance",
@@ -360,11 +361,22 @@ pub fn render_detail_view(
             .into_any_element()
     });
 
+    let show_local_default_bg =
+        props.is_local_game && poster_layer.is_none() && layer_b.is_none();
     let hero_parallax_el = div()
         .id("gamepad-morph-hero-parallax")
         .absolute()
         .inset_0()
         .overflow_hidden()
+        .when(show_local_default_bg, |d| {
+            d.child(
+                img("backgrounds/setup-wall.jpg")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
         .when_some(poster_layer, |d, handle| {
             d.child(
                 img(ImageSource::Render(handle))
@@ -638,7 +650,7 @@ pub fn render_detail_view(
                 .gap(t.scale.space_xs())
                 .children(
                     if props.is_installed {
-                        GamepadDetailTab::ALL.as_slice()
+                        GamepadDetailTab::tabs_for(props.is_local_game)
                     } else {
                         &[GamepadDetailTab::Overview]
                     }

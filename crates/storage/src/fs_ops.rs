@@ -63,18 +63,41 @@ pub fn validate_safe_relative_path(rel: &str) -> Result<PathBuf, BackendError> {
 
 /// Recursively calculates total disk size in bytes for a directory tree.
 ///
-/// Ignores symlinks (`follow_links(false)`) to completely prevent infinite loops
-/// from cyclical symlinks (e.g. Wine `dosdevices/z:` or recursive links).
+/// Ignores symlinks (`follow_links(false)`) to prevent infinite loops from cyclical
+/// symlinks (e.g. Wine `dosdevices/z:` or recursive links), and deduplicates hardlinked
+/// files by `(dev, ino)` on Unix so Proton/SteamRT trees match `du -sb` and file managers.
 /// Silently skips inaccessible entries (`filter_map(Result::ok)`) so partial permission
 /// errors do not abort the entire calculation.
 pub fn calculate_dir_size_bytes(root: &Path) -> u64 {
-    WalkDir::new(root)
+    #[cfg(unix)]
+    use std::collections::HashSet;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    #[cfg(unix)]
+    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
+
+    let mut total = 0u64;
+    for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_type().is_file())
-        .map(|entry| entry.metadata().map(|m| m.len()).unwrap_or(0))
-        .sum()
+    {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        #[cfg(unix)]
+        {
+            if meta.nlink() > 1 && !seen_inodes.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+        }
+        total = total.saturating_add(meta.len());
+    }
+    total
 }
 
 /// Lexically normalizes a path (resolving `.` and `..` without requiring the path to exist on disk).
@@ -448,6 +471,17 @@ mod tests {
                 .to_string_lossy(),
             "data/pack01.pck"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_calculate_dir_size_bytes_deduplicates_hardlinks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let a = tmp.path().join("a.bin");
+        let b = tmp.path().join("b.bin");
+        std::fs::write(&a, vec![42u8; 4096]).expect("write a");
+        std::fs::hard_link(&a, &b).expect("hardlink b");
+        assert_eq!(calculate_dir_size_bytes(tmp.path()), 4096);
     }
 
     #[test]

@@ -42,7 +42,10 @@ use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, S
 use crate::library_view::{
     LIBRARY_OVERLAY_ANIM_MS, LIBRARY_OVERLAY_SLIDE_PX, LibraryView, compute_library_overlay_anim,
 };
-use crate::popups::{AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal};
+use crate::popups::{
+    AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal,
+    LocalRuntimeRequiredModal,
+};
 use crate::setup_screen::SetupScreen;
 use video_overlay::VideoOverlayHost;
 use window_chrome::{
@@ -60,8 +63,27 @@ fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
     !nav.dialog_queue.is_empty()
         || matches!(
             nav.popup,
-            ActivePopup::DownloadGame { .. } | ActivePopup::AddLocalGame
+            ActivePopup::DownloadGame { .. }
+                | ActivePopup::AddLocalGame
+                | ActivePopup::LocalRuntimeRequired
         )
+}
+
+fn resolve_active_background_image(lib: &dolphin_app_state::LibraryState) -> Option<String> {
+    if let Some(active_card) = lib.active_install() {
+        if let Some(path) = active_card
+            .background_image_path
+            .as_ref()
+            .filter(|p| !p.trim().is_empty())
+        {
+            return Some(path.clone());
+        }
+        if active_card.is_local_game {
+            return Some(crate::home_stage::background_stage::LOCAL_GAME_DEFAULT_BG.to_string());
+        }
+    }
+    lib.active_catalog_entry()
+        .and_then(|e| e.background_image_path.clone())
 }
 
 fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Vec<String> {
@@ -85,6 +107,8 @@ fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Ve
     paths
 }
 
+type WindowCloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Root view assembling Layer 0 through Layer 7 of Dolphin Launcher.
 pub struct RootShell {
     _backend: Arc<dyn LauncherBackend>,
@@ -107,6 +131,7 @@ pub struct RootShell {
     download_game_modal: Entity<DownloadGameModal>,
     game_settings_modal: Entity<GameSettingsModal>,
     add_local_game_modal: Entity<AddLocalGameModal>,
+    local_runtime_required_modal: Entity<LocalRuntimeRequiredModal>,
     dialog_overlay: Entity<DialogOverlay>,
     setup_screen: Entity<SetupScreen>,
     setup_gamescope_focus_initialized: bool,
@@ -116,12 +141,13 @@ pub struct RootShell {
     gamepad_task: Option<Task<()>>,
     displayed_gamepad_mode: bool,
     last_displayed_gamepad_mode: bool,
+    was_window_active: bool,
     video_transitions_enabled: bool,
     video_overlay: VideoOverlayHost,
     active_resize_edge: Option<ResizeEdge>,
     drag_pill_hovered: bool,
     drag_pill_anim_gen: usize,
-    on_close_window: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close_window: Option<WindowCloseCallback>,
 }
 
 impl RootShell {
@@ -310,6 +336,15 @@ impl RootShell {
             )
         });
 
+        let local_runtime_required_modal = cx.new(|cx| {
+            LocalRuntimeRequiredModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
+                cx,
+            )
+        });
+
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
         let gamepad_shell = cx.new(|cx| {
@@ -325,6 +360,7 @@ impl RootShell {
             );
             shell.attach_background_stage(background_stage.clone(), cx);
             shell.attach_download_modal(download_game_modal.clone(), cx);
+            shell.set_classic_restore_focus(focus_handle.clone());
             shell
         });
 
@@ -344,13 +380,7 @@ impl RootShell {
         let gamepad_gate = Arc::new(GamepadFocusGate::new(true, initial_focus_active));
         let (initial_image_path, initial_prewarm_paths) = {
             let lib = library.read(cx);
-            let initial_image_path = lib
-                .active_install()
-                .and_then(|c| c.background_image_path.clone())
-                .or_else(|| {
-                    lib.active_catalog_entry()
-                        .and_then(|e| e.background_image_path.clone())
-                });
+            let initial_image_path = resolve_active_background_image(lib);
             (initial_image_path, collect_prewarm_background_paths(lib))
         };
         background_stage.update(cx, |stage, cx| {
@@ -372,13 +402,7 @@ impl RootShell {
         cx.observe(&library, move |_this, lib_entity, cx| {
             let (image_path, has_installs, prewarm_paths) = {
                 let lib = lib_entity.read(cx);
-                let active_card = lib.active_install();
-                let image_path = active_card
-                    .and_then(|c| c.background_image_path.clone())
-                    .or_else(|| {
-                        lib.active_catalog_entry()
-                            .and_then(|e| e.background_image_path.clone())
-                    });
+                let image_path = resolve_active_background_image(lib);
                 (
                     image_path,
                     !lib.installs.is_empty(),
@@ -561,7 +585,7 @@ impl RootShell {
                             modal.reset(cx);
                         });
                     }
-                    ActivePopup::None => {}
+                    ActivePopup::LocalRuntimeRequired | ActivePopup::None => {}
                 }
             }
             let open_sgdb_settings =
@@ -575,6 +599,12 @@ impl RootShell {
             if open_hud_settings {
                 this.global_hud
                     .update(cx, |hud, cx| hud.open_settings_at_dolphin_hud(cx));
+            }
+            let open_local_game_settings =
+                nav_entity.update(cx, |nav, _| nav.take_open_local_game_settings());
+            if open_local_game_settings {
+                this.global_hud
+                    .update(cx, |hud, cx| hud.open_settings_at_local_game(cx));
             }
             let open_hud_lightbox =
                 nav_entity.update(cx, |nav, _| nav.take_open_hud_preview_lightbox());
@@ -630,6 +660,7 @@ impl RootShell {
             download_game_modal,
             game_settings_modal,
             add_local_game_modal,
+            local_runtime_required_modal,
             dialog_overlay,
             setup_screen,
             setup_gamescope_focus_initialized: false,
@@ -639,6 +670,7 @@ impl RootShell {
             gamepad_task: None,
             displayed_gamepad_mode,
             last_displayed_gamepad_mode: displayed_gamepad_mode,
+            was_window_active: true,
             video_transitions_enabled,
             video_overlay,
             active_resize_edge: None,
@@ -713,7 +745,7 @@ impl RootShell {
     /// Registers the callback invoked by the native CSD Close (`×`) button on the top bar and Setup screen.
     pub fn set_on_close_window(
         &mut self,
-        callback: Rc<dyn Fn(&mut Window, &mut App)>,
+        callback: WindowCloseCallback,
         cx: &mut Context<Self>,
     ) {
         self.on_close_window = Some(Rc::clone(&callback));
@@ -1018,6 +1050,11 @@ impl RootShell {
                     }
                     return true;
                 }
+                ActivePopup::LocalRuntimeRequired => {
+                    return self
+                        .local_runtime_required_modal
+                        .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+                }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
             return self
@@ -1041,6 +1078,11 @@ impl RootShell {
             ActivePopup::DownloadGame { .. } => {
                 return self
                     .download_game_modal
+                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+            }
+            ActivePopup::LocalRuntimeRequired => {
+                return self
+                    .local_runtime_required_modal
                     .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
             }
             ActivePopup::AddLocalGame | ActivePopup::None => {}
@@ -1263,6 +1305,24 @@ impl RootShell {
         )
     }
 
+    fn has_stale_settings_dropdown_focus(&self, window: &Window, cx: &App) -> bool {
+        if self.global_hud.read(cx).is_drawer_open() {
+            return false;
+        }
+        let panel = self.global_hud.read(cx).settings_panel().read(cx);
+        panel.language_dropdown().read(cx).focus_handle.is_focused(window)
+            || panel
+                .local_game_default_proton_dropdown()
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
+            || panel
+                .local_game_default_steamrt_dropdown()
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
+    }
+
     fn focus_active_overlay(
         &self,
         overlay: &ActiveOverlay,
@@ -1284,6 +1344,10 @@ impl RootShell {
             }
             ActiveOverlay::Popup(ActivePopup::AddLocalGame) => {
                 self.add_local_game_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::LocalRuntimeRequired) => {
+                self.local_runtime_required_modal
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
             ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
@@ -1494,12 +1558,17 @@ impl Render for RootShell {
         let mode_switched = self.displayed_gamepad_mode != self.last_displayed_gamepad_mode;
         self.last_displayed_gamepad_mode = self.displayed_gamepad_mode;
 
+        let window_active = window.is_window_active();
+        let window_reactivated = !self.was_window_active && window_active;
+        self.was_window_active = window_active;
+
         let stale_input_focus = self
             .global_hud
             .read(cx)
             .stale_input_focus_handles(cx)
             .into_iter()
-            .any(|h| h.is_focused(window));
+            .any(|h| h.is_focused(window))
+            || self.has_stale_settings_dropdown_focus(window, cx);
         let stale_setup_focus = self
             .setup_screen
             .read(cx)
@@ -1512,12 +1581,24 @@ impl Render for RootShell {
             && current_overlay == ActiveOverlay::None
             && !self.global_hud.read(cx).is_drawer_open()
             && !self.focus_handle.contains_focused(window, cx);
+        let reactivated_without_overlay_focus = window_reactivated
+            && match &current_overlay {
+                ActiveOverlay::None if self.displayed_gamepad_mode => {
+                    let shell = self.gamepad_shell.read(cx);
+                    !shell.focus_handle(cx).contains_focused(window, cx)
+                        && !shell.is_editing_any_text(cx)
+                        && !shell.has_open_embedded_dropdown(cx)
+                }
+                ActiveOverlay::None => !self.focus_handle.contains_focused(window, cx),
+                _ => window.focused(cx).is_none(),
+            };
         if mode_switched
             || current_overlay != self.last_active_overlay
             || stale_input_focus
             || stale_setup_focus
             || transfer_to_gamepad
             || transfer_to_classic
+            || reactivated_without_overlay_focus
             || window.focused(cx).is_none()
         {
             self.last_active_overlay = current_overlay.clone();
@@ -1672,6 +1753,25 @@ impl Render for RootShell {
                     return;
                 }
 
+                // In Gamepad Mode, `GlobalHud` is a sibling of `GamepadShell`.
+                // If an unhandled non-escape key bubbles up while a drawer is open (for example
+                // after clicking a closed dropdown or button inside `SettingsPanel`), hand it
+                // back to `GamepadShell` so keyboard navigation never stalls.
+                if this.is_gamepad_mode_ui(cx) {
+                    if !is_gamepad_top_modal(this.navigation.read(cx))
+                        && this.global_hud.read(cx).is_drawer_open()
+                        && !this
+                            .gamepad_shell
+                            .read(cx)
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                    {
+                        this.gamepad_shell
+                            .update(cx, |g, cx| g.handle_key_down_from_root(event, window, cx));
+                    }
+                    return;
+                }
+
                 // Unified keyboard navigation for Classic Desktop Mode (mirrors Gamepad Mode shortcuts)
                 if !this.is_gamepad_mode_ui(cx) {
                     let has_modifiers = event.keystroke.modifiers.control
@@ -1778,6 +1878,9 @@ impl Render for RootShell {
                 ActivePopup::AddLocalGame => {
                     root = root.child(self.add_local_game_modal.clone());
                 }
+                ActivePopup::LocalRuntimeRequired => {
+                    root = root.child(self.local_runtime_required_modal.clone());
+                }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
 
@@ -1786,9 +1889,11 @@ impl Render for RootShell {
                 root = root.child(self.dialog_overlay.clone());
             }
 
-            if self.global_hud.read(cx).is_hud_preview_lightbox_open(cx) {
+            if let Some((title, img_path)) = self.global_hud.read(cx).active_preview_lightbox(cx) {
                 let shell = cx.entity();
-                root = root.child(crate::global_hud::render_hud_preview_lightbox(
+                root = root.child(crate::global_hud::render_image_preview_lightbox(
+                    title,
+                    img_path,
                     t.scale.gamepad_guide_bar_height(),
                     move |window, cx| {
                         shell.update(cx, |this, cx| {
@@ -1800,7 +1905,6 @@ impl Render for RootShell {
                         });
                     },
                     &t,
-                    cx,
                 ));
             }
 
@@ -1899,6 +2003,9 @@ impl Render for RootShell {
             ActivePopup::DownloadGame { .. } => Some(self.download_game_modal.clone().into_any_element()),
             ActivePopup::GameSettings { .. } => Some(self.game_settings_modal.clone().into_any_element()),
             ActivePopup::AddLocalGame => Some(self.add_local_game_modal.clone().into_any_element()),
+            ActivePopup::LocalRuntimeRequired => {
+                Some(self.local_runtime_required_modal.clone().into_any_element())
+            }
             ActivePopup::None => None,
         };
         if let Some(popup_child) = popup_el {
@@ -1919,9 +2026,11 @@ impl Render for RootShell {
         }
 
         // Layer 5: Preview Lightbox (above modals, above guide bar inset), Guide Bar & Video Overlay
-        if self.global_hud.read(cx).is_hud_preview_lightbox_open(cx) {
+        if let Some((title, img_path)) = self.global_hud.read(cx).active_preview_lightbox(cx) {
             let shell = cx.entity();
-            root = root.child(crate::global_hud::render_hud_preview_lightbox(
+            root = root.child(crate::global_hud::render_image_preview_lightbox(
+                title,
+                img_path,
                 guide_bottom,
                 move |window, cx| {
                     shell.update(cx, |this, cx| {
@@ -1933,7 +2042,6 @@ impl Render for RootShell {
                     });
                 },
                 &t,
-                cx,
             ));
         }
 

@@ -13,6 +13,7 @@ use dolphin_app_state::format_bytes_compact;
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::text_input::TextInput;
+use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::{
     ActiveLocale, AppLocale, Button, ButtonSize, ButtonTone, DesignTokens, LocaleExt,
     SteppedSlider, ThemeExt, ToggleSwitch,
@@ -267,6 +268,7 @@ pub(crate) fn settings_category_badge_count(
         SettingsCategory::General
         | SettingsCategory::Downloads
         | SettingsCategory::Storage
+        | SettingsCategory::LocalGame
         | SettingsCategory::Prefixes
         | SettingsCategory::Xxmi
         | SettingsCategory::About => 0,
@@ -280,6 +282,7 @@ pub enum SettingsCategory {
     Downloads,
     Storage,
     Proton,
+    LocalGame,
     DolphinHud,
     Prefixes,
     Xxmi,
@@ -289,11 +292,12 @@ pub enum SettingsCategory {
 
 impl SettingsCategory {
     /// Ordered list of all settings categories in the left rail.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Downloads,
         Self::Storage,
         Self::Proton,
+        Self::LocalGame,
         Self::DolphinHud,
         Self::Prefixes,
         Self::Xxmi,
@@ -308,6 +312,7 @@ impl SettingsCategory {
             Self::Downloads => "downloads",
             Self::Storage => "storage",
             Self::Proton => "proton",
+            Self::LocalGame => "local_game",
             Self::DolphinHud => "dolphin_hud",
             Self::Prefixes => "prefixes",
             Self::Xxmi => "xxmi",
@@ -323,6 +328,7 @@ impl SettingsCategory {
             Self::Downloads => "Downloads",
             Self::Storage => "Paths & Storage",
             Self::Proton => "Dolphin Proton",
+            Self::LocalGame => "Configure Local Game",
             Self::DolphinHud => "Dolphin HUD",
             Self::Prefixes => "Prefix Management",
             Self::Xxmi => "XXMI Mods",
@@ -338,6 +344,7 @@ impl SettingsCategory {
             Self::Downloads => cx.tr("settings.cat_downloads"),
             Self::Storage => cx.tr("settings.cat_storage"),
             Self::Proton => cx.tr("settings.cat_proton"),
+            Self::LocalGame => cx.tr("settings.cat_local_game"),
             Self::DolphinHud => cx.tr("settings.cat_dolphin_hud"),
             Self::Prefixes => cx.tr("settings.cat_prefixes"),
             Self::Xxmi => cx.tr("settings.cat_xxmi"),
@@ -353,6 +360,7 @@ impl SettingsCategory {
             Self::Downloads => "Concurrent workers, bandwidth limit, and background downloads.",
             Self::Storage => "Default game installation and Wine prefix directories.",
             Self::Proton => "Managed Wine/Proton runtime status and updates.",
+            Self::LocalGame => "Manage isolated umu-run, SteamRT, Proton builds, and optional add-ons for local games.",
             Self::DolphinHud => "In-game FPS, hardware telemetry overlay, and updates.",
             Self::Prefixes => "Shared prefix overview and per-game Wine data cleanup.",
             Self::Xxmi => "Official GitHub 3DMigoto mod loader packages and per-game toggles.",
@@ -368,6 +376,7 @@ impl SettingsCategory {
             Self::Downloads => cx.tr("settings.cat_downloads_desc"),
             Self::Storage => cx.tr("settings.cat_storage_desc"),
             Self::Proton => cx.tr("settings.cat_proton_desc"),
+            Self::LocalGame => cx.tr("settings.cat_local_game_desc"),
             Self::DolphinHud => cx.tr("settings.cat_dolphin_hud_desc"),
             Self::Prefixes => cx.tr("settings.cat_prefixes_desc"),
             Self::Xxmi => cx.tr("settings.cat_xxmi_desc"),
@@ -383,6 +392,7 @@ impl SettingsCategory {
             Self::Downloads => "icons/download.svg",
             Self::Storage => "icons/folder.svg",
             Self::Proton => "icons/cpu.svg",
+            Self::LocalGame => "icons/layers.svg",
             Self::DolphinHud => "icons/monitor.svg",
             Self::Prefixes => "icons/layers.svg",
             Self::Xxmi => "icons/sliders.svg",
@@ -421,6 +431,29 @@ pub enum SettingsRow {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    LocalGameGuidePreview,
+    LocalGameCopyPath,
+    LocalGameOpenFolder,
+    LocalGameCancelOp,
+    LocalGameUmuAction,
+    LocalGameUmuRepair,
+    LocalGameUmuUninstall,
+    LocalGameSteamRtAction(dolphin_domain::SteamRtVariant),
+    LocalGameSteamRtRemove(dolphin_domain::SteamRtVariant),
+    LocalGameDefaultProton,
+    LocalGameDefaultProtonDownload,
+    LocalGameDefaultSteamRt,
+    LocalGameDefaultSteamRtDownload,
+    LocalGameSectionTab(super::local_game_settings::LocalGameTab),
+    LocalGameProtonTab(dolphin_domain::ProtonVariant),
+    LocalGameRemoveProton(String),
+    LocalGameInstallProton(dolphin_domain::ProtonVariant, String),
+    LocalGameAnticheatAction,
+    LocalGameAnticheatRemove,
+    LocalGameAnticheatDefaultToggle,
+    LocalGameVoicesAction,
+    LocalGameVoicesRemove,
+    LocalGameVoicesDefaultToggle,
     HudPreviewOverview,
     HudCheckUpdate,
     HudInstallOrUpdate,
@@ -473,15 +506,29 @@ impl SettingsRow {
 
 /// Dedicated 2-zone split-pane Settings panel shared across Classic Mode and Gamepad Mode.
 pub struct SettingsPanel {
-    backend: Arc<dyn LauncherBackend>,
+    pub(super) backend: Arc<dyn LauncherBackend>,
     library: Entity<LibraryEntity>,
-    session: Entity<SessionEntity>,
-    state: LauncherSettingsState,
+    pub(super) session: Entity<SessionEntity>,
+    pub(super) state: LauncherSettingsState,
 
-    active_category: SettingsCategory,
-    active_zone: SettingsFocusZone,
-    focused_row: Option<SettingsRow>,
-    inline_prompt_choice: usize,
+    pub(super) active_category: SettingsCategory,
+    pub(super) active_zone: SettingsFocusZone,
+    pub(super) focused_row: Option<SettingsRow>,
+    pub(super) inline_prompt_choice: usize,
+    pub(super) local_game_tab: super::local_game_settings::LocalGameTab,
+    pub(super) local_game_proton_tab: dolphin_domain::ProtonVariant,
+    pub(super) local_game_uninstall_prompt:
+        Option<super::local_game_settings::LocalGameUninstallPrompt>,
+    pub(super) local_game_path_copied: bool,
+    pub(super) local_game_copied_task_gen: usize,
+    pub(super) local_game_default_proton_dropdown: Entity<SelectDropdown<Option<String>>>,
+    pub(super) local_game_default_steamrt_dropdown:
+        Entity<SelectDropdown<dolphin_domain::SteamRtVariant>>,
+    pub(super) local_game_pending_proton_install: Option<(dolphin_domain::ProtonVariant, String)>,
+    pub(super) local_game_pending_steamrt: Option<dolphin_domain::SteamRtVariant>,
+    pub(super) local_game_anticheat_toggle: Entity<ToggleSwitch>,
+    pub(super) local_game_voices_toggle: Entity<ToggleSwitch>,
+    pub(super) local_game_path_tooltip: Entity<TooltipWrapper>,
 
     gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     language_dropdown: Entity<SelectDropdown<AppLocale>>,
@@ -498,14 +545,15 @@ pub struct SettingsPanel {
     xxmi_game_toggles: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<ToggleSwitch>>,
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
-    focus_bounds: FocusBoundsMap<SettingsRow>,
+    pub(super) focus_bounds: FocusBoundsMap<SettingsRow>,
     scroll_handle: ScrollHandle,
-    pending_scroll_to_focus: bool,
-    text_edit: TwoStageEditState,
+    pub(super) pending_scroll_to_focus: bool,
+    pub(super) text_edit: TwoStageEditState,
     expanded_proton_changelog: Option<String>,
     expanded_hud_changelog: Option<String>,
     expanded_launcher_changelog: Option<String>,
     hud_preview_lightbox_open: bool,
+    local_game_guide_lightbox_open: bool,
     system_info_copied: bool,
 }
 
@@ -693,10 +741,58 @@ impl SettingsPanel {
         })
         .detach();
 
+        let initial_local_runtime = session.read(cx).local_runtime.clone();
+        let local_game_default_proton_dropdown =
+            super::local_game_settings::build_default_proton_dropdown(
+                &initial_local_runtime,
+                panel_weak.clone(),
+                cx,
+            );
+        let local_game_default_steamrt_dropdown =
+            super::local_game_settings::build_default_steamrt_dropdown(
+                &initial_local_runtime,
+                panel_weak.clone(),
+                cx,
+            );
+        let local_game_anticheat_toggle = cx.new(|_| {
+            let weak = panel_weak.clone();
+            let mut sw = ToggleSwitch::new(
+                initial_local_runtime.status.anticheat_installed
+                    && initial_local_runtime.settings.default_anticheat_enabled,
+            )
+            .on_toggle(move |checked, _window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_local_game_default_anticheat(checked, cx);
+                });
+            });
+            sw.disabled = !initial_local_runtime.status.anticheat_installed;
+            sw
+        });
+        let local_game_voices_toggle = cx.new(|_| {
+            let weak = panel_weak.clone();
+            let mut sw = ToggleSwitch::new(
+                initial_local_runtime.status.voices_installed
+                    && initial_local_runtime.settings.default_voices_enabled,
+            )
+            .on_toggle(move |checked, _window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_local_game_default_voices(checked, cx);
+                });
+            });
+            sw.disabled = !initial_local_runtime.status.voices_installed;
+            sw
+        });
+        let initial_runtime_dir = initial_local_runtime.status.runtime_dir.clone();
+        let local_game_path_tooltip = cx.new(|_| {
+            TooltipWrapper::new(|_window, _cx| div(), initial_runtime_dir)
+                .placement(TooltipPlacement::Bottom)
+        });
+
         cx.observe(&session, |this, sess, cx| {
             let next_settings = sess.read(cx).global_settings.clone();
             this.sync_from_session(&next_settings, cx);
             this.sync_xxmi_toggles_from_session(cx);
+            this.sync_local_game_controls_from_session(cx);
         })
         .detach();
 
@@ -721,6 +817,18 @@ impl SettingsPanel {
             active_zone: SettingsFocusZone::Rail,
             focused_row: None,
             inline_prompt_choice: 0,
+            local_game_tab: super::local_game_settings::LocalGameTab::ProtonBuilds,
+            local_game_proton_tab: dolphin_domain::ProtonVariant::Ge,
+            local_game_uninstall_prompt: None,
+            local_game_path_copied: false,
+            local_game_copied_task_gen: 0,
+            local_game_default_proton_dropdown,
+            local_game_default_steamrt_dropdown,
+            local_game_pending_proton_install: None,
+            local_game_pending_steamrt: None,
+            local_game_anticheat_toggle,
+            local_game_voices_toggle,
+            local_game_path_tooltip,
             gamepad_mode_ui_toggle,
             language_dropdown,
             ui_scale_slider,
@@ -743,6 +851,7 @@ impl SettingsPanel {
             expanded_hud_changelog: None,
             expanded_launcher_changelog: None,
             hud_preview_lightbox_open: false,
+            local_game_guide_lightbox_open: false,
             system_info_copied: false,
         }
     }
@@ -755,6 +864,11 @@ impl SettingsPanel {
     /// Returns the currently active focus zone (`Rail` or `Content`).
     pub fn active_zone(&self) -> SettingsFocusZone {
         self.active_zone
+    }
+
+    /// Returns the currently focused content row, if any.
+    pub fn focused_row_for_test(&self) -> Option<&SettingsRow> {
+        self.focused_row.as_ref()
     }
 
     /// Returns `true` while a settings text input is in two-stage edit mode.
@@ -785,7 +899,7 @@ impl SettingsPanel {
 
     /// Returns `true` when an inline destructive confirmation or choice banner is active.
     pub fn has_inline_confirmation(&self) -> bool {
-        self.state.has_any_delete_or_reinstall_prompt()
+        self.state.has_any_delete_or_reinstall_prompt() || self.local_game_uninstall_prompt.is_some()
     }
 
     fn inline_prompt_choice_count(&self, cx: &App) -> usize {
@@ -812,8 +926,11 @@ impl SettingsPanel {
     /// Returns `true` when `Back` (`B` / `Esc`) should be captured by the panel rather than closing the drawer.
     pub fn is_capturing_back(&self, cx: &App) -> bool {
         self.hud_preview_lightbox_open
+            || self.local_game_guide_lightbox_open
             || self.is_editing_text()
             || self.language_dropdown.read(cx).is_open()
+            || self.local_game_default_proton_dropdown.read(cx).is_open()
+            || self.local_game_default_steamrt_dropdown.read(cx).is_open()
             || self.has_inline_confirmation()
             || self.active_zone == SettingsFocusZone::Content
     }
@@ -844,10 +961,53 @@ impl SettingsPanel {
         }
     }
 
-    /// Dismisses active text-edit state, an open dropdown, an inline confirmation banner, or steps back from `Content` to `Rail`.
+    /// Returns `true` when the Local Game guide preview lightbox is open.
+    pub fn is_local_game_guide_lightbox_open(&self) -> bool {
+        self.local_game_guide_lightbox_open
+    }
+
+    /// Opens the frameless Local Game guide preview lightbox.
+    pub fn open_local_game_guide_lightbox(&mut self, cx: &mut Context<Self>) {
+        if !self.local_game_guide_lightbox_open {
+            self.local_game_guide_lightbox_open = true;
+            cx.notify();
+        }
+    }
+
+    /// Closes the frameless Local Game guide preview lightbox.
+    pub fn close_local_game_guide_lightbox(&mut self, cx: &mut Context<Self>) {
+        if self.local_game_guide_lightbox_open {
+            self.local_game_guide_lightbox_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Dismisses open lightboxes, active text-edit state, an open dropdown, an inline confirmation banner, or steps back from `Content` to `Rail`.
     pub fn dismiss_back_capture(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.hud_preview_lightbox_open {
+            self.hud_preview_lightbox_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.local_game_guide_lightbox_open {
+            self.local_game_guide_lightbox_open = false;
+            cx.notify();
+            return true;
+        }
         if self.language_dropdown.read(cx).is_open() {
             self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+            cx.notify();
+            return true;
+        }
+        if self.local_game_default_proton_dropdown.read(cx).is_open() {
+            self.local_game_default_proton_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            cx.notify();
+            return true;
+        }
+        if self.local_game_default_steamrt_dropdown.read(cx).is_open() {
+            self.local_game_default_steamrt_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
             cx.notify();
             return true;
         }
@@ -874,10 +1034,16 @@ impl SettingsPanel {
         self.focused_row = None;
         self.inline_prompt_choice = 0;
         self.hud_preview_lightbox_open = false;
+        self.local_game_guide_lightbox_open = false;
         self.pending_scroll_to_focus = false;
         self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_proton_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_steamrt_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.reset_content_scroll();
         cx.notify();
     }
@@ -894,6 +1060,7 @@ impl SettingsPanel {
         self.inline_prompt_choice = 0;
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.pending_scroll_to_focus = true;
         cx.notify();
     }
@@ -906,6 +1073,7 @@ impl SettingsPanel {
         self.inline_prompt_choice = 0;
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.pending_scroll_to_focus = true;
         cx.notify();
     }
@@ -917,10 +1085,16 @@ impl SettingsPanel {
         self.focused_row = None;
         self.inline_prompt_choice = 0;
         self.hud_preview_lightbox_open = false;
+        self.local_game_guide_lightbox_open = false;
         self.pending_scroll_to_focus = false;
         self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_proton_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_steamrt_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.focus_bounds.borrow_mut().clear();
         self.reset_content_scroll();
     }
@@ -980,6 +1154,7 @@ impl SettingsPanel {
                 }
                 rows
             }
+            SettingsCategory::LocalGame => self.local_game_focus_rows(cx),
             SettingsCategory::DolphinHud => {
                 let sess = self.session.read(cx);
                 let op_active = Self::hud_operation_active(&sess.dolphin_hud);
@@ -1136,6 +1311,12 @@ impl SettingsPanel {
             }
             return true;
         }
+        if self.local_game_guide_lightbox_open {
+            if matches!(cmd, GamepadCommand::Back | GamepadCommand::Confirm) {
+                self.close_local_game_guide_lightbox(cx);
+            }
+            return true;
+        }
         if self.language_dropdown.read(cx).is_open() {
             match cmd {
                 GamepadCommand::Navigate(Direction::Up) => {
@@ -1173,6 +1354,9 @@ impl SettingsPanel {
                 }
                 _ => return true,
             }
+        }
+        if self.handle_local_game_dropdown_gamepad(cmd, window, cx) {
+            return true;
         }
         if self.text_edit.is_editing() {
             if matches!(cmd, GamepadCommand::Back) {
@@ -1262,6 +1446,13 @@ impl SettingsPanel {
                         if row.is_horizontal_control() {
                             self.step_horizontal_row(&row, -1, cx);
                             cx.notify();
+                        } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
+                            && let Some(idx) = group.iter().position(|r| r == &row)
+                            && idx > 0
+                        {
+                            self.focused_row = Some(group[idx - 1].clone());
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
                         } else {
                             self.active_zone = SettingsFocusZone::Rail;
                             self.focused_row = None;
@@ -1277,11 +1468,18 @@ impl SettingsPanel {
                     true
                 }
                 GamepadCommand::Navigate(Direction::Right) => {
-                    if let Some(row) = self.current_content_row(cx)
-                        && row.is_horizontal_control()
-                    {
-                        self.step_horizontal_row(&row, 1, cx);
-                        cx.notify();
+                    if let Some(row) = self.current_content_row(cx) {
+                        if row.is_horizontal_control() {
+                            self.step_horizontal_row(&row, 1, cx);
+                            cx.notify();
+                        } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
+                            && let Some(idx) = group.iter().position(|r| r == &row)
+                            && idx + 1 < group.len()
+                        {
+                            self.focused_row = Some(group[idx + 1].clone());
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
+                        }
                     }
                     true
                 }
@@ -1319,10 +1517,18 @@ impl SettingsPanel {
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
             self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_proton_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_steamrt_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
             self.text_edit.reset();
             self.state.clear_all_delete_prompts();
+            self.local_game_uninstall_prompt = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
+            if category == SettingsCategory::LocalGame {
+                self.refresh_local_runtime_overview_async(cx);
+            }
         }
         self.active_zone = SettingsFocusZone::Rail;
         cx.notify();
@@ -1341,10 +1547,18 @@ impl SettingsPanel {
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
             self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_proton_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_steamrt_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
             self.text_edit.reset();
             self.state.clear_all_delete_prompts();
+            self.local_game_uninstall_prompt = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
+            if next_cat == SettingsCategory::LocalGame {
+                self.refresh_local_runtime_overview_async(cx);
+            }
             cx.notify();
         }
     }
@@ -1374,9 +1588,46 @@ impl SettingsPanel {
             .focused_row
             .as_ref()
             .and_then(|r| rows.iter().position(|item| item == r))
-            .unwrap_or(0) as isize;
+            .unwrap_or(0);
         let max_idx = (rows.len() - 1) as isize;
-        let next_idx = (current_idx + delta).clamp(0, max_idx) as usize;
+        let current_row = &rows[current_idx];
+        let next_idx = if delta > 0 {
+            let group_end = self
+                .local_game_horizontal_group(current_row, cx)
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .filter_map(|g| rows.iter().position(|r| r == g))
+                        .max()
+                })
+                .unwrap_or(current_idx);
+            (group_end as isize + delta).clamp(0, max_idx) as usize
+        } else if delta < 0 {
+            let group_start = self
+                .local_game_horizontal_group(current_row, cx)
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .filter_map(|g| rows.iter().position(|r| r == g))
+                        .min()
+                })
+                .unwrap_or(current_idx);
+            let raw_prev = (group_start as isize + delta).clamp(0, max_idx) as usize;
+            if raw_prev < group_start {
+                self.local_game_horizontal_group(&rows[raw_prev], cx)
+                    .and_then(|group| {
+                        group
+                            .iter()
+                            .filter_map(|g| rows.iter().position(|r| r == g))
+                            .min()
+                    })
+                    .unwrap_or(raw_prev)
+            } else {
+                raw_prev
+            }
+        } else {
+            current_idx
+        };
         let next = rows[next_idx].clone();
         self.focused_row = Some(next.clone());
         self.pending_scroll_to_focus = true;
@@ -1400,7 +1651,7 @@ impl SettingsPanel {
         }
     }
 
-    fn is_row_focused(&self, row: &SettingsRow, cx: &App) -> bool {
+    pub(super) fn is_row_focused(&self, row: &SettingsRow, cx: &App) -> bool {
         should_show_focus_ring(cx)
             && self.active_zone == SettingsFocusZone::Content
             && !self.has_inline_confirmation()
@@ -1464,6 +1715,10 @@ impl SettingsPanel {
     }
 
     fn activate_row(&mut self, row: SettingsRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_category == SettingsCategory::LocalGame {
+            self.activate_local_game_row(row, cx);
+            return;
+        }
         match row {
             SettingsRow::GamepadModeUi => {
                 let next = !self.gamepad_mode_ui_toggle.read(cx).checked;
@@ -1792,12 +2047,39 @@ impl SettingsPanel {
             SettingsRow::AboutDolphinHud => {
                 self.open_external_url_via_backend(ABOUT_HUD_REPO_URL, cx);
             }
+            local_row @ (SettingsRow::LocalGameGuidePreview
+            | SettingsRow::LocalGameCopyPath
+            | SettingsRow::LocalGameOpenFolder
+            | SettingsRow::LocalGameCancelOp
+            | SettingsRow::LocalGameUmuAction
+            | SettingsRow::LocalGameUmuRepair
+            | SettingsRow::LocalGameUmuUninstall
+            | SettingsRow::LocalGameSteamRtAction(_)
+            | SettingsRow::LocalGameSteamRtRemove(_)
+            | SettingsRow::LocalGameDefaultProton
+            | SettingsRow::LocalGameDefaultProtonDownload
+            | SettingsRow::LocalGameDefaultSteamRt
+            | SettingsRow::LocalGameDefaultSteamRtDownload
+            | SettingsRow::LocalGameSectionTab(_)
+            | SettingsRow::LocalGameProtonTab(_)
+            | SettingsRow::LocalGameRemoveProton(_)
+            | SettingsRow::LocalGameInstallProton(_, _)
+            | SettingsRow::LocalGameAnticheatAction
+            | SettingsRow::LocalGameAnticheatRemove
+            | SettingsRow::LocalGameAnticheatDefaultToggle
+            | SettingsRow::LocalGameVoicesAction
+            | SettingsRow::LocalGameVoicesRemove
+            | SettingsRow::LocalGameVoicesDefaultToggle) => {
+                self.activate_local_game_row(local_row, cx);
+            }
         }
     }
 
     fn cancel_inline_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
         let mut cancelled = false;
-        if self.state.step_back_xxmi_delete_prompt() {
+        if self.local_game_uninstall_prompt.take().is_some()
+            || self.state.step_back_xxmi_delete_prompt()
+        {
             cancelled = true;
         } else if let Some((pkg, prompt)) = self.state.xxmi_package_delete_prompt() {
             let installed = self
@@ -1826,7 +2108,9 @@ impl SettingsPanel {
     fn execute_inline_confirmation(&mut self, cx: &mut Context<Self>) {
         let choice = self.inline_prompt_choice;
         self.inline_prompt_choice = 0;
-        if let Some(target) = self.state.confirm_delete_prefix().cloned() {
+        if let Some(target) = self.local_game_uninstall_prompt.take() {
+            self.execute_local_game_uninstall(target, cx);
+        } else if let Some(target) = self.state.confirm_delete_prefix().cloned() {
             self.delete_prefix_confirmed(target.name, cx);
         } else if let Some((pfx, install_id)) = self.state.confirm_delete_game_in_prefix().cloned()
         {
@@ -3173,7 +3457,7 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    fn row_container(
+    pub(super) fn row_container(
         &self,
         id: impl Into<ElementId>,
         row: SettingsRow,
@@ -3235,7 +3519,7 @@ impl SettingsPanel {
             })
     }
 
-    fn focus_button_wrap(&self, row: &SettingsRow, t: &DesignTokens, cx: &App) -> gpui::Div {
+    pub(super) fn focus_button_wrap(&self, row: &SettingsRow, t: &DesignTokens, cx: &App) -> gpui::Div {
         let focused = self.is_row_focused(row, cx);
         let mut wrap = div()
             .rounded(t.radius.sm)
@@ -4470,7 +4754,7 @@ impl SettingsPanel {
                 .rounded(t.radius.md)
                 .flex()
                 .flex_col()
-                .gap(t.scale.space_xxs())
+                .gap(t.scale.space_xs())
                 .child(
                     div()
                         .text_size(t.typography.sm())
@@ -4484,6 +4768,54 @@ impl SettingsPanel {
                         .text_color(t.colors.text_secondary)
                         .child(cx.tr("settings.hud_beta_notice")),
                 )
+                .child({
+                    let keycap = |label: &'static str| {
+                        div()
+                            .px(t.scale.space_xs())
+                            .py(t.scale.pixels(2.0))
+                            .rounded(t.radius.sm)
+                            .bg(t.colors.accent_soft)
+                            .border_1()
+                            .border_color(t.colors.accent_primary)
+                            .text_size(t.typography.xs())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.accent_primary)
+                            .child(label)
+                    };
+                    let shortcut_item = |key: &'static str, desc: &'static str| {
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(keycap(key))
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_secondary)
+                                    .child(desc),
+                            )
+                    };
+                    div()
+                        .pt(t.scale.space_xs())
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.hud_beta_shortcut_heading")),
+                        )
+                        .child(shortcut_item(
+                            "INSERT",
+                            cx.tr("settings.hud_beta_shortcut_open"),
+                        ))
+                        .child(shortcut_item(
+                            "ALT + INSERT",
+                            cx.tr("settings.hud_beta_shortcut_toggle"),
+                        ))
+                })
                 .into_any_element(),
         );
 
@@ -7728,7 +8060,7 @@ impl SettingsPanel {
             .into_any_element()
     }
 
-    fn render_confirm_banner(
+    pub(super) fn render_confirm_banner(
         &self,
         id: impl Into<ElementId>,
         warning_msg: String,
@@ -8004,6 +8336,7 @@ impl Render for SettingsPanel {
             SettingsCategory::Downloads => self.render_downloads_category(&t, cx),
             SettingsCategory::Storage => self.render_storage_category(cx),
             SettingsCategory::Proton => self.render_proton_category(&t, cx),
+            SettingsCategory::LocalGame => self.render_local_game_category(&t, cx),
             SettingsCategory::DolphinHud => self.render_dolphin_hud_category(&t, cx),
             SettingsCategory::Prefixes => self.render_prefixes_category(&t, cx),
             SettingsCategory::Xxmi => self.render_xxmi_category(&t, cx),
@@ -8090,6 +8423,7 @@ mod tests {
                 SettingsCategory::General
                 | SettingsCategory::Downloads
                 | SettingsCategory::Storage
+                | SettingsCategory::LocalGame
                 | SettingsCategory::Prefixes
                 | SettingsCategory::Xxmi
                 | SettingsCategory::About => 0,
@@ -8490,6 +8824,7 @@ mod tests {
                             SettingsCategory::Downloads,
                             SettingsCategory::Storage,
                             SettingsCategory::Proton,
+                            SettingsCategory::LocalGame,
                             SettingsCategory::DolphinHud,
                             SettingsCategory::Prefixes,
                             SettingsCategory::Xxmi,
@@ -8603,7 +8938,7 @@ mod tests {
                         assert!(!panel.is_capturing_back(cx));
 
                         // Navigate to Prefixes, enter Content, trigger inline confirmation
-                        for _ in 0..4 {
+                        for _ in 0..5 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -8692,7 +9027,7 @@ mod tests {
                 cx.update(|cx| {
                     let (win, _) = open_test_panel(cx, backend, vec![shared, legacy], Vec::new());
                     win.update(cx, |panel, window, cx| {
-                        for _ in 0..5 {
+                        for _ in 0..6 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -8851,7 +9186,7 @@ mod tests {
                 cx.update(|cx| {
                     let (win, _) = open_test_panel(cx, backend, vec![shared], Vec::new());
                     win.update(cx, |panel, window, cx| {
-                        for _ in 0..5 {
+                        for _ in 0..6 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -9028,8 +9363,8 @@ mod tests {
 
                 cx.update(|cx| {
                     win.update(cx, |panel, window, cx| {
-                        // Navigate rail down to Updates (7 steps from General)
-                        for _ in 0..7 {
+                        // Navigate rail down to Updates (8 steps from General)
+                        for _ in 0..8 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -9423,7 +9758,8 @@ mod tests {
 
     #[test]
     fn xxmi_category_rows_gate_enable_and_update_until_downloaded_and_outdated() {
-        assert_eq!(SettingsCategory::ALL.len(), 9);
+        assert_eq!(SettingsCategory::ALL.len(), 10);
+        assert!(SettingsCategory::ALL.contains(&SettingsCategory::LocalGame));
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::DolphinHud));
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::Xxmi));
 
@@ -9570,7 +9906,7 @@ mod tests {
         let mock_check = mock.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
 
                     // NotInstalled -> no HudDelete
@@ -9626,7 +9962,7 @@ mod tests {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     assert_eq!(mock_check.delete_dolphin_hud_count(), 1);
                     cx.quit();
                 });
@@ -9641,7 +9977,7 @@ mod tests {
         let mock_check = mock.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
 
                     // 1. Runtime installed -> 3 choices in ChooseMode
@@ -9776,7 +10112,7 @@ mod tests {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     assert_eq!(
                         mock_check.recorded_delete_xxmi(),
                         vec![dolphin_domain::XxmiDeleteMode::CleanRemove]
@@ -9794,7 +10130,7 @@ mod tests {
         let mock_check = mock.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
                     session.update(cx, |s, _| {
                         s.xxmi = dolphin_domain::XxmiOverview {
@@ -9868,7 +10204,7 @@ mod tests {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     assert_eq!(
                         mock_check.recorded_xxmi_downloads(),
                         vec![

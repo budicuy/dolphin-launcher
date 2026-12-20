@@ -333,9 +333,11 @@ impl LinuxBackend {
                         let mut details = inst_clone.to_details(latest);
                         apply_cached_media_to_details(&mut details, &inner.media_cache);
                         let updated_settings = settings_changed.then(|| {
-                            inst_clone
-                                .settings
-                                .to_domain(&inst_clone.id, &inst_clone.executable_path)
+                            inst_clone.settings.to_domain_for_game(
+                                &inst_clone.id,
+                                &inst_clone.game_id,
+                                &inst_clone.executable_path,
+                            )
                         });
                         (details, is_selected, updated_settings)
                     };
@@ -1027,10 +1029,11 @@ fn spawn_game_download_task_with_control(
                                 let q = highest_wuwa_quality_in(&inst.selected_optional_packages);
                                 if !q.is_empty() {
                                     inst.settings.wuwa_quality = q;
-                                    updated_settings = Some(
-                                        inst.settings
-                                            .to_domain(&inst.id, &inst.executable_path),
-                                    );
+                                    updated_settings = Some(inst.settings.to_domain_for_game(
+                                        &inst.id,
+                                        &inst.game_id,
+                                        &inst.executable_path,
+                                    ));
                                 }
                             }
                             if inst.installed_version.trim().is_empty()

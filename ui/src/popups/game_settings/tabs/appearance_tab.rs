@@ -528,6 +528,13 @@ impl GameSettingsModal {
                         .rounded(t.radius.md)
                         .object_fit(ObjectFit::Cover),
                 );
+            } else if self.is_active_local_game(cx) {
+                frame = frame.child(
+                    img("backgrounds/setup-wall.jpg")
+                        .size_full()
+                        .rounded(t.radius.md)
+                        .object_fit(ObjectFit::Cover),
+                );
             } else {
                 frame = frame.child(
                     div()

@@ -21,8 +21,9 @@ use gpui::{
 };
 use dolphin_app_state::format_bytes;
 use dolphin_backend_api::LauncherBackend;
-use dolphin_components::{LocaleExt, ThemeExt};
+use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{LocaleExt, ThemeExt};
 use dolphin_domain::{
     ButtonType, GameAction, GameEntry, GameId, GameSettingTab, InstallCard, InstallId,
     QueueCommand, RunningState,
@@ -273,6 +274,7 @@ pub struct GamepadShell {
     library_anim_gen: u64,
     download_game_modal: Option<Entity<DownloadGameModal>>,
     background_stage: Option<Entity<BackgroundStage>>,
+    classic_restore_focus: Option<FocusHandle>,
     focus_handle: FocusHandle,
 }
 
@@ -348,6 +350,7 @@ impl GamepadShell {
         owns_local_hud: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
         let settings_panel = global_hud.read(cx).settings_panel().clone();
         let overview_scroll = ScrollHandle::new();
         let game_settings_modal = cx.new(|cx| {
@@ -362,6 +365,31 @@ impl GamepadShell {
             modal.set_external_scroll(overview_scroll.clone());
             modal
         });
+
+        let (local_proton_dd, local_steamrt_dd, graphics_api_dd, shader_cache_dd) = {
+            let gs = game_settings_modal.read(cx);
+            (
+                gs.local_proton_dropdown().clone(),
+                gs.local_steamrt_dropdown().clone(),
+                gs.graphics_api_dropdown().clone(),
+                gs.shader_cache_size_dropdown().clone(),
+            )
+        };
+        let (language_dd, default_proton_dd, default_steamrt_dd) = {
+            let panel = settings_panel.read(cx);
+            (
+                panel.language_dropdown().clone(),
+                panel.local_game_default_proton_dropdown().clone(),
+                panel.local_game_default_steamrt_dropdown().clone(),
+            )
+        };
+        Self::wire_dropdown_focus_restore(&local_proton_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&local_steamrt_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&graphics_api_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&shader_cache_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&language_dd, focus_handle.clone(), true, cx);
+        Self::wire_dropdown_focus_restore(&default_proton_dd, focus_handle.clone(), true, cx);
+        Self::wire_dropdown_focus_restore(&default_steamrt_dd, focus_handle.clone(), true, cx);
 
         let shell_weak = cx.entity().downgrade();
         let on_game_selected = Rc::new(
@@ -412,6 +440,14 @@ impl GamepadShell {
                 if open_hud_settings {
                     this.global_hud
                         .update(cx, |hud, cx| hud.open_settings_at_dolphin_hud(cx));
+                    this.sync_controller_from_global_hud(cx);
+                    cx.notify();
+                }
+                let open_local_game_settings =
+                    nav_entity.update(cx, |nav, _| nav.take_open_local_game_settings());
+                if open_local_game_settings {
+                    this.global_hud
+                        .update(cx, |hud, cx| hud.open_settings_at_local_game(cx));
                     this.sync_controller_from_global_hud(cx);
                     cx.notify();
                 }
@@ -544,8 +580,179 @@ impl GamepadShell {
             library_anim_gen: 0,
             download_game_modal: None,
             background_stage: None,
-            focus_handle: cx.focus_handle(),
+            classic_restore_focus: None,
+            focus_handle,
         }
+    }
+
+    /// Registers `RootShell`'s focus handle so shared `GlobalHud` dropdowns restore focus back
+    /// to Classic Desktop Mode rather than an unmounted `GamepadShell` when Gamepad Mode is off.
+    pub fn set_classic_restore_focus(&mut self, focus_handle: FocusHandle) {
+        self.classic_restore_focus = Some(focus_handle);
+    }
+
+    fn resolve_dropdown_restore_focus(
+        &self,
+        is_shared_hud: bool,
+        shell_focus: &FocusHandle,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        if self.has_open_embedded_dropdown(cx) {
+            return None;
+        }
+        let use_classic = is_shared_hud
+            && !self.owns_local_hud
+            && !self.session.read(cx).global_settings.gamepad_mode_ui;
+        if use_classic {
+            if self.global_hud.read(cx).is_editing_text(cx) {
+                return None;
+            }
+            self.classic_restore_focus.clone()
+        } else {
+            if self.is_editing_any_text(cx) {
+                return None;
+            }
+            Some(shell_focus.clone())
+        }
+    }
+
+    fn wire_dropdown_focus_restore<T: Clone + 'static>(
+        dropdown: &Entity<SelectDropdown<T>>,
+        shell_focus: FocusHandle,
+        is_shared_hud: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let shell_weak = cx.weak_entity();
+        let dd_focus = dropdown.read(cx).focus_handle.clone();
+        dropdown.update(cx, |dd, _| {
+            let prev_on_close = dd.on_close.clone();
+            dd.on_close = Some(Rc::new(move |window, cx| {
+                if let Some(ref prev) = prev_on_close {
+                    prev(window, cx);
+                }
+                let shell_focus = shell_focus.clone();
+                let dd_focus = dd_focus.clone();
+                let shell_weak = shell_weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let still_on_dropdown_or_none =
+                        dd_focus.is_focused(window) || window.focused(cx).is_none();
+                    if still_on_dropdown_or_none {
+                        let restore_target = shell_weak
+                            .read_with(cx, |shell, cx| {
+                                shell.resolve_dropdown_restore_focus(
+                                    is_shared_hud,
+                                    &shell_focus,
+                                    cx,
+                                )
+                            })
+                            .ok()
+                            .flatten();
+                        if let Some(target) = restore_target {
+                            target.focus(window, cx);
+                        }
+                    }
+                });
+            }));
+        });
+    }
+
+    pub(crate) fn is_editing_any_text(&self, cx: &App) -> bool {
+        self.game_settings_modal.read(cx).is_editing_text()
+            || self.global_hud.read(cx).is_editing_text(cx)
+    }
+
+    pub(crate) fn has_open_embedded_dropdown(&self, cx: &App) -> bool {
+        if self.controller.surface() == GamepadSurface::Detail
+            && self.controller.active_detail_tab() != GamepadDetailTab::Overview
+        {
+            let gs = self.game_settings_modal.read(cx);
+            if gs.shader_cache_size_dropdown().read(cx).is_open()
+                || gs.graphics_api_dropdown().read(cx).is_open()
+                || gs.local_proton_dropdown().read(cx).is_open()
+                || gs.local_steamrt_dropdown().read(cx).is_open()
+            {
+                return true;
+            }
+        }
+        let hud = self.global_hud.read(cx);
+        if matches!(hud.active_drawer(), Some(GlobalDrawer::Settings)) {
+            let panel = hud.settings_panel().read(cx);
+            if panel.language_dropdown().read(cx).is_open()
+                || panel.local_game_default_proton_dropdown().read(cx).is_open()
+                || panel.local_game_default_steamrt_dropdown().read(cx).is_open()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn has_focused_open_embedded_dropdown(&self, window: &Window, cx: &App) -> bool {
+        if self.controller.surface() == GamepadSurface::Detail
+            && self.controller.active_detail_tab() != GamepadDetailTab::Overview
+        {
+            let gs = self.game_settings_modal.read(cx);
+            for focused_open in [
+                {
+                    let dd = gs.shader_cache_size_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = gs.graphics_api_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = gs.local_proton_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = gs.local_steamrt_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+            ] {
+                if focused_open {
+                    return true;
+                }
+            }
+        }
+        let hud = self.global_hud.read(cx);
+        if matches!(hud.active_drawer(), Some(GlobalDrawer::Settings)) {
+            let panel = hud.settings_panel().read(cx);
+            for focused_open in [
+                {
+                    let dd = panel.language_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = panel.local_game_default_proton_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = panel.local_game_default_steamrt_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+            ] {
+                if focused_open {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub(crate) fn handle_key_down_from_root(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_editing_any_text(cx) || self.has_focused_open_embedded_dropdown(window, cx) {
+            return;
+        }
+        if !self.focus_handle.contains_focused(window, cx) {
+            self.focus_handle.focus(window, cx);
+        }
+        self.on_key_down(event, window, cx);
     }
 
     /// Idempotently aligns `GamepadUiController`'s drawer surface with `GlobalHud::active_drawer()`
@@ -763,7 +970,7 @@ impl GamepadShell {
         }
 
         let effective_dx = raw_dx - raw_dx.signum() * CAROUSEL_DRAG_CLICK_THRESHOLD_PX;
-        let step_px = carousel_step_px(&cx.tokens());
+        let step_px = carousel_step_px(cx.tokens());
         let card_count = build_card_refs(self.library.read(cx)).len();
         let focused = self.controller.focused_index();
         self.carousel_drag_offset_px =
@@ -812,7 +1019,7 @@ impl GamepadShell {
         {
             return;
         }
-        let step_px = carousel_step_px(&cx.tokens());
+        let step_px = carousel_step_px(cx.tokens());
         let card_count = build_card_refs(self.library.read(cx)).len();
         if card_count <= 1 {
             return;
@@ -971,20 +1178,33 @@ impl GamepadShell {
             .update(cx, |m, cx| m.clear_gamepad_focus(cx));
         match card {
             GamepadCardRef::Installed(install_id) => {
-                let is_installed = self
+                let (is_installed, is_local_game) = self
                     .library
                     .read(cx)
                     .installs
                     .iter()
                     .find(|i| i.id == *install_id)
-                    .is_some_and(|i| i.is_local_game || i.installed_version != "0.0.0");
+                    .map(|i| (i.is_local_game || i.installed_version != "0.0.0", i.is_local_game))
+                    .unwrap_or((false, false));
                 self.controller.set_opened_is_installed(is_installed);
                 self.opened_target = Some(card.clone());
                 self.sync_selected_card(card, cx);
                 self.game_settings_modal.update(cx, |modal, cx| {
-                    modal.sync_for_install(install_id, GameSettingTab::Launch, cx);
+                    modal.sync_for_install(
+                        install_id,
+                        if is_local_game {
+                            GameSettingTab::LocalRuntime
+                        } else {
+                            GameSettingTab::Launch
+                        },
+                        cx,
+                    );
                 });
                 self.start_morph_timer(false, cx);
+                if is_local_game {
+                    self.controller.set_detail_tab(GamepadDetailTab::LocalRuntime);
+                    self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::LocalRuntime);
+                }
             }
             GamepadCardRef::Catalog(game_id) => {
                 self.controller.set_opened_is_installed(false);
@@ -1394,17 +1614,28 @@ impl GamepadShell {
             },
             DetailFocusZone::Tab(tab) => match cmd {
                 GamepadCommand::Navigate(Direction::Left | Direction::Right) if is_installed => {
-                    let cur_idx = GamepadDetailTab::ALL
+                    let is_local_game = match self.opened_target.as_ref() {
+                        Some(GamepadCardRef::Installed(install_id)) => self
+                            .library
+                            .read(cx)
+                            .installs
+                            .iter()
+                            .find(|i| &i.id == install_id)
+                            .is_some_and(|i| i.is_local_game),
+                        _ => false,
+                    };
+                    let tabs = GamepadDetailTab::tabs_for(is_local_game);
+                    let cur_idx = tabs
                         .iter()
                         .position(|&t| t == tab)
                         .unwrap_or(0);
                     let next_idx = if matches!(cmd, GamepadCommand::Navigate(Direction::Left)) {
                         cur_idx.saturating_sub(1)
                     } else {
-                        (cur_idx + 1).min(GamepadDetailTab::ALL.len() - 1)
+                        (cur_idx + 1).min(tabs.len() - 1)
                     };
                     if next_idx != cur_idx {
-                        let next_tab = GamepadDetailTab::ALL[next_idx];
+                        let next_tab = tabs[next_idx];
                         let sfx = self.controller.set_detail_tab(next_tab);
                         self.play_sfx(sfx);
                         if let Some(mapped) = map_detail_tab_to_game_setting_tab(next_tab) {
@@ -1852,13 +2083,12 @@ impl GamepadShell {
         }
         let library_capturing = self.controller.surface() == GamepadSurface::LibraryOverlay
             && self.library_view.read(cx).is_capturing_back(window, cx);
-        let is_editing = self.game_settings_modal.read(cx).is_editing_text()
-            || self.global_hud.read(cx).is_editing_text(cx)
-            || library_capturing;
-        if is_editing && key != "escape" {
+        let is_editing = self.is_editing_any_text(cx) || library_capturing;
+        let dropdown_focused = self.has_focused_open_embedded_dropdown(window, cx);
+        if (is_editing || dropdown_focused) && key != "escape" {
             return;
         }
-        if key != "escape" && (is_editing || !self.focus_handle.is_focused(window)) {
+        if key != "escape" && !self.focus_handle.contains_focused(window, cx) {
             return;
         }
         let has_modifiers = event.keystroke.modifiers.control
@@ -2064,6 +2294,7 @@ impl Render for GamepadShell {
                         icon_path: install.icon_path.clone(),
                         poster_image: self.poster_cache.get(key),
                         is_installed: install.is_local_game || install.installed_version != "0.0.0",
+                        is_local_game: install.is_local_game,
                     })
                 }
                 GamepadCardRef::Catalog(game_id) => {
@@ -2074,6 +2305,7 @@ impl Render for GamepadShell {
                         icon_path: game.icon_url.clone(),
                         poster_image: self.poster_cache.get(key),
                         is_installed: false,
+                        is_local_game: false,
                     })
                 }
             })
@@ -2641,6 +2873,7 @@ fn map_detail_tab_to_game_setting_tab(tab: GamepadDetailTab) -> Option<GameSetti
         GamepadDetailTab::Overview => None,
         GamepadDetailTab::Launch => Some(GameSettingTab::Launch),
         GamepadDetailTab::Compatibility => Some(GameSettingTab::Compat),
+        GamepadDetailTab::LocalRuntime => Some(GameSettingTab::LocalRuntime),
         GamepadDetailTab::Shader => Some(GameSettingTab::Shader),
         GamepadDetailTab::Manage => Some(GameSettingTab::Manage),
         GamepadDetailTab::Appearance => Some(GameSettingTab::Appearance),
@@ -2903,7 +3136,7 @@ mod tests {
         assert!(left_edge > 0.0 && left_edge <= CAROUSEL_EDGE_RUBBER_BAND_MAX_PX);
         // Pulling past right edge (last idx) rubber-bands cleanly
         let right_edge = clamp_carousel_drag_offset(-200.0, 4, 5, step);
-        assert!(right_edge < 0.0 && right_edge >= -CAROUSEL_EDGE_RUBBER_BAND_MAX_PX);
+        assert!((-CAROUSEL_EDGE_RUBBER_BAND_MAX_PX..0.0).contains(&right_edge));
 
         // Tiny drag below 22% stays on current card
         assert_eq!(resolve_carousel_drop_index(-40.0, 1, 5, step), 1);

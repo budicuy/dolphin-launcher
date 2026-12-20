@@ -15,7 +15,7 @@ use dolphin_components::{ActiveLocale, LocaleExt, ThemeExt};
 use dolphin_components::button::{Button, ButtonSize};
 use dolphin_components::text_input::TextInput;
 use dolphin_components::tokens::DesignTokens;
-use dolphin_domain::{ActivePopup, GlobalSettingsPatch, InstallId, LibraryLayoutMode};
+use dolphin_domain::{GlobalSettingsPatch, InstallId, LibraryLayoutMode};
 use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_local_game::library_filter::{LibraryFilter, LibraryGridItem, filter_library_items};
 use dolphin_ui_sfx::UiSfxKind;
@@ -535,9 +535,11 @@ impl LibraryView {
             GamepadCommand::Confirm => match self.focused_target {
                 Some(LibraryFocusTarget::AddLocalGame) => {
                     crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                    NavigationEntity::update_and_notify(&self.navigation, cx, |nav| {
-                        nav.open_popup(ActivePopup::AddLocalGame);
-                    });
+                    crate::popups::open_add_local_game_or_gate(
+                        &self.navigation,
+                        &self.session,
+                        cx,
+                    );
                     LibraryGamepadOutcome::handled()
                 }
                 Some(LibraryFocusTarget::SearchInput) => {
@@ -752,6 +754,11 @@ impl LibraryView {
                     .grayscale(!item.is_installed)
                     .into_any_element()
             }
+            None if item.is_local_game => img("backgrounds/setup-wall.jpg")
+                .size_full()
+                .rounded(inner_radius)
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
             None => div()
                 .size_full()
                 .rounded(inner_radius)
@@ -1274,6 +1281,7 @@ impl Render for LibraryView {
         }
 
         let nav_for_add = self.navigation.clone();
+        let session_for_add = self.session.clone();
         let add_local_focused =
             show_focus && self.focused_target == Some(LibraryFocusTarget::AddLocalGame);
         let add_local_bounds = Rc::clone(&self.focus_bounds);
@@ -1282,9 +1290,11 @@ impl Render for LibraryView {
             .size(ButtonSize::Md)
             .on_click(move |_, _, cx| {
                 crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                NavigationEntity::update_and_notify(&nav_for_add, cx, |nav| {
-                    nav.open_popup(ActivePopup::AddLocalGame);
-                });
+                crate::popups::open_add_local_game_or_gate(
+                    &nav_for_add,
+                    &session_for_add,
+                    cx,
+                );
             });
         let mut add_local_wrap = div()
             .id("library_add_local_game_wrap")

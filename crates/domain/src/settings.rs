@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::library::ArtworkSource;
+use crate::local_runtime::{LocalGameRuntimeSettings, LocalRuntimeSettings};
 use crate::navigation::InstallId;
 use crate::xxmi::XxmiSettings;
 
@@ -203,6 +204,16 @@ pub fn apply_graphics_api_to_args(
     out
 }
 
+/// Returns the default `PROTON_ENABLE_WAYLAND` toggle state for a game.
+///
+/// Defaults to `true` for `petit_planet` and `gfl2` (case-insensitive), `false` otherwise.
+pub fn default_enable_wayland_for_game(game_id: &str) -> bool {
+    matches!(
+        game_id.trim().to_ascii_lowercase().as_str(),
+        "petit_planet" | "gfl2"
+    )
+}
+
 /// Per-installation settings configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallSettings {
@@ -215,9 +226,11 @@ pub struct InstallSettings {
     pub enable_gamemode: bool,
     pub enable_gamescope: bool,
     pub gamescope_args: String,
+    pub enable_wayland: bool,
     pub wuwa_quality: Option<WuwaQualityTier>,
     pub graphics_api: GraphicsApi,
     pub shader_cache_size_gb: u8,
+    pub local_runtime: LocalGameRuntimeSettings,
 }
 
 impl Default for InstallSettings {
@@ -232,9 +245,11 @@ impl Default for InstallSettings {
             enable_gamemode: false,
             enable_gamescope: false,
             gamescope_args: String::new(),
+            enable_wayland: false,
             wuwa_quality: None,
             graphics_api: GraphicsApi::Auto,
             shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
+            local_runtime: LocalGameRuntimeSettings::default(),
         }
     }
 }
@@ -250,9 +265,11 @@ pub struct InstallSettingPatch {
     pub enable_gamemode: Option<bool>,
     pub enable_gamescope: Option<bool>,
     pub gamescope_args: Option<String>,
+    pub enable_wayland: Option<bool>,
     pub wuwa_quality: Option<Option<WuwaQualityTier>>,
     pub graphics_api: Option<GraphicsApi>,
     pub shader_cache_size_gb: Option<u8>,
+    pub local_runtime: Option<LocalGameRuntimeSettings>,
     pub display_name: Option<String>,
     pub custom_icon: Option<Option<ArtworkSource>>,
     pub custom_background: Option<Option<ArtworkSource>>,
@@ -544,6 +561,7 @@ pub struct GlobalSettings {
     pub auto_check_updates: bool,
     pub steamgriddb_api_key: String,
     pub xxmi: XxmiSettings,
+    pub local_runtime: LocalRuntimeSettings,
 }
 
 impl GlobalSettings {
@@ -576,6 +594,7 @@ impl Default for GlobalSettings {
             auto_check_updates: true,
             steamgriddb_api_key: String::new(),
             xxmi: XxmiSettings::default(),
+            local_runtime: LocalRuntimeSettings::default(),
         }
     }
 }
@@ -602,6 +621,7 @@ pub struct GlobalSettingsPatch {
     pub update_channel: Option<UpdateChannel>,
     pub auto_check_updates: Option<bool>,
     pub steamgriddb_api_key: Option<String>,
+    pub local_runtime: Option<LocalRuntimeSettings>,
 }
 
 /// Health state of the local `Dolphin Proton` installation.
@@ -896,5 +916,20 @@ mod tests {
         let patch = GlobalSettingsPatch::default();
         assert_eq!(patch.ui_scale, None);
         assert_eq!(patch.font_size, None);
+    }
+
+    #[test]
+    fn default_enable_wayland_for_game_matches_spec() {
+        assert!(default_enable_wayland_for_game("petit_planet"));
+        assert!(default_enable_wayland_for_game(" PETIT_PLANET "));
+        assert!(default_enable_wayland_for_game("gfl2"));
+        assert!(default_enable_wayland_for_game("GFL2"));
+        assert!(!default_enable_wayland_for_game("genshin"));
+        assert!(!default_enable_wayland_for_game("wuwa"));
+        assert!(!default_enable_wayland_for_game("local-demo"));
+        assert!(!default_enable_wayland_for_game(""));
+
+        assert!(!InstallSettings::default().enable_wayland);
+        assert_eq!(InstallSettingPatch::default().enable_wayland, None);
     }
 }

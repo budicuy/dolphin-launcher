@@ -4,6 +4,7 @@ pub mod add_local_game;
 pub mod dialog_overlay;
 pub mod download_wizard;
 pub mod game_settings;
+pub mod local_runtime_required;
 
 use std::rc::Rc;
 
@@ -21,6 +22,7 @@ pub use add_local_game::AddLocalGameModal;
 pub use dialog_overlay::DialogOverlay;
 pub use download_wizard::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
+pub use local_runtime_required::{LocalRuntimeRequiredModal, open_add_local_game_or_gate};
 pub use dolphin_download_wizard::build_download_request;
 pub use dolphin_game_settings_ctrl::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
 
