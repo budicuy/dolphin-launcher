@@ -583,6 +583,12 @@ impl GameSettingsModal {
         self.graphics_api_dropdown.update(cx, |dd, cx| {
             dd.close(cx);
         });
+        self.local_proton_dropdown.update(cx, |dd, cx| {
+            dd.close(cx);
+        });
+        self.local_steamrt_dropdown.update(cx, |dd, cx| {
+            dd.close(cx);
+        });
         self.navigation.update(cx, |nav, cx| {
             nav.close_popup();
             cx.notify();
@@ -679,6 +685,143 @@ impl GameSettingsModal {
             .unwrap_or_default()
     }
 
+    /// Returns the computed default isolated Wine prefix path for the active local game.
+    pub fn computed_local_prefix_path(&self, cx: &App) -> String {
+        let base = self.session.read(cx).global_settings.default_prefix_dir.trim();
+        let install_id = self.ctrl.install_id.trim();
+        let sanitized_id: String = install_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .collect();
+        let id_part = if sanitized_id.is_empty() {
+            "default"
+        } else {
+            &sanitized_id
+        };
+        if !base.is_empty() {
+            std::path::Path::new(base)
+                .join("local")
+                .join(id_part)
+                .to_string_lossy()
+                .to_string()
+        } else {
+            format!("~/.local/share/dolphin-launcher/prefixes/local/{id_part}")
+        }
+    }
+
+    pub(crate) fn sync_local_runtime_controls(
+        &mut self,
+        lr: &dolphin_domain::LocalGameRuntimeSettings,
+        cx: &mut Context<Self>,
+    ) {
+        let (installed_protons, ac_installed, voices_installed) = {
+            let status = &self.session.read(cx).local_runtime.status;
+            let names: Vec<String> = status
+                .installed_protons
+                .iter()
+                .map(|p| p.folder_name.clone())
+                .collect();
+            (names, status.anticheat_installed, status.voices_installed)
+        };
+        self.last_synced_installed_protons = installed_protons.clone();
+        let mut proton_items: Vec<Option<String>> = vec![None];
+        for name in installed_protons {
+            proton_items.push(Some(name));
+        }
+        let proton_idx = proton_items
+            .iter()
+            .position(|opt| opt == &lr.proton_name)
+            .unwrap_or(0);
+        self.local_proton_dropdown.update(cx, |dd, cx| {
+            dd.items = proton_items;
+            dd.set_selected_index(Some(proton_idx), cx);
+            dd.close(cx);
+        });
+
+        let steamrt_idx = match lr.steamrt {
+            None => 0,
+            Some(dolphin_domain::SteamRtVariant::SteamRt4) => 1,
+            Some(dolphin_domain::SteamRtVariant::SteamRt3) => 2,
+        };
+        self.local_steamrt_dropdown.update(cx, |dd, cx| {
+            dd.set_selected_index(Some(steamrt_idx), cx);
+            dd.close(cx);
+        });
+
+        self.last_synced_local_toggles = (
+            lr.enable_wayland,
+            lr.prefer_sdl,
+            lr.use_wow64,
+            lr.enable_anticheat,
+            lr.enable_voices,
+        );
+        self.local_wayland_toggle.update(cx, |t, cx| {
+            t.checked = lr.enable_wayland;
+            cx.notify();
+        });
+        self.local_sdl_toggle.update(cx, |t, cx| {
+            t.checked = lr.prefer_sdl;
+            cx.notify();
+        });
+        self.local_wow64_toggle.update(cx, |t, cx| {
+            t.checked = lr.use_wow64;
+            cx.notify();
+        });
+        self.local_anticheat_toggle.update(cx, |t, cx| {
+            t.checked = lr.enable_anticheat;
+            t.set_disabled(!ac_installed, cx);
+            cx.notify();
+        });
+        self.local_voices_toggle.update(cx, |t, cx| {
+            t.checked = lr.enable_voices;
+            t.set_disabled(!voices_installed, cx);
+            cx.notify();
+        });
+
+        let prefix_display = lr
+            .prefix_path
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| self.computed_local_prefix_path(cx));
+        self.local_prefix_tooltip.update(cx, |tip, cx| {
+            tip.set_text(prefix_display, cx);
+        });
+    }
+
+    pub(crate) fn sync_local_runtime_from_session(&mut self, cx: &mut Context<Self>) {
+        let (installed_protons, ac_installed, voices_installed) = {
+            let status = &self.session.read(cx).local_runtime.status;
+            let names: Vec<String> = status
+                .installed_protons
+                .iter()
+                .map(|p| p.folder_name.clone())
+                .collect();
+            (names, status.anticheat_installed, status.voices_installed)
+        };
+        if installed_protons != self.last_synced_installed_protons {
+            let lr = self.active_local_runtime_settings(cx);
+            self.last_synced_installed_protons = installed_protons.clone();
+            let mut proton_items: Vec<Option<String>> = vec![None];
+            for name in installed_protons {
+                proton_items.push(Some(name));
+            }
+            let proton_idx = proton_items
+                .iter()
+                .position(|opt| opt == &lr.proton_name)
+                .unwrap_or(0);
+            self.local_proton_dropdown.update(cx, |dd, cx| {
+                dd.items = proton_items;
+                dd.set_selected_index(Some(proton_idx), cx);
+            });
+        }
+        self.local_anticheat_toggle.update(cx, |t, cx| {
+            t.set_disabled(!ac_installed, cx);
+        });
+        self.local_voices_toggle.update(cx, |t, cx| {
+            t.set_disabled(!voices_installed, cx);
+        });
+    }
+
     pub(crate) fn save_local_runtime_setting(
         &mut self,
         next: dolphin_domain::LocalGameRuntimeSettings,
@@ -690,11 +833,26 @@ impl GameSettingsModal {
         let install_id = self.ctrl.install_id.clone();
         let prev = self.active_local_runtime_settings(cx);
         let next_for_patch = next.clone();
+        self.last_synced_local_toggles = (
+            next.enable_wayland,
+            next.prefer_sdl,
+            next.use_wow64,
+            next.enable_anticheat,
+            next.enable_voices,
+        );
         self.library.update(cx, |lib, cx| {
             if let Some(s) = lib.settings.get_mut(&install_id) {
                 s.local_runtime = next;
                 cx.notify();
             }
+        });
+        let prefix_display = next_for_patch
+            .prefix_path
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| self.computed_local_prefix_path(cx));
+        self.local_prefix_tooltip.update(cx, |tip, cx| {
+            tip.set_text(prefix_display, cx);
         });
         let backend = Arc::clone(&self.backend);
         let library = self.library.clone();
@@ -747,11 +905,10 @@ impl GameSettingsModal {
 
     pub(crate) fn open_local_prefix_dir(&self, cx: &App) {
         let lr = self.active_local_runtime_settings(cx);
-        let path = lr.prefix_path.unwrap_or_else(|| {
-            self.game_prefix_data_dir(cx)
-                .to_string_lossy()
-                .to_string()
-        });
+        let path = lr
+            .prefix_path
+            .filter(|p| !p.trim().is_empty())
+            .unwrap_or_else(|| self.computed_local_prefix_path(cx));
         if !path.trim().is_empty() {
             let _ = std::process::Command::new("xdg-open").arg(path).spawn();
         }
@@ -791,6 +948,20 @@ impl GameSettingsModal {
                     SettingsFocusTarget::DolphinHudPreview,
                     SettingsFocusTarget::DolphinHud,
                 ]);
+            }
+            GameSettingTab::LocalRuntime => {
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeProtonDropdown]);
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeSteamRtDropdown]);
+                rows.push(vec![
+                    SettingsFocusTarget::LocalRuntimePrefixBrowse,
+                    SettingsFocusTarget::LocalRuntimePrefixReset,
+                    SettingsFocusTarget::LocalRuntimePrefixOpen,
+                ]);
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeWayland]);
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeSdl]);
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeWow64]);
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeAnticheat]);
+                rows.push(vec![SettingsFocusTarget::LocalRuntimeVoices]);
             }
             GameSettingTab::Shader => {
                 rows.push(vec![SettingsFocusTarget::ShaderSizeDropdown]);
@@ -950,6 +1121,8 @@ impl GameSettingsModal {
         if self.has_confirmation_overlay()
             || self.shader_cache_size_dropdown.read(cx).is_open()
             || self.graphics_api_dropdown.read(cx).is_open()
+            || self.local_proton_dropdown.read(cx).is_open()
+            || self.local_steamrt_dropdown.read(cx).is_open()
             || self.edit_state.is_editing()
         {
             self.handle_gamepad_command(GamepadCommand::Navigate(dir), window, cx);
@@ -1135,6 +1308,88 @@ impl GameSettingsModal {
             }
         }
 
+        if self.local_proton_dropdown.read(cx).is_open() {
+            match cmd {
+                GamepadCommand::Navigate(Direction::Up) => {
+                    self.local_proton_dropdown.update(cx, |dd, cx| {
+                        dd.move_highlight(-1, cx);
+                    });
+                    return true;
+                }
+                GamepadCommand::Navigate(Direction::Down) => {
+                    self.local_proton_dropdown.update(cx, |dd, cx| {
+                        dd.move_highlight(1, cx);
+                    });
+                    return true;
+                }
+                GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
+                    return true;
+                }
+                GamepadCommand::Confirm => {
+                    if let Some(selected) = self.local_proton_dropdown.update(cx, |dd, cx| {
+                        let on_select = dd.on_select.take();
+                        let res = dd.confirm_highlighted(window, cx);
+                        dd.on_select = on_select;
+                        res
+                    }) {
+                        let mut next = self.active_local_runtime_settings(cx);
+                        next.proton_name = selected;
+                        self.save_local_runtime_setting(next, cx);
+                    }
+                    return true;
+                }
+                GamepadCommand::Back => {
+                    self.local_proton_dropdown.update(cx, |dd, cx| {
+                        dd.close(cx);
+                    });
+                    cx.notify();
+                    return true;
+                }
+                _ => return true,
+            }
+        }
+
+        if self.local_steamrt_dropdown.read(cx).is_open() {
+            match cmd {
+                GamepadCommand::Navigate(Direction::Up) => {
+                    self.local_steamrt_dropdown.update(cx, |dd, cx| {
+                        dd.move_highlight(-1, cx);
+                    });
+                    return true;
+                }
+                GamepadCommand::Navigate(Direction::Down) => {
+                    self.local_steamrt_dropdown.update(cx, |dd, cx| {
+                        dd.move_highlight(1, cx);
+                    });
+                    return true;
+                }
+                GamepadCommand::Navigate(Direction::Left | Direction::Right) => {
+                    return true;
+                }
+                GamepadCommand::Confirm => {
+                    if let Some(selected) = self.local_steamrt_dropdown.update(cx, |dd, cx| {
+                        let on_select = dd.on_select.take();
+                        let res = dd.confirm_highlighted(window, cx);
+                        dd.on_select = on_select;
+                        res
+                    }) {
+                        let mut next = self.active_local_runtime_settings(cx);
+                        next.steamrt = selected;
+                        self.save_local_runtime_setting(next, cx);
+                    }
+                    return true;
+                }
+                GamepadCommand::Back => {
+                    self.local_steamrt_dropdown.update(cx, |dd, cx| {
+                        dd.close(cx);
+                    });
+                    cx.notify();
+                    return true;
+                }
+                _ => return true,
+            }
+        }
+
         match cmd {
             GamepadCommand::PrevTab | GamepadCommand::NextTab => {
                 if self.embedded_mode {
@@ -1142,7 +1397,8 @@ impl GameSettingsModal {
                 }
                 let prev = matches!(cmd, GamepadCommand::PrevTab);
                 self.flush_auto_save(cx);
-                let next_tab = self.ctrl.step_tab(prev);
+                let is_local = self.is_active_local_game(cx);
+                let next_tab = self.ctrl.step_tab_for(prev, is_local);
                 if next_tab == GameSettingTab::Shader {
                     self.refresh_shader_cache_info(cx);
                 }
@@ -1150,6 +1406,12 @@ impl GameSettingsModal {
                     dd.close(cx);
                 });
                 self.graphics_api_dropdown.update(cx, |dd, cx| {
+                    dd.close(cx);
+                });
+                self.local_proton_dropdown.update(cx, |dd, cx| {
+                    dd.close(cx);
+                });
+                self.local_steamrt_dropdown.update(cx, |dd, cx| {
                     dd.close(cx);
                 });
                 self.edit_state.reset();
@@ -1174,7 +1436,8 @@ impl GameSettingsModal {
                 {
                     let is_left = matches!(dir, Direction::Left);
                     self.flush_auto_save(cx);
-                    let next_tab = self.ctrl.step_tab(is_left);
+                    let is_local = self.is_active_local_game(cx);
+                    let next_tab = self.ctrl.step_tab_for(is_left, is_local);
                     if next_tab == GameSettingTab::Shader {
                         self.refresh_shader_cache_info(cx);
                     }
@@ -1182,6 +1445,12 @@ impl GameSettingsModal {
                         dd.close(cx);
                     });
                     self.graphics_api_dropdown.update(cx, |dd, cx| {
+                        dd.close(cx);
+                    });
+                    self.local_proton_dropdown.update(cx, |dd, cx| {
+                        dd.close(cx);
+                    });
+                    self.local_steamrt_dropdown.update(cx, |dd, cx| {
                         dd.close(cx);
                     });
                     self.edit_state.reset();
@@ -1445,6 +1714,54 @@ impl GameSettingsModal {
                     dd.open_menu(cx);
                 });
                 cx.notify();
+            }
+            SettingsFocusTarget::LocalRuntimeProtonDropdown => {
+                self.local_proton_dropdown.update(cx, |dd, cx| {
+                    dd.open_menu(cx);
+                });
+                cx.notify();
+            }
+            SettingsFocusTarget::LocalRuntimeSteamRtDropdown => {
+                self.local_steamrt_dropdown.update(cx, |dd, cx| {
+                    dd.open_menu(cx);
+                });
+                cx.notify();
+            }
+            SettingsFocusTarget::LocalRuntimePrefixBrowse => {
+                self.browse_local_prefix_dir(cx);
+            }
+            SettingsFocusTarget::LocalRuntimePrefixReset => {
+                let mut next = self.active_local_runtime_settings(cx);
+                next.prefix_path = None;
+                self.save_local_runtime_setting(next, cx);
+            }
+            SettingsFocusTarget::LocalRuntimePrefixOpen => {
+                self.open_local_prefix_dir(cx);
+            }
+            SettingsFocusTarget::LocalRuntimeWayland => {
+                self.local_wayland_toggle.update(cx, |t, cx| {
+                    t.toggle(window, cx);
+                });
+            }
+            SettingsFocusTarget::LocalRuntimeSdl => {
+                self.local_sdl_toggle.update(cx, |t, cx| {
+                    t.toggle(window, cx);
+                });
+            }
+            SettingsFocusTarget::LocalRuntimeWow64 => {
+                self.local_wow64_toggle.update(cx, |t, cx| {
+                    t.toggle(window, cx);
+                });
+            }
+            SettingsFocusTarget::LocalRuntimeAnticheat => {
+                self.local_anticheat_toggle.update(cx, |t, cx| {
+                    t.toggle(window, cx);
+                });
+            }
+            SettingsFocusTarget::LocalRuntimeVoices => {
+                self.local_voices_toggle.update(cx, |t, cx| {
+                    t.toggle(window, cx);
+                });
             }
             SettingsFocusTarget::ShaderSizeDropdown => {
                 self.shader_cache_size_dropdown.update(cx, |dd, cx| {
