@@ -25,6 +25,7 @@ pub enum ActivePopup {
         initial_tab: GameSettingTab,
     },
     AddLocalGame,
+    LocalRuntimeRequired,
 }
 
 /// Tabs within the Linux GameSettings modal.

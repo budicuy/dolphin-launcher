@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use crate::library::{GameEntry, InstallCard, InstallDetails};
+use crate::local_runtime::LocalRuntimeOverview;
 use crate::navigation::InstallId;
 use crate::queue::{JobProgressSample, QueueSnapshot};
 use crate::settings::{
@@ -103,6 +104,7 @@ pub enum BackendEvent {
     GlobalSettingsUpdated(GlobalSettings),
     PrefixesUpdated(Vec<PrefixEntryInfo>),
     XxmiUpdated(XxmiOverview),
+    LocalRuntimeUpdated(LocalRuntimeOverview),
     QueueUpdated(QueueSnapshot),
     JobProgress(JobProgressSample),
     MediaCacheUpdated {

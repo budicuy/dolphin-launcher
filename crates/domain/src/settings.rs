@@ -3,6 +3,7 @@
 use std::fmt;
 
 use crate::library::ArtworkSource;
+use crate::local_runtime::{LocalGameRuntimeSettings, LocalRuntimeSettings};
 use crate::navigation::InstallId;
 use crate::xxmi::XxmiSettings;
 
@@ -218,6 +219,7 @@ pub struct InstallSettings {
     pub wuwa_quality: Option<WuwaQualityTier>,
     pub graphics_api: GraphicsApi,
     pub shader_cache_size_gb: u8,
+    pub local_runtime: LocalGameRuntimeSettings,
 }
 
 impl Default for InstallSettings {
@@ -235,6 +237,7 @@ impl Default for InstallSettings {
             wuwa_quality: None,
             graphics_api: GraphicsApi::Auto,
             shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
+            local_runtime: LocalGameRuntimeSettings::default(),
         }
     }
 }
@@ -253,6 +256,7 @@ pub struct InstallSettingPatch {
     pub wuwa_quality: Option<Option<WuwaQualityTier>>,
     pub graphics_api: Option<GraphicsApi>,
     pub shader_cache_size_gb: Option<u8>,
+    pub local_runtime: Option<LocalGameRuntimeSettings>,
     pub display_name: Option<String>,
     pub custom_icon: Option<Option<ArtworkSource>>,
     pub custom_background: Option<Option<ArtworkSource>>,
@@ -544,6 +548,7 @@ pub struct GlobalSettings {
     pub auto_check_updates: bool,
     pub steamgriddb_api_key: String,
     pub xxmi: XxmiSettings,
+    pub local_runtime: LocalRuntimeSettings,
 }
 
 impl GlobalSettings {
@@ -576,6 +581,7 @@ impl Default for GlobalSettings {
             auto_check_updates: true,
             steamgriddb_api_key: String::new(),
             xxmi: XxmiSettings::default(),
+            local_runtime: LocalRuntimeSettings::default(),
         }
     }
 }
@@ -602,6 +608,7 @@ pub struct GlobalSettingsPatch {
     pub update_channel: Option<UpdateChannel>,
     pub auto_check_updates: Option<bool>,
     pub steamgriddb_api_key: Option<String>,
+    pub local_runtime: Option<LocalRuntimeSettings>,
 }
 
 /// Health state of the local `Dolphin Proton` installation.

@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Resolved base directories following XDG Base Directory specification and Dolphin overrides.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,49 @@ impl LinuxDirs {
     pub fn active_session_file_for(&self, install_id: &str) -> PathBuf {
         let sanitized = sanitize_session_filename(install_id);
         self.active_sessions_dir().join(format!("{sanitized}.json"))
+    }
+
+    /// Root directory for Dolphin's isolated local game runtime (`UMU_FOLDERS_PATH`).
+    pub fn local_runtime_dir(&self) -> PathBuf {
+        self.data_dir.join("local-runtime")
+    }
+
+    /// Directory holding the isolated `umu-run` zipapp binary and version metadata.
+    pub fn local_runtime_bin_dir(&self) -> PathBuf {
+        self.local_runtime_dir().join("bin")
+    }
+
+    /// Isolated `UMU_LOCAL` directory managed by `umu-run` (`steamrt4`, `steamrt3`, shim).
+    pub fn local_runtime_umu_dir(&self) -> PathBuf {
+        self.local_runtime_dir().join("umu")
+    }
+
+    /// Isolated `STEAM_COMPAT` directory holding Dolphin-managed Proton builds.
+    pub fn local_runtime_compat_dir(&self) -> PathBuf {
+        self.local_runtime_dir()
+            .join("Steam")
+            .join("compatibilitytools.d")
+    }
+
+    /// Directory holding optional local-runtime components (`be`, `eac`, `voices`).
+    pub fn local_runtime_components_dir(&self) -> PathBuf {
+        self.local_runtime_dir().join("components")
+    }
+
+    /// Isolated `XDG_CACHE_HOME` root passed to `umu-run`.
+    pub fn local_runtime_cache_dir(&self) -> PathBuf {
+        self.cache_dir.join("local-runtime")
+    }
+
+    /// Disk cache directory for 15-minute upstream release metadata JSON files.
+    pub fn local_runtime_releases_cache_dir(&self) -> PathBuf {
+        self.local_runtime_cache_dir().join("releases")
+    }
+
+    /// Returns a traversal-safe default prefix path for a local game under `<prefixes_base>/local/<sanitized_id>`.
+    pub fn local_game_prefix_path(prefixes_base: &Path, install_id: &str) -> PathBuf {
+        let sanitized = sanitize_session_filename(install_id);
+        prefixes_base.join("local").join(sanitized)
     }
 }
 
@@ -268,5 +311,55 @@ mod tests {
             dirs.active_session_file_for(""),
             sessions_dir.join("session.json")
         );
+    }
+
+    #[test]
+    fn local_runtime_dirs_stay_inside_dolphin_xdg_roots() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        assert_eq!(
+            dirs.local_runtime_dir(),
+            tmp.path().join("data/local-runtime")
+        );
+        assert_eq!(
+            dirs.local_runtime_bin_dir(),
+            tmp.path().join("data/local-runtime/bin")
+        );
+        assert_eq!(
+            dirs.local_runtime_umu_dir(),
+            tmp.path().join("data/local-runtime/umu")
+        );
+        assert_eq!(
+            dirs.local_runtime_compat_dir(),
+            tmp.path().join("data/local-runtime/Steam/compatibilitytools.d")
+        );
+        assert_eq!(
+            dirs.local_runtime_components_dir(),
+            tmp.path().join("data/local-runtime/components")
+        );
+        assert_eq!(
+            dirs.local_runtime_cache_dir(),
+            tmp.path().join("cache/local-runtime")
+        );
+        assert_eq!(
+            dirs.local_runtime_releases_cache_dir(),
+            tmp.path().join("cache/local-runtime/releases")
+        );
+    }
+
+    #[test]
+    fn local_game_prefix_path_sanitizes_traversal() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let base = tmp.path().join("prefixes");
+        let safe = LinuxDirs::local_game_prefix_path(&base, "local-123");
+        assert_eq!(safe, base.join("local/local-123"));
+
+        let traversal = LinuxDirs::local_game_prefix_path(&base, "../shared/evil");
+        assert_eq!(traversal.parent(), Some(base.join("local").as_path()));
+        assert!(!traversal.to_string_lossy().contains(".."));
     }
 }
