@@ -207,6 +207,38 @@ pub fn remove_steamrt_dir(
     Ok(())
 }
 
+/// Scans `paths.tmp_dir` and `paths.cache_dir` (shallow depth) for an active
+/// `SteamLinuxRuntime*.parts` download file created by `umu-run` and returns its
+/// current byte size on disk.
+pub fn find_steamrt_parts_downloaded_bytes(paths: &LocalRuntimePaths) -> u64 {
+    fn scan_dir(dir: &std::path::Path, depth: u8, best: &mut u64) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with("SteamLinuxRuntime") && name.contains(".parts")
+                    && let Ok(meta) = entry.metadata()
+                {
+                    *best = (*best).max(meta.len());
+                }
+            } else if ft.is_dir() && depth > 0 {
+                scan_dir(&p, depth - 1, best);
+            }
+        }
+    }
+
+    let mut best = 0u64;
+    scan_dir(&paths.tmp_dir, 2, &mut best);
+    scan_dir(&paths.cache_dir.join("umu"), 2, &mut best);
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;

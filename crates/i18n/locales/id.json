@@ -427,7 +427,7 @@
   "local_runtime.stale_notice": "Menampilkan daftar rilis dari cache (offline atau dibatasi rate limit).",
   "local_runtime.status_incomplete": "Setup Belum Lengkap",
   "local_runtime.status_incomplete_desc": "Pasang semua komponen wajib di bawah untuk mengaktifkan game Windows lokal.",
-  "local_runtime.status_ready": "Siap",
+  "local_runtime.status_ready": "Konfigurasi Aman",
   "local_runtime.status_ready_desc": "Runtime lokal terisolasi siap digunakan untuk menambah dan menjalankan game lokal.",
   "local_runtime.steamrt3_desc": "Steam Linux Runtime lama untuk game yang membutuhkan kompatibilitas sniper.",
   "local_runtime.steamrt3_label": "steamrt3 / sniper (Opsional)",

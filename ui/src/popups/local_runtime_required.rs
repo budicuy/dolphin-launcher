@@ -654,10 +654,33 @@ impl LocalRuntimeRequiredModal {
                         cx.tf("local_runtime.op_downloading", &[("target", target)]),
                     )
                 };
-                let pct_label = pct
-                    .map(|p| format!("{}%", (p * 100.0).round() as u32))
-                    .unwrap_or_else(|| format_bytes_compact(*downloaded_bytes));
-                let bar_fraction = pct.unwrap_or(0.35);
+                let pct_label = match (pct, total_bytes.filter(|&tot| tot > 0)) {
+                    (Some(p), Some(tot)) => format!(
+                        "{:.0}% · {} / {}",
+                        p * 100.0,
+                        format_bytes_compact(*downloaded_bytes),
+                        format_bytes_compact(tot)
+                    ),
+                    _ => format_bytes_compact(*downloaded_bytes),
+                };
+                let bar_el = if let Some(p) = pct {
+                    div()
+                        .w_full()
+                        .h(t.scale.pixels(6.0))
+                        .rounded(t.radius.full)
+                        .bg(t.colors.bg_input)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(p))
+                                .rounded(t.radius.full)
+                                .bg(t.colors.accent_primary),
+                        )
+                        .into_any_element()
+                } else {
+                    render_indeterminate_progress_bar("wizard_dl_indeterminate_anim", t)
+                };
                 let entity = cx.entity();
                 Some(
                     div()
@@ -690,6 +713,7 @@ impl LocalRuntimeRequiredModal {
                                         .text_size(t.typography.xs())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.colors.accent_primary)
+                                        .whitespace_nowrap()
                                         .child(pct_label),
                                 )
                                 .child(
@@ -702,21 +726,7 @@ impl LocalRuntimeRequiredModal {
                                         }),
                                 ),
                         )
-                        .child(
-                            div()
-                                .w_full()
-                                .h(t.scale.pixels(6.0))
-                                .rounded(t.radius.full)
-                                .bg(t.colors.bg_input)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(bar_fraction))
-                                        .rounded(t.radius.full)
-                                        .bg(t.colors.accent_primary),
-                                ),
-                        )
+                        .child(bar_el)
                         .into_any_element(),
                 )
             }
@@ -929,7 +939,17 @@ impl LocalRuntimeRequiredModal {
                                         .text_color(t.colors.text_primary)
                                         .child(cx.tr("local_runtime.umu_title")),
                                 )
-                                .child(badge),
+                                .child(badge)
+                                .when_some(
+                                    status.umu_latest_size_bytes.filter(|&s| s > 0),
+                                    |el, sz| {
+                                        el.child(render_badge(
+                                            format_bytes_compact(sz),
+                                            BadgeKind::Muted,
+                                            t,
+                                        ))
+                                    },
+                                ),
                         )
                         .child(
                             div()
@@ -1009,6 +1029,7 @@ impl LocalRuntimeRequiredModal {
     ) -> AnyElement {
         let rt_card = |variant: SteamRtVariant,
                        installed: bool,
+                       download_size: Option<u64>,
                        title: &'static str,
                        desc: &'static str,
                        is_recommended: bool,
@@ -1095,7 +1116,14 @@ impl LocalRuntimeRequiredModal {
                                         .text_color(t.colors.text_primary)
                                         .child(title),
                                 )
-                                .child(badge),
+                                .child(badge)
+                                .when_some(download_size.filter(|&s| s > 0), |el, sz| {
+                                    el.child(render_badge(
+                                        format_bytes_compact(sz),
+                                        BadgeKind::Muted,
+                                        t,
+                                    ))
+                                }),
                         )
                         .child(
                             div()
@@ -1110,6 +1138,7 @@ impl LocalRuntimeRequiredModal {
         let rt4 = rt_card(
             SteamRtVariant::SteamRt4,
             status.steamrt4_installed,
+            status.steamrt4_download_size_bytes,
             cx.tr("local_runtime.steamrt4_label"),
             cx.tr("local_runtime.steamrt4_desc"),
             true,
@@ -1118,6 +1147,7 @@ impl LocalRuntimeRequiredModal {
         let rt3 = rt_card(
             SteamRtVariant::SteamRt3,
             status.steamrt3_installed,
+            status.steamrt3_download_size_bytes,
             cx.tr("local_runtime.steamrt3_label"),
             cx.tr("local_runtime.steamrt3_desc"),
             false,
@@ -1224,152 +1254,145 @@ impl LocalRuntimeRequiredModal {
                     .child(cx.tr("local_runtime.wizard_proton_hint")),
             );
         } else {
-            for (row_idx, pair) in entries.chunks(2).enumerate() {
-                let mut row = div().flex().w_full().gap(t.scale.space_xs());
-                for (col_idx, release) in pair.iter().enumerate() {
-                    let rank = row_idx * 2 + col_idx + 1;
-                    let is_latest = rank == 1;
-                    let installed = is_release_installed(
-                        release,
-                        self.selected_proton_variant,
-                        &overview.status,
-                    );
-                    let display_name = if !release.display_name.trim().is_empty() {
-                        release.display_name.clone()
-                    } else {
-                        self.selected_proton_variant
-                            .tag_to_display(&release.tag_name)
-                    };
-                    let size_label = if release.size_bytes > 0 {
-                        format_bytes_compact(release.size_bytes)
-                    } else {
-                        String::new()
-                    };
+            for (idx, release) in entries.iter().enumerate() {
+                let rank = idx + 1;
+                let is_latest = rank == 1;
+                let installed = is_release_installed(
+                    release,
+                    self.selected_proton_variant,
+                    &overview.status,
+                );
+                let display_name = if !release.display_name.trim().is_empty() {
+                    release.display_name.clone()
+                } else {
+                    self.selected_proton_variant
+                        .tag_to_display(&release.tag_name)
+                };
+                let size_label = if release.size_bytes > 0 {
+                    format_bytes_compact(release.size_bytes)
+                } else {
+                    String::new()
+                };
 
-                    let right_el: AnyElement = if installed {
-                        render_badge(
-                            cx.tr("local_runtime.action_installed").to_string(),
-                            BadgeKind::Ok,
-                            t,
-                        )
-                    } else {
-                        let entity = cx.entity();
-                        let variant = self.selected_proton_variant;
-                        let tag = release.tag_name.clone();
-                        Button::primary(cx.tr("local_runtime.action_install"))
-                            .id(SharedString::from(format!(
-                                "wizard_proton_install_{}_{}",
-                                variant.slug(),
-                                release.tag_name
-                            )))
-                            .size(ButtonSize::Sm)
-                            .disabled(op_active)
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |m, cx| {
-                                    m.install_proton_release(variant, tag.clone(), cx);
-                                });
-                            })
-                            .into_any_element()
-                    };
-
-                    let rank_badge = div()
-                        .w(t.scale.pixels(22.0))
-                        .h(t.scale.pixels(22.0))
-                        .rounded(t.radius.sm)
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if is_latest {
-                            t.colors.accent_soft
-                        } else {
-                            t.colors.bg_surface_elevated
+                let right_el: AnyElement = if installed {
+                    render_badge(
+                        cx.tr("local_runtime.action_installed").to_string(),
+                        BadgeKind::Ok,
+                        t,
+                    )
+                } else {
+                    let entity = cx.entity();
+                    let variant = self.selected_proton_variant;
+                    let tag = release.tag_name.clone();
+                    Button::primary(cx.tr("local_runtime.action_install"))
+                        .id(SharedString::from(format!(
+                            "wizard_proton_install_{}_{}",
+                            variant.slug(),
+                            release.tag_name
+                        )))
+                        .size(ButtonSize::Sm)
+                        .disabled(op_active)
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |m, cx| {
+                                m.install_proton_release(variant, tag.clone(), cx);
+                            });
                         })
+                        .into_any_element()
+                };
+
+                let rank_badge = div()
+                    .w(t.scale.pixels(22.0))
+                    .h(t.scale.pixels(22.0))
+                    .rounded(t.radius.sm)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if is_latest {
+                        t.colors.accent_soft
+                    } else {
+                        t.colors.bg_surface_elevated
+                    })
+                    .border_1()
+                    .border_color(if is_latest {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.border_subtle
+                    })
+                    .text_size(t.typography.xs())
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(if is_latest {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.text_secondary
+                    })
+                    .child(rank.to_string());
+
+                grid = grid.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .px(t.scale.space_sm())
+                        .py(t.scale.space_xs())
+                        .rounded(t.radius.sm)
+                        .bg(t.colors.bg_input)
                         .border_1()
-                        .border_color(if is_latest {
-                            t.colors.accent_primary
+                        .border_color(if installed {
+                            t.colors.success
                         } else {
                             t.colors.border_subtle
                         })
-                        .text_size(t.typography.xs())
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(if is_latest {
-                            t.colors.accent_primary
-                        } else {
-                            t.colors.text_secondary
-                        })
-                        .child(rank.to_string());
-
-                    row = row.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px(t.scale.space_sm())
-                            .py(t.scale.space_xs())
-                            .rounded(t.radius.sm)
-                            .bg(t.colors.bg_input)
-                            .border_1()
-                            .border_color(if installed {
-                                t.colors.success
-                            } else {
-                                t.colors.border_subtle
-                            })
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_xs())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(rank_badge)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(t.scale.space_xs())
-                                                    .min_w_0()
-                                                    .child(
-                                                        div()
-                                                            .text_size(t.typography.xs())
-                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                            .text_color(t.colors.text_primary)
-                                                            .truncate()
-                                                            .child(display_name),
-                                                    )
-                                                    .when(is_latest, |el| {
-                                                        el.child(render_badge(
-                                                            cx.tr("local_runtime.badge_latest"),
-                                                            BadgeKind::Ok,
-                                                            t,
-                                                        ))
-                                                    }),
-                                            )
-                                            .when(!size_label.is_empty(), |el| {
-                                                el.child(
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xs())
+                                .flex_1()
+                                .min_w_0()
+                                .child(rank_badge)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(t.scale.space_xs())
+                                                .min_w_0()
+                                                .child(
                                                     div()
                                                         .text_size(t.typography.xs())
-                                                        .text_color(t.colors.text_muted)
-                                                        .child(size_label),
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(t.colors.text_primary)
+                                                        .truncate()
+                                                        .child(display_name),
                                                 )
-                                            }),
-                                    ),
-                            )
-                            .child(right_el),
-                    );
-                }
-                if pair.len() == 1 {
-                    row = row.child(div().flex_1());
-                }
-                grid = grid.child(row);
+                                                .when(is_latest, |el| {
+                                                    el.child(render_badge(
+                                                        cx.tr("local_runtime.badge_latest"),
+                                                        BadgeKind::Ok,
+                                                        t,
+                                                    ))
+                                                }),
+                                        )
+                                        .when(!size_label.is_empty(), |el| {
+                                            el.child(
+                                                div()
+                                                    .text_size(t.typography.xs())
+                                                    .text_color(t.colors.text_muted)
+                                                    .child(size_label),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(right_el),
+                );
             }
         }
 

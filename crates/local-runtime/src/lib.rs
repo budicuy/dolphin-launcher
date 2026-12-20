@@ -18,7 +18,8 @@ pub use archive::{
 pub use cache::{
     LatestReleaseCacheState, MAX_PROTON_RELEASES, RELEASE_CACHE_TTL_SECS,
     build_no_auth_request, fetch_latest_release_cached, fetch_latest_tag_cached,
-    fetch_proton_releases_cached, load_cached_proton_releases, select_component_asset,
+    fetch_proton_releases_cached, fetch_steamrt_download_size_cached,
+    load_cached_proton_releases, load_cached_steamrt_size, select_component_asset,
     select_umu_run_asset,
 };
 pub use launch::{
@@ -26,4 +27,7 @@ pub use launch::{
 };
 pub use paths::LocalRuntimePaths;
 pub use probe::{find_python3_in_path, is_steamrt_healthy, probe_local_runtime};
-pub use steamrt::{build_steamrt_setup_command, install_or_update_steamrt, remove_steamrt_dir};
+pub use steamrt::{
+    build_steamrt_setup_command, find_steamrt_parts_downloaded_bytes, install_or_update_steamrt,
+    remove_steamrt_dir,
+};

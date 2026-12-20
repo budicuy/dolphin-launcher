@@ -22,8 +22,9 @@ use dolphin_domain::{
 use dolphin_local_runtime::{
     LocalLaunchRequest, LocalRuntimePaths, build_local_launch_plan, download_file_with_progress,
     download_single_file_atomic, extract_component_archive_atomic, extract_proton_archive_atomic,
-    fetch_latest_release_cached, fetch_proton_releases_cached, install_or_update_steamrt,
-    load_cached_proton_releases, probe_local_runtime, remove_steamrt_dir, select_component_asset,
+    fetch_latest_release_cached, fetch_proton_releases_cached, fetch_steamrt_download_size_cached,
+    find_steamrt_parts_downloaded_bytes, install_or_update_steamrt, load_cached_proton_releases,
+    load_cached_steamrt_size, probe_local_runtime, remove_steamrt_dir, select_component_asset,
     select_umu_run_asset,
 };
 use dolphin_storage::{LinuxDirs, PersistedInstall, atomic_write_bytes};
@@ -54,7 +55,10 @@ pub struct LocalRuntimeInnerState {
     pub releases: BTreeMap<ProtonVariant, ReleaseCatalogState>,
     pub umu_latest_version: Option<String>,
     pub umu_latest_url: Option<String>,
+    pub umu_latest_size_bytes: Option<u64>,
     pub umu_refresh_in_secs: u64,
+    pub steamrt4_download_size_bytes: Option<u64>,
+    pub steamrt3_download_size_bytes: Option<u64>,
     pub components_latest_version: Option<String>,
     pub components_be_url: Option<String>,
     pub components_eac_url: Option<String>,
@@ -186,7 +190,16 @@ fn is_steamrt_in_use(inner: &LinuxBackendInner, variant: SteamRtVariant) -> bool
 pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntimeOverview {
     let paths = local_runtime_paths(&inner.config.dirs);
     let mut status = probe_local_runtime(&paths);
-    let (op_state, releases, umu_latest_version, umu_refresh_in_secs, components_refresh_in_secs) = {
+    let (
+        op_state,
+        releases,
+        umu_latest_version,
+        umu_latest_size_bytes,
+        steamrt4_download_size_bytes,
+        steamrt3_download_size_bytes,
+        umu_refresh_in_secs,
+        components_refresh_in_secs,
+    ) = {
         let st = inner
             .local_runtime_state
             .lock()
@@ -195,11 +208,17 @@ pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntime
             st.op_state.clone(),
             st.releases.clone(),
             st.umu_latest_version.clone(),
+            st.umu_latest_size_bytes,
+            st.steamrt4_download_size_bytes,
+            st.steamrt3_download_size_bytes,
             st.umu_refresh_in_secs,
             st.components_refresh_in_secs,
         )
     };
     status.umu_latest_version = umu_latest_version;
+    status.umu_latest_size_bytes = umu_latest_size_bytes;
+    status.steamrt4_download_size_bytes = steamrt4_download_size_bytes;
+    status.steamrt3_download_size_bytes = steamrt3_download_size_bytes;
     let settings = inner
         .schema
         .lock()
@@ -246,12 +265,16 @@ pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
             cached_releases.insert(variant, catalog);
         }
     }
+    let rt4_cached_sz = load_cached_steamrt_size(&paths.releases_cache_dir, SteamRtVariant::SteamRt4);
+    let rt3_cached_sz = load_cached_steamrt_size(&paths.releases_cache_dir, SteamRtVariant::SteamRt3);
     {
         let mut st = inner
             .local_runtime_state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         st.releases = cached_releases;
+        st.steamrt4_download_size_bytes = rt4_cached_sz;
+        st.steamrt3_download_size_bytes = rt3_cached_sz;
     }
     // Synchronously verify local readiness without touching the network.
     let _ = probe_local_runtime(&paths);
@@ -286,6 +309,11 @@ pub(crate) async fn fetch_all_release_metadata(
     )
     .await;
 
+    let rt4_size =
+        fetch_steamrt_download_size_cached(&inner.http, cache_dir, SteamRtVariant::SteamRt4).await;
+    let rt3_size =
+        fetch_steamrt_download_size_cached(&inner.http, cache_dir, SteamRtVariant::SteamRt3).await;
+
     let variants: Vec<ProtonVariant> = match variant_filter {
         Some(v) => vec![v],
         None => ProtonVariant::ALL.to_vec(),
@@ -302,8 +330,16 @@ pub(crate) async fn fetch_all_release_metadata(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         st.umu_latest_version = umu_state.tag.clone();
-        st.umu_latest_url = select_umu_run_asset(&umu_state.assets).map(|(_, url, _)| url.to_string());
+        let umu_asset = select_umu_run_asset(&umu_state.assets);
+        st.umu_latest_url = umu_asset.map(|(_, url, _)| url.to_string());
+        st.umu_latest_size_bytes = umu_asset.map(|(_, _, sz)| sz).filter(|&sz| sz > 0);
         st.umu_refresh_in_secs = umu_state.next_refresh_in_secs;
+        if rt4_size.is_some() {
+            st.steamrt4_download_size_bytes = rt4_size;
+        }
+        if rt3_size.is_some() {
+            st.steamrt3_download_size_bytes = rt3_size;
+        }
 
         st.components_latest_version = components_state.tag.clone();
         st.components_be_url =
@@ -885,30 +921,108 @@ impl LinuxBackend {
                 .ensure_base_dirs()
                 .map_err(|e| fail_op(&inner, format!("Failed creating runtime dirs: {e}")))?;
 
+            let known_total_bytes = {
+                let st = inner
+                    .local_runtime_state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                match variant {
+                    SteamRtVariant::SteamRt4 => st.steamrt4_download_size_bytes,
+                    SteamRtVariant::SteamRt3 => st.steamrt3_download_size_bytes,
+                }
+            };
+            let total_bytes = match known_total_bytes {
+                Some(n) => Some(n),
+                None => {
+                    let fetched = fetch_steamrt_download_size_cached(
+                        &inner.http,
+                        &paths.releases_cache_dir,
+                        variant,
+                    )
+                    .await;
+                    if let Some(n) = fetched {
+                        let mut st = inner
+                            .local_runtime_state
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        match variant {
+                            SteamRtVariant::SteamRt4 => st.steamrt4_download_size_bytes = Some(n),
+                            SteamRtVariant::SteamRt3 => st.steamrt3_download_size_bytes = Some(n),
+                        }
+                    }
+                    fetched
+                }
+            };
+
+            let phase_post_download = Arc::new(AtomicBool::new(false));
             set_op_state_and_emit(
                 &inner,
-                LocalRuntimeOpState::SettingUpSteamRt {
-                    variant,
-                    message: format!("Setting up {}...", variant.label()),
+                LocalRuntimeOpState::Downloading {
+                    target: variant.folder_name().to_string(),
+                    downloaded_bytes: 0,
+                    total_bytes,
+                    message: format!("Downloading {}...", variant.folder_name()),
                 },
             );
 
+            // Poll the real `.parts` file written by `umu-run` under our pinned TMPDIR/cache
+            // so SteamRT downloads display real downloaded bytes & percentage.
+            let poll_inner = Arc::clone(&inner);
+            let poll_paths = paths.clone();
+            let poll_phase = Arc::clone(&phase_post_download);
+            let poll_cancel = Arc::clone(&cancel);
+            let poll_handle = tokio::spawn(async move {
+                let mut last_bytes = 0u64;
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    if poll_phase.load(Ordering::Acquire) || poll_cancel.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let current = find_steamrt_parts_downloaded_bytes(&poll_paths);
+                    if current > last_bytes {
+                        last_bytes = current;
+                        set_op_state_and_emit(
+                            &poll_inner,
+                            LocalRuntimeOpState::Downloading {
+                                target: variant.folder_name().to_string(),
+                                downloaded_bytes: current,
+                                total_bytes,
+                                message: format!("Downloading {}...", variant.folder_name()),
+                            },
+                        );
+                    }
+                }
+            });
+
             let inner_line = Arc::clone(&inner);
+            let line_phase = Arc::clone(&phase_post_download);
             let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line: String| {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     return;
                 }
-                set_op_state_and_emit(
-                    &inner_line,
-                    LocalRuntimeOpState::SettingUpSteamRt {
-                        variant,
-                        message: trimmed.to_string(),
-                    },
-                );
+                let lower = trimmed.to_ascii_lowercase();
+                if lower.contains("sha256")
+                    || lower.contains("mtree")
+                    || lower.contains("verify")
+                    || lower.contains("extract")
+                    || lower.contains("unpack")
+                {
+                    line_phase.store(true, Ordering::Release);
+                    set_op_state_and_emit(
+                        &inner_line,
+                        LocalRuntimeOpState::SettingUpSteamRt {
+                            variant,
+                            message: trimmed.to_string(),
+                        },
+                    );
+                }
             });
 
-            if let Err(err) = install_or_update_steamrt(&paths, variant, cancel, on_line).await {
+            let res = install_or_update_steamrt(&paths, variant, cancel, on_line).await;
+            phase_post_download.store(true, Ordering::Release);
+            poll_handle.abort();
+            if let Err(err) = res {
                 return Err(fail_op(&inner, err.to_string()));
             }
 

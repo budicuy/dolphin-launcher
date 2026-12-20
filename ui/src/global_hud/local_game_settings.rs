@@ -1191,11 +1191,38 @@ impl SettingsPanel {
                 total_bytes,
                 message,
             } => {
-                let pct = total_bytes
+                let pct_opt = total_bytes
                     .filter(|&tot| tot > 0)
-                    .map(|tot| (*downloaded_bytes as f32 / tot as f32).clamp(0.0, 1.0))
-                    .unwrap_or(0.0);
-                let pct_label = format!("{:.0}%", pct * 100.0);
+                    .map(|tot| (*downloaded_bytes as f32 / tot as f32).clamp(0.0, 1.0));
+                let pct_label = match (pct_opt, total_bytes.filter(|&t| t > 0)) {
+                    (Some(p), Some(tot)) => format!(
+                        "{:.0}% · {} / {}",
+                        p * 100.0,
+                        format_bytes_compact(*downloaded_bytes),
+                        format_bytes_compact(tot)
+                    ),
+                    _ => format_bytes_compact(*downloaded_bytes),
+                };
+                let bar_el = if let Some(p) = pct_opt {
+                    div()
+                        .w_full()
+                        .h(Pixels::from(6.0))
+                        .rounded(t.radius.full)
+                        .bg(t.colors.bg_input)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(p))
+                                .rounded(t.radius.full)
+                                .bg(t.colors.accent_primary),
+                        )
+                        .into_any_element()
+                } else {
+                    render_indeterminate_progress_bar("cfg_dl_indeterminate_anim", t)
+                };
                 Some(
                     self.row_container(
                         "gp_set_local_game_op_progress",
@@ -1230,7 +1257,8 @@ impl SettingsPanel {
                                 div()
                                     .text_size(t.typography.xs())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_secondary)
+                                    .text_color(t.colors.accent_primary)
+                                    .whitespace_nowrap()
                                     .child(pct_label),
                             )
                             .child(
@@ -1246,23 +1274,7 @@ impl SettingsPanel {
                                     })),
                             ),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .h(Pixels::from(6.0))
-                            .rounded(t.radius.full)
-                            .bg(t.colors.bg_input)
-                            .border_1()
-                            .border_color(t.colors.border_subtle)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(pct))
-                                    .rounded(t.radius.full)
-                                    .bg(t.colors.accent_primary),
-                            ),
-                    )
+                    .child(bar_el)
                     .into_any_element(),
                 )
             }
@@ -1434,8 +1446,8 @@ impl SettingsPanel {
                     .flex_wrap()
                     .items_center()
                     .gap(t.scale.space_xs())
-                    .child(status_badge)
-                    .child(size_badge),
+                    .child(size_badge)
+                    .child(status_badge),
             )
             .child(
                 div()
@@ -1616,7 +1628,15 @@ impl SettingsPanel {
                                     .text_color(t.colors.text_primary)
                                     .child(cx.tr("local_runtime.umu_title")),
                             )
-                            .child(umu_badge),
+                            .child(umu_badge)
+                            .when_some(status.umu_latest_size_bytes.filter(|&s| s > 0), |el, sz| {
+                                el.child(badge_pill(
+                                    format_bytes_compact(sz),
+                                    t.colors.text_secondary,
+                                    Some("icons/download.svg"),
+                                    t,
+                                ))
+                            }),
                     )
                     .child(
                         div()
@@ -1741,7 +1761,18 @@ impl SettingsPanel {
                                     .text_color(t.colors.text_primary)
                                     .child(SteamRtVariant::SteamRt4.folder_name()),
                             )
-                            .child(rt4_badge),
+                            .child(rt4_badge)
+                            .when_some(
+                                status.steamrt4_download_size_bytes.filter(|&s| s > 0),
+                                |el, sz| {
+                                    el.child(badge_pill(
+                                        format_bytes_compact(sz),
+                                        t.colors.text_secondary,
+                                        Some("icons/download.svg"),
+                                        t,
+                                    ))
+                                },
+                            ),
                     )
                     .child(
                         div()
@@ -2051,22 +2082,8 @@ impl SettingsPanel {
                 );
             }
 
-            let mut grid_rows = cells.into_iter();
-            while let Some(left) = grid_rows.next() {
-                let right = grid_rows
-                    .next()
-                    .unwrap_or_else(|| div().flex_1().min_w_0().into_any_element());
-                items.push(
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_row()
-                        .items_stretch()
-                        .gap(t.scale.space_xs())
-                        .child(left)
-                        .child(right)
-                        .into_any_element(),
-                );
+            for cell in cells {
+                items.push(cell);
             }
         }
 
@@ -2468,7 +2485,18 @@ impl SettingsPanel {
                                         badge_up_to_date(cx, t)
                                     } else {
                                         badge_optional(cx, t)
-                                    }),
+                                    })
+                                    .when_some(
+                                        status.steamrt3_download_size_bytes.filter(|&s| s > 0),
+                                        |el, sz| {
+                                            el.child(badge_pill(
+                                                format_bytes_compact(sz),
+                                                t.colors.text_secondary,
+                                                Some("icons/download.svg"),
+                                                t,
+                                            ))
+                                        },
+                                    ),
                             )
                             .child(
                                 div()

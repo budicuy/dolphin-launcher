@@ -427,7 +427,7 @@
   "local_runtime.stale_notice": "Showing cached release list (offline or rate-limited).",
   "local_runtime.status_incomplete": "Setup Incomplete",
   "local_runtime.status_incomplete_desc": "Install all required components below to enable local Windows games.",
-  "local_runtime.status_ready": "Ready",
+  "local_runtime.status_ready": "Configuration Safe",
   "local_runtime.status_ready_desc": "Isolated local runtime is ready to add and launch local games.",
   "local_runtime.steamrt3_desc": "Legacy Steam Linux Runtime for games that require sniper compatibility.",
   "local_runtime.steamrt3_label": "steamrt3 / sniper (Optional)",

@@ -427,7 +427,7 @@
   "local_runtime.stale_notice": "正在显示缓存的版本列表（离线或受限流影响）。",
   "local_runtime.status_incomplete": "设置未完成",
   "local_runtime.status_incomplete_desc": "请安装下方所有必要组件以启用本地 Windows 游戏。",
-  "local_runtime.status_ready": "就绪",
+  "local_runtime.status_ready": "配置安全",
   "local_runtime.status_ready_desc": "隔离的本地运行时已就绪，可以添加和启动本地游戏。",
   "local_runtime.steamrt3_desc": "用于需要 sniper 兼容性游戏的旧版 Steam Linux Runtime。",
   "local_runtime.steamrt3_label": "steamrt3 / sniper（可选）",

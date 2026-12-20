@@ -507,6 +507,95 @@ pub async fn fetch_latest_tag_cached(
     )
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedSteamRtSizeFile {
+    fetched_at_unix: u64,
+    size_bytes: u64,
+}
+
+/// Official upstream archive URL for SteamRT `latest-public-beta` HEAD size checks.
+pub fn steamrt_archive_url(variant: dolphin_domain::SteamRtVariant) -> &'static str {
+    match variant {
+        dolphin_domain::SteamRtVariant::SteamRt4 => {
+            "https://repo.steampowered.com/steamrt4/images/latest-public-beta/SteamLinuxRuntime_4.tar.xz"
+        }
+        dolphin_domain::SteamRtVariant::SteamRt3 => {
+            "https://repo.steampowered.com/steamrt3/images/latest-public-beta/SteamLinuxRuntime_sniper.tar.xz"
+        }
+    }
+}
+
+/// Reads cached SteamRT archive download size without making any network request.
+pub fn load_cached_steamrt_size(
+    cache_dir: &Path,
+    variant: dolphin_domain::SteamRtVariant,
+) -> Option<u64> {
+    let path = cache_dir.join(format!("{}-size.json", variant.folder_name()));
+    let raw = std::fs::read_to_string(path).ok()?;
+    let parsed: CachedSteamRtSizeFile = serde_json::from_str(&raw).ok()?;
+    (parsed.size_bytes > 0).then_some(parsed.size_bytes)
+}
+
+/// Fetches SteamRT archive download size via HTTP `HEAD` with strict 15-minute disk caching
+/// and zero authentication headers. Falls back to stale cache if offline or failed.
+pub async fn fetch_steamrt_download_size_cached(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    variant: dolphin_domain::SteamRtVariant,
+) -> Option<u64> {
+    let cache_path = cache_dir.join(format!("{}-size.json", variant.folder_name()));
+    let now = now_unix_secs();
+    let cached = std::fs::read_to_string(&cache_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<CachedSteamRtSizeFile>(&raw).ok());
+
+    if let Some(ref c) = cached
+        && c.size_bytes > 0
+        && now.saturating_sub(c.fetched_at_unix) < RELEASE_CACHE_TTL_SECS
+    {
+        return Some(c.size_bytes);
+    }
+
+    let url = steamrt_archive_url(variant);
+    let head_resp = match http
+        .head(url)
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::ACCEPT_ENCODING, "identity")
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(_) => {
+            return cached.filter(|c| c.size_bytes > 0).map(|c| c.size_bytes);
+        }
+    };
+    let len = head_resp
+        .status()
+        .is_success()
+        .then(|| {
+            head_resp
+                .headers()
+                .get(reqwest::header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .filter(|&n| n > 0)
+        })
+        .flatten();
+    if let Some(size_bytes) = len {
+        let file = CachedSteamRtSizeFile {
+            fetched_at_unix: now,
+            size_bytes,
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&file) {
+            let _ = atomic_write_bytes(&cache_path, &bytes);
+        }
+        Some(size_bytes)
+    } else {
+        cached.filter(|c| c.size_bytes > 0).map(|c| c.size_bytes)
+    }
+}
+
 enum FetchOutcome {
     Ok(Vec<ReleaseDto>),
     RateLimited { reset_at: u64, notice: String },
