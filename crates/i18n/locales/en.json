@@ -437,7 +437,7 @@
   "local_runtime.steamrt_requires_umu": "Install python3 and umu-run first.",
   "local_runtime.steamrt_title": "Steam Linux Runtime",
   "local_runtime.tab_addons": "Add-ons",
-  "local_runtime.tab_legacy_steamrt3": "Legacy SteamRT3",
+  "local_runtime.tab_legacy_steamrt3": "SteamRT",
   "local_runtime.tab_proton_builds": "Proton Builds",
   "local_runtime.umu_desc": "Isolated launcher bridge (zipapp, requires host python3).",
   "local_runtime.umu_latest": "Latest: {version}",

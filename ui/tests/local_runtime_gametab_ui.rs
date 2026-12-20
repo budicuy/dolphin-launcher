@@ -262,11 +262,11 @@ fn local_runtime_tab_renders_dropdowns_full_prefix_path_and_toggle_switches() {
                         assert_eq!(proton_dd.items[1].as_deref(), Some("Proton-CachyOS-11.0"));
                         assert_eq!(proton_dd.items[2].as_deref(), Some("GE-Proton11-3"));
 
-                        // SteamRT dropdown contains Global Default + steamrt4 + steamrt3.
+                        // SteamRT dropdown contains Global Default + only installed SteamRT variants (steamrt3 excluded when not installed).
                         let steamrt_dd = m.local_steamrt_dropdown().read(cx);
                         assert_eq!(
                             steamrt_dd.items,
-                            vec![None, Some(SteamRtVariant::SteamRt4), Some(SteamRtVariant::SteamRt3)]
+                            vec![None, Some(SteamRtVariant::SteamRt4)]
                         );
 
                         // Computed isolated Wine Prefix path includes `/local/local-1`.

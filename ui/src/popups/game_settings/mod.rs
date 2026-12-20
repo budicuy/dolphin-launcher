@@ -523,11 +523,7 @@ impl GameSettingsModal {
             dd
         });
         let local_steamrt_dropdown = cx.new(|cx| {
-            let items = vec![
-                None,
-                Some(dolphin_domain::SteamRtVariant::SteamRt4),
-                Some(dolphin_domain::SteamRtVariant::SteamRt3),
-            ];
+            let items = vec![None];
             let mut dd = SelectDropdown::new(
                 items,
                 |opt: &Option<dolphin_domain::SteamRtVariant>| match opt {

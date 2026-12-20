@@ -1563,7 +1563,6 @@ impl SettingsPanel {
     ) -> AnyElement {
         let status = &overview.status;
         let op_active = is_op_active(&overview.op_state);
-        let steamrt_ready_deps = status.has_python3 && status.umu_installed;
 
         // Card 1: umu-run
         let umu_outdated = status.is_umu_outdated();
@@ -1699,147 +1698,7 @@ impl SettingsPanel {
             )
             .child(umu_actions.flex_shrink_0());
 
-        // Card 2: steamrt4
-        let rt4_badge = if status.steamrt4_installed {
-            badge_up_to_date(cx, t)
-        } else {
-            badge_not_installed(cx, t)
-        };
-        let rt4_version_badge = status
-            .steamrt4_version
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
-        let mut rt4_actions = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(t.scale.space_xs());
-        if !status.steamrt4_installed {
-            rt4_actions = rt4_actions.child(
-                self.focus_button_wrap(
-                    &SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                    t,
-                    cx,
-                )
-                .child(
-                    Button::new(cx.tr("local_runtime.action_install"))
-                        .id("gp_set_local_game_steamrt4_btn")
-                        .size(ButtonSize::Sm)
-                        .tone(ButtonTone::Primary)
-                        .disabled(op_active || !steamrt_ready_deps)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.activate_local_game_row(
-                                SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                                cx,
-                            );
-                        })),
-                ),
-            );
-        } else {
-            rt4_actions = rt4_actions
-                .child(
-                    self.focus_button_wrap(
-                        &SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                        t,
-                        cx,
-                    )
-                    .child(
-                        Button::new(cx.tr("local_runtime.action_repair"))
-                            .id("gp_set_local_game_steamrt4_repair_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Secondary)
-                            .disabled(op_active || !steamrt_ready_deps)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.activate_local_game_row(
-                                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
-                                    cx,
-                                );
-                            })),
-                    ),
-                )
-                .child(
-                    self.focus_button_wrap(
-                        &SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
-                        t,
-                        cx,
-                    )
-                    .child(
-                        Button::new(cx.tr("local_runtime.action_uninstall"))
-                            .id("gp_set_local_game_steamrt4_rm_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Danger)
-                            .disabled(op_active)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.activate_local_game_row(
-                                    SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
-                                    cx,
-                                );
-                            })),
-                    ),
-                );
-        }
-        let rt4_card = div()
-            .id("gp_set_local_game_card_steamrt4")
-            .w_full()
-            .p(t.scale.space_md())
-            .rounded(t.radius.md)
-            .bg(t.colors.bg_surface)
-            .border_1()
-            .border_color(t.colors.border_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xxs())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(t.scale.space_xs())
-                            .child(
-                                div()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .child(SteamRtVariant::SteamRt4.folder_name()),
-                            )
-                            .child(rt4_badge)
-                            .when_some(rt4_version_badge, |el, ver| {
-                                el.child(badge_pill(ver, t.colors.text_secondary, None, t))
-                            })
-                            .when_some(
-                                status.steamrt4_download_size_bytes.filter(|&s| s > 0),
-                                |el, sz| {
-                                    el.child(badge_pill(
-                                        format_bytes_compact(sz),
-                                        t.colors.text_secondary,
-                                        Some("icons/download.svg"),
-                                        t,
-                                    ))
-                                },
-                            ),
-                    )
-                    .when(!steamrt_ready_deps, |el| {
-                        el.child(
-                            div()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.warning)
-                                .child(cx.tr("local_runtime.steamrt_requires_umu")),
-                        )
-                    }),
-            )
-            .child(rt4_actions.flex_shrink_0());
-
-        // Card 3: Default Proton (SelectDropdown)
+        // Card 2: Default Proton (SelectDropdown)
         let installed_count = status.installed_protons.len();
         let proton_count_badge = badge_pill(
             format!("{} {}", installed_count, cx.tr("local_runtime.action_installed")),
@@ -1889,11 +1748,6 @@ impl SettingsPanel {
 
         let umu_confirm =
             self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Umu, t, cx);
-        let rt4_confirm = self.render_inline_uninstall_confirm(
-            &LocalGameUninstallPrompt::SteamRt(SteamRtVariant::SteamRt4),
-            t,
-            cx,
-        );
 
         div()
             .w_full()
@@ -1902,8 +1756,6 @@ impl SettingsPanel {
             .gap(t.scale.space_sm())
             .child(umu_card)
             .when_some(umu_confirm, |el, confirm| el.child(confirm))
-            .child(rt4_card)
-            .when_some(rt4_confirm, |el, confirm| el.child(confirm))
             .child(proton_card)
             .into_any_element()
     }
@@ -2542,6 +2394,146 @@ impl SettingsPanel {
         let op_active = is_op_active(&overview.op_state);
         let steamrt_ready_deps = status.has_python3 && status.umu_installed;
 
+        let rt4_badge = if status.steamrt4_installed {
+            badge_up_to_date(cx, t)
+        } else {
+            badge_not_installed(cx, t)
+        };
+        let rt4_version_badge = status
+            .steamrt4_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let mut rt4_actions = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(t.scale.space_xs());
+        if !status.steamrt4_installed {
+            rt4_actions = rt4_actions.child(
+                self.focus_button_wrap(
+                    &SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
+                    t,
+                    cx,
+                )
+                .child(
+                    Button::new(cx.tr("local_runtime.action_install"))
+                        .id("gp_set_local_game_steamrt4_btn")
+                        .size(ButtonSize::Sm)
+                        .tone(ButtonTone::Primary)
+                        .disabled(op_active || !steamrt_ready_deps)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.activate_local_game_row(
+                                SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
+                                cx,
+                            );
+                        })),
+                ),
+            );
+        } else {
+            rt4_actions = rt4_actions
+                .child(
+                    self.focus_button_wrap(
+                        &SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
+                        t,
+                        cx,
+                    )
+                    .child(
+                        Button::new(cx.tr("local_runtime.action_repair"))
+                            .id("gp_set_local_game_steamrt4_repair_btn")
+                            .size(ButtonSize::Sm)
+                            .tone(ButtonTone::Secondary)
+                            .disabled(op_active || !steamrt_ready_deps)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.activate_local_game_row(
+                                    SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4),
+                                    cx,
+                                );
+                            })),
+                    ),
+                )
+                .child(
+                    self.focus_button_wrap(
+                        &SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
+                        t,
+                        cx,
+                    )
+                    .child(
+                        Button::new(cx.tr("local_runtime.action_uninstall"))
+                            .id("gp_set_local_game_steamrt4_rm_btn")
+                            .size(ButtonSize::Sm)
+                            .tone(ButtonTone::Danger)
+                            .disabled(op_active)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.activate_local_game_row(
+                                    SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4),
+                                    cx,
+                                );
+                            })),
+                    ),
+                );
+        }
+        let rt4_card = div()
+            .id("gp_set_local_game_card_steamrt4")
+            .w_full()
+            .p(t.scale.space_md())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child(SteamRtVariant::SteamRt4.folder_name()),
+                            )
+                            .child(rt4_badge)
+                            .when_some(rt4_version_badge, |el, ver| {
+                                el.child(badge_pill(ver, t.colors.text_secondary, None, t))
+                            })
+                            .when_some(
+                                status.steamrt4_download_size_bytes.filter(|&s| s > 0),
+                                |el, sz| {
+                                    el.child(badge_pill(
+                                        format_bytes_compact(sz),
+                                        t.colors.text_secondary,
+                                        Some("icons/download.svg"),
+                                        t,
+                                    ))
+                                },
+                            ),
+                    )
+                    .when(!steamrt_ready_deps, |el| {
+                        el.child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.warning)
+                                .child(cx.tr("local_runtime.steamrt_requires_umu")),
+                        )
+                    }),
+            )
+            .child(rt4_actions.flex_shrink_0())
+            .into_any_element();
+
         let card = self
             .row_container(
                 "gp_set_local_game_steamrt3",
@@ -2710,7 +2702,15 @@ impl SettingsPanel {
             )
             .into_any_element();
 
-        let mut out = vec![card];
+        let mut out = vec![rt4_card];
+        if let Some(confirm) = self.render_inline_uninstall_confirm(
+            &LocalGameUninstallPrompt::SteamRt(SteamRtVariant::SteamRt4),
+            t,
+            cx,
+        ) {
+            out.push(confirm);
+        }
+        out.push(card);
         if let Some(confirm) = self.render_inline_uninstall_confirm(
             &LocalGameUninstallPrompt::SteamRt(SteamRtVariant::SteamRt3),
             t,

@@ -738,12 +738,25 @@ impl GameSettingsModal {
             dd.close(cx);
         });
 
-        let steamrt_idx = match lr.steamrt {
-            None => 0,
-            Some(dolphin_domain::SteamRtVariant::SteamRt4) => 1,
-            Some(dolphin_domain::SteamRtVariant::SteamRt3) => 2,
-        };
+        let status = &self.session.read(cx).local_runtime.status;
+        let mut steamrt_items: Vec<Option<dolphin_domain::SteamRtVariant>> = vec![None];
+        if status.steamrt4_installed {
+            steamrt_items.push(Some(dolphin_domain::SteamRtVariant::SteamRt4));
+        }
+        if status.steamrt3_installed {
+            steamrt_items.push(Some(dolphin_domain::SteamRtVariant::SteamRt3));
+        }
+        let steamrt_idx = steamrt_items
+            .iter()
+            .position(|opt| opt == &lr.steamrt)
+            .unwrap_or(0);
         self.local_steamrt_dropdown.update(cx, |dd, cx| {
+            if dd.items != steamrt_items {
+                dd.items = steamrt_items;
+                dd.highlighted_index = dd
+                    .highlighted_index
+                    .min(dd.items.len().saturating_sub(1));
+            }
             dd.set_selected_index(Some(steamrt_idx), cx);
             dd.close(cx);
         });
