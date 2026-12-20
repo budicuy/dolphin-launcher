@@ -1578,9 +1578,46 @@ impl SettingsPanel {
             .focused_row
             .as_ref()
             .and_then(|r| rows.iter().position(|item| item == r))
-            .unwrap_or(0) as isize;
+            .unwrap_or(0);
         let max_idx = (rows.len() - 1) as isize;
-        let next_idx = (current_idx + delta).clamp(0, max_idx) as usize;
+        let current_row = &rows[current_idx];
+        let next_idx = if delta > 0 {
+            let group_end = self
+                .local_game_horizontal_group(current_row, cx)
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .filter_map(|g| rows.iter().position(|r| r == g))
+                        .max()
+                })
+                .unwrap_or(current_idx);
+            (group_end as isize + delta).clamp(0, max_idx) as usize
+        } else if delta < 0 {
+            let group_start = self
+                .local_game_horizontal_group(current_row, cx)
+                .and_then(|group| {
+                    group
+                        .iter()
+                        .filter_map(|g| rows.iter().position(|r| r == g))
+                        .min()
+                })
+                .unwrap_or(current_idx);
+            let raw_prev = (group_start as isize + delta).clamp(0, max_idx) as usize;
+            if raw_prev < group_start {
+                self.local_game_horizontal_group(&rows[raw_prev], cx)
+                    .and_then(|group| {
+                        group
+                            .iter()
+                            .filter_map(|g| rows.iter().position(|r| r == g))
+                            .min()
+                    })
+                    .unwrap_or(raw_prev)
+            } else {
+                raw_prev
+            }
+        } else {
+            current_idx
+        };
         let next = rows[next_idx].clone();
         self.focused_row = Some(next.clone());
         self.pending_scroll_to_focus = true;

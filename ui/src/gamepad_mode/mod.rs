@@ -649,13 +649,66 @@ impl GamepadShell {
         false
     }
 
+    pub(crate) fn has_focused_open_embedded_dropdown(&self, window: &Window, cx: &App) -> bool {
+        if self.controller.surface() == GamepadSurface::Detail
+            && self.controller.active_detail_tab() != GamepadDetailTab::Overview
+        {
+            let gs = self.game_settings_modal.read(cx);
+            for focused_open in [
+                {
+                    let dd = gs.shader_cache_size_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = gs.graphics_api_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = gs.local_proton_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = gs.local_steamrt_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+            ] {
+                if focused_open {
+                    return true;
+                }
+            }
+        }
+        let hud = self.global_hud.read(cx);
+        if matches!(hud.active_drawer(), Some(GlobalDrawer::Settings)) {
+            let panel = hud.settings_panel().read(cx);
+            for focused_open in [
+                {
+                    let dd = panel.language_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = panel.local_game_default_proton_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+                {
+                    let dd = panel.local_game_default_steamrt_dropdown().read(cx);
+                    dd.is_open() && dd.focus_handle(cx).is_focused(window)
+                },
+            ] {
+                if focused_open {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     pub(crate) fn handle_key_down_from_root(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.is_editing_any_text(cx) || self.has_open_embedded_dropdown(cx) {
+        if self.is_editing_any_text(cx) || self.has_focused_open_embedded_dropdown(window, cx) {
             return;
         }
         if !self.focus_handle.contains_focused(window, cx) {
@@ -1993,8 +2046,8 @@ impl GamepadShell {
         let library_capturing = self.controller.surface() == GamepadSurface::LibraryOverlay
             && self.library_view.read(cx).is_capturing_back(window, cx);
         let is_editing = self.is_editing_any_text(cx) || library_capturing;
-        let dropdown_open = self.has_open_embedded_dropdown(cx);
-        if (is_editing || dropdown_open) && key != "escape" {
+        let dropdown_focused = self.has_focused_open_embedded_dropdown(window, cx);
+        if (is_editing || dropdown_focused) && key != "escape" {
             return;
         }
         if key != "escape" && !self.focus_handle.contains_focused(window, cx) {

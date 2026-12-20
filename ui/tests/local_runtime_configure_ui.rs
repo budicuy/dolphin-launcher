@@ -944,6 +944,59 @@ fn default_proton_and_steamrt_dropdown_with_download_and_2d_left_right_nav() {
                         Some(&SettingsRow::LocalGameDefaultProtonDownload)
                     );
 
+                    // Verify Up/Down skips horizontal groups (tabs & sub-tabs) cleanly.
+                    panel.activate_local_game_row(
+                        SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds),
+                        cx,
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Down),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameProtonTab(ProtonVariant::Ge))
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Right),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameProtonTab(ProtonVariant::CachyOs))
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Down),
+                        window,
+                        cx
+                    ));
+                    // Should jump past all 4 Proton sub-tabs straight to the first release row.
+                    assert!(matches!(
+                        panel.focused_row_for_test(),
+                        Some(SettingsRow::LocalGameInstallProton(_, _))
+                            | Some(SettingsRow::LocalGameRemoveProton(_))
+                    ));
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Up),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameProtonTab(ProtonVariant::Ge))
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Up),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds))
+                    );
+
                     let _ = gpui::Render::render(panel, window, cx);
                     cx.quit();
                 })
