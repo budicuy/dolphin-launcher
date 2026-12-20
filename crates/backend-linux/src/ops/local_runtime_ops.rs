@@ -570,7 +570,29 @@ pub(crate) async fn launch_local_game(
         cmd.stderr(Stdio::piped());
     }
 
+    // Track active runtime BEFORE spawning so remove_proton/remove_steamrt cannot race
+    // during the `Launching` window. Removed explicitly on spawn error and by
+    // `launch_reset_guard` when state transitions back to `Idle`.
+    {
+        let mut active = inner
+            .active_local_runtimes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        active.insert(
+            inst.id.clone(),
+            ActiveLocalRuntime {
+                proton_folder,
+                steamrt: resolved_steamrt,
+            },
+        );
+    }
+
     let mut child = cmd.spawn().map_err(|e| {
+        inner
+            .active_local_runtimes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&inst.id);
         inner.emit(BackendEvent::error_toast(
             "Failed to spawn local game process",
             e.to_string(),
@@ -588,20 +610,6 @@ pub(crate) async fn launch_local_game(
         tracked_child_exe: None,
     };
     info.save_to_file(&session_file);
-
-    {
-        let mut active = inner
-            .active_local_runtimes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        active.insert(
-            inst.id.clone(),
-            ActiveLocalRuntime {
-                proton_folder,
-                steamrt: resolved_steamrt,
-            },
-        );
-    }
 
     inner.set_install_running_state(&inst.id, RunningState::Running);
 
@@ -1038,6 +1046,7 @@ impl LinuxBackend {
                     "Cannot remove '{safe_name}' while a running local game is using it."
                 )));
             }
+            let _guard = acquire_op_guard(&inner)?;
             let paths = local_runtime_paths(&inner.config.dirs);
             let target = paths.compat_dir.join(&safe_name);
             if target.parent() != Some(paths.compat_dir.as_path()) {
