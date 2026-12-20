@@ -4749,12 +4749,17 @@ impl SettingsPanel {
                             )
                     };
                     div()
-                        .py(gpui::px(2.0))
+                        .pt(t.scale.space_xs())
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_x(t.scale.space_md())
-                        .gap_y(t.scale.space_xxs())
+                        .flex_col()
+                        .gap(t.scale.space_xs())
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("settings.hud_beta_shortcut_heading")),
+                        )
                         .child(shortcut_item(
                             "INSERT",
                             cx.tr("settings.hud_beta_shortcut_open"),
@@ -4764,12 +4769,6 @@ impl SettingsPanel {
                             cx.tr("settings.hud_beta_shortcut_toggle"),
                         ))
                 })
-                .child(
-                    div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_secondary)
-                        .child(cx.tr("settings.hud_beta_sensor_note")),
-                )
                 .into_any_element(),
         );
 
