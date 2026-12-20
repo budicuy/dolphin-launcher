@@ -261,6 +261,7 @@ impl GameSettingsModal {
             self.ctrl.active_shader_cache_size_gb,
         );
         patch.enable_dolphin_hud = Some(self.dolphin_hud_toggle.read(cx).checked);
+        patch.enable_wayland = Some(self.enable_wayland_toggle.read(cx).checked);
         let appearance_patch = super::tabs::appearance_tab::build_appearance_patch(
             &self.appearance_initial_display_name,
             self.appearance_display_name_input.read(cx).text(),
@@ -762,16 +763,11 @@ impl GameSettingsModal {
         });
 
         self.last_synced_local_toggles = (
-            lr.enable_wayland,
             lr.prefer_sdl,
             lr.use_wow64,
             lr.enable_anticheat,
             lr.enable_voices,
         );
-        self.local_wayland_toggle.update(cx, |t, cx| {
-            t.checked = lr.enable_wayland;
-            cx.notify();
-        });
         self.local_sdl_toggle.update(cx, |t, cx| {
             t.checked = lr.prefer_sdl;
             cx.notify();
@@ -847,7 +843,6 @@ impl GameSettingsModal {
         let prev = self.active_local_runtime_settings(cx);
         let next_for_patch = next.clone();
         self.last_synced_local_toggles = (
-            next.enable_wayland,
             next.prefer_sdl,
             next.use_wow64,
             next.enable_anticheat,
@@ -916,6 +911,10 @@ impl GameSettingsModal {
         .detach();
     }
 
+    pub(crate) fn restore_modal_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
     pub(crate) fn open_local_prefix_dir(&self, cx: &App) {
         let lr = self.active_local_runtime_settings(cx);
         let path = lr
@@ -953,6 +952,7 @@ impl GameSettingsModal {
                 if dolphin_domain::supports_graphics_api_switch(&game_id) {
                     rows.push(vec![SettingsFocusTarget::GraphicsApiDropdown]);
                 }
+                rows.push(vec![SettingsFocusTarget::EnableWayland]);
                 rows.push(vec![SettingsFocusTarget::LaunchArgs]);
                 rows.push(vec![SettingsFocusTarget::EnvVars]);
             }
@@ -970,7 +970,6 @@ impl GameSettingsModal {
                     SettingsFocusTarget::LocalRuntimePrefixReset,
                     SettingsFocusTarget::LocalRuntimePrefixOpen,
                 ]);
-                rows.push(vec![SettingsFocusTarget::LocalRuntimeWayland]);
                 rows.push(vec![SettingsFocusTarget::LocalRuntimeSdl]);
                 rows.push(vec![SettingsFocusTarget::LocalRuntimeWow64]);
                 rows.push(vec![SettingsFocusTarget::LocalRuntimeAnticheat]);
@@ -1751,8 +1750,8 @@ impl GameSettingsModal {
             SettingsFocusTarget::LocalRuntimePrefixOpen => {
                 self.open_local_prefix_dir(cx);
             }
-            SettingsFocusTarget::LocalRuntimeWayland => {
-                self.local_wayland_toggle.update(cx, |t, cx| {
+            SettingsFocusTarget::EnableWayland => {
+                self.enable_wayland_toggle.update(cx, |t, cx| {
                     t.toggle(window, cx);
                 });
             }

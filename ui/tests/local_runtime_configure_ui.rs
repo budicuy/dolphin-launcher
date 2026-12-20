@@ -553,13 +553,24 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                         );
                         assert_eq!(p.local_game_tab(), LocalGameTab::LegacySteamRt3);
                         let rows = p.focus_rows(cx);
+                        let proton_idx = rows
+                            .iter()
+                            .position(|r| r == &SettingsRow::LocalGameDefaultProton)
+                            .expect("LocalGameDefaultProton row");
+                        let steamrt_idx = rows
+                            .iter()
+                            .position(|r| r == &SettingsRow::LocalGameDefaultSteamRt)
+                            .expect("LocalGameDefaultSteamRt row");
+                        assert_eq!(steamrt_idx, proton_idx + 1);
+                        assert!(rows.contains(&SettingsRow::LocalGameSteamRtAction(
+                            SteamRtVariant::SteamRt4
+                        )));
                         assert!(rows.contains(&SettingsRow::LocalGameSteamRtAction(
                             SteamRtVariant::SteamRt3
                         )));
                         assert!(rows.contains(&SettingsRow::LocalGameSteamRtRemove(
                             SteamRtVariant::SteamRt3
                         )));
-                        assert!(rows.contains(&SettingsRow::LocalGameDefaultSteamRt));
                     });
                     cx.quit();
                 });
@@ -787,6 +798,90 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                         };
                         cx.notify();
                     });
+                    let _ = gpui::Render::render(panel, window, cx);
+                    cx.quit();
+                })
+                .unwrap();
+            })
+            .detach();
+        });
+}
+
+
+#[test]
+fn default_steamrt_under_default_proton_and_empty_state_download_switches_tab() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            let mut ov = sample_ready_overview(4);
+            ov.status.installed_protons.clear();
+            ov.status.steamrt4_installed = false;
+            ov.status.steamrt3_installed = false;
+            ov.status.recompute_readiness();
+            let backend = Arc::new(MockLocalRuntimeBackend::new(ov.clone()));
+
+            cx.spawn(async move |cx| {
+                let win = cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let lib = cx.new(|_| LibraryEntity::new());
+                    let sess = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ov);
+                        s
+                    });
+                    let backend_w = backend.clone();
+                    let win = cx
+                        .open_window(test_window_options(), |_w, cx| {
+                            cx.new(|cx| SettingsPanel::new(backend_w, lib, sess, cx))
+                        })
+                        .expect("open SettingsPanel window");
+                    win.update(cx, |p, _, cx| p.focus_local_game(cx))
+                        .expect("focus local game");
+                    win
+                });
+
+                win.update(cx, |panel, window, cx| {
+                    let rows = panel.focus_rows(cx);
+                    let proton_idx = rows
+                        .iter()
+                        .position(|r| r == &SettingsRow::LocalGameDefaultProton)
+                        .expect("LocalGameDefaultProton row");
+                    let steamrt_idx = rows
+                        .iter()
+                        .position(|r| r == &SettingsRow::LocalGameDefaultSteamRt)
+                        .expect("LocalGameDefaultSteamRt row");
+                    let first_tab_idx = rows
+                        .iter()
+                        .position(|r| {
+                            r == &SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds)
+                        })
+                        .expect("ProtonBuilds tab row");
+                    assert_eq!(steamrt_idx, proton_idx + 1);
+                    assert_eq!(first_tab_idx, steamrt_idx + 1);
+
+                    // From Add-ons tab, empty-state Download on Default Proton switches to ProtonBuilds.
+                    panel.set_local_game_tab(LocalGameTab::Addons, cx);
+                    assert_eq!(panel.local_game_tab(), LocalGameTab::Addons);
+                    panel.activate_local_game_row(SettingsRow::LocalGameDefaultProton, cx);
+                    assert_eq!(panel.local_game_tab(), LocalGameTab::ProtonBuilds);
+                    assert!(!panel.local_game_default_proton_dropdown().read(cx).is_open());
+
+                    // From Add-ons tab, empty-state Download on Default SteamRT switches to LegacySteamRt3.
+                    panel.set_local_game_tab(LocalGameTab::Addons, cx);
+                    panel.activate_local_game_row(SettingsRow::LocalGameDefaultSteamRt, cx);
+                    assert_eq!(panel.local_game_tab(), LocalGameTab::LegacySteamRt3);
+                    assert!(!panel.local_game_default_steamrt_dropdown().read(cx).is_open());
+
+                    // DefaultSteamRt must appear only once (above tabs, not inside LegacySteamRt3 tab).
+                    let rt_rows = panel.focus_rows(cx);
+                    let count = rt_rows
+                        .iter()
+                        .filter(|r| *r == &SettingsRow::LocalGameDefaultSteamRt)
+                        .count();
+                    assert_eq!(count, 1);
+
                     let _ = gpui::Render::render(panel, window, cx);
                     cx.quit();
                 })

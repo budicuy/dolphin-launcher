@@ -135,7 +135,7 @@ fn compat_tab_excludes_local_runtime_for_both_catalog_and_local_games() {
                             assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeProtonDropdown));
                             assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeSteamRtDropdown));
                             assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimePrefixBrowse));
-                            assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeWayland));
+                            assert!(!targets.contains(&SettingsFocusTarget::EnableWayland));
                             assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeSdl));
                             assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeWow64));
                             assert!(!targets.contains(&SettingsFocusTarget::LocalRuntimeAnticheat));
@@ -277,7 +277,7 @@ fn local_runtime_tab_renders_dropdowns_full_prefix_path_and_toggle_switches() {
                         );
 
                         // Anti-cheat toggle disabled when !anticheat_installed; voices enabled when installed.
-                        assert!(!m.local_wayland_toggle().read(cx).disabled);
+                        assert!(!m.enable_wayland_toggle().read(cx).disabled);
                         assert!(!m.local_sdl_toggle().read(cx).disabled);
                         assert!(!m.local_wow64_toggle().read(cx).disabled);
                         assert!(m.local_anticheat_toggle().read(cx).disabled);
@@ -344,6 +344,141 @@ fn switching_from_local_to_catalog_falls_back_off_local_runtime_tab() {
                         // Attempting set_active_tab(LocalRuntime) on catalog also falls back cleanly.
                         m.set_active_tab(GameSettingTab::LocalRuntime, cx);
                         assert_eq!(m.active_tab(), GameSettingTab::Launch);
+                    });
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn enable_wayland_lives_in_launch_tab_for_all_games_and_not_local_runtime() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let nav = cx.new(|_| NavigationEntity::new());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ready_overview_with_protons(true, true));
+                        s
+                    });
+                    let library = cx.new(|_| {
+                        let mut l = LibraryEntity::new();
+                        seed_games(&mut l);
+                        if let Some(s) = l.settings.get_mut("catalog-1") {
+                            s.enable_wayland = true;
+                        }
+                        if let Some(s) = l.settings.get_mut("local-1") {
+                            s.enable_wayland = false;
+                        }
+                        l
+                    });
+
+                    let modal = cx.new(|cx| {
+                        GameSettingsModal::new(
+                            backend.clone(),
+                            nav.clone(),
+                            session.clone(),
+                            library.clone(),
+                            cx,
+                        )
+                    });
+
+                    modal.update(cx, |m, cx| {
+                        // Catalog game: EnableWayland is in Launch tab and synced from InstallSettings.
+                        m.sync_for_install("catalog-1", GameSettingTab::Launch, cx);
+                        assert!(m.enable_wayland_toggle().read(cx).checked);
+                        assert!(
+                            m.focus_targets_for_active_tab(cx)
+                                .contains(&SettingsFocusTarget::EnableWayland)
+                        );
+
+                        // Local game: EnableWayland is in Launch tab and synced from InstallSettings.
+                        m.sync_for_install("local-1", GameSettingTab::Launch, cx);
+                        assert!(!m.enable_wayland_toggle().read(cx).checked);
+                        assert!(
+                            m.focus_targets_for_active_tab(cx)
+                                .contains(&SettingsFocusTarget::EnableWayland)
+                        );
+
+                        // Local game LOCAL RUNTIME tab excludes EnableWayland and keeps exact remaining rows.
+                        m.sync_for_install("local-1", GameSettingTab::LocalRuntime, cx);
+                        let lr_targets = m.focus_targets_for_active_tab(cx);
+                        assert!(!lr_targets.contains(&SettingsFocusTarget::EnableWayland));
+                        assert_eq!(
+                            lr_targets,
+                            vec![
+                                SettingsFocusTarget::Tab(GameSettingTab::LocalRuntime),
+                                SettingsFocusTarget::LocalRuntimeProtonDropdown,
+                                SettingsFocusTarget::LocalRuntimeSteamRtDropdown,
+                                SettingsFocusTarget::LocalRuntimePrefixBrowse,
+                                SettingsFocusTarget::LocalRuntimePrefixReset,
+                                SettingsFocusTarget::LocalRuntimePrefixOpen,
+                                SettingsFocusTarget::LocalRuntimeSdl,
+                                SettingsFocusTarget::LocalRuntimeWow64,
+                                SettingsFocusTarget::LocalRuntimeAnticheat,
+                                SettingsFocusTarget::LocalRuntimeVoices,
+                                SettingsFocusTarget::Close,
+                            ]
+                        );
+                    });
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn uninstall_tab_hides_delete_game_files_for_local_games_and_keeps_isolated_prefix_toggle() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let nav = cx.new(|_| NavigationEntity::new());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ready_overview_with_protons(true, true));
+                        s
+                    });
+                    let library = cx.new(|_| {
+                        let mut l = LibraryEntity::new();
+                        seed_games(&mut l);
+                        l
+                    });
+
+                    let modal = cx.new(|cx| {
+                        GameSettingsModal::new(
+                            backend.clone(),
+                            nav.clone(),
+                            session.clone(),
+                            library.clone(),
+                            cx,
+                        )
+                    });
+
+                    modal.update(cx, |m, cx| {
+                        m.sync_for_install("local-1", GameSettingTab::Uninstall, cx);
+                        let local_targets = m.focus_targets_for_active_tab(cx);
+                        assert!(!local_targets.contains(&SettingsFocusTarget::DeleteGameFiles));
+                        assert!(local_targets.contains(&SettingsFocusTarget::DeletePrefix));
+                        assert!(local_targets.contains(&SettingsFocusTarget::AckToggle));
+                        assert!(local_targets.contains(&SettingsFocusTarget::ConfirmUninstall));
+
+                        m.sync_for_install("catalog-1", GameSettingTab::Uninstall, cx);
+                        let catalog_targets = m.focus_targets_for_active_tab(cx);
+                        assert!(catalog_targets.contains(&SettingsFocusTarget::DeleteGameFiles));
+                        assert!(catalog_targets.contains(&SettingsFocusTarget::DeletePrefix));
                     });
                     cx.quit();
                 });

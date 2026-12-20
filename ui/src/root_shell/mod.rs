@@ -139,6 +139,7 @@ pub struct RootShell {
     gamepad_task: Option<Task<()>>,
     displayed_gamepad_mode: bool,
     last_displayed_gamepad_mode: bool,
+    was_window_active: bool,
     video_transitions_enabled: bool,
     video_overlay: VideoOverlayHost,
     active_resize_edge: Option<ResizeEdge>,
@@ -666,6 +667,7 @@ impl RootShell {
             gamepad_task: None,
             displayed_gamepad_mode,
             last_displayed_gamepad_mode: displayed_gamepad_mode,
+            was_window_active: true,
             video_transitions_enabled,
             video_overlay,
             active_resize_edge: None,
@@ -1300,6 +1302,24 @@ impl RootShell {
         )
     }
 
+    fn has_stale_settings_dropdown_focus(&self, window: &Window, cx: &App) -> bool {
+        if self.global_hud.read(cx).is_drawer_open() {
+            return false;
+        }
+        let panel = self.global_hud.read(cx).settings_panel().read(cx);
+        panel.language_dropdown().read(cx).focus_handle.is_focused(window)
+            || panel
+                .local_game_default_proton_dropdown()
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
+            || panel
+                .local_game_default_steamrt_dropdown()
+                .read(cx)
+                .focus_handle
+                .is_focused(window)
+    }
+
     fn focus_active_overlay(
         &self,
         overlay: &ActiveOverlay,
@@ -1535,12 +1555,17 @@ impl Render for RootShell {
         let mode_switched = self.displayed_gamepad_mode != self.last_displayed_gamepad_mode;
         self.last_displayed_gamepad_mode = self.displayed_gamepad_mode;
 
+        let window_active = window.is_window_active();
+        let window_reactivated = !self.was_window_active && window_active;
+        self.was_window_active = window_active;
+
         let stale_input_focus = self
             .global_hud
             .read(cx)
             .stale_input_focus_handles(cx)
             .into_iter()
-            .any(|h| h.is_focused(window));
+            .any(|h| h.is_focused(window))
+            || self.has_stale_settings_dropdown_focus(window, cx);
         let stale_setup_focus = self
             .setup_screen
             .read(cx)
@@ -1553,12 +1578,24 @@ impl Render for RootShell {
             && current_overlay == ActiveOverlay::None
             && !self.global_hud.read(cx).is_drawer_open()
             && !self.focus_handle.contains_focused(window, cx);
+        let reactivated_without_overlay_focus = window_reactivated
+            && match &current_overlay {
+                ActiveOverlay::None if self.displayed_gamepad_mode => {
+                    let shell = self.gamepad_shell.read(cx);
+                    !shell.focus_handle(cx).contains_focused(window, cx)
+                        && !shell.is_editing_any_text(cx)
+                        && !shell.has_open_embedded_dropdown(cx)
+                }
+                ActiveOverlay::None => !self.focus_handle.contains_focused(window, cx),
+                _ => window.focused(cx).is_none(),
+            };
         if mode_switched
             || current_overlay != self.last_active_overlay
             || stale_input_focus
             || stale_setup_focus
             || transfer_to_gamepad
             || transfer_to_classic
+            || reactivated_without_overlay_focus
             || window.focused(cx).is_none()
         {
             self.last_active_overlay = current_overlay.clone();
@@ -1709,6 +1746,25 @@ impl Render for RootShell {
                                 }
                             });
                         }
+                    }
+                    return;
+                }
+
+                // In Gamepad Mode, `GlobalHud` is a sibling of `GamepadShell`.
+                // If an unhandled non-escape key bubbles up while a drawer is open (for example
+                // after clicking a closed dropdown or button inside `SettingsPanel`), hand it
+                // back to `GamepadShell` so keyboard navigation never stalls.
+                if this.is_gamepad_mode_ui(cx) {
+                    if !is_gamepad_top_modal(this.navigation.read(cx))
+                        && this.global_hud.read(cx).is_drawer_open()
+                        && !this
+                            .gamepad_shell
+                            .read(cx)
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                    {
+                        this.gamepad_shell
+                            .update(cx, |g, cx| g.handle_key_down_from_root(event, window, cx));
                     }
                     return;
                 }

@@ -15,7 +15,7 @@ impl GameSettingsModal {
     pub(crate) fn render_launch_tab(
         &mut self,
         t: &DesignTokens,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let game_id = {
@@ -165,6 +165,52 @@ impl GameSettingsModal {
 
             container = container.child(api_card);
         }
+
+        container = container.child(
+            div()
+                .p(t.scale.space_md())
+                .bg(t.colors.bg_surface)
+                .border_1()
+                .border_color(t.colors.border_subtle)
+                .rounded(t.radius.md)
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(t.scale.space_md())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(t.scale.space_xxs())
+                        .child(
+                            div()
+                                .text_size(t.typography.body())
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.colors.text_primary)
+                                .child(cx.tr("local_runtime.game_wayland_label")),
+                        )
+                        .child(
+                            div()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_muted)
+                                .child(cx.tr("local_runtime.game_wayland_desc")),
+                        ),
+                )
+                .child(self.gamepad_focus_ring(
+                    SettingsFocusTarget::EnableWayland,
+                    t,
+                    cx,
+                    focusable_toggle(
+                        "gs_enable_wayland_toggle",
+                        &self.enable_wayland_toggle_focus,
+                        self.enable_wayland_toggle.clone(),
+                        window,
+                        cx,
+                    ),
+                )),
+        );
 
         container.child(
             div()
@@ -694,8 +740,9 @@ impl GameSettingsModal {
                                                     .id("gs_local_rt_prefix_browse_btn")
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(|this, _, window, cx| {
                                                         this.browse_local_prefix_dir(cx);
+                                                        this.restore_modal_focus(window, cx);
                                                     })),
                                             ))
                                             .child(self.gamepad_focus_ring(
@@ -706,11 +753,12 @@ impl GameSettingsModal {
                                                     .id("gs_local_rt_prefix_reset_btn")
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(|this, _, window, cx| {
                                                         let mut next =
                                                             this.active_local_runtime_settings(cx);
                                                         next.prefix_path = None;
                                                         this.save_local_runtime_setting(next, cx);
+                                                        this.restore_modal_focus(window, cx);
                                                     })),
                                             ))
                                             .child(self.gamepad_focus_ring(
@@ -721,8 +769,9 @@ impl GameSettingsModal {
                                                     .id("gs_local_rt_prefix_open_btn")
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_click(cx.listener(|this, _, window, cx| {
                                                         this.open_local_prefix_dir(cx);
+                                                        this.restore_modal_focus(window, cx);
                                                     })),
                                             )),
                                     ),
@@ -730,19 +779,6 @@ impl GameSettingsModal {
                     )
                     .child(divider())
                     // 4. Real ToggleSwitches
-                    .child(switch_row(
-                        "gs_local_rt_wayland_toggle",
-                        SettingsFocusTarget::LocalRuntimeWayland,
-                        &self.local_wayland_toggle_focus,
-                        self.local_wayland_toggle.clone(),
-                        cx.tr("local_runtime.game_wayland_label"),
-                        cx.tr("local_runtime.game_wayland_desc").to_string(),
-                        false,
-                        self,
-                        window,
-                        cx,
-                    ))
-                    .child(divider())
                     .child(switch_row(
                         "gs_local_rt_sdl_toggle",
                         SettingsFocusTarget::LocalRuntimeSdl,

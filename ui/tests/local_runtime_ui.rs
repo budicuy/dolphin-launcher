@@ -19,8 +19,8 @@ use dolphin_ui::entities::{
 use dolphin_ui::gamepad::GamepadInputMode;
 use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory, SettingsFocusZone};
 use dolphin_ui::popups::local_runtime_required::{
-    WIZARD_MAX_PROTON_RELEASES, WizardStep, can_advance_from, initial_step_for_status,
-    is_step_complete, is_step_unlocked, visible_proton_releases,
+    WIZARD_MAX_PROTON_RELEASES, WizardFocusItem, WizardStep, can_advance_from,
+    initial_step_for_status, is_step_complete, is_step_unlocked, visible_proton_releases,
 };
 use dolphin_ui::popups::{
     GameSettingsModal, LocalRuntimeRequiredModal, open_add_local_game_or_gate,
@@ -566,6 +566,120 @@ fn game_settings_local_runtime_controls_only_appear_for_local_games() {
                         let _ = modal.render(window, cx);
                     })
                     .expect("update game settings modal");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+
+#[test]
+fn wizard_step_proton_is_single_column_scrollable_with_keyboard_nav() {
+    let src = include_str!("../src/popups/local_runtime_required.rs");
+    assert!(src.contains(".overflow_y_scroll()"));
+    assert!(src.contains(".max_h(t.scale.pixels(280.0))"));
+    assert!(src.contains(".track_scroll(&self.proton_scroll_handle)"));
+
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let nav = cx.new(|_| {
+                        let mut n = NavigationEntity::new();
+                        n.open_popup(ActivePopup::LocalRuntimeRequired);
+                        n
+                    });
+
+                    let mut overview = ready_overview();
+                    overview.releases.insert(
+                        ProtonVariant::Ge,
+                        ReleaseCatalogState {
+                            entries: mock_proton_releases(12),
+                            ..Default::default()
+                        },
+                    );
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(overview);
+                        s
+                    });
+                    let nav_w = nav.clone();
+                    let session_w = session.clone();
+                    let window = cx
+                        .open_window(test_window_options(), move |_, cx| {
+                            cx.new(|cx| {
+                                LocalRuntimeRequiredModal::new(backend, nav_w, session_w, cx)
+                            })
+                        })
+                        .expect("open LocalRuntimeRequiredModal window");
+
+                    window
+                        .update(cx, |modal, window, cx| {
+                            assert!(modal.set_step(WizardStep::Proton, cx));
+                            let items = modal.focus_items(cx);
+                            assert!(items.contains(&WizardFocusItem::StepTab(WizardStep::Bridge)));
+                            assert!(items.contains(&WizardFocusItem::ProtonVariantTab(
+                                ProtonVariant::Ge
+                            )));
+                            assert!(items.contains(&WizardFocusItem::ProtonReleaseRow(0)));
+                            assert!(items.contains(&WizardFocusItem::ProtonReleaseRow(7)));
+                            assert!(!items.contains(&WizardFocusItem::ProtonReleaseRow(8)));
+                            assert!(items.contains(&WizardFocusItem::FooterBack));
+                            assert!(items.contains(&WizardFocusItem::FooterPrimary));
+
+                            // Cycle from FooterPrimary -> wraps to StepTab(Bridge) -> ... -> ProtonVariantTab(Ge).
+                            modal.focus_initial(window, cx);
+                            assert_eq!(
+                                modal.focused_item(),
+                                Some(&WizardFocusItem::FooterPrimary)
+                            );
+                            for _ in 0..5 {
+                                assert!(modal.handle_gamepad_command(
+                                    GamepadCommand::Navigate(Direction::Down),
+                                    window,
+                                    cx,
+                                ));
+                            }
+                            assert_eq!(
+                                modal.focused_item(),
+                                Some(&WizardFocusItem::ProtonVariantTab(ProtonVariant::Ge))
+                            );
+
+                            // Right/Left on ProtonVariantTab switches active variant tab directly.
+                            assert!(modal.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Right),
+                                window,
+                                cx,
+                            ));
+                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::CachyOs);
+                            assert!(modal.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Left),
+                                window,
+                                cx,
+                            ));
+                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::Ge);
+
+                            // Move down past the other 3 variant tabs into ProtonReleaseRow(0).
+                            for _ in 0..4 {
+                                assert!(modal.handle_gamepad_command(
+                                    GamepadCommand::Navigate(Direction::Down),
+                                    window,
+                                    cx,
+                                ));
+                            }
+                            assert_eq!(
+                                modal.focused_item(),
+                                Some(&WizardFocusItem::ProtonReleaseRow(0))
+                            );
+                            let _ = modal.render(window, cx);
+                        })
+                        .expect("wizard proton keyboard nav");
                     cx.quit();
                 });
             })

@@ -5,9 +5,9 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-/// Upstream GitHub releases API for `Faugus/umu-launcher`.
+/// Upstream GitHub releases API for `Open-Wine-Components/umu-launcher`.
 pub const UMU_LAUNCHER_RELEASES_API: &str =
-    "https://api.github.com/repos/Faugus/umu-launcher/releases";
+    "https://api.github.com/repos/Open-Wine-Components/umu-launcher/releases";
 
 /// Upstream GitHub latest release API for `Faugus/components` (`be.tar.gz`, `eac.tar.gz`).
 pub const FAUGUS_COMPONENTS_LATEST_API: &str =
@@ -567,5 +567,17 @@ mod tests {
         status.umu_version = Some("1.4.3".into());
         status.umu_latest_version = Some("1.4.4".into());
         assert!(!status.is_umu_outdated());
+    }
+
+    #[test]
+    fn umu_launcher_releases_api_points_to_official_repo() {
+        assert_eq!(
+            UMU_LAUNCHER_RELEASES_API,
+            "https://api.github.com/repos/Open-Wine-Components/umu-launcher/releases"
+        );
+        assert_eq!(
+            FAUGUS_COMPONENTS_LATEST_API,
+            "https://api.github.com/repos/Faugus/components/releases/latest"
+        );
     }
 }

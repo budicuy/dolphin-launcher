@@ -21,8 +21,9 @@ use gpui::{
 };
 use dolphin_app_state::format_bytes;
 use dolphin_backend_api::LauncherBackend;
-use dolphin_components::{LocaleExt, ThemeExt};
+use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::tokens::DesignTokens;
+use dolphin_components::{LocaleExt, ThemeExt};
 use dolphin_domain::{
     ButtonType, GameAction, GameEntry, GameId, GameSettingTab, InstallCard, InstallId,
     QueueCommand, RunningState,
@@ -348,6 +349,7 @@ impl GamepadShell {
         owns_local_hud: bool,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus_handle = cx.focus_handle();
         let settings_panel = global_hud.read(cx).settings_panel().clone();
         let overview_scroll = ScrollHandle::new();
         let game_settings_modal = cx.new(|cx| {
@@ -362,6 +364,31 @@ impl GamepadShell {
             modal.set_external_scroll(overview_scroll.clone());
             modal
         });
+
+        let (local_proton_dd, local_steamrt_dd, graphics_api_dd, shader_cache_dd) = {
+            let gs = game_settings_modal.read(cx);
+            (
+                gs.local_proton_dropdown().clone(),
+                gs.local_steamrt_dropdown().clone(),
+                gs.graphics_api_dropdown().clone(),
+                gs.shader_cache_size_dropdown().clone(),
+            )
+        };
+        let (language_dd, default_proton_dd, default_steamrt_dd) = {
+            let panel = settings_panel.read(cx);
+            (
+                panel.language_dropdown().clone(),
+                panel.local_game_default_proton_dropdown().clone(),
+                panel.local_game_default_steamrt_dropdown().clone(),
+            )
+        };
+        Self::wire_dropdown_focus_restore(&local_proton_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&local_steamrt_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&graphics_api_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&shader_cache_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&language_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&default_proton_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&default_steamrt_dd, focus_handle.clone(), cx);
 
         let shell_weak = cx.entity().downgrade();
         let on_game_selected = Rc::new(
@@ -552,8 +579,89 @@ impl GamepadShell {
             library_anim_gen: 0,
             download_game_modal: None,
             background_stage: None,
-            focus_handle: cx.focus_handle(),
+            focus_handle,
         }
+    }
+
+    fn wire_dropdown_focus_restore<T: Clone + 'static>(
+        dropdown: &Entity<SelectDropdown<T>>,
+        shell_focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let shell_weak = cx.weak_entity();
+        let dd_focus = dropdown.read(cx).focus_handle.clone();
+        dropdown.update(cx, |dd, _| {
+            let prev_on_close = dd.on_close.clone();
+            dd.on_close = Some(Rc::new(move |window, cx| {
+                if let Some(ref prev) = prev_on_close {
+                    prev(window, cx);
+                }
+                let shell_focus = shell_focus.clone();
+                let dd_focus = dd_focus.clone();
+                let shell_weak = shell_weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let still_on_dropdown_or_none =
+                        dd_focus.is_focused(window) || window.focused(cx).is_none();
+                    if still_on_dropdown_or_none {
+                        let should_restore = shell_weak
+                            .read_with(cx, |shell, cx| {
+                                !shell.is_editing_any_text(cx)
+                                    && !shell.has_open_embedded_dropdown(cx)
+                            })
+                            .unwrap_or(false);
+                        if should_restore {
+                            shell_focus.focus(window, cx);
+                        }
+                    }
+                });
+            }));
+        });
+    }
+
+    pub(crate) fn is_editing_any_text(&self, cx: &App) -> bool {
+        self.game_settings_modal.read(cx).is_editing_text()
+            || self.global_hud.read(cx).is_editing_text(cx)
+    }
+
+    pub(crate) fn has_open_embedded_dropdown(&self, cx: &App) -> bool {
+        if self.controller.surface() == GamepadSurface::Detail
+            && self.controller.active_detail_tab() != GamepadDetailTab::Overview
+        {
+            let gs = self.game_settings_modal.read(cx);
+            if gs.shader_cache_size_dropdown().read(cx).is_open()
+                || gs.graphics_api_dropdown().read(cx).is_open()
+                || gs.local_proton_dropdown().read(cx).is_open()
+                || gs.local_steamrt_dropdown().read(cx).is_open()
+            {
+                return true;
+            }
+        }
+        let hud = self.global_hud.read(cx);
+        if matches!(hud.active_drawer(), Some(GlobalDrawer::Settings)) {
+            let panel = hud.settings_panel().read(cx);
+            if panel.language_dropdown().read(cx).is_open()
+                || panel.local_game_default_proton_dropdown().read(cx).is_open()
+                || panel.local_game_default_steamrt_dropdown().read(cx).is_open()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn handle_key_down_from_root(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_editing_any_text(cx) || self.has_open_embedded_dropdown(cx) {
+            return;
+        }
+        if !self.focus_handle.contains_focused(window, cx) {
+            self.focus_handle.focus(window, cx);
+        }
+        self.on_key_down(event, window, cx);
     }
 
     /// Idempotently aligns `GamepadUiController`'s drawer surface with `GlobalHud::active_drawer()`
@@ -1884,13 +1992,12 @@ impl GamepadShell {
         }
         let library_capturing = self.controller.surface() == GamepadSurface::LibraryOverlay
             && self.library_view.read(cx).is_capturing_back(window, cx);
-        let is_editing = self.game_settings_modal.read(cx).is_editing_text()
-            || self.global_hud.read(cx).is_editing_text(cx)
-            || library_capturing;
-        if is_editing && key != "escape" {
+        let is_editing = self.is_editing_any_text(cx) || library_capturing;
+        let dropdown_open = self.has_open_embedded_dropdown(cx);
+        if (is_editing || dropdown_open) && key != "escape" {
             return;
         }
-        if key != "escape" && (is_editing || !self.focus_handle.is_focused(window)) {
+        if key != "escape" && !self.focus_handle.contains_focused(window, cx) {
             return;
         }
         let has_modifiers = event.keystroke.modifiers.control

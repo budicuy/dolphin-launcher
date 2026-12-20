@@ -18,12 +18,16 @@ use dolphin_ui_sfx::UiSfxKind;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point, relative,
 };
 
-use super::{cycle_modal_focus, focusable_button};
+use super::focusable_button;
 use crate::entities::{NavigationEntity, SessionEntity};
+use crate::gamepad::{
+    FocusBoundsMap, focus_glow_shadow, new_focus_bounds_map, record_focus_bounds,
+    scroll_rect_into_view, should_show_focus_ring,
+};
 
 /// Maximum number of latest Proton releases displayed per variant tab inside the wizard.
 pub const WIZARD_MAX_PROTON_RELEASES: usize = 8;
@@ -257,6 +261,28 @@ fn render_badge(label: impl Into<SharedString>, kind: BadgeKind, t: &DesignToken
         .into_any_element()
 }
 
+/// Optional add-on cards shown on Step 4 of the Setup Wizard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WizardAddonKind {
+    Anticheat,
+    Voices,
+}
+
+/// Logical focus target inside [`LocalRuntimeRequiredModal`] for keyboard and controller navigation.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum WizardFocusItem {
+    StepTab(WizardStep),
+    BridgeUmuPrimary,
+    BridgeUmuRepair,
+    SteamRtAction(SteamRtVariant),
+    ProtonVariantTab(ProtonVariant),
+    ProtonReleaseRow(usize),
+    AddonPrimary(WizardAddonKind),
+    AddonRemove(WizardAddonKind),
+    FooterBack,
+    FooterPrimary,
+}
+
 /// 4-step first-time setup wizard modal for Local Game Runtime.
 pub struct LocalRuntimeRequiredModal {
     backend: Arc<dyn LauncherBackend>,
@@ -269,6 +295,10 @@ pub struct LocalRuntimeRequiredModal {
     back_button_focus: FocusHandle,
     primary_button_focus: FocusHandle,
     focused_button_idx: Option<usize>,
+    focused_item: Option<WizardFocusItem>,
+    proton_scroll_handle: ScrollHandle,
+    proton_row_bounds: FocusBoundsMap<usize>,
+    pending_scroll_to_focus: bool,
 }
 
 impl LocalRuntimeRequiredModal {
@@ -310,6 +340,10 @@ impl LocalRuntimeRequiredModal {
             back_button_focus: cx.focus_handle(),
             primary_button_focus: cx.focus_handle(),
             focused_button_idx: None,
+            focused_item: None,
+            proton_scroll_handle: ScrollHandle::new(),
+            proton_row_bounds: new_focus_bounds_map(),
+            pending_scroll_to_focus: false,
         }
     }
 
@@ -358,6 +392,9 @@ impl LocalRuntimeRequiredModal {
         if self.active_step != step {
             crate::play_ui_sfx(cx, UiSfxKind::Move);
             self.active_step = step;
+            self.focused_item = Some(WizardFocusItem::FooterPrimary);
+            self.focused_button_idx = Some(1);
+            self.pending_scroll_to_focus = false;
             cx.notify();
         }
         true
@@ -368,6 +405,9 @@ impl LocalRuntimeRequiredModal {
         if let Some(prev) = self.active_step.prev() {
             crate::play_ui_sfx(cx, UiSfxKind::Back);
             self.active_step = prev;
+            self.focused_item = Some(WizardFocusItem::FooterPrimary);
+            self.focused_button_idx = Some(1);
+            self.pending_scroll_to_focus = false;
             cx.notify();
             true
         } else {
@@ -383,6 +423,9 @@ impl LocalRuntimeRequiredModal {
         if let Some(next) = self.active_step.next() {
             crate::play_ui_sfx(cx, UiSfxKind::Confirm);
             self.active_step = next;
+            self.focused_item = Some(WizardFocusItem::FooterPrimary);
+            self.focused_button_idx = Some(1);
+            self.pending_scroll_to_focus = false;
             cx.notify();
             true
         } else {
@@ -396,7 +439,200 @@ impl LocalRuntimeRequiredModal {
         if self.selected_proton_variant != variant {
             crate::play_ui_sfx(cx, UiSfxKind::Move);
             self.selected_proton_variant = variant;
+            self.proton_row_bounds.borrow_mut().clear();
+            self.proton_scroll_handle
+                .set_offset(point(Pixels::ZERO, Pixels::ZERO));
+            self.pending_scroll_to_focus = false;
             cx.notify();
+        }
+    }
+
+    /// Currently focused logical item inside the wizard modal.
+    pub fn focused_item(&self) -> Option<&WizardFocusItem> {
+        self.focused_item.as_ref()
+    }
+
+    /// Ordered list of all focusable items on the active wizard step.
+    pub fn focus_items(&self, cx: &App) -> Vec<WizardFocusItem> {
+        let overview = &self.session.read(cx).local_runtime;
+        let status = &overview.status;
+        let mut items = Vec::new();
+
+        for step in WizardStep::ALL {
+            if is_step_unlocked(step, status) {
+                items.push(WizardFocusItem::StepTab(step));
+            }
+        }
+
+        match self.active_step {
+            WizardStep::Bridge => {
+                if !status.umu_installed {
+                    if status.has_python3 {
+                        items.push(WizardFocusItem::BridgeUmuPrimary);
+                    }
+                } else {
+                    if status.is_umu_outdated() {
+                        items.push(WizardFocusItem::BridgeUmuPrimary);
+                    }
+                    items.push(WizardFocusItem::BridgeUmuRepair);
+                }
+            }
+            WizardStep::SteamRt => {
+                items.push(WizardFocusItem::SteamRtAction(SteamRtVariant::SteamRt4));
+                items.push(WizardFocusItem::SteamRtAction(SteamRtVariant::SteamRt3));
+            }
+            WizardStep::Proton => {
+                for variant in ProtonVariant::ALL {
+                    items.push(WizardFocusItem::ProtonVariantTab(variant));
+                }
+                let count = overview
+                    .releases
+                    .get(&self.selected_proton_variant)
+                    .map(|cat| visible_proton_releases(&cat.entries).len())
+                    .unwrap_or(0);
+                for idx in 0..count {
+                    items.push(WizardFocusItem::ProtonReleaseRow(idx));
+                }
+            }
+            WizardStep::Addons => {
+                items.push(WizardFocusItem::AddonPrimary(WizardAddonKind::Anticheat));
+                if status.anticheat_installed {
+                    items.push(WizardFocusItem::AddonRemove(WizardAddonKind::Anticheat));
+                }
+                items.push(WizardFocusItem::AddonPrimary(WizardAddonKind::Voices));
+                if status.voices_installed {
+                    items.push(WizardFocusItem::AddonRemove(WizardAddonKind::Voices));
+                }
+            }
+        }
+
+        items.push(WizardFocusItem::FooterBack);
+        if can_advance_from(self.active_step, status) {
+            items.push(WizardFocusItem::FooterPrimary);
+        }
+
+        items
+    }
+
+    fn apply_focus_item(
+        &mut self,
+        next: WizardFocusItem,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &next {
+            WizardFocusItem::FooterBack => {
+                self.focused_button_idx = Some(0);
+                self.back_button_focus.focus(window, cx);
+                self.pending_scroll_to_focus = false;
+            }
+            WizardFocusItem::FooterPrimary => {
+                self.focused_button_idx = Some(1);
+                self.primary_button_focus.focus(window, cx);
+                self.pending_scroll_to_focus = false;
+            }
+            WizardFocusItem::ProtonReleaseRow(_) => {
+                self.focused_button_idx = None;
+                self.focus_handle.focus(window, cx);
+                self.pending_scroll_to_focus = true;
+            }
+            _ => {
+                self.focused_button_idx = None;
+                self.focus_handle.focus(window, cx);
+                self.pending_scroll_to_focus = false;
+            }
+        }
+        self.focused_item = Some(next);
+        cx.notify();
+    }
+
+    fn is_item_focused(&self, item: &WizardFocusItem, show_ring: bool) -> bool {
+        show_ring && self.focused_item.as_ref() == Some(item)
+    }
+
+    fn ensure_proton_row_visible(&mut self, idx: usize, total: usize) {
+        let Some(rect) = self.proton_row_bounds.borrow().get(&idx).copied() else {
+            return;
+        };
+        if scroll_rect_into_view(
+            &self.proton_scroll_handle,
+            rect,
+            idx == 0,
+            idx + 1 >= total,
+            8.0,
+        ) {
+            self.pending_scroll_to_focus = false;
+        }
+    }
+
+    fn activate_focused_item(&mut self, cx: &mut Context<Self>) {
+        let item = self
+            .focused_item
+            .clone()
+            .unwrap_or(WizardFocusItem::FooterPrimary);
+        let overview = self.session.read(cx).local_runtime.clone();
+        let op_active = is_op_active(&overview.op_state);
+
+        match item {
+            WizardFocusItem::StepTab(step) => {
+                self.set_step(step, cx);
+            }
+            WizardFocusItem::BridgeUmuPrimary | WizardFocusItem::BridgeUmuRepair => {
+                if !op_active {
+                    self.install_or_update_umu(cx);
+                }
+            }
+            WizardFocusItem::SteamRtAction(variant) => {
+                if !op_active {
+                    self.install_or_update_steamrt(variant, cx);
+                }
+            }
+            WizardFocusItem::ProtonVariantTab(variant) => {
+                self.select_proton_variant(variant, cx);
+            }
+            WizardFocusItem::ProtonReleaseRow(idx) => {
+                if !op_active
+                    && let Some(rel) = overview
+                        .releases
+                        .get(&self.selected_proton_variant)
+                        .and_then(|cat| visible_proton_releases(&cat.entries).get(idx))
+                    && !is_release_installed(rel, self.selected_proton_variant, &overview.status)
+                {
+                    self.install_proton_release(
+                        self.selected_proton_variant,
+                        rel.tag_name.clone(),
+                        cx,
+                    );
+                }
+            }
+            WizardFocusItem::AddonPrimary(WizardAddonKind::Anticheat) => {
+                if !op_active {
+                    self.install_or_update_anticheat(cx);
+                }
+            }
+            WizardFocusItem::AddonRemove(WizardAddonKind::Anticheat) => {
+                if !op_active {
+                    self.remove_anticheat(cx);
+                }
+            }
+            WizardFocusItem::AddonPrimary(WizardAddonKind::Voices) => {
+                if !op_active {
+                    self.install_or_update_voices(cx);
+                }
+            }
+            WizardFocusItem::AddonRemove(WizardAddonKind::Voices) => {
+                if !op_active {
+                    self.remove_voices(cx);
+                }
+            }
+            WizardFocusItem::FooterBack => {
+                if !self.prev_step(cx) {
+                    self.cancel(cx);
+                }
+            }
+            WizardFocusItem::FooterPrimary => {
+                self.next_step(cx);
+            }
         }
     }
 
@@ -404,6 +640,8 @@ impl LocalRuntimeRequiredModal {
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.primary_button_focus.focus(window, cx);
         self.focused_button_idx = Some(1);
+        self.focused_item = Some(WizardFocusItem::FooterPrimary);
+        self.pending_scroll_to_focus = false;
         cx.notify();
     }
 
@@ -427,14 +665,27 @@ impl LocalRuntimeRequiredModal {
         cx.notify();
     }
 
-    /// Cycles focus between the footer secondary (`Cancel`/`Back`) and primary (`Next`/`Skip`/`Finish`) buttons.
+    /// Cycles focus across all focusable items on the active step (stepper, content, footer).
     pub fn cycle_focus(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let handles = [
-            self.back_button_focus.clone(),
-            self.primary_button_focus.clone(),
-        ];
-        cycle_modal_focus(&mut self.focused_button_idx, &handles, reverse, window, cx);
-        cx.notify();
+        let items = self.focus_items(cx);
+        if items.is_empty() {
+            self.focused_item = None;
+            self.focused_button_idx = None;
+            return;
+        }
+        let current_pos = self
+            .focused_item
+            .as_ref()
+            .and_then(|cur| items.iter().position(|it| it == cur));
+        let next_pos = match (current_pos, reverse) {
+            (Some(i), false) => (i + 1) % items.len(),
+            (Some(0), true) => items.len() - 1,
+            (Some(i), true) => i - 1,
+            (None, false) => 0,
+            (None, true) => items.len() - 1,
+        };
+        let next = items[next_pos].clone();
+        self.apply_focus_item(next, window, cx);
     }
 
     /// Handles gamepad commands while the wizard modal is active.
@@ -448,14 +699,64 @@ impl LocalRuntimeRequiredModal {
             return false;
         }
         match cmd {
-            GamepadCommand::Navigate(Direction::Left | Direction::Up) => {
+            GamepadCommand::Navigate(Direction::Up) => {
                 crate::play_ui_sfx(cx, UiSfxKind::Move);
                 self.cycle_focus(true, window, cx);
                 true
             }
-            GamepadCommand::Navigate(Direction::Right | Direction::Down) => {
+            GamepadCommand::Navigate(Direction::Down) => {
                 crate::play_ui_sfx(cx, UiSfxKind::Move);
                 self.cycle_focus(false, window, cx);
+                true
+            }
+            GamepadCommand::Navigate(Direction::Left) => {
+                if let Some(WizardFocusItem::ProtonVariantTab(variant)) =
+                    self.focused_item.clone()
+                {
+                    let all = ProtonVariant::ALL;
+                    let idx = all.iter().position(|&v| v == variant).unwrap_or(0);
+                    let prev = all[(idx + all.len() - 1) % all.len()];
+                    self.select_proton_variant(prev, cx);
+                    self.apply_focus_item(WizardFocusItem::ProtonVariantTab(prev), window, cx);
+                } else if let Some(WizardFocusItem::StepTab(step)) = self.focused_item.clone() {
+                    let status = self.session.read(cx).local_runtime.status.clone();
+                    let unlocked: Vec<_> = WizardStep::ALL
+                        .into_iter()
+                        .filter(|&s| is_step_unlocked(s, &status))
+                        .collect();
+                    if let Some(pos) = unlocked.iter().position(|&s| s == step) {
+                        let prev = unlocked[(pos + unlocked.len() - 1) % unlocked.len()];
+                        self.apply_focus_item(WizardFocusItem::StepTab(prev), window, cx);
+                    }
+                } else {
+                    crate::play_ui_sfx(cx, UiSfxKind::Move);
+                    self.cycle_focus(true, window, cx);
+                }
+                true
+            }
+            GamepadCommand::Navigate(Direction::Right) => {
+                if let Some(WizardFocusItem::ProtonVariantTab(variant)) =
+                    self.focused_item.clone()
+                {
+                    let all = ProtonVariant::ALL;
+                    let idx = all.iter().position(|&v| v == variant).unwrap_or(0);
+                    let next = all[(idx + 1) % all.len()];
+                    self.select_proton_variant(next, cx);
+                    self.apply_focus_item(WizardFocusItem::ProtonVariantTab(next), window, cx);
+                } else if let Some(WizardFocusItem::StepTab(step)) = self.focused_item.clone() {
+                    let status = self.session.read(cx).local_runtime.status.clone();
+                    let unlocked: Vec<_> = WizardStep::ALL
+                        .into_iter()
+                        .filter(|&s| is_step_unlocked(s, &status))
+                        .collect();
+                    if let Some(pos) = unlocked.iter().position(|&s| s == step) {
+                        let next = unlocked[(pos + 1) % unlocked.len()];
+                        self.apply_focus_item(WizardFocusItem::StepTab(next), window, cx);
+                    }
+                } else {
+                    crate::play_ui_sfx(cx, UiSfxKind::Move);
+                    self.cycle_focus(false, window, cx);
+                }
                 true
             }
             GamepadCommand::PrevTab => {
@@ -475,13 +776,7 @@ impl LocalRuntimeRequiredModal {
                 true
             }
             GamepadCommand::Confirm => {
-                if self.focused_button_idx == Some(0) {
-                    if !self.prev_step(cx) {
-                        self.cancel(cx);
-                    }
-                } else {
-                    self.next_step(cx);
-                }
+                self.activate_focused_item(cx);
                 true
             }
             _ => true,
@@ -820,10 +1115,30 @@ impl LocalRuntimeRequiredModal {
         }
     }
 
+    fn wrap_focus_ring(
+        &self,
+        item: &WizardFocusItem,
+        show_ring: bool,
+        el: AnyElement,
+        t: &DesignTokens,
+    ) -> AnyElement {
+        let focused = self.is_item_focused(item, show_ring);
+        let mut wrap = div().rounded(t.radius.md).border_2().border_color(if focused {
+            t.colors.border_focus
+        } else {
+            t.colors.transparent
+        });
+        if focused {
+            wrap = wrap.shadow(focus_glow_shadow(t));
+        }
+        wrap.child(el).into_any_element()
+    }
+
     fn render_step_bridge(
         &self,
         status: &LocalRuntimeStatus,
         op_active: bool,
+        show_ring: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -854,46 +1169,70 @@ impl LocalRuntimeRequiredModal {
         if !status.umu_installed {
             let entity = cx.entity();
             actions = actions.child(
-                Button::primary(cx.tr("local_runtime.action_install"))
-                    .id("wizard_umu_install_btn")
-                    .size(ButtonSize::Sm)
-                    .disabled(op_active || !status.has_python3)
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |m, cx| m.install_or_update_umu(cx));
-                    }),
+                self.wrap_focus_ring(
+                    &WizardFocusItem::BridgeUmuPrimary,
+                    show_ring,
+                    Button::primary(cx.tr("local_runtime.action_install"))
+                        .id("wizard_umu_install_btn")
+                        .size(ButtonSize::Sm)
+                        .disabled(op_active || !status.has_python3)
+                        .on_click(move |_, _, cx| {
+                            entity.update(cx, |m, cx| m.install_or_update_umu(cx));
+                        })
+                        .into_any_element(),
+                    t,
+                ),
             );
         } else if is_outdated {
             let entity_upd = cx.entity();
             let entity_rep = cx.entity();
             actions = actions
                 .child(
-                    Button::primary(cx.tr("local_runtime.action_update"))
-                        .id("wizard_umu_update_btn")
-                        .size(ButtonSize::Sm)
-                        .disabled(op_active)
-                        .on_click(move |_, _, cx| {
-                            entity_upd.update(cx, |m, cx| m.install_or_update_umu(cx));
-                        }),
+                    self.wrap_focus_ring(
+                        &WizardFocusItem::BridgeUmuPrimary,
+                        show_ring,
+                        Button::primary(cx.tr("local_runtime.action_update"))
+                            .id("wizard_umu_update_btn")
+                            .size(ButtonSize::Sm)
+                            .disabled(op_active)
+                            .on_click(move |_, _, cx| {
+                                entity_upd.update(cx, |m, cx| m.install_or_update_umu(cx));
+                            })
+                            .into_any_element(),
+                        t,
+                    ),
                 )
                 .child(
+                    self.wrap_focus_ring(
+                        &WizardFocusItem::BridgeUmuRepair,
+                        show_ring,
+                        Button::secondary(cx.tr("local_runtime.action_repair"))
+                            .id("wizard_umu_repair_btn")
+                            .size(ButtonSize::Sm)
+                            .disabled(op_active)
+                            .on_click(move |_, _, cx| {
+                                entity_rep.update(cx, |m, cx| m.install_or_update_umu(cx));
+                            })
+                            .into_any_element(),
+                        t,
+                    ),
+                );
+        } else {
+            let entity = cx.entity();
+            actions = actions.child(
+                self.wrap_focus_ring(
+                    &WizardFocusItem::BridgeUmuRepair,
+                    show_ring,
                     Button::secondary(cx.tr("local_runtime.action_repair"))
                         .id("wizard_umu_repair_btn")
                         .size(ButtonSize::Sm)
                         .disabled(op_active)
                         .on_click(move |_, _, cx| {
-                            entity_rep.update(cx, |m, cx| m.install_or_update_umu(cx));
-                        }),
-                );
-        } else {
-            let entity = cx.entity();
-            actions = actions.child(
-                Button::secondary(cx.tr("local_runtime.action_repair"))
-                    .id("wizard_umu_repair_btn")
-                    .size(ButtonSize::Sm)
-                    .disabled(op_active)
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |m, cx| m.install_or_update_umu(cx));
-                    }),
+                            entity.update(cx, |m, cx| m.install_or_update_umu(cx));
+                        })
+                        .into_any_element(),
+                    t,
+                ),
             );
         }
 
@@ -972,6 +1311,7 @@ impl LocalRuntimeRequiredModal {
         &self,
         status: &LocalRuntimeStatus,
         op_active: bool,
+        show_ring: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1080,7 +1420,12 @@ impl LocalRuntimeRequiredModal {
                                 .child(desc),
                         ),
                 )
-                .child(btn)
+                .child(self.wrap_focus_ring(
+                    &WizardFocusItem::SteamRtAction(variant),
+                    show_ring,
+                    btn.into_any_element(),
+                    t,
+                ))
         };
 
         let rt4 = rt_card(
@@ -1121,6 +1466,7 @@ impl LocalRuntimeRequiredModal {
         &self,
         overview: &LocalRuntimeOverview,
         op_active: bool,
+        show_ring: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1137,49 +1483,54 @@ impl LocalRuntimeRequiredModal {
 
         for variant in ProtonVariant::ALL {
             let active = variant == self.selected_proton_variant;
+            let focused = self.is_item_focused(&WizardFocusItem::ProtonVariantTab(variant), show_ring);
             let entity = cx.entity();
-            tabs = tabs.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "wizard_proton_tab_{}",
-                        variant.slug()
-                    )))
-                    .flex_1()
-                    .min_w_0()
-                    .py(t.scale.pixels(6.0))
-                    .px(t.scale.space_xs())
-                    .rounded(t.radius.sm)
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .bg(if active {
-                        t.colors.bg_surface_elevated
-                    } else {
-                        t.colors.transparent
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        t.colors.accent_primary
-                    } else {
-                        t.colors.transparent
-                    })
-                    .text_size(t.typography.xs())
-                    .font_weight(if active {
-                        FontWeight::SEMIBOLD
-                    } else {
-                        FontWeight::MEDIUM
-                    })
-                    .text_color(if active {
-                        t.colors.text_primary
-                    } else {
-                        t.colors.text_secondary
-                    })
-                    .on_click(move |_, _, cx| {
-                        entity.update(cx, |m, cx| m.select_proton_variant(variant, cx));
-                    })
-                    .child(proton_tab_label(variant, cx)),
-            );
+            let mut tab_el = div()
+                .id(SharedString::from(format!(
+                    "wizard_proton_tab_{}",
+                    variant.slug()
+                )))
+                .flex_1()
+                .min_w_0()
+                .py(t.scale.pixels(6.0))
+                .px(t.scale.space_xs())
+                .rounded(t.radius.sm)
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .bg(if active {
+                    t.colors.bg_surface_elevated
+                } else {
+                    t.colors.transparent
+                })
+                .border_1()
+                .border_color(if focused {
+                    t.colors.border_focus
+                } else if active {
+                    t.colors.accent_primary
+                } else {
+                    t.colors.transparent
+                })
+                .text_size(t.typography.xs())
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::MEDIUM
+                })
+                .text_color(if active {
+                    t.colors.text_primary
+                } else {
+                    t.colors.text_secondary
+                })
+                .on_click(move |_, _, cx| {
+                    entity.update(cx, |m, cx| m.select_proton_variant(variant, cx));
+                })
+                .child(proton_tab_label(variant, cx));
+            if focused {
+                tab_el = tab_el.shadow(focus_glow_shadow(t));
+            }
+            tabs = tabs.child(tab_el);
         }
 
         let entries = overview
@@ -1188,9 +1539,19 @@ impl LocalRuntimeRequiredModal {
             .map(|cat| visible_proton_releases(&cat.entries))
             .unwrap_or(&[]);
 
-        let mut grid = div().flex().flex_col().gap(t.scale.space_xs());
+        let mut list = div()
+            .id("wizard_proton_scroll_list")
+            .w_full()
+            .max_h(t.scale.pixels(280.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.proton_scroll_handle)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xs())
+            .pr(t.scale.pixels(4.0));
+
         if entries.is_empty() {
-            grid = grid.child(
+            list = list.child(
                 div()
                     .p(t.scale.space_md())
                     .rounded(t.radius.md)
@@ -1202,10 +1563,11 @@ impl LocalRuntimeRequiredModal {
                     .child(cx.tr("local_runtime.wizard_proton_hint")),
             );
         } else {
-            let mut cells: Vec<AnyElement> = Vec::with_capacity(entries.len());
             for (idx, release) in entries.iter().enumerate() {
                 let rank = idx + 1;
                 let is_latest = rank == 1;
+                let focused =
+                    self.is_item_focused(&WizardFocusItem::ProtonReleaseRow(idx), show_ring);
                 let installed = is_release_installed(
                     release,
                     self.selected_proton_variant,
@@ -1277,78 +1639,75 @@ impl LocalRuntimeRequiredModal {
                     })
                     .child(rank.to_string());
 
-                cells.push(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .px(t.scale.space_sm())
-                        .py(t.scale.space_xs())
-                        .rounded(t.radius.sm)
-                        .bg(t.colors.bg_input)
-                        .border_1()
-                        .border_color(if installed {
-                            t.colors.success
-                        } else {
-                            t.colors.border_subtle
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_xs())
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(t.scale.space_xs())
-                                .flex_1()
-                                .min_w_0()
-                                .child(rank_badge)
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .items_center()
-                                        .gap(t.scale.space_xs())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .text_size(t.typography.xs())
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(t.colors.text_primary)
-                                                .truncate()
-                                                .child(display_name),
-                                        )
-                                        .when(is_latest, |el| {
-                                            el.child(render_badge(
-                                                cx.tr("local_runtime.badge_latest"),
-                                                BadgeKind::Ok,
-                                                t,
-                                            ))
-                                        })
-                                        .when(!size_label.is_empty(), |el| {
-                                            el.child(render_badge(
-                                                size_label,
-                                                BadgeKind::Muted,
-                                                t,
-                                            ))
-                                        }),
-                                ),
-                        )
-                        .child(right_el)
-                        .into_any_element(),
-                );
-            }
-
-            let mut iter = cells.into_iter();
-            while let Some(left) = iter.next() {
-                let mut row = div().flex().w_full().gap(t.scale.space_xs()).child(left);
-                if let Some(right) = iter.next() {
-                    row = row.child(right);
-                } else {
-                    row = row.child(div().flex_1().min_w_0());
+                let bounds_map = std::rc::Rc::clone(&self.proton_row_bounds);
+                let mut row_el = div()
+                    .id(SharedString::from(format!(
+                        "wizard_proton_row_{}_{}",
+                        self.selected_proton_variant.slug(),
+                        release.tag_name
+                    )))
+                    .w_full()
+                    .flex_shrink_0()
+                    .px(t.scale.space_sm())
+                    .py(t.scale.space_xs())
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.bg_input)
+                    .border_2()
+                    .border_color(if focused {
+                        t.colors.border_focus
+                    } else if installed {
+                        t.colors.success
+                    } else {
+                        t.colors.border_subtle
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
+                            .flex_1()
+                            .min_w_0()
+                            .child(rank_badge)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(t.typography.xs())
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.colors.text_primary)
+                                            .truncate()
+                                            .child(display_name),
+                                    )
+                                    .when(is_latest, |el| {
+                                        el.child(render_badge(
+                                            cx.tr("local_runtime.badge_latest"),
+                                            BadgeKind::Ok,
+                                            t,
+                                        ))
+                                    })
+                                    .when(!size_label.is_empty(), |el| {
+                                        el.child(render_badge(size_label, BadgeKind::Muted, t))
+                                    }),
+                            ),
+                    )
+                    .child(right_el);
+                if focused {
+                    row_el = row_el.shadow(focus_glow_shadow(t));
                 }
-                grid = grid.child(row);
+                row_el = row_el.on_prepaint(move |info, _, _| {
+                    record_focus_bounds(&bounds_map, idx, info.bounds);
+                });
+                list = list.child(row_el);
             }
         }
 
@@ -1357,7 +1716,7 @@ impl LocalRuntimeRequiredModal {
             .flex_col()
             .gap(t.scale.space_sm())
             .child(tabs)
-            .child(grid)
+            .child(list)
             .child(
                 div()
                     .text_size(t.typography.xs())
@@ -1371,10 +1730,12 @@ impl LocalRuntimeRequiredModal {
         &self,
         status: &LocalRuntimeStatus,
         op_active: bool,
+        show_ring: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let addon_card = |id_prefix: &'static str,
+                          kind: WizardAddonKind,
                           title: &'static str,
                           desc: &'static str,
                           installed: bool,
@@ -1399,34 +1760,52 @@ impl LocalRuntimeRequiredModal {
                 let on_remove = std::rc::Rc::new(on_remove);
                 btns = btns
                     .child(
-                        Button::secondary(cx.tr("local_runtime.action_repair"))
-                            .id(SharedString::from(format!("{id_prefix}_repair_btn")))
-                            .size(ButtonSize::Sm)
-                            .disabled(op_active)
-                            .on_click(move |_, _, cx| {
-                                e_rep.update(cx, |m, cx| on_install(m, cx));
-                            }),
+                        self.wrap_focus_ring(
+                            &WizardFocusItem::AddonPrimary(kind),
+                            show_ring,
+                            Button::secondary(cx.tr("local_runtime.action_repair"))
+                                .id(SharedString::from(format!("{id_prefix}_repair_btn")))
+                                .size(ButtonSize::Sm)
+                                .disabled(op_active)
+                                .on_click(move |_, _, cx| {
+                                    e_rep.update(cx, |m, cx| on_install(m, cx));
+                                })
+                                .into_any_element(),
+                            t,
+                        ),
                     )
                     .child(
-                        Button::secondary(cx.tr("local_runtime.action_uninstall"))
-                            .id(SharedString::from(format!("{id_prefix}_uninstall_btn")))
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Danger)
-                            .disabled(op_active)
-                            .on_click(move |_, _, cx| {
-                                e_rem.update(cx, |m, cx| on_remove(m, cx));
-                            }),
+                        self.wrap_focus_ring(
+                            &WizardFocusItem::AddonRemove(kind),
+                            show_ring,
+                            Button::secondary(cx.tr("local_runtime.action_uninstall"))
+                                .id(SharedString::from(format!("{id_prefix}_uninstall_btn")))
+                                .size(ButtonSize::Sm)
+                                .tone(ButtonTone::Danger)
+                                .disabled(op_active)
+                                .on_click(move |_, _, cx| {
+                                    e_rem.update(cx, |m, cx| on_remove(m, cx));
+                                })
+                                .into_any_element(),
+                            t,
+                        ),
                     );
             } else {
                 let e_inst = cx.entity();
                 btns = btns.child(
-                    Button::primary(cx.tr("local_runtime.action_install"))
-                        .id(SharedString::from(format!("{id_prefix}_install_btn")))
-                        .size(ButtonSize::Sm)
-                        .disabled(op_active)
-                        .on_click(move |_, _, cx| {
-                            e_inst.update(cx, |m, cx| on_install(m, cx));
-                        }),
+                    self.wrap_focus_ring(
+                        &WizardFocusItem::AddonPrimary(kind),
+                        show_ring,
+                        Button::primary(cx.tr("local_runtime.action_install"))
+                            .id(SharedString::from(format!("{id_prefix}_install_btn")))
+                            .size(ButtonSize::Sm)
+                            .disabled(op_active)
+                            .on_click(move |_, _, cx| {
+                                e_inst.update(cx, |m, cx| on_install(m, cx));
+                            })
+                            .into_any_element(),
+                        t,
+                    ),
                 );
             }
 
@@ -1478,6 +1857,7 @@ impl LocalRuntimeRequiredModal {
 
         let ac_card = addon_card(
             "wizard_anticheat",
+            WizardAddonKind::Anticheat,
             cx.tr("local_runtime.anticheat_title"),
             cx.tr("local_runtime.anticheat_desc"),
             status.anticheat_installed,
@@ -1487,6 +1867,7 @@ impl LocalRuntimeRequiredModal {
         );
         let voices_card = addon_card(
             "wizard_voices",
+            WizardAddonKind::Voices,
             cx.tr("local_runtime.voices_title"),
             cx.tr("local_runtime.voices_desc"),
             status.voices_installed,
@@ -1513,11 +1894,27 @@ impl Focusable for LocalRuntimeRequiredModal {
 
 impl Render for LocalRuntimeRequiredModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_scroll_to_focus
+            && let Some(WizardFocusItem::ProtonReleaseRow(idx)) = self.focused_item.clone()
+        {
+            let total = self
+                .session
+                .read(cx)
+                .local_runtime
+                .releases
+                .get(&self.selected_proton_variant)
+                .map(|cat| visible_proton_releases(&cat.entries).len())
+                .unwrap_or(0);
+            self.ensure_proton_row_visible(idx, total);
+        }
+        let show_ring =
+            should_show_focus_ring(cx) || self.focus_handle.contains_focused(window, cx);
         let t = *cx.tokens();
         let overview = self.session.read(cx).local_runtime.clone();
         let status = &overview.status;
         let op_active = is_op_active(&overview.op_state);
         let can_advance = can_advance_from(self.active_step, status);
+        self.proton_row_bounds.borrow_mut().clear();
 
         // Build interactive stepper bar with click handlers bound to this entity.
         let mut stepper = div().flex().w_full().gap(t.scale.space_xs());
@@ -1525,8 +1922,18 @@ impl Render for LocalRuntimeRequiredModal {
             let is_active = self.active_step == step;
             let is_done = is_step_complete(step, status);
             let unlocked = is_step_unlocked(step, status);
+            let step_focused = self.is_item_focused(&WizardFocusItem::StepTab(step), show_ring);
 
-            let (bg, border) = if is_active {
+            let (bg, border) = if step_focused {
+                (
+                    if is_active {
+                        t.colors.accent_soft
+                    } else {
+                        t.colors.bg_surface_elevated
+                    },
+                    t.colors.border_focus,
+                )
+            } else if is_active {
                 (t.colors.accent_soft, t.colors.accent_primary)
             } else if is_done {
                 (t.colors.bg_surface_elevated, t.colors.success)
@@ -1557,7 +1964,7 @@ impl Render for LocalRuntimeRequiredModal {
             };
 
             let entity = cx.entity();
-            let item = div()
+            let mut item = div()
                 .id(SharedString::from(format!("wizard_step_{}", step.index())))
                 .flex_1()
                 .min_w_0()
@@ -1568,7 +1975,7 @@ impl Render for LocalRuntimeRequiredModal {
                 .py(t.scale.space_xs())
                 .rounded(t.radius.md)
                 .bg(bg)
-                .border_1()
+                .border_2()
                 .border_color(border)
                 .when(!unlocked && !is_active, |el| el.opacity(0.55))
                 .when(unlocked, |el| {
@@ -1616,15 +2023,18 @@ impl Render for LocalRuntimeRequiredModal {
                                 .child(step_subtitle(step, cx)),
                         ),
                 );
+            if step_focused {
+                item = item.shadow(focus_glow_shadow(&t));
+            }
             stepper = stepper.child(item);
         }
 
         // Active step body
         let step_body = match self.active_step {
-            WizardStep::Bridge => self.render_step_bridge(status, op_active, &t, cx),
-            WizardStep::SteamRt => self.render_step_steamrt(status, op_active, &t, cx),
-            WizardStep::Proton => self.render_step_proton(&overview, op_active, &t, cx),
-            WizardStep::Addons => self.render_step_addons(status, op_active, &t, cx),
+            WizardStep::Bridge => self.render_step_bridge(status, op_active, show_ring, &t, cx),
+            WizardStep::SteamRt => self.render_step_steamrt(status, op_active, show_ring, &t, cx),
+            WizardStep::Proton => self.render_step_proton(&overview, op_active, show_ring, &t, cx),
+            WizardStep::Addons => self.render_step_addons(status, op_active, show_ring, &t, cx),
         };
 
         let op_banner = self.render_op_banner(&overview.op_state, &t, cx);
@@ -1709,6 +2119,42 @@ impl Render for LocalRuntimeRequiredModal {
                 match event.keystroke.key.as_str() {
                     "escape" => {
                         this.cancel(cx);
+                        cx.stop_propagation();
+                    }
+                    "up" => {
+                        this.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }
+                    "down" => {
+                        this.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }
+                    "left" => {
+                        this.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }
+                    "right" => {
+                        this.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                    }
+                    "enter" | "space" => {
+                        this.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
                         cx.stop_propagation();
                     }
                     "tab" => {

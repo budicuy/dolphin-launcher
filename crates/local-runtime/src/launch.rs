@@ -566,4 +566,53 @@ mod tests {
         assert!(!env.contains_key("PROTON_BATTLEYE_RUNTIME"));
         assert!(!env.contains_key("PROTON_VOICE_FILES"));
     }
+
+    #[test]
+    fn launch_honors_enable_wayland_toggle_and_user_env_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (paths, prefixes, exe) = setup_ready_env(tmp.path());
+
+        let plan_off = build_local_launch_plan(LocalLaunchRequest {
+            paths: &paths,
+            prefixes_base: &prefixes,
+            install_id: "g1",
+            executable: &exe,
+            global: &LocalRuntimeSettings::default(),
+            game: &LocalGameRuntimeSettings {
+                enable_wayland: false,
+                ..Default::default()
+            },
+            user_args: vec![],
+            base_env_pairs: vec![],
+            user_env_pairs: vec![],
+            enable_gamescope: false,
+            gamescope_args: vec![],
+            debug_log: false,
+        })
+        .unwrap();
+        assert!(!env_map(&plan_off).contains_key("PROTON_ENABLE_WAYLAND"));
+
+        let plan_override = build_local_launch_plan(LocalLaunchRequest {
+            paths: &paths,
+            prefixes_base: &prefixes,
+            install_id: "g1",
+            executable: &exe,
+            global: &LocalRuntimeSettings::default(),
+            game: &LocalGameRuntimeSettings {
+                enable_wayland: true,
+                ..Default::default()
+            },
+            user_args: vec![],
+            base_env_pairs: vec![],
+            user_env_pairs: vec![("PROTON_ENABLE_WAYLAND".into(), "0".into())],
+            enable_gamescope: false,
+            gamescope_args: vec![],
+            debug_log: false,
+        })
+        .unwrap();
+        assert_eq!(
+            env_map(&plan_override).get("PROTON_ENABLE_WAYLAND"),
+            Some(&"0".to_string())
+        );
+    }
 }

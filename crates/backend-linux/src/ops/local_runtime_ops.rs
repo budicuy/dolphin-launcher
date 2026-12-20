@@ -19,6 +19,8 @@ use dolphin_domain::{
     PIPER_VOICE_ONNX_URL, ProtonVariant, ReleaseCatalogState, RunningState, SteamRtVariant,
     UMU_LAUNCHER_RELEASES_API,
 };
+use dolphin_local_runtime::archive::extract_umu_run_from_zipapp_tar;
+use dolphin_local_runtime::cache::select_umu_zipapp_asset;
 use dolphin_local_runtime::{
     LocalLaunchRequest, LocalRuntimePaths, build_local_launch_plan, download_file_with_progress,
     download_single_file_atomic, extract_component_archive_atomic, extract_proton_archive_atomic,
@@ -289,6 +291,23 @@ pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UmuAssetKind {
+    ZipappTar,
+    StandaloneBin,
+}
+
+fn select_preferred_umu_asset(
+    assets: &[(String, String, u64)],
+) -> Option<(&str, &str, u64, UmuAssetKind)> {
+    if let Some((name, url, sz)) = select_umu_zipapp_asset(assets) {
+        Some((name, url, sz, UmuAssetKind::ZipappTar))
+    } else {
+        select_umu_run_asset(assets)
+            .map(|(name, url, sz)| (name, url, sz, UmuAssetKind::StandaloneBin))
+    }
+}
+
 /// Fetches cached release metadata for `umu-run`, `faugus-components`, and all 4 Proton variants
 /// (or a single `variant_filter`). Strictly obeys the 15-minute disk cache TTL, sends zero
 /// `GITHUB_TOKEN`/`Authorization`, and silently serves stale cache on 403/429/offline.
@@ -330,9 +349,9 @@ pub(crate) async fn fetch_all_release_metadata(
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         st.umu_latest_version = umu_state.tag.clone();
-        let umu_asset = select_umu_run_asset(&umu_state.assets);
-        st.umu_latest_url = umu_asset.map(|(_, url, _)| url.to_string());
-        st.umu_latest_size_bytes = umu_asset.map(|(_, _, sz)| sz).filter(|&sz| sz > 0);
+        let umu_asset = select_preferred_umu_asset(&umu_state.assets);
+        st.umu_latest_url = umu_asset.map(|(_, url, _, _)| url.to_string());
+        st.umu_latest_size_bytes = umu_asset.map(|(_, _, sz, _)| sz).filter(|&sz| sz > 0);
         st.umu_refresh_in_secs = umu_state.next_refresh_in_secs;
         if rt4_size.is_some() {
             st.steamrt4_download_size_bytes = rt4_size;
@@ -463,7 +482,8 @@ pub(crate) async fn launch_local_game(
         .global
         .local_runtime
         .to_domain();
-    let game_lr = inst.settings.local_runtime.to_domain();
+    let mut game_lr = inst.settings.local_runtime.to_domain();
+    game_lr.enable_wayland = inst.settings.resolved_enable_wayland(&inst.game_id);
 
     let resolved_prefix = LocalRuntimePaths::resolve_local_game_prefix(
         &prefixes_base,
@@ -832,11 +852,12 @@ impl LinuxBackend {
                 UMU_LAUNCHER_RELEASES_API,
             )
             .await;
-            let (tag, url) = match (
+            let (tag, url, asset_size, asset_kind) = match (
                 umu_state.tag.clone(),
-                select_umu_run_asset(&umu_state.assets).map(|(_, u, _)| u.to_string()),
+                select_preferred_umu_asset(&umu_state.assets)
+                    .map(|(_, u, sz, kind)| (u.to_string(), sz, kind)),
             ) {
-                (Some(tag), Some(url)) => (tag, url),
+                (Some(tag), Some((url, sz, kind))) => (tag, url, sz, kind),
                 _ => {
                     let notice = umu_state
                         .error_notice
@@ -850,16 +871,55 @@ impl LinuxBackend {
                 "umu-run".to_string(),
                 format!("Downloading umu-run {tag}..."),
             );
-            download_single_file_atomic(
-                &inner.http,
-                &url,
-                &paths.umu_bin,
-                true,
-                cancel.as_ref(),
-                cb.as_ref(),
-            )
-            .await
-            .map_err(|e| fail_op(&inner, e))?;
+            match asset_kind {
+                UmuAssetKind::ZipappTar => {
+                    let tmp_archive = temp_archive_path(&paths, "umu-launcher", ".tar.part");
+                    let dl_res = download_file_with_progress(
+                        &inner.http,
+                        &url,
+                        &tmp_archive,
+                        cancel.as_ref(),
+                        cb.as_ref(),
+                    )
+                    .await;
+                    if let Err(err) = dl_res {
+                        let _ = std::fs::remove_file(&tmp_archive);
+                        return Err(fail_op(&inner, err));
+                    }
+
+                    set_op_state_and_emit(
+                        &inner,
+                        LocalRuntimeOpState::Extracting {
+                            target: "umu-run".to_string(),
+                        },
+                    );
+
+                    let archive_for_extract = tmp_archive.clone();
+                    let dest_bin = paths.umu_bin.clone();
+                    let extract_res = tokio::task::spawn_blocking(move || {
+                        extract_umu_run_from_zipapp_tar(&archive_for_extract, &dest_bin)
+                    })
+                    .await
+                    .map_err(|e| format!("Extraction task failed: {e}"))
+                    .and_then(|r| r);
+                    let _ = std::fs::remove_file(&tmp_archive);
+                    if let Err(err) = extract_res {
+                        return Err(fail_op(&inner, err));
+                    }
+                }
+                UmuAssetKind::StandaloneBin => {
+                    download_single_file_atomic(
+                        &inner.http,
+                        &url,
+                        &paths.umu_bin,
+                        true,
+                        cancel.as_ref(),
+                        cb.as_ref(),
+                    )
+                    .await
+                    .map_err(|e| fail_op(&inner, e))?;
+                }
+            }
 
             atomic_write_bytes(&paths.umu_version_file, tag.as_bytes())
                 .map_err(|e| fail_op(&inner, format!("Failed writing umu-run version: {e}")))?;
@@ -871,6 +931,7 @@ impl LinuxBackend {
                     .unwrap_or_else(|p| p.into_inner());
                 st.umu_latest_version = Some(tag.clone());
                 st.umu_latest_url = Some(url);
+                st.umu_latest_size_bytes = (asset_size > 0).then_some(asset_size);
                 st.umu_refresh_in_secs = umu_state.next_refresh_in_secs;
                 st.op_state = LocalRuntimeOpState::Idle;
             }

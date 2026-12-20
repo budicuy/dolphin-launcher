@@ -387,8 +387,8 @@ impl LinuxBackend {
             for (k, v) in user_pairs {
                 env_map.insert(k, v);
             }
-            let host_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
-            apply_game_launch_env_defaults(&inst.game_id, host_wayland, &mut env_map);
+            let enable_wayland = inst.settings.resolved_enable_wayland(&inst.game_id);
+            apply_game_launch_env_defaults(&inst.game_id, enable_wayland, &mut env_map);
             if active_xxmi_pkg.is_some() {
                 apply_xxmi_proton_game_rule_env(&inst.game_id, &mut env_map);
             }
@@ -873,21 +873,20 @@ fn set_proton_steam_shim(map: &mut BTreeMap<String, String>, force: bool) {
 }
 
 /// Applies per-game default Proton environment variables for titles that do not yet have
-/// built-in filename rules in Dolphin-Proton (e.g. Petit Planet). Explicit user overrides
-/// already present in `env_map` are always preserved.
+/// built-in filename rules in Dolphin-Proton (e.g. Petit Planet), plus the per-install
+/// `enable_wayland` toggle (`PROTON_ENABLE_WAYLAND=1`). Explicit user overrides already
+/// present in `env_map` are always preserved.
 pub(crate) fn apply_game_launch_env_defaults(
     game_id: &str,
-    host_wayland: bool,
+    enable_wayland: bool,
     env_map: &mut BTreeMap<String, String>,
 ) {
     if game_id.eq_ignore_ascii_case("petit_planet") {
         set_proton_steam_shim(env_map, true);
         set_env_if_absent(env_map, "STUB_WINTRUST", "1");
         append_wine_dll_override(env_map, "jsproxy=n,b");
-        if host_wayland {
-            set_env_if_absent(env_map, "PROTON_ENABLE_WAYLAND", "1");
-        }
-    } else if game_id.eq_ignore_ascii_case("gfl2") && host_wayland {
+    }
+    if enable_wayland {
         set_env_if_absent(env_map, "PROTON_ENABLE_WAYLAND", "1");
     }
 }
@@ -2037,30 +2036,37 @@ mod tests {
     }
 
     #[test]
-    fn apply_game_launch_env_defaults_configures_petit_planet_and_respects_overrides() {
-        let mut wayland_env = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("petit_planet", true, &mut wayland_env);
+    fn apply_game_launch_env_defaults_honors_enable_wayland_and_respects_overrides() {
+        let mut pp_wayland_on = std::collections::BTreeMap::new();
+        super::apply_game_launch_env_defaults("petit_planet", true, &mut pp_wayland_on);
         assert_eq!(
-            wayland_env
+            pp_wayland_on
                 .get("DOLPHIN_PROTON_FORCE_STEAM_SHIM")
                 .map(String::as_str),
             Some("1")
         );
-        assert_eq!(wayland_env.get("STUB_WINTRUST").map(String::as_str), Some("1"));
+        assert_eq!(pp_wayland_on.get("STUB_WINTRUST").map(String::as_str), Some("1"));
         assert_eq!(
-            wayland_env.get("WINEDLLOVERRIDES").map(String::as_str),
+            pp_wayland_on.get("WINEDLLOVERRIDES").map(String::as_str),
             Some("jsproxy=n,b")
         );
         assert_eq!(
-            wayland_env.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
+            pp_wayland_on.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
             Some("1")
         );
 
-        let mut x11_env = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("petit_planet", false, &mut x11_env);
-        assert_eq!(x11_env.get("STUB_WINTRUST").map(String::as_str), Some("1"));
-        assert!(!x11_env.contains_key("PROTON_ENABLE_WAYLAND"));
+        // When user explicitly disables enable_wayland, do NOT re-inject PROTON_ENABLE_WAYLAND=1
+        // for petit_planet or gfl2.
+        let mut pp_wayland_off = std::collections::BTreeMap::new();
+        super::apply_game_launch_env_defaults("petit_planet", false, &mut pp_wayland_off);
+        assert_eq!(pp_wayland_off.get("STUB_WINTRUST").map(String::as_str), Some("1"));
+        assert!(!pp_wayland_off.contains_key("PROTON_ENABLE_WAYLAND"));
 
+        let mut gfl2_wayland_off = std::collections::BTreeMap::new();
+        super::apply_game_launch_env_defaults("gfl2", false, &mut gfl2_wayland_off);
+        assert!(gfl2_wayland_off.is_empty());
+
+        // Explicit user env_vars override always wins even when enable_wayland is true.
         let mut custom_env = std::collections::BTreeMap::new();
         custom_env.insert("PROTON_ENABLE_WAYLAND".into(), "0".into());
         custom_env.insert("STUB_WINTRUST".into(), "0".into());
@@ -2078,22 +2084,26 @@ mod tests {
             Some("foo=n;jsproxy=n,b")
         );
 
-        let mut other_game = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("genshin", true, &mut other_game);
-        assert!(other_game.is_empty());
+        // Any catalog or local game honors enable_wayland = true/false.
+        let mut genshin_off = std::collections::BTreeMap::new();
+        super::apply_game_launch_env_defaults("genshin", false, &mut genshin_off);
+        assert!(genshin_off.is_empty());
 
-        let mut gfl2_wayland = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("gfl2", true, &mut gfl2_wayland);
+        let mut genshin_on = std::collections::BTreeMap::new();
+        super::apply_game_launch_env_defaults("genshin", true, &mut genshin_on);
         assert_eq!(
-            gfl2_wayland
+            genshin_on.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
+            Some("1")
+        );
+
+        let mut gfl2_wayland_on = std::collections::BTreeMap::new();
+        super::apply_game_launch_env_defaults("gfl2", true, &mut gfl2_wayland_on);
+        assert_eq!(
+            gfl2_wayland_on
                 .get("PROTON_ENABLE_WAYLAND")
                 .map(String::as_str),
             Some("1")
         );
-
-        let mut gfl2_x11 = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("gfl2", false, &mut gfl2_x11);
-        assert!(gfl2_x11.is_empty());
 
         let mut gfl2_override = std::collections::BTreeMap::new();
         gfl2_override.insert("PROTON_ENABLE_WAYLAND".into(), "0".into());

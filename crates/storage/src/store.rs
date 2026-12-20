@@ -560,6 +560,8 @@ pub struct PersistedInstallSettings {
     pub resolution: String,
     #[serde(default)]
     pub gamescope_args: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable_wayland: Option<bool>,
     #[serde(default)]
     pub wuwa_quality: String,
     #[serde(default)]
@@ -581,6 +583,7 @@ impl Default for PersistedInstallSettings {
             gamescope: false,
             resolution: String::new(),
             gamescope_args: String::new(),
+            enable_wayland: None,
             wuwa_quality: String::new(),
             graphics_api: String::new(),
             shader_cache_size_gb: dolphin_domain::DEFAULT_SHADER_CACHE_SIZE_GB,
@@ -590,7 +593,28 @@ impl Default for PersistedInstallSettings {
 }
 
 impl PersistedInstallSettings {
+    /// Resolves effective `enable_wayland`, migrating legacy `local_runtime.enable_wayland`
+    /// or falling back to [`dolphin_domain::default_enable_wayland_for_game`].
+    pub fn resolved_enable_wayland(&self, game_id: &str) -> bool {
+        self.enable_wayland.unwrap_or_else(|| {
+            if self.local_runtime.enable_wayland {
+                true
+            } else {
+                dolphin_domain::default_enable_wayland_for_game(game_id)
+            }
+        })
+    }
+
     pub fn to_domain(&self, install_id: &str, executable_path: &str) -> InstallSettings {
+        self.to_domain_for_game(install_id, "", executable_path)
+    }
+
+    pub fn to_domain_for_game(
+        &self,
+        install_id: &str,
+        game_id: &str,
+        executable_path: &str,
+    ) -> InstallSettings {
         InstallSettings {
             install_id: install_id.to_string(),
             executable_path: executable_path.to_string(),
@@ -601,6 +625,7 @@ impl PersistedInstallSettings {
             enable_gamemode: self.gamemode,
             enable_gamescope: self.gamescope,
             gamescope_args: self.gamescope_args.clone(),
+            enable_wayland: self.resolved_enable_wayland(game_id),
             wuwa_quality: WuwaQualityTier::from_str_lossy(&self.wuwa_quality),
             graphics_api: GraphicsApi::from_str_lossy(&self.graphics_api),
             shader_cache_size_gb: dolphin_domain::normalize_shader_cache_size_gb(
@@ -620,6 +645,7 @@ impl PersistedInstallSettings {
             gamescope: s.enable_gamescope,
             resolution: String::new(),
             gamescope_args: s.gamescope_args.clone(),
+            enable_wayland: Some(s.enable_wayland),
             wuwa_quality: s
                 .wuwa_quality
                 .map(|q| q.as_str().to_string())
@@ -1332,5 +1358,68 @@ mod tests {
             decoded_inst.to_domain("local-1", "/exe").local_runtime,
             inst.local_runtime
         );
+    }
+
+    #[test]
+    fn enable_wayland_migration_and_explicit_override_roundtrip() {
+        // 1. Legacy catalog installs with enable_wayland absent migrate from game_id default.
+        let empty: PersistedInstallSettings = serde_json::from_str("{}").expect("empty");
+        assert_eq!(empty.enable_wayland, None);
+        assert!(empty.to_domain_for_game("pp-1", "petit_planet", "/exe").enable_wayland);
+        assert!(empty.to_domain_for_game("pp-1", "PETIT_PLANET", "/exe").enable_wayland);
+        assert!(empty.to_domain_for_game("gf-1", "gfl2", "/exe").enable_wayland);
+        assert!(!empty.to_domain_for_game("gi-1", "genshin", "/exe").enable_wayland);
+        assert!(!empty.to_domain_for_game("wu-1", "wuwa", "/exe").enable_wayland);
+        assert!(!empty.to_domain_for_game("lc-1", "local-demo", "/exe").enable_wayland);
+
+        // 2. Legacy local game with local_runtime.enable_wayland = true migrates to true.
+        let legacy_local: PersistedInstallSettings =
+            serde_json::from_str(r#"{"local_runtime":{"enable_wayland":true}}"#)
+                .expect("legacy local");
+        assert_eq!(legacy_local.enable_wayland, None);
+        assert!(
+            legacy_local
+                .to_domain_for_game("lc-1", "local-demo", "/exe")
+                .enable_wayland
+        );
+
+        // 3. Explicit enable_wayland = Some(false) always wins over both game default and legacy field.
+        let explicit_false: PersistedInstallSettings =
+            serde_json::from_str(r#"{"enable_wayland":false,"local_runtime":{"enable_wayland":true}}"#)
+                .expect("explicit false");
+        assert!(
+            !explicit_false
+                .to_domain_for_game("pp-1", "petit_planet", "/exe")
+                .enable_wayland
+        );
+        assert!(
+            !explicit_false
+                .to_domain_for_game("gf-1", "gfl2", "/exe")
+                .enable_wayland
+        );
+        assert!(
+            !explicit_false
+                .to_domain_for_game("lc-1", "local-demo", "/exe")
+                .enable_wayland
+        );
+
+        // 4. Explicit enable_wayland = Some(true) enables Wayland for any game and round-trips.
+        let mut settings = InstallSettings::default();
+        settings.enable_wayland = true;
+        let persisted = PersistedInstallSettings::from_domain(&settings);
+        assert_eq!(persisted.enable_wayland, Some(true));
+        let json = serde_json::to_string(&persisted).expect("serialize");
+        assert!(json.contains(r#""enable_wayland":true"#));
+        let decoded: PersistedInstallSettings = serde_json::from_str(&json).expect("deserialize");
+        assert!(
+            decoded
+                .to_domain_for_game("gi-1", "genshin", "/exe")
+                .enable_wayland
+        );
+
+        // 5. None is omitted at the top level on serialization.
+        let omitted_val =
+            serde_json::to_value(PersistedInstallSettings::default()).expect("to_value");
+        assert!(omitted_val.get("enable_wayland").is_none());
     }
 }

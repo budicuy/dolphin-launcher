@@ -123,7 +123,11 @@ impl GameSettingsModal {
                                         div()
                                             .text_size(t.typography.body())
                                             .text_color(t.colors.text_primary)
-                                            .child(cx.tr("game_settings.uninstall_delete_prefix")),
+                                            .child(if is_local_game {
+                                                cx.tr("game_settings.uninstall_delete_local_prefix")
+                                            } else {
+                                                cx.tr("game_settings.uninstall_delete_prefix")
+                                            }),
                                     )
                                     .child(focusable_toggle(
                                         "gs_delete_prefix_toggle",
@@ -137,7 +141,11 @@ impl GameSettingsModal {
                                 div()
                                     .text_size(t.typography.xs())
                                     .text_color(t.colors.text_muted)
-                                    .child(cx.tr("game_settings.uninstall_delete_prefix_desc")),
+                                    .child(if is_local_game {
+                                        cx.tr("game_settings.uninstall_delete_local_prefix_desc")
+                                    } else {
+                                        cx.tr("game_settings.uninstall_delete_prefix_desc")
+                                    }),
                             ),
                     ))
                     .child(self.gamepad_focus_ring(

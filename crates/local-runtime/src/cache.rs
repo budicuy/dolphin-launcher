@@ -18,7 +18,7 @@ pub const MAX_PROTON_RELEASES: usize = 8;
 const USER_AGENT: &str = concat!("dolphin-launcher/", env!("CARGO_PKG_VERSION"));
 const REQUEST_TIMEOUT_SECS: u64 = 15;
 
-/// Cached metadata for single-release / latest-tag endpoints (`umu-run`, `faugus-components`).
+/// Cached metadata for single-release / latest-tag endpoints (`Open-Wine-Components/umu-launcher`, `Faugus/components`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LatestReleaseCacheState {
     pub tag: Option<String>,
@@ -185,7 +185,21 @@ pub fn is_asset_compatible_with_arch(asset_name: &str, target_arch: &str) -> boo
     true
 }
 
-/// Selects the `umu-run` executable asset from a release asset list.
+/// Selects the official `Open-Wine-Components/umu-launcher` zipapp archive asset
+/// matching `umu-launcher-*-zipapp.tar` (case-insensitive, non-empty URL).
+pub fn select_umu_zipapp_asset(assets: &[(String, String, u64)]) -> Option<(&str, &str, u64)> {
+    assets
+        .iter()
+        .find(|(name, url, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.starts_with("umu-launcher-")
+                && lower.ends_with("-zipapp.tar")
+                && !url.trim().is_empty()
+        })
+        .map(|(name, url, size)| (name.as_str(), url.as_str(), *size))
+}
+
+/// Selects the standalone `umu-run` executable asset from a release asset list (fallback).
 pub fn select_umu_run_asset(assets: &[(String, String, u64)]) -> Option<(&str, &str, u64)> {
     select_component_asset(assets, "umu-run")
 }
@@ -495,7 +509,8 @@ pub async fn fetch_latest_tag_cached(
     api_url: &str,
 ) -> (Option<String>, Option<String>, u64, bool, Option<String>) {
     let state = fetch_latest_release_cached(http, cache_dir, cache_name, api_url).await;
-    let asset_url = select_umu_run_asset(&state.assets)
+    let asset_url = select_umu_zipapp_asset(&state.assets)
+        .or_else(|| select_umu_run_asset(&state.assets))
         .map(|(_, url, _)| url.to_string())
         .or_else(|| state.assets.first().map(|(_, url, _)| url.clone()));
     (
@@ -726,7 +741,7 @@ mod tests {
         let http = reqwest::Client::new();
         let req = build_no_auth_request(
             &http,
-            "https://api.github.com/repos/Faugus/umu-launcher/releases",
+            "https://api.github.com/repos/Open-Wine-Components/umu-launcher/releases",
         )
         .build()
         .unwrap();
@@ -892,6 +907,87 @@ mod tests {
         assert_eq!(
             comp.find_asset_url("eac.tar.gz"),
             Some("https://example.invalid/eac.tar.gz")
+        );
+    }
+
+    #[tokio::test]
+    async fn official_umu_launcher_release_selects_zipapp_tar_and_falls_back_to_umu_run() {
+        let tmp = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::new();
+
+        // Official Open-Wine-Components/umu-launcher 1.4.4 release JSON shape.
+        let official_body = serde_json::json!([{
+            "tag_name": "1.4.4",
+            "draft": false,
+            "published_at": "2026-12-01T00:00:00Z",
+            "assets": [
+                {
+                    "name": "umu-launcher-1.4.4-zipapp.tar.sha256",
+                    "browser_download_url": "https://example.invalid/umu-launcher-1.4.4-zipapp.tar.sha256",
+                    "size": 96
+                },
+                {
+                    "name": "umu-launcher-1.4.4-zipapp.tar",
+                    "browser_download_url": "https://example.invalid/umu-launcher-1.4.4-zipapp.tar",
+                    "size": 430080
+                }
+            ]
+        }])
+        .to_string();
+        let (official_url, _, seen) = spawn_mock_server(200, vec![], official_body).await;
+        let state =
+            fetch_latest_release_cached(&http, tmp.path(), "umu-official", &official_url).await;
+        assert_eq!(state.tag.as_deref(), Some("1.4.4"));
+        let selected = select_umu_zipapp_asset(&state.assets).expect("zipapp asset");
+        assert_eq!(selected.0, "umu-launcher-1.4.4-zipapp.tar");
+        assert_eq!(
+            selected.1,
+            "https://example.invalid/umu-launcher-1.4.4-zipapp.tar"
+        );
+        assert_eq!(selected.2, 430080);
+
+        let raw_headers = seen.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(
+            !raw_headers.contains("\nauthorization:"),
+            "Authorization header leaked: {raw_headers}"
+        );
+
+        // Case-insensitive match and skip empty URL.
+        let mixed_assets = vec![
+            (
+                "umu-launcher-1.4.4-zipapp.tar".to_string(),
+                "   ".to_string(),
+                123,
+            ),
+            (
+                "UMU-Launcher-1.4.5-ZipApp.tar".to_string(),
+                "https://example.invalid/umu-1.4.5.tar".to_string(),
+                430100,
+            ),
+        ];
+        assert_eq!(
+            select_umu_zipapp_asset(&mixed_assets).map(|(_, u, _)| u),
+            Some("https://example.invalid/umu-1.4.5.tar")
+        );
+
+        // fetch_latest_tag_cached prefers zipapp over first asset (e.g., sha256) and falls back to umu-run.
+        let (tag, url, _, _, _) =
+            fetch_latest_tag_cached(&http, tmp.path(), "umu-official", &official_url).await;
+        assert_eq!(tag.as_deref(), Some("1.4.4"));
+        assert_eq!(
+            url.as_deref(),
+            Some("https://example.invalid/umu-launcher-1.4.4-zipapp.tar")
+        );
+
+        let legacy_assets = vec![(
+            "umu-run".to_string(),
+            "https://example.invalid/umu-run".to_string(),
+            420000,
+        )];
+        assert!(select_umu_zipapp_asset(&legacy_assets).is_none());
+        assert_eq!(
+            select_umu_run_asset(&legacy_assets).map(|(_, u, _)| u),
+            Some("https://example.invalid/umu-run")
         );
     }
 }

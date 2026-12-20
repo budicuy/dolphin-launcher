@@ -928,16 +928,11 @@ impl SettingsPanel {
             rows.push(SettingsRow::LocalGameUmuUninstall);
         }
 
-        // Card 2: steamrt4
-        if steamrt_ready_deps {
-            rows.push(SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4));
-            if status.steamrt4_installed {
-                rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4));
-            }
-        }
-
-        // Card 3: Default Proton dropdown
+        // Card 2: Default Proton (SelectDropdown or empty-state Download button)
         rows.push(SettingsRow::LocalGameDefaultProton);
+
+        // Card 3: Default SteamRT (SelectDropdown or empty-state Download button)
+        rows.push(SettingsRow::LocalGameDefaultSteamRt);
 
         // Top-level 3 full-width tabs
         for tab in LocalGameTab::ALL {
@@ -992,12 +987,15 @@ impl SettingsPanel {
             }
             LocalGameTab::LegacySteamRt3 => {
                 if steamrt_ready_deps {
+                    rows.push(SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4));
+                    if status.steamrt4_installed {
+                        rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4));
+                    }
                     rows.push(SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt3));
                     if status.steamrt3_installed {
                         rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt3));
                     }
                 }
-                rows.push(SettingsRow::LocalGameDefaultSteamRt);
             }
         }
 
@@ -1006,6 +1004,8 @@ impl SettingsPanel {
 
     /// Executes the action associated with a `Configure Local Game` [`SettingsRow`].
     pub fn activate_local_game_row(&mut self, row: SettingsRow, cx: &mut Context<Self>) {
+        self.active_zone = SettingsFocusZone::Content;
+        self.focused_row = Some(row.clone());
         let backend = Arc::clone(&self.backend);
         match row {
             SettingsRow::LocalGameCopyPath => {
@@ -1042,16 +1042,42 @@ impl SettingsPanel {
                 self.request_local_game_uninstall(LocalGameUninstallPrompt::SteamRt(variant), cx);
             }
             SettingsRow::LocalGameDefaultProton => {
-                self.local_game_default_steamrt_dropdown
-                    .update(cx, |dd, cx| dd.close(cx));
-                self.local_game_default_proton_dropdown
-                    .update(cx, |dd, cx| dd.toggle_open(cx));
+                let no_protons = self
+                    .session
+                    .read(cx)
+                    .local_runtime
+                    .status
+                    .installed_protons
+                    .is_empty();
+                if no_protons {
+                    self.set_local_game_tab(LocalGameTab::ProtonBuilds, cx);
+                    self.focused_row =
+                        Some(SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds));
+                    self.pending_scroll_to_focus = true;
+                    cx.notify();
+                } else {
+                    self.local_game_default_steamrt_dropdown
+                        .update(cx, |dd, cx| dd.close(cx));
+                    self.local_game_default_proton_dropdown
+                        .update(cx, |dd, cx| dd.toggle_open(cx));
+                }
             }
             SettingsRow::LocalGameDefaultSteamRt => {
-                self.local_game_default_proton_dropdown
-                    .update(cx, |dd, cx| dd.close(cx));
-                self.local_game_default_steamrt_dropdown
-                    .update(cx, |dd, cx| dd.toggle_open(cx));
+                let status = &self.session.read(cx).local_runtime.status;
+                let no_steamrt = !status.steamrt4_installed && !status.steamrt3_installed;
+                if no_steamrt {
+                    self.set_local_game_tab(LocalGameTab::LegacySteamRt3, cx);
+                    self.focused_row = Some(SettingsRow::LocalGameSectionTab(
+                        LocalGameTab::LegacySteamRt3,
+                    ));
+                    self.pending_scroll_to_focus = true;
+                    cx.notify();
+                } else {
+                    self.local_game_default_proton_dropdown
+                        .update(cx, |dd, cx| dd.close(cx));
+                    self.local_game_default_steamrt_dropdown
+                        .update(cx, |dd, cx| dd.toggle_open(cx));
+                }
             }
             SettingsRow::LocalGameSectionTab(tab) => {
                 self.set_local_game_tab(tab, cx);
@@ -1698,14 +1724,41 @@ impl SettingsPanel {
             )
             .child(umu_actions.flex_shrink_0());
 
-        // Card 2: Default Proton (SelectDropdown)
+        // Card 2: Default Proton (SelectDropdown or empty-state Download button)
         let installed_count = status.installed_protons.len();
-        let proton_count_badge = badge_pill(
-            format!("{} {}", installed_count, cx.tr("local_runtime.action_installed")),
-            t.colors.text_secondary,
-            None,
-            t,
-        );
+        let proton_count_badge = if installed_count == 0 {
+            badge_not_installed(cx, t)
+        } else {
+            badge_pill(
+                format!("{} {}", installed_count, cx.tr("local_runtime.action_installed")),
+                t.colors.text_secondary,
+                None,
+                t,
+            )
+        };
+        let proton_control: AnyElement = if installed_count == 0 {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(
+                    Button::new(cx.tr("common.download"))
+                        .id("gp_set_local_game_default_proton_download_btn")
+                        .size(ButtonSize::Sm)
+                        .tone(ButtonTone::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.activate_local_game_row(SettingsRow::LocalGameDefaultProton, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .child(self.local_game_default_proton_dropdown.clone())
+                .into_any_element()
+        };
         let proton_card = self
             .record_bounds_div(
                 "gp_set_local_game_card_default_proton",
@@ -1739,12 +1792,82 @@ impl SettingsPanel {
                     )
                     .child(proton_count_badge),
             )
+            .child(proton_control);
+
+        // Card 3: Default SteamRT (SelectDropdown or empty-state Download button)
+        let steamrt_installed_count =
+            usize::from(status.steamrt4_installed) + usize::from(status.steamrt3_installed);
+        let steamrt_badge = if steamrt_installed_count == 0 {
+            badge_not_installed(cx, t)
+        } else {
+            badge_pill(
+                format!(
+                    "{} {}",
+                    steamrt_installed_count,
+                    cx.tr("local_runtime.action_installed")
+                ),
+                t.colors.text_secondary,
+                None,
+                t,
+            )
+        };
+        let steamrt_control: AnyElement = if steamrt_installed_count == 0 {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_end()
+                .child(
+                    Button::new(cx.tr("common.download"))
+                        .id("gp_set_local_game_default_steamrt_download_btn")
+                        .size(ButtonSize::Sm)
+                        .tone(ButtonTone::Primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.activate_local_game_row(SettingsRow::LocalGameDefaultSteamRt, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .child(self.local_game_default_steamrt_dropdown.clone())
+                .into_any_element()
+        };
+        let steamrt_card = self
+            .record_bounds_div(
+                "gp_set_local_game_card_default_steamrt",
+                SettingsRow::LocalGameDefaultSteamRt,
+                t,
+                cx,
+            )
+            .w_full()
+            .p(t.scale.space_md())
+            .bg(t.colors.bg_surface)
+            .border_color(if self.is_row_focused(&SettingsRow::LocalGameDefaultSteamRt, cx) {
+                t.colors.border_focus
+            } else {
+                t.colors.border_subtle
+            })
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
             .child(
                 div()
-                    .w_full()
-                    .min_w_0()
-                    .child(self.local_game_default_proton_dropdown.clone()),
-            );
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(t.scale.space_xs())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(cx.tr("local_runtime.default_steamrt_label")),
+                    )
+                    .child(steamrt_badge),
+            )
+            .child(steamrt_control);
 
         let umu_confirm =
             self.render_inline_uninstall_confirm(&LocalGameUninstallPrompt::Umu, t, cx);
@@ -1757,6 +1880,7 @@ impl SettingsPanel {
             .child(umu_card)
             .when_some(umu_confirm, |el, confirm| el.child(confirm))
             .child(proton_card)
+            .child(steamrt_card)
             .into_any_element()
     }
 
@@ -2673,33 +2797,6 @@ impl SettingsPanel {
                             }),
                     ),
             )
-            .child(
-                div()
-                    .pt(t.scale.space_xs())
-                    .border_t_1()
-                    .border_color(t.colors.border_divider)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_md())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(t.typography.xs())
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(t.colors.text_primary)
-                            .child(cx.tr("local_runtime.default_steamrt_label")),
-                    )
-                    .child(
-                        self.focus_button_wrap(&SettingsRow::LocalGameDefaultSteamRt, t, cx)
-                            .child(
-                                div()
-                                    .w(Pixels::from(210.0))
-                                    .child(self.local_game_default_steamrt_dropdown.clone()),
-                            ),
-                    ),
-            )
             .into_any_element();
 
         let mut out = vec![rt4_card];
@@ -2756,7 +2853,7 @@ impl SettingsPanel {
             items.push(op_el);
         }
 
-        // 4. 3 summary cards: umu-run | steamrt4 | Default Proton (SelectDropdown)
+        // 4. 3 summary cards: umu-run | Default Proton | Default SteamRT
         items.push(self.render_summary_cards(&overview, t, cx));
 
         // 5. Full-width segmented tab bar (ZERO Refresh buttons, ZERO cooldown text!)

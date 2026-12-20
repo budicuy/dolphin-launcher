@@ -278,6 +278,120 @@ pub fn extract_component_archive_atomic(
     res
 }
 
+/// Safely extracts strictly the regular `umu/umu-run` entry from an official
+/// `Open-Wine-Components/umu-launcher` zipapp `.tar` archive into `dest_bin`,
+/// validates all archive entry paths/symlinks, sets `0o755` on Unix, and
+/// atomically renames a temp sibling file into place.
+pub fn extract_umu_run_from_zipapp_tar(tar_path: &Path, dest_bin: &Path) -> Result<(), String> {
+    let parent = dest_bin
+        .parent()
+        .ok_or_else(|| format!("Destination has no parent directory: {}", dest_bin.display()))?;
+    let name = dest_bin
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("umu-run");
+
+    let file = File::open(tar_path)
+        .map_err(|e| format!("Failed opening zipapp archive {}: {e}", tar_path.display()))?;
+    let mut archive = tar::Archive::new(file);
+    let entries = archive
+        .entries()
+        .map_err(|e| format!("Failed reading zipapp tar entries: {e}"))?;
+
+    let mut staged_part: Option<PathBuf> = None;
+    let mut bytes_written: u64 = 0;
+
+    let res = (|| -> Result<(), String> {
+        for entry_res in entries {
+            let mut entry = entry_res.map_err(|e| format!("Corrupt tar entry: {e}"))?;
+            let entry_type = entry.header().entry_type();
+            let rel_path = entry
+                .path()
+                .map_err(|e| format!("Invalid tar entry path: {e}"))?
+                .into_owned();
+            validate_archive_rel_path(&rel_path)?;
+
+            if let Some(link_name) = entry
+                .link_name()
+                .map_err(|e| format!("Invalid tar link target: {e}"))?
+            {
+                if entry_type.is_symlink() {
+                    validate_archive_symlink_target(&rel_path, &link_name)?;
+                } else {
+                    validate_archive_rel_path(&link_name)?;
+                }
+            }
+
+            let normal_segs: Vec<&std::ffi::OsStr> = rel_path
+                .components()
+                .filter_map(|c| match c {
+                    Component::Normal(s) => Some(s),
+                    _ => None,
+                })
+                .collect();
+            let is_umu_run = normal_segs.ends_with(&[
+                std::ffi::OsStr::new("umu"),
+                std::ffi::OsStr::new("umu-run"),
+            ]);
+            if !is_umu_run {
+                continue;
+            }
+
+            if !entry_type.is_file() {
+                return Err(format!(
+                    "Zipapp entry '{}' must be a regular file (symlinks/special entries rejected).",
+                    rel_path.display()
+                ));
+            }
+            if staged_part.is_some() {
+                return Err("Zipapp archive contains duplicate 'umu/umu-run' entries.".to_string());
+            }
+
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating parent dir {}: {e}", parent.display()))?;
+            let ts = now_millis();
+            let part = parent.join(format!(".staging-{name}-{ts}.part"));
+            let mut out = File::create(&part)
+                .map_err(|e| format!("Failed creating temp file {}: {e}", part.display()))?;
+            staged_part = Some(part);
+
+            let copied = std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("Failed extracting 'umu/umu-run': {e}"))?;
+            out.flush()
+                .map_err(|e| format!("Failed flushing temp file: {e}"))?;
+            out.sync_all()
+                .map_err(|e| format!("Failed syncing temp file: {e}"))?;
+            bytes_written = copied;
+        }
+
+        let part = staged_part.as_ref().ok_or_else(|| {
+            "Zipapp archive does not contain a regular 'umu/umu-run' file.".to_string()
+        })?;
+        if bytes_written == 0 {
+            return Err("Extracted 'umu/umu-run' file is empty.".to_string());
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(part, fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("Failed setting executable permissions on umu-run: {e}"))?;
+        }
+
+        fs::rename(part, dest_bin)
+            .map_err(|e| format!("Failed installing {}: {e}", dest_bin.display()))?;
+        Ok(())
+    })();
+
+    if res.is_err()
+        && let Some(part) = staged_part
+    {
+        let _ = fs::remove_file(part);
+    }
+    res
+}
+
 fn validate_target_folder_name(name: &str) -> Result<(), String> {
     let trimmed = name.trim();
     if trimmed.is_empty()
@@ -653,6 +767,123 @@ mod tests {
             let mode = fs::metadata(&dest).unwrap().permissions().mode();
             assert!(mode & 0o111 != 0);
         }
+        assert_no_staging_leftovers(&tmp.path().join("bin"));
+    }
+
+    #[test]
+    fn extract_umu_run_from_zipapp_tar_extracts_executable_and_allows_internal_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("umu-launcher-1.4.4-zipapp.tar");
+        let payload = b"#!/usr/bin/env python3\nprint('umu 1.4.4')\n";
+        {
+            let file = File::create(&tar_path).unwrap();
+            let mut tar = Builder::new(file);
+            let mut h = Header::new_gnu();
+            h.set_size(payload.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            tar.append_data(&mut h, "umu/umu-run", &payload[..]).unwrap();
+
+            let mut lh = Header::new_gnu();
+            lh.set_entry_type(EntryType::Symlink);
+            lh.set_size(0);
+            lh.set_cksum();
+            tar.append_link(&mut lh, "umu/umu_run.py", "umu-run").unwrap();
+            tar.finish().unwrap();
+        }
+
+        let dest = tmp.path().join("bin/umu-run");
+        extract_umu_run_from_zipapp_tar(&tar_path, &dest).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), payload);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o755);
+        }
+        assert_no_staging_leftovers(&tmp.path().join("bin"));
+    }
+
+    #[test]
+    fn extract_umu_run_from_zipapp_tar_rejects_traversal_symlinks_and_missing_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("bin/umu-run");
+        fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        fs::write(&dest, b"existing-umu").unwrap();
+
+        // 1. Missing umu/umu-run
+        let missing_tar = tmp.path().join("missing.tar");
+        {
+            let file = File::create(&missing_tar).unwrap();
+            let mut tar = Builder::new(file);
+            let data = b"other";
+            let mut h = Header::new_gnu();
+            h.set_size(data.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            tar.append_data(&mut h, "umu/README.txt", &data[..]).unwrap();
+            tar.finish().unwrap();
+        }
+        assert!(extract_umu_run_from_zipapp_tar(&missing_tar, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing-umu");
+        assert_no_staging_leftovers(&tmp.path().join("bin"));
+
+        // 2. Path traversal entry anywhere in archive
+        let traversal_tar = tmp.path().join("traversal.tar");
+        {
+            let file = File::create(&traversal_tar).unwrap();
+            let mut tar = Builder::new(file);
+            let data = b"#!/usr/bin/env python3\n";
+            let mut h1 = Header::new_gnu();
+            h1.set_size(data.len() as u64);
+            h1.set_mode(0o755);
+            h1.set_cksum();
+            tar.append_data(&mut h1, "umu/umu-run", &data[..]).unwrap();
+
+            let mut h2 = Header::new_gnu();
+            h2.set_size(data.len() as u64);
+            h2.set_mode(0o644);
+            h2.set_cksum();
+            // tar::Builder rejects `..` in append_data, so craft raw header path bytes via set_path_bytes helper.
+            h2.as_gnu_mut().unwrap().name[..7].copy_from_slice(b"../evil");
+            h2.set_cksum();
+            tar.append(&h2, &data[..]).unwrap();
+            tar.finish().unwrap();
+        }
+        assert!(extract_umu_run_from_zipapp_tar(&traversal_tar, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing-umu");
+        assert_no_staging_leftovers(&tmp.path().join("bin"));
+
+        // 3. umu/umu-run itself is a symlink (must be rejected)
+        let sym_bin_tar = tmp.path().join("sym-bin.tar");
+        {
+            let file = File::create(&sym_bin_tar).unwrap();
+            let mut tar = Builder::new(file);
+            let mut lh = Header::new_gnu();
+            lh.set_entry_type(EntryType::Symlink);
+            lh.set_size(0);
+            lh.set_cksum();
+            tar.append_link(&mut lh, "umu/umu-run", "real-umu").unwrap();
+            tar.finish().unwrap();
+        }
+        assert!(extract_umu_run_from_zipapp_tar(&sym_bin_tar, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing-umu");
+        assert_no_staging_leftovers(&tmp.path().join("bin"));
+
+        // 4. Escaping symlink anywhere in archive
+        let esc_sym_tar = tmp.path().join("esc-sym.tar");
+        {
+            let file = File::create(&esc_sym_tar).unwrap();
+            let mut tar = Builder::new(file);
+            let mut lh = Header::new_gnu();
+            lh.set_entry_type(EntryType::Symlink);
+            lh.set_size(0);
+            lh.set_cksum();
+            tar.append_link(&mut lh, "umu/escape", "../../outside").unwrap();
+            tar.finish().unwrap();
+        }
+        assert!(extract_umu_run_from_zipapp_tar(&esc_sym_tar, &dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing-umu");
         assert_no_staging_leftovers(&tmp.path().join("bin"));
     }
 }

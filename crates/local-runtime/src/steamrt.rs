@@ -1,6 +1,6 @@
 //! Isolated `umu-run` SteamRT setup, post-verification, and removal runner.
 //!
-//! Follows the verified `Faugus/umu-launcher 1.4.4-patch` contract exactly.
+//! Follows the verified `Open-Wine-Components/umu-launcher` (1.4.4) contract exactly.
 
 use std::fs;
 use std::process::Stdio;

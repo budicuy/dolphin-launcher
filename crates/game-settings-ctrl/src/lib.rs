@@ -165,6 +165,7 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         enable_gamemode: false,
         enable_gamescope: false,
         gamescope_args: String::new(),
+        enable_wayland: false,
         wuwa_quality: None,
         graphics_api: GraphicsApi::Auto,
         shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
@@ -194,6 +195,7 @@ pub fn build_install_setting_patch(
         enable_gamemode: Some(enable_gamemode),
         enable_gamescope: Some(enable_gamescope),
         gamescope_args: Some(gamescope_args.to_string()),
+        enable_wayland: None,
         wuwa_quality: Some(wuwa_quality),
         graphics_api: None,
         shader_cache_size_gb: Some(normalize_shader_cache_size_gb(shader_cache_size_gb)),
@@ -229,6 +231,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     }
     if let Some(ref gsa) = patch.gamescope_args {
         settings.gamescope_args = gsa.clone();
+    }
+    if let Some(ew) = patch.enable_wayland {
+        settings.enable_wayland = ew;
     }
     if let Some(wq) = patch.wuwa_quality {
         settings.wuwa_quality = wq;
@@ -751,5 +756,24 @@ mod tests {
         );
         apply_install_setting_patch(&mut settings, &patch_invalid);
         assert_eq!(settings.shader_cache_size_gb, 2);
+    }
+
+    #[test]
+    fn apply_patch_updates_enable_wayland() {
+        let mut settings = default_install_settings("pp-1");
+        assert!(!settings.enable_wayland);
+        let patch_on = InstallSettingPatch {
+            enable_wayland: Some(true),
+            ..Default::default()
+        };
+        apply_install_setting_patch(&mut settings, &patch_on);
+        assert!(settings.enable_wayland);
+
+        let patch_off = InstallSettingPatch {
+            enable_wayland: Some(false),
+            ..Default::default()
+        };
+        apply_install_setting_patch(&mut settings, &patch_off);
+        assert!(!settings.enable_wayland);
     }
 }
