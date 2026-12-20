@@ -13,6 +13,7 @@ use dolphin_app_state::format_bytes_compact;
 use dolphin_backend_api::LauncherBackend;
 use dolphin_components::select_dropdown::SelectDropdown;
 use dolphin_components::text_input::TextInput;
+use dolphin_components::tooltip::{TooltipPlacement, TooltipWrapper};
 use dolphin_components::{
     ActiveLocale, AppLocale, Button, ButtonSize, ButtonTone, DesignTokens, LocaleExt,
     SteppedSlider, ThemeExt, ToggleSwitch,
@@ -327,7 +328,7 @@ impl SettingsCategory {
             Self::Downloads => "Downloads",
             Self::Storage => "Paths & Storage",
             Self::Proton => "Dolphin Proton",
-            Self::LocalGame => "Setup Local Game",
+            Self::LocalGame => "Configure Local Game",
             Self::DolphinHud => "Dolphin HUD",
             Self::Prefixes => "Prefix Management",
             Self::Xxmi => "XXMI Mods",
@@ -359,7 +360,7 @@ impl SettingsCategory {
             Self::Downloads => "Concurrent workers, bandwidth limit, and background downloads.",
             Self::Storage => "Default game installation and Wine prefix directories.",
             Self::Proton => "Managed Wine/Proton runtime status and updates.",
-            Self::LocalGame => "Isolated umu-run, SteamRT, Proton builds, and optional runtimes for local games.",
+            Self::LocalGame => "Manage isolated umu-run, SteamRT, Proton builds, and optional add-ons for local games.",
             Self::DolphinHud => "In-game FPS, hardware telemetry overlay, and updates.",
             Self::Prefixes => "Shared prefix overview and per-game Wine data cleanup.",
             Self::Xxmi => "Official GitHub 3DMigoto mod loader packages and per-game toggles.",
@@ -430,15 +431,18 @@ pub enum SettingsRow {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    LocalGameCopyPath,
     LocalGameOpenFolder,
     LocalGameCancelOp,
     LocalGameUmuAction,
+    LocalGameUmuRepair,
+    LocalGameUmuUninstall,
     LocalGameSteamRtAction(dolphin_domain::SteamRtVariant),
     LocalGameSteamRtRemove(dolphin_domain::SteamRtVariant),
-    LocalGameDefaultProtonCycle,
-    LocalGameDefaultSteamRtCycle,
+    LocalGameDefaultProton,
+    LocalGameDefaultSteamRt,
+    LocalGameSectionTab(super::local_game_settings::LocalGameTab),
     LocalGameProtonTab(dolphin_domain::ProtonVariant),
-    LocalGameRefreshReleases,
     LocalGameRemoveProton(String),
     LocalGameInstallProton(dolphin_domain::ProtonVariant, String),
     LocalGameAnticheatAction,
@@ -508,7 +512,18 @@ pub struct SettingsPanel {
     pub(super) active_zone: SettingsFocusZone,
     pub(super) focused_row: Option<SettingsRow>,
     pub(super) inline_prompt_choice: usize,
+    pub(super) local_game_tab: super::local_game_settings::LocalGameTab,
     pub(super) local_game_proton_tab: dolphin_domain::ProtonVariant,
+    pub(super) local_game_uninstall_prompt:
+        Option<super::local_game_settings::LocalGameUninstallPrompt>,
+    pub(super) local_game_path_copied: bool,
+    pub(super) local_game_copied_task_gen: usize,
+    pub(super) local_game_default_proton_dropdown: Entity<SelectDropdown<Option<String>>>,
+    pub(super) local_game_default_steamrt_dropdown:
+        Entity<SelectDropdown<dolphin_domain::SteamRtVariant>>,
+    pub(super) local_game_anticheat_toggle: Entity<ToggleSwitch>,
+    pub(super) local_game_voices_toggle: Entity<ToggleSwitch>,
+    pub(super) local_game_path_tooltip: Entity<TooltipWrapper>,
 
     gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     language_dropdown: Entity<SelectDropdown<AppLocale>>,
@@ -525,7 +540,7 @@ pub struct SettingsPanel {
     xxmi_game_toggles: std::collections::HashMap<dolphin_domain::XxmiPackageId, Entity<ToggleSwitch>>,
     nrmm_auto_launch_toggle: Entity<ToggleSwitch>,
 
-    focus_bounds: FocusBoundsMap<SettingsRow>,
+    pub(super) focus_bounds: FocusBoundsMap<SettingsRow>,
     scroll_handle: ScrollHandle,
     pub(super) pending_scroll_to_focus: bool,
     pub(super) text_edit: TwoStageEditState,
@@ -720,10 +735,58 @@ impl SettingsPanel {
         })
         .detach();
 
+        let initial_local_runtime = session.read(cx).local_runtime.clone();
+        let local_game_default_proton_dropdown =
+            super::local_game_settings::build_default_proton_dropdown(
+                &initial_local_runtime,
+                panel_weak.clone(),
+                cx,
+            );
+        let local_game_default_steamrt_dropdown =
+            super::local_game_settings::build_default_steamrt_dropdown(
+                &initial_local_runtime,
+                panel_weak.clone(),
+                cx,
+            );
+        let local_game_anticheat_toggle = cx.new(|_| {
+            let weak = panel_weak.clone();
+            let mut sw = ToggleSwitch::new(
+                initial_local_runtime.status.anticheat_installed
+                    && initial_local_runtime.settings.default_anticheat_enabled,
+            )
+            .on_toggle(move |checked, _window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_local_game_default_anticheat(checked, cx);
+                });
+            });
+            sw.disabled = !initial_local_runtime.status.anticheat_installed;
+            sw
+        });
+        let local_game_voices_toggle = cx.new(|_| {
+            let weak = panel_weak.clone();
+            let mut sw = ToggleSwitch::new(
+                initial_local_runtime.status.voices_installed
+                    && initial_local_runtime.settings.default_voices_enabled,
+            )
+            .on_toggle(move |checked, _window, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.set_local_game_default_voices(checked, cx);
+                });
+            });
+            sw.disabled = !initial_local_runtime.status.voices_installed;
+            sw
+        });
+        let initial_runtime_dir = initial_local_runtime.status.runtime_dir.clone();
+        let local_game_path_tooltip = cx.new(|_| {
+            TooltipWrapper::new(|_window, _cx| div(), initial_runtime_dir)
+                .placement(TooltipPlacement::Bottom)
+        });
+
         cx.observe(&session, |this, sess, cx| {
             let next_settings = sess.read(cx).global_settings.clone();
             this.sync_from_session(&next_settings, cx);
             this.sync_xxmi_toggles_from_session(cx);
+            this.sync_local_game_controls_from_session(cx);
         })
         .detach();
 
@@ -748,7 +811,16 @@ impl SettingsPanel {
             active_zone: SettingsFocusZone::Rail,
             focused_row: None,
             inline_prompt_choice: 0,
+            local_game_tab: super::local_game_settings::LocalGameTab::ProtonBuilds,
             local_game_proton_tab: dolphin_domain::ProtonVariant::Ge,
+            local_game_uninstall_prompt: None,
+            local_game_path_copied: false,
+            local_game_copied_task_gen: 0,
+            local_game_default_proton_dropdown,
+            local_game_default_steamrt_dropdown,
+            local_game_anticheat_toggle,
+            local_game_voices_toggle,
+            local_game_path_tooltip,
             gamepad_mode_ui_toggle,
             language_dropdown,
             ui_scale_slider,
@@ -813,7 +885,7 @@ impl SettingsPanel {
 
     /// Returns `true` when an inline destructive confirmation or choice banner is active.
     pub fn has_inline_confirmation(&self) -> bool {
-        self.state.has_any_delete_or_reinstall_prompt()
+        self.state.has_any_delete_or_reinstall_prompt() || self.local_game_uninstall_prompt.is_some()
     }
 
     fn inline_prompt_choice_count(&self, cx: &App) -> usize {
@@ -842,6 +914,8 @@ impl SettingsPanel {
         self.hud_preview_lightbox_open
             || self.is_editing_text()
             || self.language_dropdown.read(cx).is_open()
+            || self.local_game_default_proton_dropdown.read(cx).is_open()
+            || self.local_game_default_steamrt_dropdown.read(cx).is_open()
             || self.has_inline_confirmation()
             || self.active_zone == SettingsFocusZone::Content
     }
@@ -879,6 +953,18 @@ impl SettingsPanel {
             cx.notify();
             return true;
         }
+        if self.local_game_default_proton_dropdown.read(cx).is_open() {
+            self.local_game_default_proton_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            cx.notify();
+            return true;
+        }
+        if self.local_game_default_steamrt_dropdown.read(cx).is_open() {
+            self.local_game_default_steamrt_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            cx.notify();
+            return true;
+        }
         if self.text_edit.exit() {
             cx.notify();
             return true;
@@ -904,8 +990,13 @@ impl SettingsPanel {
         self.hud_preview_lightbox_open = false;
         self.pending_scroll_to_focus = false;
         self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_proton_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_steamrt_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.reset_content_scroll();
         cx.notify();
     }
@@ -922,6 +1013,7 @@ impl SettingsPanel {
         self.inline_prompt_choice = 0;
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.pending_scroll_to_focus = true;
         cx.notify();
     }
@@ -934,6 +1026,7 @@ impl SettingsPanel {
         self.inline_prompt_choice = 0;
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.pending_scroll_to_focus = true;
         cx.notify();
     }
@@ -947,8 +1040,13 @@ impl SettingsPanel {
         self.hud_preview_lightbox_open = false;
         self.pending_scroll_to_focus = false;
         self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_proton_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
+        self.local_game_default_steamrt_dropdown
+            .update(cx, |dd, cx| dd.close(cx));
         self.text_edit.reset();
         self.state.clear_all_delete_prompts();
+        self.local_game_uninstall_prompt = None;
         self.focus_bounds.borrow_mut().clear();
         self.reset_content_scroll();
     }
@@ -1203,6 +1301,9 @@ impl SettingsPanel {
                 _ => return true,
             }
         }
+        if self.handle_local_game_dropdown_gamepad(cmd, window, cx) {
+            return true;
+        }
         if self.text_edit.is_editing() {
             if matches!(cmd, GamepadCommand::Back) {
                 return self.exit_text_edit(window, cx);
@@ -1348,8 +1449,13 @@ impl SettingsPanel {
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
             self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_proton_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_steamrt_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
             self.text_edit.reset();
             self.state.clear_all_delete_prompts();
+            self.local_game_uninstall_prompt = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
             if category == SettingsCategory::LocalGame {
@@ -1373,8 +1479,13 @@ impl SettingsPanel {
             self.focused_row = None;
             self.pending_scroll_to_focus = false;
             self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_proton_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
+            self.local_game_default_steamrt_dropdown
+                .update(cx, |dd, cx| dd.close(cx));
             self.text_edit.reset();
             self.state.clear_all_delete_prompts();
+            self.local_game_uninstall_prompt = None;
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
             if next_cat == SettingsCategory::LocalGame {
@@ -1435,7 +1546,7 @@ impl SettingsPanel {
         }
     }
 
-    fn is_row_focused(&self, row: &SettingsRow, cx: &App) -> bool {
+    pub(super) fn is_row_focused(&self, row: &SettingsRow, cx: &App) -> bool {
         should_show_focus_ring(cx)
             && self.active_zone == SettingsFocusZone::Content
             && !self.has_inline_confirmation()
@@ -1831,15 +1942,18 @@ impl SettingsPanel {
             SettingsRow::AboutDolphinHud => {
                 self.open_external_url_via_backend(ABOUT_HUD_REPO_URL, cx);
             }
-            local_row @ (SettingsRow::LocalGameOpenFolder
+            local_row @ (SettingsRow::LocalGameCopyPath
+            | SettingsRow::LocalGameOpenFolder
             | SettingsRow::LocalGameCancelOp
             | SettingsRow::LocalGameUmuAction
+            | SettingsRow::LocalGameUmuRepair
+            | SettingsRow::LocalGameUmuUninstall
             | SettingsRow::LocalGameSteamRtAction(_)
             | SettingsRow::LocalGameSteamRtRemove(_)
-            | SettingsRow::LocalGameDefaultProtonCycle
-            | SettingsRow::LocalGameDefaultSteamRtCycle
+            | SettingsRow::LocalGameDefaultProton
+            | SettingsRow::LocalGameDefaultSteamRt
+            | SettingsRow::LocalGameSectionTab(_)
             | SettingsRow::LocalGameProtonTab(_)
-            | SettingsRow::LocalGameRefreshReleases
             | SettingsRow::LocalGameRemoveProton(_)
             | SettingsRow::LocalGameInstallProton(_, _)
             | SettingsRow::LocalGameAnticheatAction
@@ -1855,7 +1969,9 @@ impl SettingsPanel {
 
     fn cancel_inline_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
         let mut cancelled = false;
-        if self.state.step_back_xxmi_delete_prompt() {
+        if self.local_game_uninstall_prompt.take().is_some() {
+            cancelled = true;
+        } else if self.state.step_back_xxmi_delete_prompt() {
             cancelled = true;
         } else if let Some((pkg, prompt)) = self.state.xxmi_package_delete_prompt() {
             let installed = self
@@ -1884,7 +2000,9 @@ impl SettingsPanel {
     fn execute_inline_confirmation(&mut self, cx: &mut Context<Self>) {
         let choice = self.inline_prompt_choice;
         self.inline_prompt_choice = 0;
-        if let Some(target) = self.state.confirm_delete_prefix().cloned() {
+        if let Some(target) = self.local_game_uninstall_prompt.take() {
+            self.execute_local_game_uninstall(target, cx);
+        } else if let Some(target) = self.state.confirm_delete_prefix().cloned() {
             self.delete_prefix_confirmed(target.name, cx);
         } else if let Some((pfx, install_id)) = self.state.confirm_delete_game_in_prefix().cloned()
         {
@@ -3293,7 +3411,7 @@ impl SettingsPanel {
             })
     }
 
-    fn focus_button_wrap(&self, row: &SettingsRow, t: &DesignTokens, cx: &App) -> gpui::Div {
+    pub(super) fn focus_button_wrap(&self, row: &SettingsRow, t: &DesignTokens, cx: &App) -> gpui::Div {
         let focused = self.is_row_focused(row, cx);
         let mut wrap = div()
             .rounded(t.radius.sm)
@@ -7786,7 +7904,7 @@ impl SettingsPanel {
             .into_any_element()
     }
 
-    fn render_confirm_banner(
+    pub(super) fn render_confirm_banner(
         &self,
         id: impl Into<ElementId>,
         warning_msg: String,
