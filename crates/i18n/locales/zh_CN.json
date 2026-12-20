@@ -290,6 +290,7 @@
   "home.detail_tab_appearance": "外观",
   "home.detail_tab_compatibility": "兼容性",
   "home.detail_tab_launch": "启动",
+  "home.detail_tab_local_runtime": "本地运行时",
   "home.detail_tab_manage": "管理",
   "home.detail_tab_overview": "概览",
   "home.detail_tab_shader": "着色器",

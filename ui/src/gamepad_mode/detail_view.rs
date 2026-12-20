@@ -27,7 +27,7 @@ fn detail_tab_label_key(tab: GamepadDetailTab) -> &'static str {
         GamepadDetailTab::Overview => "home.detail_tab_overview",
         GamepadDetailTab::Launch => "home.detail_tab_launch",
         GamepadDetailTab::Compatibility => "home.detail_tab_compatibility",
-        GamepadDetailTab::LocalRuntime => "game_settings.tab_local_runtime",
+        GamepadDetailTab::LocalRuntime => "home.detail_tab_local_runtime",
         GamepadDetailTab::Shader => "home.detail_tab_shader",
         GamepadDetailTab::Manage => "home.detail_tab_manage",
         GamepadDetailTab::Appearance => "home.detail_tab_appearance",
