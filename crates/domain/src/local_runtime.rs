@@ -122,16 +122,12 @@ impl ProtonVariant {
     /// Classifies an installed folder name inside `compatibilitytools.d/`.
     pub fn detect_from_folder_name(folder_name: &str) -> Option<Self> {
         let trimmed = folder_name.trim();
-        for variant in Self::ALL {
-            if variant
+        Self::ALL.into_iter().find(|variant| {
+            variant
                 .installed_prefixes()
                 .iter()
                 .any(|prefix| starts_with_ignore_ascii_case(trimmed, prefix))
-            {
-                return Some(variant);
-            }
-        }
-        None
+        })
     }
 
     /// Parses a variant from its lowercase slug.

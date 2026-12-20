@@ -1056,6 +1056,17 @@ impl LinuxBackend {
                 ));
             }
 
+            // Snapshot running state before locking `schema` to keep lock ordering consistent.
+            let is_target_running = {
+                let running = inner
+                    .running_installs
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                running
+                    .get(&id)
+                    .is_some_and(|st| *st != dolphin_domain::RunningState::Idle)
+            };
+
             let (removed_display_name, cards, next_details) = {
                 let mut guard = inner
                     .schema
@@ -1133,6 +1144,7 @@ impl LinuxBackend {
                         }
                     }
                 } else if effective_opts.delete_prefix_data
+                    && !is_target_running
                     && let Ok(local_prefix) =
                         dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
                             &default_prefix_dir,
@@ -1140,6 +1152,15 @@ impl LinuxBackend {
                             target.settings.local_runtime.prefix_path.as_deref(),
                         )
                     && local_prefix.exists()
+                    && !guard.installs.iter().any(|other| {
+                        other.is_local_game
+                            && dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
+                                &default_prefix_dir,
+                                &other.id,
+                                other.settings.local_runtime.prefix_path.as_deref(),
+                            )
+                            .is_ok_and(|other_prefix| same_prefix_path(&local_prefix, &other_prefix))
+                    })
                     && is_safe_local_prefix_to_delete(
                         &local_prefix,
                         &default_prefix_dir,
@@ -1238,13 +1259,6 @@ async fn add_local_install(
     };
 
     let prefix_path = LinuxDirs::local_game_prefix_path(&default_pfx_dir, &id);
-    std::fs::create_dir_all(&prefix_path).map_err(|e| {
-        BackendError::Io(format!(
-            "Failed to create local prefix directory {}: {e}",
-            prefix_path.display()
-        ))
-    })?;
-
     let artwork_store =
         dolphin_local_game::LocalArtworkStore::new(inner.config.dirs.media_cache_dir());
     let icon_path = if let Some(ref src) = req.custom_icon_source {
@@ -1270,11 +1284,24 @@ async fn add_local_install(
         None
     };
 
+    let created_prefix_dir = !prefix_path.exists();
+    if let Err(e) = std::fs::create_dir_all(&prefix_path) {
+        let _ = artwork_store.remove_install_media_dir(&id);
+        return Err(BackendError::Io(format!(
+            "Failed to create local prefix directory {}: {e}",
+            prefix_path.display()
+        )));
+    }
+
     let (cards, details, install_settings, prefixes) = {
         let mut guard = inner
             .schema
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut settings = PersistedInstallSettings::default();
+        settings.local_runtime.enable_anticheat =
+            guard.global.local_runtime.default_anticheat_enabled;
+        settings.local_runtime.enable_voices = guard.global.local_runtime.default_voices_enabled;
         let install = PersistedInstall {
             id: id.clone(),
             game_id: id.clone(),
@@ -1289,11 +1316,19 @@ async fn add_local_install(
             is_local_game: true,
             background_image_path,
             last_played_at: None,
-            settings: PersistedInstallSettings::default(),
+            settings,
         };
         guard.installs.push(install.clone());
-        guard.selected_install_id = Some(id.clone());
-        inner.store.save_atomic(&guard)?;
+        let prev_selected = guard.selected_install_id.replace(id.clone());
+        if let Err(err) = inner.store.save_atomic(&guard) {
+            guard.installs.pop();
+            guard.selected_install_id = prev_selected;
+            let _ = artwork_store.remove_install_media_dir(&id);
+            if created_prefix_dir {
+                let _ = std::fs::remove_dir(&prefix_path);
+            }
+            return Err(err.into());
+        }
 
         let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
         let new_details = selected_details.unwrap_or_else(|| {
@@ -1322,6 +1357,18 @@ async fn add_local_install(
     inner.emit(BackendEvent::info_toast(format!("Added {display_name}")));
 
     Ok(id)
+}
+
+fn same_prefix_path(a: &Path, b: &Path) -> bool {
+    let na = dolphin_storage::normalize_path(a);
+    let nb = dolphin_storage::normalize_path(b);
+    if na == nb {
+        return true;
+    }
+    match (std::fs::canonicalize(&na), std::fs::canonicalize(&nb)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
 }
 
 /// Verifies whether `target` is an isolated local game Wine prefix safe to remove recursively.
@@ -1778,5 +1825,165 @@ mod tests {
             local_prefix.display()
         );
         assert!(shared_sentinel.is_file(), "shared prefix must remain untouched");
+    }
+
+    #[tokio::test]
+    async fn add_local_install_inherits_global_addon_defaults_and_cleans_up_on_artwork_failure() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let prefixes_root = dirs.prefixes_dir();
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        backend
+            .update_global_settings(dolphin_domain::GlobalSettingsPatch {
+                local_runtime: Some(dolphin_domain::LocalRuntimeSettings {
+                    default_anticheat_enabled: true,
+                    default_voices_enabled: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .await
+            .expect("update global local runtime defaults");
+
+        let game_dir = tmp.path().join("LocalAddons");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("AddonsGame.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        // Failing artwork must not leave an empty `prefixes/local/<id>` dir behind.
+        let err = backend
+            .add_install(CreateInstallRequest {
+                game_id: "local-fail".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Broken Art".into()),
+                custom_icon_source: Some(dolphin_domain::ArtworkSource::LocalFile(
+                    "/nonexistent/icon.png".into(),
+                )),
+                ..Default::default()
+            })
+            .await;
+        assert!(err.is_err());
+        let local_root = prefixes_root.join("local");
+        assert!(
+            !local_root.exists() || std::fs::read_dir(&local_root).unwrap().next().is_none(),
+            "failed add_local_install must not leave empty prefix dir"
+        );
+
+        let install_id = backend
+            .add_install(CreateInstallRequest {
+                game_id: "local-ok".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Addons Game".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("add local game");
+
+        let snap = backend.bootstrap().await.expect("bootstrap");
+        let settings = snap
+            .install_settings
+            .get(&install_id)
+            .expect("install settings");
+        assert!(settings.local_runtime.enable_anticheat);
+        assert!(settings.local_runtime.enable_voices);
+    }
+
+    #[tokio::test]
+    async fn remove_local_install_preserves_prefix_when_shared_or_running() {
+        let tmp = tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend = LinuxBackend::with_config(LinuxBackendConfig { dirs }).expect("init backend");
+
+        let game_dir = tmp.path().join("SharedLocal");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let exe_path = game_dir.join("Game.exe");
+        std::fs::write(&exe_path, b"MZ").unwrap();
+
+        let shared_custom = tmp.path().join("shared-custom-pfx");
+        std::fs::create_dir_all(shared_custom.join("drive_c")).unwrap();
+        std::fs::write(shared_custom.join("drive_c/save.dat"), b"keep").unwrap();
+
+        let id_a = backend
+            .add_install(CreateInstallRequest {
+                game_id: "a".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Game A".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let id_b = backend
+            .add_install(CreateInstallRequest {
+                game_id: "b".into(),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: exe_path.to_string_lossy().to_string(),
+                is_local_game: true,
+                display_name: Some("Game B".into()),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+
+        for id in [&id_a, &id_b] {
+            backend
+                .update_install_setting(
+                    id,
+                    dolphin_domain::InstallSettingPatch {
+                        local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
+                            prefix_path: Some(shared_custom.to_string_lossy().to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+        }
+
+        // Removing Game A must keep the custom prefix because Game B still references it.
+        backend
+            .remove_install(
+                &id_a,
+                UninstallOptions {
+                    delete_game_files: false,
+                    delete_prefix_data: true,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(shared_custom.join("drive_c/save.dat").is_file());
+
+        // Mark Game B running: removing it must also preserve the prefix while running.
+        backend
+            .inner
+            .set_install_running_state(&id_b, dolphin_domain::RunningState::Running);
+        backend
+            .remove_install(
+                &id_b,
+                UninstallOptions {
+                    delete_game_files: false,
+                    delete_prefix_data: true,
+                    acknowledged: true,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(shared_custom.join("drive_c/save.dat").is_file());
     }
 }

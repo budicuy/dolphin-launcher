@@ -18,12 +18,15 @@ pub type DropdownSelectHandler<T> = Rc<dyn Fn(&T, &mut Window, &mut Context<Sele
 /// Close callback handler type for `SelectDropdown`.
 pub type DropdownCloseHandler<T> = Rc<dyn Fn(&mut Window, &mut Context<SelectDropdown<T>>)>;
 
+/// Localized label formatter type for `SelectDropdown`.
+pub type DropdownLocalizedLabelFn<T> = Rc<dyn Fn(&T, &App) -> SharedString>;
+
 /// Generic searchable dropdown selector powered by `anchored().deferred()` and `uniform_list`.
 pub struct SelectDropdown<T: Clone + 'static> {
     pub focus_handle: FocusHandle,
     pub items: Vec<T>,
     pub label_fn: Rc<dyn Fn(&T) -> SharedString>,
-    localized_label_fn: Option<Rc<dyn Fn(&T, &App) -> SharedString>>,
+    localized_label_fn: Option<DropdownLocalizedLabelFn<T>>,
     pub selected_index: Option<usize>,
     pub highlighted_index: usize,
     pub open: bool,

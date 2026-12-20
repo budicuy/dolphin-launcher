@@ -2,7 +2,6 @@
 //! before the isolated local runtime (`python3`, `umu-run`, `SteamRT`, `>=1 Proton`) is ready.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use dolphin_app_state::format_bytes_compact;
 use dolphin_backend_api::LauncherBackend;
@@ -17,9 +16,9 @@ use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui_sfx::UiSfxKind;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, point, relative,
+    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, point, relative,
 };
 
 use super::focusable_button;
@@ -156,27 +155,19 @@ fn format_steamrt_friendly_phase(variant: SteamRtVariant, raw_msg: &str, cx: &Ap
     }
 }
 
-fn render_indeterminate_progress_bar(id: &'static str, t: &DesignTokens) -> AnyElement {
+fn render_indeterminate_progress_bar(_id: &'static str, t: &DesignTokens) -> AnyElement {
     div()
         .w_full()
         .h(t.scale.pixels(6.0))
         .rounded(t.radius.full)
         .bg(t.colors.bg_input)
         .overflow_hidden()
-        .relative()
         .child(
             div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(relative(0.38))
+                .h_full()
+                .w(relative(0.42))
                 .rounded(t.radius.full)
-                .bg(t.colors.accent_primary)
-                .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(1400)).repeat(),
-                    |el, delta| el.left(relative(-0.38 + delta * 1.38)),
-                ),
+                .bg(t.colors.accent_primary),
         )
         .into_any_element()
 }
@@ -279,9 +270,13 @@ pub enum WizardFocusItem {
     ProtonReleaseRow(usize),
     AddonPrimary(WizardAddonKind),
     AddonRemove(WizardAddonKind),
+    CancelOp,
     FooterBack,
     FooterPrimary,
 }
+
+type AddonActionCallback =
+    Box<dyn Fn(&LocalRuntimeRequiredModal, &mut Context<LocalRuntimeRequiredModal>) + 'static>;
 
 /// 4-step first-time setup wizard modal for Local Game Runtime.
 pub struct LocalRuntimeRequiredModal {
@@ -299,6 +294,7 @@ pub struct LocalRuntimeRequiredModal {
     proton_scroll_handle: ScrollHandle,
     proton_row_bounds: FocusBoundsMap<usize>,
     pending_scroll_to_focus: bool,
+    pending_sync_focus: bool,
 }
 
 impl LocalRuntimeRequiredModal {
@@ -344,6 +340,7 @@ impl LocalRuntimeRequiredModal {
             proton_scroll_handle: ScrollHandle::new(),
             proton_row_bounds: new_focus_bounds_map(),
             pending_scroll_to_focus: false,
+            pending_sync_focus: false,
         }
     }
 
@@ -383,6 +380,40 @@ impl LocalRuntimeRequiredModal {
             .unwrap_or_default()
     }
 
+    fn reset_focus_for_active_step(&mut self, cx: &App) {
+        let target = if self.can_advance(cx) {
+            Some(WizardFocusItem::FooterPrimary)
+        } else {
+            self.focus_items(cx).into_iter().next()
+        };
+        self.focused_button_idx = match target {
+            Some(WizardFocusItem::FooterBack) => Some(0),
+            Some(WizardFocusItem::FooterPrimary) => Some(1),
+            _ => None,
+        };
+        self.focused_item = target;
+        self.pending_scroll_to_focus = false;
+        self.pending_sync_focus = true;
+    }
+
+    fn sync_focus_handle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pending_sync_focus = false;
+        match &self.focused_item {
+            Some(WizardFocusItem::FooterBack) => {
+                self.focused_button_idx = Some(0);
+                self.back_button_focus.focus(window, cx);
+            }
+            Some(WizardFocusItem::FooterPrimary) => {
+                self.focused_button_idx = Some(1);
+                self.primary_button_focus.focus(window, cx);
+            }
+            _ => {
+                self.focused_button_idx = None;
+                self.focus_handle.focus(window, cx);
+            }
+        }
+    }
+
     /// Moves to `step` if it is unlocked or the runtime is already ready.
     pub fn set_step(&mut self, step: WizardStep, cx: &mut Context<Self>) -> bool {
         let status = &self.session.read(cx).local_runtime.status;
@@ -392,9 +423,7 @@ impl LocalRuntimeRequiredModal {
         if self.active_step != step {
             crate::play_ui_sfx(cx, UiSfxKind::Move);
             self.active_step = step;
-            self.focused_item = Some(WizardFocusItem::FooterPrimary);
-            self.focused_button_idx = Some(1);
-            self.pending_scroll_to_focus = false;
+            self.reset_focus_for_active_step(cx);
             cx.notify();
         }
         true
@@ -405,9 +434,7 @@ impl LocalRuntimeRequiredModal {
         if let Some(prev) = self.active_step.prev() {
             crate::play_ui_sfx(cx, UiSfxKind::Back);
             self.active_step = prev;
-            self.focused_item = Some(WizardFocusItem::FooterPrimary);
-            self.focused_button_idx = Some(1);
-            self.pending_scroll_to_focus = false;
+            self.reset_focus_for_active_step(cx);
             cx.notify();
             true
         } else {
@@ -423,9 +450,7 @@ impl LocalRuntimeRequiredModal {
         if let Some(next) = self.active_step.next() {
             crate::play_ui_sfx(cx, UiSfxKind::Confirm);
             self.active_step = next;
-            self.focused_item = Some(WizardFocusItem::FooterPrimary);
-            self.focused_button_idx = Some(1);
-            self.pending_scroll_to_focus = false;
+            self.reset_focus_for_active_step(cx);
             cx.notify();
             true
         } else {
@@ -504,6 +529,10 @@ impl LocalRuntimeRequiredModal {
                     items.push(WizardFocusItem::AddonRemove(WizardAddonKind::Voices));
                 }
             }
+        }
+
+        if is_op_active(&overview.op_state) {
+            items.push(WizardFocusItem::CancelOp);
         }
 
         items.push(WizardFocusItem::FooterBack);
@@ -625,6 +654,11 @@ impl LocalRuntimeRequiredModal {
                     self.remove_voices(cx);
                 }
             }
+            WizardFocusItem::CancelOp => {
+                if op_active {
+                    self.cancel_active_op(cx);
+                }
+            }
             WizardFocusItem::FooterBack => {
                 if !self.prev_step(cx) {
                     self.cancel(cx);
@@ -636,13 +670,27 @@ impl LocalRuntimeRequiredModal {
         }
     }
 
-    /// Moves initial focus to the primary forward button.
+    /// Moves initial focus to the primary forward button when unlocked, otherwise to the
+    /// first enabled item in `focus_items()` (or the modal focus handle).
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.primary_button_focus.focus(window, cx);
-        self.focused_button_idx = Some(1);
-        self.focused_item = Some(WizardFocusItem::FooterPrimary);
-        self.pending_scroll_to_focus = false;
-        cx.notify();
+        if self.can_advance(cx) {
+            self.primary_button_focus.focus(window, cx);
+            self.focused_button_idx = Some(1);
+            self.focused_item = Some(WizardFocusItem::FooterPrimary);
+            self.pending_scroll_to_focus = false;
+            self.pending_sync_focus = false;
+            cx.notify();
+        } else if let Some(first_item) = self.focus_items(cx).into_iter().next() {
+            self.pending_sync_focus = false;
+            self.apply_focus_item(first_item, window, cx);
+        } else {
+            self.focus_handle.focus(window, cx);
+            self.focused_button_idx = None;
+            self.focused_item = None;
+            self.pending_scroll_to_focus = false;
+            self.pending_sync_focus = false;
+            cx.notify();
+        }
     }
 
     /// Dismisses the wizard without opening `AddLocalGame`.
@@ -760,23 +808,35 @@ impl LocalRuntimeRequiredModal {
                 true
             }
             GamepadCommand::PrevTab => {
-                self.prev_step(cx);
+                if self.prev_step(cx) && self.pending_sync_focus {
+                    self.sync_focus_handle(window, cx);
+                }
                 true
             }
             GamepadCommand::NextTab => {
-                if let Some(next) = self.active_step.next() {
-                    self.set_step(next, cx);
+                if let Some(next) = self.active_step.next()
+                    && self.set_step(next, cx)
+                    && self.pending_sync_focus
+                {
+                    self.sync_focus_handle(window, cx);
                 }
                 true
             }
             GamepadCommand::Back => {
-                if !self.prev_step(cx) {
+                if self.prev_step(cx) {
+                    if self.pending_sync_focus {
+                        self.sync_focus_handle(window, cx);
+                    }
+                } else {
                     self.cancel(cx);
                 }
                 true
             }
             GamepadCommand::Confirm => {
                 self.activate_focused_item(cx);
+                if self.pending_sync_focus {
+                    self.sync_focus_handle(window, cx);
+                }
                 true
             }
             _ => true,
@@ -906,6 +966,7 @@ impl LocalRuntimeRequiredModal {
     fn render_op_banner(
         &self,
         op_state: &LocalRuntimeOpState,
+        show_ring: bool,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -1011,15 +1072,19 @@ impl LocalRuntimeRequiredModal {
                                         .whitespace_nowrap()
                                         .child(pct_label),
                                 )
-                                .child(
+                                .child(self.wrap_focus_ring(
+                                    &WizardFocusItem::CancelOp,
+                                    show_ring,
                                     Button::secondary(cx.tr("local_runtime.action_cancel"))
                                         .id("wizard_cancel_op_btn")
                                         .size(ButtonSize::Sm)
                                         .tone(ButtonTone::Ghost)
                                         .on_click(move |_, _, cx| {
                                             entity.update(cx, |m, cx| m.cancel_active_op(cx));
-                                        }),
-                                ),
+                                        })
+                                        .into_any_element(),
+                                    t,
+                                )),
                         )
                         .child(bar_el)
                         .into_any_element(),
@@ -1055,15 +1120,19 @@ impl LocalRuntimeRequiredModal {
                                             cx.tf("local_runtime.op_extracting", &[("target", target)]),
                                         ),
                                 )
-                                .child(
+                                .child(self.wrap_focus_ring(
+                                    &WizardFocusItem::CancelOp,
+                                    show_ring,
                                     Button::secondary(cx.tr("local_runtime.action_cancel"))
                                         .id("wizard_cancel_extract_btn")
                                         .size(ButtonSize::Sm)
                                         .tone(ButtonTone::Ghost)
                                         .on_click(move |_, _, cx| {
                                             entity.update(cx, |m, cx| m.cancel_active_op(cx));
-                                        }),
-                                ),
+                                        })
+                                        .into_any_element(),
+                                    t,
+                                )),
                         )
                         .child(render_indeterminate_progress_bar("wizard_extract_bar_anim", t))
                         .into_any_element(),
@@ -1098,15 +1167,19 @@ impl LocalRuntimeRequiredModal {
                                         .truncate()
                                         .child(text),
                                 )
-                                .child(
+                                .child(self.wrap_focus_ring(
+                                    &WizardFocusItem::CancelOp,
+                                    show_ring,
                                     Button::secondary(cx.tr("local_runtime.action_cancel"))
                                         .id("wizard_cancel_steamrt_btn")
                                         .size(ButtonSize::Sm)
                                         .tone(ButtonTone::Ghost)
                                         .on_click(move |_, _, cx| {
                                             entity.update(cx, |m, cx| m.cancel_active_op(cx));
-                                        }),
-                                ),
+                                        })
+                                        .into_any_element(),
+                                    t,
+                                )),
                         )
                         .child(render_indeterminate_progress_bar("wizard_steamrt_bar_anim", t))
                         .into_any_element(),
@@ -1560,7 +1633,7 @@ impl LocalRuntimeRequiredModal {
                     .border_color(t.colors.border_subtle)
                     .text_size(t.typography.xs())
                     .text_color(t.colors.text_muted)
-                    .child(cx.tr("local_runtime.wizard_proton_hint")),
+                    .child(cx.tr("common.loading_ellipsis")),
             );
         } else {
             for (idx, release) in entries.iter().enumerate() {
@@ -1739,8 +1812,8 @@ impl LocalRuntimeRequiredModal {
                           title: &'static str,
                           desc: &'static str,
                           installed: bool,
-                          on_install: Box<dyn Fn(&Self, &mut Context<Self>) + 'static>,
-                          on_remove: Box<dyn Fn(&Self, &mut Context<Self>) + 'static>,
+                          on_install: AddonActionCallback,
+                          on_remove: AddonActionCallback,
                           cx: &mut Context<Self>| {
             let badge = if installed {
                 render_badge(
@@ -1894,6 +1967,9 @@ impl Focusable for LocalRuntimeRequiredModal {
 
 impl Render for LocalRuntimeRequiredModal {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.pending_sync_focus {
+            self.sync_focus_handle(window, cx);
+        }
         if self.pending_scroll_to_focus
             && let Some(WizardFocusItem::ProtonReleaseRow(idx)) = self.focused_item.clone()
         {
@@ -2037,7 +2113,7 @@ impl Render for LocalRuntimeRequiredModal {
             WizardStep::Addons => self.render_step_addons(status, op_active, show_ring, &t, cx),
         };
 
-        let op_banner = self.render_op_banner(&overview.op_state, &t, cx);
+        let op_banner = self.render_op_banner(&overview.op_state, show_ring, &t, cx);
 
         // Footer buttons
         let left_label = match self.active_step {
@@ -2102,6 +2178,12 @@ impl Render for LocalRuntimeRequiredModal {
 
         let close_entity = cx.entity();
         let backdrop_entity = cx.entity();
+        let viewport = window.viewport_size();
+        let margin = t.scale.pixels(32.0);
+        let max_modal_h = (viewport.height - margin).max(t.scale.pixels(240.0));
+        let modal_w = (viewport.width - margin)
+            .min(t.scale.pixels(720.0))
+            .max(t.scale.pixels(320.0));
 
         div()
             .id("local_runtime_required_backdrop")
@@ -2167,8 +2249,9 @@ impl Render for LocalRuntimeRequiredModal {
             .child(
                 div()
                     .id("local_runtime_required_frame")
-                    .w(t.scale.pixels(720.0))
+                    .w(modal_w)
                     .max_w(t.scale.pixels(760.0))
+                    .max_h(max_modal_h)
                     .rounded(t.radius.lg)
                     .bg(t.colors.bg_modal)
                     .border_1()
@@ -2181,6 +2264,7 @@ impl Render for LocalRuntimeRequiredModal {
                     })
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .justify_between()
@@ -2228,15 +2312,30 @@ impl Render for LocalRuntimeRequiredModal {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_h_0()
                             .p(t.scale.space_lg())
                             .flex()
                             .flex_col()
                             .gap(t.scale.space_md())
-                            .child(stepper)
-                            .child(step_body)
-                            .when_some(op_banner, |el, banner| el.child(banner))
+                            .child(stepper.flex_shrink_0())
                             .child(
                                 div()
+                                    .id("wizard_step_scroll_body")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(t.scale.space_md())
+                                    .child(step_body),
+                            )
+                            .when_some(op_banner, |el, banner| {
+                                el.child(div().flex_shrink_0().child(banner))
+                            })
+                            .child(
+                                div()
+                                    .flex_shrink_0()
                                     .flex()
                                     .items_center()
                                     .justify_between()

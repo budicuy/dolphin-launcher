@@ -623,6 +623,26 @@ impl GameSettingsModal {
             }));
             dd
         });
+        Self::wire_standalone_dropdown_focus_restore(
+            &local_proton_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
+        Self::wire_standalone_dropdown_focus_restore(
+            &local_steamrt_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
+        Self::wire_standalone_dropdown_focus_restore(
+            &graphics_api_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
+        Self::wire_standalone_dropdown_focus_restore(
+            &shader_cache_size_dropdown,
+            focus_handle.clone(),
+            cx,
+        );
 
         let shader_size_tooltip =
             make_info_tooltip(cx, cx.tr("game_settings.shader_cache_limit_tooltip"));
@@ -738,6 +758,49 @@ impl GameSettingsModal {
             appearance_search_gen: 0,
             appearance_preview_cache: std::collections::HashMap::new(),
         }
+    }
+
+    fn wire_standalone_dropdown_focus_restore<T: Clone + 'static>(
+        dropdown: &Entity<SelectDropdown<T>>,
+        modal_focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let modal_weak = cx.weak_entity();
+        let dd_focus = dropdown.read(cx).focus_handle.clone();
+        dropdown.update(cx, |dd, _| {
+            let prev_on_close = dd.on_close.clone();
+            dd.on_close = Some(std::rc::Rc::new(move |window, cx| {
+                if let Some(ref prev) = prev_on_close {
+                    prev(window, cx);
+                }
+                let modal_focus = modal_focus.clone();
+                let dd_focus = dd_focus.clone();
+                let modal_weak = modal_weak.clone();
+                window.defer(cx, move |window, cx| {
+                    let still_on_dropdown_or_none =
+                        dd_focus.is_focused(window) || window.focused(cx).is_none();
+                    if still_on_dropdown_or_none {
+                        let should_restore = modal_weak
+                            .read_with(cx, |modal, cx| {
+                                !modal.embedded_mode
+                                    && !modal.is_editing_text()
+                                    && !modal.has_open_dropdown(cx)
+                            })
+                            .unwrap_or(false);
+                        if should_restore {
+                            modal_focus.focus(window, cx);
+                        }
+                    }
+                });
+            }));
+        });
+    }
+
+    pub(crate) fn has_open_dropdown(&self, cx: &App) -> bool {
+        self.shader_cache_size_dropdown.read(cx).is_open()
+            || self.graphics_api_dropdown.read(cx).is_open()
+            || self.local_proton_dropdown.read(cx).is_open()
+            || self.local_steamrt_dropdown.read(cx).is_open()
     }
 
     pub fn focus_initial(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1115,6 +1178,8 @@ impl Render for GameSettingsModal {
         let is_local_game = self.is_active_local_game(cx);
         let active_tab = if !is_local_game && self.ctrl.active_tab == GameSettingTab::LocalRuntime {
             GameSettingTab::Launch
+        } else if is_local_game && self.ctrl.active_tab == GameSettingTab::Overview {
+            GameSettingTab::LocalRuntime
         } else {
             self.ctrl.active_tab
         };

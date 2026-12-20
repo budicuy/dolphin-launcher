@@ -86,6 +86,12 @@ pub fn build_local_launch_plan(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."));
 
+    let pinned_shader_path = req
+        .base_env_pairs
+        .iter()
+        .find(|(k, _)| k == "STEAM_COMPAT_SHADER_PATH")
+        .map(|(_, v)| v.clone());
+
     let mut env_pairs = Vec::new();
     for (k, v) in req.base_env_pairs {
         set_env(&mut env_pairs, k, v);
@@ -138,6 +144,14 @@ pub fn build_local_launch_plan(
     // User env overrides apply before pinned safety & isolation vars.
     for (k, v) in req.user_env_pairs {
         set_env(&mut env_pairs, k, v);
+    }
+
+    // Strip host/user env keys that could bypass isolation or leak host SteamRT/UMU.
+    env_pairs.retain(|(k, _)| !is_blocked_host_runtime_env(k));
+
+    // Re-pin Dolphin's isolated shader cache path if provided in base_env_pairs.
+    if let Some(shader_path) = pinned_shader_path {
+        set_env(&mut env_pairs, "STEAM_COMPAT_SHADER_PATH", shader_path);
     }
 
     // Pin safety & isolation environment variables LAST so user env vars can never
@@ -248,6 +262,13 @@ fn resolve_proton_dir(
     Ok(PathBuf::from(&first.path))
 }
 
+fn is_blocked_host_runtime_env(key: &str) -> bool {
+    key == "UMU_NO_RUNTIME"
+        || key == "UMU_USE_STEAM"
+        || key.starts_with("STEAM_COMPAT_")
+        || key.starts_with("STEAM_RUNTIME")
+}
+
 fn set_env(pairs: &mut Vec<(String, String)>, key: impl Into<String>, value: impl Into<String>) {
     let k = key.into();
     let v = value.into();
@@ -282,13 +303,12 @@ mod tests {
             tmp.join("cache/local-runtime"),
         );
         make_exec(&paths.umu_bin);
-        for variant in [SteamRtVariant::SteamRt4] {
-            let dir = paths.umu_dir.join(variant.folder_name());
-            fs::create_dir_all(dir.join("pressure-vessel")).unwrap();
-            fs::create_dir_all(dir.join(format!("{}0.1", variant.platform_prefix()))).unwrap();
-            fs::write(dir.join(".installed.ok"), b"").unwrap();
-            fs::write(dir.join("VERSIONS.txt"), b"ok\n").unwrap();
-        }
+        let variant = SteamRtVariant::SteamRt4;
+        let dir = paths.umu_dir.join(variant.folder_name());
+        fs::create_dir_all(dir.join("pressure-vessel")).unwrap();
+        fs::create_dir_all(dir.join(format!("{}0.1", variant.platform_prefix()))).unwrap();
+        fs::write(dir.join(".installed.ok"), b"").unwrap();
+        fs::write(dir.join("VERSIONS.txt"), b"ok\n").unwrap();
         for folder in ["GE-Proton9-25", "Proton-CachyOS-9.0"] {
             let p = paths.compat_dir.join(folder);
             fs::create_dir_all(&p).unwrap();
@@ -436,7 +456,10 @@ mod tests {
                 ..Default::default()
             },
             user_args: vec!["--windowed".into()],
-            base_env_pairs: vec![("MANGOHUD".into(), "1".into())],
+            base_env_pairs: vec![
+                ("MANGOHUD".into(), "1".into()),
+                ("STEAM_COMPAT_SHADER_PATH".into(), "/isolated/shadercache".into()),
+            ],
             user_env_pairs: vec![
                 ("UMU_FOLDERS_PATH".into(), "/evil/host".into()),
                 ("XDG_DATA_HOME".into(), "/evil/data".into()),
@@ -447,6 +470,12 @@ mod tests {
                 ("PROTONPATH".into(), "GE-Proton".into()),
                 ("RUNTIMEPATH".into(), "sniper".into()),
                 ("UMU_NO_PROTON".into(), "1".into()),
+                ("UMU_NO_RUNTIME".into(), "1".into()),
+                ("UMU_USE_STEAM".into(), "1".into()),
+                ("STEAM_COMPAT_DATA_PATH".into(), "/host/steam".into()),
+                ("STEAM_COMPAT_SHADER_PATH".into(), "/evil/shadercache".into()),
+                ("STEAM_RUNTIME".into(), "/host/steamrt".into()),
+                ("STEAM_RUNTIME_PREFER_HOST_LIBRARIES".into(), "1".into()),
                 ("UMU_ZENITY".into(), "1".into()),
                 ("GAMEID".into(), "umu-custom123".into()),
                 ("CUSTOM_VAR".into(), "hello".into()),
@@ -483,6 +512,15 @@ mod tests {
             )
         );
         assert_eq!(env.get("UMU_NO_PROTON"), Some(&String::new()));
+        assert!(!env.contains_key("UMU_NO_RUNTIME"));
+        assert!(!env.contains_key("UMU_USE_STEAM"));
+        assert!(!env.contains_key("STEAM_COMPAT_DATA_PATH"));
+        assert_eq!(
+            env.get("STEAM_COMPAT_SHADER_PATH"),
+            Some(&"/isolated/shadercache".to_string())
+        );
+        assert!(!env.contains_key("STEAM_RUNTIME"));
+        assert!(!env.contains_key("STEAM_RUNTIME_PREFER_HOST_LIBRARIES"));
         assert_eq!(env.get("UMU_ZENITY"), Some(&String::new()));
         assert_eq!(env.get("GAMEID"), Some(&"umu-custom123".to_string()));
         assert_eq!(env.get("PROTON_EAC_RUNTIME"), Some(&paths.eac_dir.to_string_lossy().to_string()));

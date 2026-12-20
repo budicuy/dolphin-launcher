@@ -710,6 +710,37 @@ impl GameSettingsModal {
         }
     }
 
+    pub(crate) fn update_local_prefix_tooltip(
+        &self,
+        prefix_display: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.local_prefix_tooltip.update(cx, |tip, cx| {
+            tip.set_text(prefix_display.clone(), cx);
+            let display_copy = prefix_display;
+            tip.set_content_builder(
+                move |_window, cx| {
+                    let t = *cx.tokens();
+                    gpui::div()
+                        .w_full()
+                        .min_w_0()
+                        .px(t.scale.space_sm())
+                        .py(t.scale.space_xs())
+                        .rounded(t.radius.sm)
+                        .bg(t.colors.bg_input)
+                        .border_1()
+                        .border_color(t.colors.border_subtle)
+                        .font_family(t.typography.font_mono)
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .truncate()
+                        .child(display_copy.clone())
+                },
+                cx,
+            );
+        });
+    }
+
     pub(crate) fn sync_local_runtime_controls(
         &mut self,
         lr: &dolphin_domain::LocalGameRuntimeSettings,
@@ -777,12 +808,12 @@ impl GameSettingsModal {
             cx.notify();
         });
         self.local_anticheat_toggle.update(cx, |t, cx| {
-            t.checked = lr.enable_anticheat;
+            t.checked = ac_installed && lr.enable_anticheat;
             t.set_disabled(!ac_installed, cx);
             cx.notify();
         });
         self.local_voices_toggle.update(cx, |t, cx| {
-            t.checked = lr.enable_voices;
+            t.checked = voices_installed && lr.enable_voices;
             t.set_disabled(!voices_installed, cx);
             cx.notify();
         });
@@ -792,23 +823,27 @@ impl GameSettingsModal {
             .clone()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| self.computed_local_prefix_path(cx));
-        self.local_prefix_tooltip.update(cx, |tip, cx| {
-            tip.set_text(prefix_display, cx);
-        });
+        self.update_local_prefix_tooltip(prefix_display, cx);
     }
 
     pub(crate) fn sync_local_runtime_from_session(&mut self, cx: &mut Context<Self>) {
-        let (installed_protons, ac_installed, voices_installed) = {
+        let (installed_protons, steamrt4_installed, steamrt3_installed, ac_installed, voices_installed) = {
             let status = &self.session.read(cx).local_runtime.status;
             let names: Vec<String> = status
                 .installed_protons
                 .iter()
                 .map(|p| p.folder_name.clone())
                 .collect();
-            (names, status.anticheat_installed, status.voices_installed)
+            (
+                names,
+                status.steamrt4_installed,
+                status.steamrt3_installed,
+                status.anticheat_installed,
+                status.voices_installed,
+            )
         };
+        let lr = self.active_local_runtime_settings(cx);
         if installed_protons != self.last_synced_installed_protons {
-            let lr = self.active_local_runtime_settings(cx);
             self.last_synced_installed_protons = installed_protons.clone();
             let mut proton_items: Vec<Option<String>> = vec![None];
             for name in installed_protons {
@@ -820,13 +855,48 @@ impl GameSettingsModal {
                 .unwrap_or(0);
             self.local_proton_dropdown.update(cx, |dd, cx| {
                 dd.items = proton_items;
+                dd.highlighted_index = dd
+                    .highlighted_index
+                    .min(dd.items.len().saturating_sub(1));
                 dd.set_selected_index(Some(proton_idx), cx);
             });
         }
+        let mut steamrt_items: Vec<Option<dolphin_domain::SteamRtVariant>> = vec![None];
+        if steamrt4_installed {
+            steamrt_items.push(Some(dolphin_domain::SteamRtVariant::SteamRt4));
+        }
+        if steamrt3_installed {
+            steamrt_items.push(Some(dolphin_domain::SteamRtVariant::SteamRt3));
+        }
+        let steamrt_idx = steamrt_items
+            .iter()
+            .position(|opt| opt == &lr.steamrt)
+            .unwrap_or(0);
+        self.local_steamrt_dropdown.update(cx, |dd, cx| {
+            if dd.items != steamrt_items {
+                dd.items = steamrt_items;
+                dd.highlighted_index = dd
+                    .highlighted_index
+                    .min(dd.items.len().saturating_sub(1));
+                dd.set_selected_index(Some(steamrt_idx), cx);
+            } else if dd.selected_index != Some(steamrt_idx) {
+                dd.set_selected_index(Some(steamrt_idx), cx);
+            }
+        });
         self.local_anticheat_toggle.update(cx, |t, cx| {
+            let desired_checked = ac_installed && lr.enable_anticheat;
+            if t.checked != desired_checked {
+                t.checked = desired_checked;
+                cx.notify();
+            }
             t.set_disabled(!ac_installed, cx);
         });
         self.local_voices_toggle.update(cx, |t, cx| {
+            let desired_checked = voices_installed && lr.enable_voices;
+            if t.checked != desired_checked {
+                t.checked = desired_checked;
+                cx.notify();
+            }
             t.set_disabled(!voices_installed, cx);
         });
     }
@@ -859,9 +929,7 @@ impl GameSettingsModal {
             .clone()
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| self.computed_local_prefix_path(cx));
-        self.local_prefix_tooltip.update(cx, |tip, cx| {
-            tip.set_text(prefix_display, cx);
-        });
+        self.update_local_prefix_tooltip(prefix_display, cx);
         let backend = Arc::clone(&self.backend);
         let library = self.library.clone();
         let session = self.session.clone();
@@ -915,15 +983,41 @@ impl GameSettingsModal {
         self.focus_handle.focus(window, cx);
     }
 
-    pub(crate) fn open_local_prefix_dir(&self, cx: &App) {
+    pub(crate) fn open_local_prefix_dir(&mut self, cx: &mut Context<Self>) {
         let lr = self.active_local_runtime_settings(cx);
-        let path = lr
+        let raw_path = lr
             .prefix_path
             .filter(|p| !p.trim().is_empty())
             .unwrap_or_else(|| self.computed_local_prefix_path(cx));
-        if !path.trim().is_empty() {
-            let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        let expanded = if let Some(rest) = raw_path.strip_prefix("~/") {
+            match std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+                Some(home) => std::path::PathBuf::from(home)
+                    .join(rest)
+                    .to_string_lossy()
+                    .to_string(),
+                None => raw_path.clone(),
+            }
+        } else if raw_path == "~" {
+            std::env::var("HOME").unwrap_or_else(|_| raw_path.clone())
+        } else {
+            raw_path
+        };
+        let trimmed = expanded.trim();
+        if trimmed.is_empty() {
+            return;
         }
+        if !std::path::Path::new(trimmed).exists() {
+            let err_s = format!("Folder does not exist yet: {trimmed}");
+            self.session.update(cx, |sess, cx| {
+                sess.push_toast(
+                    cx.tf("game_settings.toast_open_folder_err", &[("err", &err_s)]),
+                    true,
+                );
+                cx.notify();
+            });
+            return;
+        }
+        self.open_directory(trimmed.to_string(), cx);
     }
 
     pub fn focus_rows_for_active_tab(&self, cx: &App) -> Vec<Vec<SettingsFocusTarget>> {

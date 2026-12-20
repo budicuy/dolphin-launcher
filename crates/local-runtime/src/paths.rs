@@ -126,23 +126,23 @@ impl LocalRuntimePaths {
         }
 
         let norm_candidate = normalize_path(candidate);
-        let shared_dir = normalize_path(&prefixes_base.join("shared"));
+        let norm_prefixes_base = normalize_path(prefixes_base);
 
-        if is_inside_or_equal(&norm_candidate, &shared_dir) || ends_with_prefixes_shared(&norm_candidate) {
+        if is_forbidden_local_prefix(&norm_candidate, &norm_prefixes_base) {
             return Err(BackendError::Validation(format!(
-                "Local games cannot use the catalog shared prefix: '{}'",
+                "Local games cannot use unsafe or reserved prefix path: '{}'",
                 norm_candidate.display()
             )));
         }
 
-        // Also check symlink targets when the path exists on disk.
-        if let Ok(canon_candidate) = fs::canonicalize(&norm_candidate) {
-            let canon_shared = fs::canonicalize(&shared_dir).unwrap_or(shared_dir);
-            if is_inside_or_equal(&canon_candidate, &canon_shared)
-                || ends_with_prefixes_shared(&canon_candidate)
-            {
+        // Also check symlink targets (walking up to the deepest existing ancestor so
+        // paths like `<symlink-to-SHARED>/pfx` are caught even before `pfx` exists).
+        if let Some(canon_candidate) = canonicalize_with_missing_tail(&norm_candidate) {
+            let canon_prefixes_base =
+                fs::canonicalize(&norm_prefixes_base).unwrap_or(norm_prefixes_base);
+            if is_forbidden_local_prefix(&canon_candidate, &canon_prefixes_base) {
                 return Err(BackendError::Validation(format!(
-                    "Local games cannot use or symlink into the catalog shared prefix: '{}'",
+                    "Local games cannot use or symlink into an unsafe or reserved prefix path: '{}'",
                     candidate.display()
                 )));
             }
@@ -157,15 +157,100 @@ impl LocalRuntimePaths {
     }
 }
 
-fn is_inside_or_equal(path: &Path, base: &Path) -> bool {
-    path == base || path.starts_with(base)
+fn is_forbidden_local_prefix(candidate: &Path, prefixes_base: &Path) -> bool {
+    if !dolphin_storage::is_safe_user_subdir_for_removal(candidate) {
+        return true;
+    }
+
+    // Refuse `prefixes_base` itself or any ancestor of it.
+    if candidate == prefixes_base || prefixes_base.starts_with(candidate) {
+        return true;
+    }
+
+    let shared_dir = prefixes_base.join("shared");
+    let overlays_dir = prefixes_base.join("overlays");
+    let local_dir = prefixes_base.join("local");
+
+    is_inside_or_equal_ascii_case(candidate, &shared_dir)
+        || is_inside_or_equal_ascii_case(candidate, &overlays_dir)
+        || paths_eq_ascii_case(candidate, &local_dir)
+        || ends_with_prefixes_shared(candidate)
+        || ends_with_prefixes_overlays(candidate)
+        || tail_eq_prefixes_local(candidate)
+}
+
+fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut missing = Vec::new();
+    let mut cursor = path;
+    while let Some(name) = cursor.file_name() {
+        missing.push(name.to_os_string());
+        cursor = cursor.parent()?;
+        if let Ok(canon_parent) = fs::canonicalize(cursor) {
+            let mut full = canon_parent;
+            for seg in missing.into_iter().rev() {
+                full.push(seg);
+            }
+            return Some(normalize_path(&full));
+        }
+    }
+    None
+}
+
+fn paths_eq_ascii_case(a: &Path, b: &Path) -> bool {
+    let mut ia = a.components();
+    let mut ib = b.components();
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => {
+                if !ca.as_os_str().eq_ignore_ascii_case(cb.as_os_str()) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn is_inside_or_equal_ascii_case(path: &Path, base: &Path) -> bool {
+    let mut ip = path.components();
+    for bc in base.components() {
+        match ip.next() {
+            Some(pc) if pc.as_os_str().eq_ignore_ascii_case(bc.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn ends_with_prefixes_shared(path: &Path) -> bool {
     let comps: Vec<_> = path.components().collect();
     comps.windows(2).any(|w| {
-        w[0].as_os_str() == "prefixes" && w[1].as_os_str() == "shared"
+        w[0].as_os_str().eq_ignore_ascii_case("prefixes")
+            && w[1].as_os_str().eq_ignore_ascii_case("shared")
     })
+}
+
+fn ends_with_prefixes_overlays(path: &Path) -> bool {
+    let comps: Vec<_> = path.components().collect();
+    comps.windows(2).any(|w| {
+        w[0].as_os_str().eq_ignore_ascii_case("prefixes")
+            && w[1].as_os_str().eq_ignore_ascii_case("overlays")
+    })
+}
+
+fn tail_eq_prefixes_local(path: &Path) -> bool {
+    let comps: Vec<_> = path.components().collect();
+    comps.len() >= 2
+        && comps[comps.len() - 2]
+            .as_os_str()
+            .eq_ignore_ascii_case("prefixes")
+        && comps[comps.len() - 1]
+            .as_os_str()
+            .eq_ignore_ascii_case("local")
 }
 
 #[cfg(test)]
@@ -283,6 +368,80 @@ mod tests {
                     &prefixes,
                     "game-1",
                     Some(link.to_str().unwrap()),
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_local_game_prefix_rejects_uppercase_shared_overlays_local_root_and_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefixes = tmp.path().join("prefixes");
+        let upper_shared = prefixes.join("SHARED");
+        fs::create_dir_all(upper_shared.join("pfx")).unwrap();
+
+        let forbidden_cases = [
+            prefixes.clone(),
+            prefixes.join("SHARED"),
+            prefixes.join("SHARED/pfx"),
+            prefixes.join("overlays"),
+            prefixes.join("OVERLAYS/game-1"),
+            prefixes.join("local"),
+            prefixes.join("LOCAL"),
+            PathBuf::from("/"),
+        ];
+        for bad in forbidden_cases {
+            assert!(
+                LocalRuntimePaths::resolve_local_game_prefix(
+                    &prefixes,
+                    "game-1",
+                    Some(bad.to_str().unwrap()),
+                )
+                .is_err(),
+                "expected rejection for {}",
+                bad.display()
+            );
+        }
+
+        if let Ok(home) = std::env::var("HOME") {
+            assert!(
+                LocalRuntimePaths::resolve_local_game_prefix(&prefixes, "game-1", Some(&home))
+                    .is_err()
+            );
+        }
+
+        // Valid child inside `prefixes/local/<id>` stays allowed.
+        let valid_local = prefixes.join("local/my-game");
+        assert_eq!(
+            LocalRuntimePaths::resolve_local_game_prefix(
+                &prefixes,
+                "my-game",
+                Some(valid_local.to_str().unwrap()),
+            )
+            .unwrap(),
+            valid_local
+        );
+
+        #[cfg(unix)]
+        {
+            let link_upper = tmp.path().join("link-to-upper-shared");
+            std::os::unix::fs::symlink(&upper_shared, &link_upper).unwrap();
+            assert!(
+                LocalRuntimePaths::resolve_local_game_prefix(
+                    &prefixes,
+                    "game-1",
+                    Some(link_upper.to_str().unwrap()),
+                )
+                .is_err()
+            );
+            // Even a non-existent child under a symlink to SHARED must be rejected.
+            let link_child = link_upper.join("new-sub");
+            assert!(
+                LocalRuntimePaths::resolve_local_game_prefix(
+                    &prefixes,
+                    "game-1",
+                    Some(link_child.to_str().unwrap()),
                 )
                 .is_err()
             );

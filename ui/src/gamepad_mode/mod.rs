@@ -274,6 +274,7 @@ pub struct GamepadShell {
     library_anim_gen: u64,
     download_game_modal: Option<Entity<DownloadGameModal>>,
     background_stage: Option<Entity<BackgroundStage>>,
+    classic_restore_focus: Option<FocusHandle>,
     focus_handle: FocusHandle,
 }
 
@@ -382,13 +383,13 @@ impl GamepadShell {
                 panel.local_game_default_steamrt_dropdown().clone(),
             )
         };
-        Self::wire_dropdown_focus_restore(&local_proton_dd, focus_handle.clone(), cx);
-        Self::wire_dropdown_focus_restore(&local_steamrt_dd, focus_handle.clone(), cx);
-        Self::wire_dropdown_focus_restore(&graphics_api_dd, focus_handle.clone(), cx);
-        Self::wire_dropdown_focus_restore(&shader_cache_dd, focus_handle.clone(), cx);
-        Self::wire_dropdown_focus_restore(&language_dd, focus_handle.clone(), cx);
-        Self::wire_dropdown_focus_restore(&default_proton_dd, focus_handle.clone(), cx);
-        Self::wire_dropdown_focus_restore(&default_steamrt_dd, focus_handle.clone(), cx);
+        Self::wire_dropdown_focus_restore(&local_proton_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&local_steamrt_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&graphics_api_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&shader_cache_dd, focus_handle.clone(), false, cx);
+        Self::wire_dropdown_focus_restore(&language_dd, focus_handle.clone(), true, cx);
+        Self::wire_dropdown_focus_restore(&default_proton_dd, focus_handle.clone(), true, cx);
+        Self::wire_dropdown_focus_restore(&default_steamrt_dd, focus_handle.clone(), true, cx);
 
         let shell_weak = cx.entity().downgrade();
         let on_game_selected = Rc::new(
@@ -579,13 +580,46 @@ impl GamepadShell {
             library_anim_gen: 0,
             download_game_modal: None,
             background_stage: None,
+            classic_restore_focus: None,
             focus_handle,
+        }
+    }
+
+    /// Registers `RootShell`'s focus handle so shared `GlobalHud` dropdowns restore focus back
+    /// to Classic Desktop Mode rather than an unmounted `GamepadShell` when Gamepad Mode is off.
+    pub fn set_classic_restore_focus(&mut self, focus_handle: FocusHandle) {
+        self.classic_restore_focus = Some(focus_handle);
+    }
+
+    fn resolve_dropdown_restore_focus(
+        &self,
+        is_shared_hud: bool,
+        shell_focus: &FocusHandle,
+        cx: &App,
+    ) -> Option<FocusHandle> {
+        if self.has_open_embedded_dropdown(cx) {
+            return None;
+        }
+        let use_classic = is_shared_hud
+            && !self.owns_local_hud
+            && !self.session.read(cx).global_settings.gamepad_mode_ui;
+        if use_classic {
+            if self.global_hud.read(cx).is_editing_text(cx) {
+                return None;
+            }
+            self.classic_restore_focus.clone()
+        } else {
+            if self.is_editing_any_text(cx) {
+                return None;
+            }
+            Some(shell_focus.clone())
         }
     }
 
     fn wire_dropdown_focus_restore<T: Clone + 'static>(
         dropdown: &Entity<SelectDropdown<T>>,
         shell_focus: FocusHandle,
+        is_shared_hud: bool,
         cx: &mut Context<Self>,
     ) {
         let shell_weak = cx.weak_entity();
@@ -603,14 +637,18 @@ impl GamepadShell {
                     let still_on_dropdown_or_none =
                         dd_focus.is_focused(window) || window.focused(cx).is_none();
                     if still_on_dropdown_or_none {
-                        let should_restore = shell_weak
+                        let restore_target = shell_weak
                             .read_with(cx, |shell, cx| {
-                                !shell.is_editing_any_text(cx)
-                                    && !shell.has_open_embedded_dropdown(cx)
+                                shell.resolve_dropdown_restore_focus(
+                                    is_shared_hud,
+                                    &shell_focus,
+                                    cx,
+                                )
                             })
-                            .unwrap_or(false);
-                        if should_restore {
-                            shell_focus.focus(window, cx);
+                            .ok()
+                            .flatten();
+                        if let Some(target) = restore_target {
+                            target.focus(window, cx);
                         }
                     }
                 });
@@ -932,7 +970,7 @@ impl GamepadShell {
         }
 
         let effective_dx = raw_dx - raw_dx.signum() * CAROUSEL_DRAG_CLICK_THRESHOLD_PX;
-        let step_px = carousel_step_px(&cx.tokens());
+        let step_px = carousel_step_px(cx.tokens());
         let card_count = build_card_refs(self.library.read(cx)).len();
         let focused = self.controller.focused_index();
         self.carousel_drag_offset_px =
@@ -981,7 +1019,7 @@ impl GamepadShell {
         {
             return;
         }
-        let step_px = carousel_step_px(&cx.tokens());
+        let step_px = carousel_step_px(cx.tokens());
         let card_count = build_card_refs(self.library.read(cx)).len();
         if card_count <= 1 {
             return;
@@ -3098,7 +3136,7 @@ mod tests {
         assert!(left_edge > 0.0 && left_edge <= CAROUSEL_EDGE_RUBBER_BAND_MAX_PX);
         // Pulling past right edge (last idx) rubber-bands cleanly
         let right_edge = clamp_carousel_drag_offset(-200.0, 4, 5, step);
-        assert!(right_edge < 0.0 && right_edge >= -CAROUSEL_EDGE_RUBBER_BAND_MAX_PX);
+        assert!((-CAROUSEL_EDGE_RUBBER_BAND_MAX_PX..0.0).contains(&right_edge));
 
         // Tiny drag below 22% stays on current card
         assert_eq!(resolve_carousel_drop_index(-40.0, 1, 5, step), 1);

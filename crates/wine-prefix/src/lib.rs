@@ -19,6 +19,9 @@ pub use arial_font::ensure_unity_arial_font;
 /// Directory name under `<prefixes_root>` storing persistent per-game symlink overlays.
 pub const OVERLAYS_DIR_NAME: &str = "overlays";
 
+/// Directory name under `<prefixes_root>` storing isolated local game prefixes.
+pub const LOCAL_PREFIXES_DIR_NAME: &str = "local";
+
 /// Regular file stored at `<overlay_dir>/.overlay-proton-version` (outside `pfx/`) tracking
 /// the last Dolphin-Proton version synced into this overlay.
 pub const OVERLAY_VERSION_MARKER_FILE: &str = ".overlay-proton-version";
@@ -531,7 +534,9 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 continue;
             };
-            if name.eq_ignore_ascii_case(OVERLAYS_DIR_NAME) {
+            if name.eq_ignore_ascii_case(OVERLAYS_DIR_NAME)
+                || name.eq_ignore_ascii_case(LOCAL_PREFIXES_DIR_NAME)
+            {
                 continue;
             }
             let path_str = path.to_string_lossy().to_string();
@@ -904,5 +909,29 @@ mod tests {
 
         // Second call is a no-op (idempotent).
         assert!(!ensure_wine_systray_hidden(tmp.path()).expect("second apply"));
+    }
+
+    #[test]
+    fn list_prefixes_excludes_overlays_and_local_case_insensitively() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = dolphin_storage::LinuxDirs {
+            config_dir: tmp.path().join("cfg"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let root = dirs.prefixes_dir();
+        std::fs::create_dir_all(root.join("SHARED")).unwrap();
+        std::fs::create_dir_all(root.join("overlays")).unwrap();
+        std::fs::create_dir_all(root.join("local")).unwrap();
+        std::fs::create_dir_all(root.join("LOCAL")).unwrap();
+        std::fs::create_dir_all(root.join("custom-pfx")).unwrap();
+
+        let schema = dolphin_storage::ConfigFileSchema::default();
+        let listed = super::list_prefixes_for_schema(&dirs, &schema);
+        let names: Vec<&str> = listed.iter().map(|p| p.name.as_str()).collect();
+        assert!(names.contains(&"SHARED"));
+        assert!(names.contains(&"custom-pfx"));
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("overlays")));
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("local")));
     }
 }

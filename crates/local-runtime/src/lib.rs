@@ -28,6 +28,6 @@ pub use launch::{
 pub use paths::LocalRuntimePaths;
 pub use probe::{find_python3_in_path, is_steamrt_healthy, probe_local_runtime};
 pub use steamrt::{
-    build_steamrt_setup_command, find_steamrt_parts_downloaded_bytes, install_or_update_steamrt,
-    remove_steamrt_dir,
+    build_steamrt_setup_command, find_steamrt_parts_downloaded_bytes,
+    find_steamrt_parts_downloaded_bytes_for, install_or_update_steamrt, remove_steamrt_dir,
 };

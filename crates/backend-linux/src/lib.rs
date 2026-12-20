@@ -304,6 +304,19 @@ impl LinuxBackend {
                 let inner_for_events = Arc::clone(&inner);
                 let install_id = info.install_id.clone();
                 let event_install_id = install_id.clone();
+                let recovered_local_runtime =
+                    ops::local_runtime_ops::resolve_recovered_local_runtime(
+                        &inner,
+                        &install_id,
+                        &info.proton_path,
+                    );
+                if let Some(active_rt) = recovered_local_runtime {
+                    inner
+                        .active_local_runtimes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(install_id.clone(), active_rt);
+                }
                 let session = attach_persisted_session_with_options(
                     info,
                     session_file,
@@ -351,6 +364,12 @@ impl LinuxBackend {
                             .lock()
                             .unwrap_or_else(|poisoned| poisoned.into_inner())
                             .insert(install_id, session);
+                    } else {
+                        inner
+                            .active_local_runtimes
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .remove(&install_id);
                     }
                 }
             }

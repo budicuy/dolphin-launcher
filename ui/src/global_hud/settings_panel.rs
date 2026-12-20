@@ -982,8 +982,18 @@ impl SettingsPanel {
         }
     }
 
-    /// Dismisses active text-edit state, an open dropdown, an inline confirmation banner, or steps back from `Content` to `Rail`.
+    /// Dismisses open lightboxes, active text-edit state, an open dropdown, an inline confirmation banner, or steps back from `Content` to `Rail`.
     pub fn dismiss_back_capture(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.hud_preview_lightbox_open {
+            self.hud_preview_lightbox_open = false;
+            cx.notify();
+            return true;
+        }
+        if self.local_game_guide_lightbox_open {
+            self.local_game_guide_lightbox_open = false;
+            cx.notify();
+            return true;
+        }
         if self.language_dropdown.read(cx).is_open() {
             self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
             cx.notify();
@@ -2067,9 +2077,9 @@ impl SettingsPanel {
 
     fn cancel_inline_confirmation(&mut self, cx: &mut Context<Self>) -> bool {
         let mut cancelled = false;
-        if self.local_game_uninstall_prompt.take().is_some() {
-            cancelled = true;
-        } else if self.state.step_back_xxmi_delete_prompt() {
+        if self.local_game_uninstall_prompt.take().is_some()
+            || self.state.step_back_xxmi_delete_prompt()
+        {
             cancelled = true;
         } else if let Some((pkg, prompt)) = self.state.xxmi_package_delete_prompt() {
             let installed = self
@@ -4762,7 +4772,7 @@ impl SettingsPanel {
                     let keycap = |label: &'static str| {
                         div()
                             .px(t.scale.space_xs())
-                            .py(gpui::px(2.0))
+                            .py(t.scale.pixels(2.0))
                             .rounded(t.radius.sm)
                             .bg(t.colors.accent_soft)
                             .border_1()
@@ -9896,7 +9906,7 @@ mod tests {
         let mock_check = mock.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
 
                     // NotInstalled -> no HudDelete
@@ -9952,7 +9962,7 @@ mod tests {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     assert_eq!(mock_check.delete_dolphin_hud_count(), 1);
                     cx.quit();
                 });
@@ -9967,7 +9977,7 @@ mod tests {
         let mock_check = mock.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
 
                     // 1. Runtime installed -> 3 choices in ChooseMode
@@ -10102,7 +10112,7 @@ mod tests {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     assert_eq!(
                         mock_check.recorded_delete_xxmi(),
                         vec![dolphin_domain::XxmiDeleteMode::CleanRemove]
@@ -10120,7 +10130,7 @@ mod tests {
         let mock_check = mock.clone();
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
                     session.update(cx, |s, _| {
                         s.xxmi = dolphin_domain::XxmiOverview {
@@ -10194,7 +10204,7 @@ mod tests {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(20))
                     .await;
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     assert_eq!(
                         mock_check.recorded_xxmi_downloads(),
                         vec![

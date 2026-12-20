@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use flate2::read::GzDecoder;
 use xz2::read::XzDecoder;
 
-use crate::cache::build_no_auth_request;
+use crate::cache::build_no_auth_binary_request;
 
-const DOWNLOAD_TIMEOUT_SECS: u64 = 15 * 60;
+const CHUNK_STALL_TIMEOUT_SECS: u64 = 90;
 
 /// Validates that a relative archive entry path cannot escape the extraction directory.
 pub fn validate_archive_rel_path(path: &Path) -> Result<(), String> {
@@ -100,11 +100,13 @@ pub async fn download_file_with_progress(
         fs::create_dir_all(parent).map_err(|e| format!("Failed creating parent dir: {e}"))?;
     }
 
-    let mut resp = build_no_auth_request(http, url)
-        .timeout(Duration::from_secs(DOWNLOAD_TIMEOUT_SECS))
-        .send()
-        .await
-        .map_err(|e| format!("Download request failed: {e}"))?;
+    let mut resp = tokio::time::timeout(
+        Duration::from_secs(CHUNK_STALL_TIMEOUT_SECS),
+        build_no_auth_binary_request(http, url).send(),
+    )
+    .await
+    .map_err(|_| "Download request timed out waiting for server response".to_string())?
+    .map_err(|e| format!("Download request failed: {e}"))?;
 
     if !resp.status().is_success() {
         return Err(format!("Download server returned HTTP {}", resp.status()));
@@ -118,10 +120,13 @@ pub async fn download_file_with_progress(
     on_progress(0, total_bytes);
 
     let result = async {
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| format!("Download stream error: {e}"))?
+        while let Some(chunk) = tokio::time::timeout(
+            Duration::from_secs(CHUNK_STALL_TIMEOUT_SECS),
+            resp.chunk(),
+        )
+        .await
+        .map_err(|_| "Download stalled (no data received before timeout)".to_string())?
+        .map_err(|e| format!("Download stream error: {e}"))?
         {
             if cancel.load(Ordering::Acquire) {
                 return Err("Download cancelled".to_string());
@@ -212,6 +217,7 @@ pub fn extract_proton_archive_atomic(
         let extracted_root = locate_proton_root(&staging_dir).ok_or_else(|| {
             "Proton archive does not contain a valid 'proton' binary with 'compatibilitytool.vdf' or 'version'.".to_string()
         })?;
+        validate_extracted_symlinks(&extracted_root)?;
 
         let target_dir = compat_dir.join(target_folder_name);
         swap_dir_with_backup(&extracted_root, &target_dir, compat_dir, target_folder_name)?;
@@ -263,11 +269,16 @@ pub fn extract_component_archive_atomic(
         }
 
         // Unwrap a single top-level directory (e.g. `be/...` -> `components/be/...`).
-        let extracted_root = if entries.len() == 1 && entries[0].is_dir() {
+        let extracted_root = if entries.len() == 1
+            && entries[0]
+                .symlink_metadata()
+                .is_ok_and(|m| m.file_type().is_dir())
+        {
             entries[0].clone()
         } else {
             staging_dir.clone()
         };
+        validate_extracted_symlinks(&extracted_root)?;
 
         swap_dir_with_backup(&extracted_root, target_dir, parent, name)
     })();
@@ -478,6 +489,34 @@ fn unpack_tar_safely<R: Read>(
     Ok(())
 }
 
+fn validate_extracted_symlinks(root: &Path) -> Result<(), String> {
+    fn walk(root: &Path, dir: &Path) -> Result<(), String> {
+        let entries = fs::read_dir(dir)
+            .map_err(|e| format!("Failed scanning extracted directory {}: {e}", dir.display()))?;
+        for entry in entries {
+            let entry =
+                entry.map_err(|e| format!("Failed reading extracted entry in {}: {e}", dir.display()))?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path)
+                .map_err(|e| format!("Failed inspecting {}: {e}", path.display()))?;
+            let ft = meta.file_type();
+            if ft.is_symlink() {
+                let rel = path
+                    .strip_prefix(root)
+                    .map_err(|e| format!("Invalid extracted path {}: {e}", path.display()))?;
+                let target = fs::read_link(&path)
+                    .map_err(|e| format!("Failed reading symlink {}: {e}", path.display()))?;
+                validate_archive_symlink_target(rel, &target)?;
+            } else if ft.is_dir() {
+                walk(root, &path)?;
+            }
+        }
+        Ok(())
+    }
+
+    walk(root, root)
+}
+
 fn has_proton_markers(dir: &Path) -> bool {
     dir.join("proton").is_file()
         && (dir.join("compatibilitytool.vdf").is_file() || dir.join("version").is_file())
@@ -490,7 +529,7 @@ fn locate_proton_root(staging_dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(staging_dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.is_dir() && has_proton_markers(&p) {
+        if p.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) && has_proton_markers(&p) {
             return Some(p);
         }
     }
@@ -728,14 +767,64 @@ mod tests {
         assert!(extract_component_archive_atomic(&empty_gz, &tmp.path().join("components/eac"), &cancel).is_err());
     }
 
+    #[test]
+    fn extract_rejects_symlink_escape_revealed_after_unwrapping_top_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // Component archive: `be/escape -> ../outside` passes against staging_dir,
+        // but escapes once `be/` is unwrapped into `components/be/`.
+        let comp_gz = tmp.path().join("unwrap-escape-comp.tar.gz");
+        {
+            let file = File::create(&comp_gz).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut tar = Builder::new(enc);
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Symlink);
+            h.set_size(0);
+            h.set_cksum();
+            tar.append_link(&mut h, "be/escape", "../outside").unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let target_comp = tmp.path().join("components/be");
+        assert!(extract_component_archive_atomic(&comp_gz, &target_comp, &cancel).is_err());
+        assert!(!target_comp.exists());
+        assert_no_staging_leftovers(&tmp.path().join("components"));
+
+        // Proton archive: `GE-Proton9-99/escape -> ../outside` escapes once unwrapped.
+        let proton_gz = tmp.path().join("unwrap-escape-proton.tar.gz");
+        {
+            let file = File::create(&proton_gz).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut tar = Builder::new(enc);
+            append_proton_entries(&mut tar, "GE-Proton9-99", true);
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Symlink);
+            h.set_size(0);
+            h.set_cksum();
+            tar.append_link(&mut h, "GE-Proton9-99/escape", "../outside")
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let compat = tmp.path().join("compat");
+        assert!(
+            extract_proton_archive_atomic(&proton_gz, &compat, "GE-Proton9-99", &cancel).is_err()
+        );
+        assert!(!compat.join("GE-Proton9-99").exists());
+        assert_no_staging_leftovers(&compat);
+    }
+
     #[tokio::test]
     async fn download_single_file_atomic_sets_exec_and_cleans_staging() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let seen_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let seen_req_c = std::sync::Arc::clone(&seen_req);
         tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 1024];
-            let _ = socket.read(&mut buf).await;
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            *seen_req_c.lock().unwrap() = String::from_utf8_lossy(&buf[..n]).to_string();
             let body = b"#!/usr/bin/env python3\nprint('ok')\n";
             let head = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -759,6 +848,16 @@ mod tests {
         )
         .await
         .unwrap();
+
+        let raw_headers = seen_req.lock().unwrap().to_ascii_lowercase();
+        assert!(
+            !raw_headers.contains("accept: application/json"),
+            "binary download must not send Accept: application/json: {raw_headers}"
+        );
+        assert!(
+            !raw_headers.contains("\nauthorization:"),
+            "binary download must not send Authorization header: {raw_headers}"
+        );
 
         assert!(dest.is_file());
         #[cfg(unix)]

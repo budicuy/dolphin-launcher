@@ -5,7 +5,7 @@
 //!   `Copy Path`, and `Open Folder`.
 //! - 3 compact cards in a row: `umu-run` | `steamrt4` | `Default Proton` (`SelectDropdown`).
 //! - Active operation progress bar + Cancel, and in-panel Uninstall confirmation banner.
-//! - Full-width segmented tabs (`Proton Builds` | `Add-ons` | `Legacy SteamRT3`) with zero
+//! - Full-width segmented tabs (`Proton Builds` | `Add-ons` | `SteamRT`) with zero
 //!   Refresh buttons and zero cooldown timers.
 
 use std::rc::Rc;
@@ -24,9 +24,9 @@ use dolphin_domain::{
 use dolphin_gamepad::{Direction, GamepadCommand};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, ElementId,
-    Entity, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, div, relative, svg,
+    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
+    StyledImage, WeakEntity, Window, div, relative, svg,
 };
 
 use crate::gamepad::{focus_glow_shadow, record_focus_bounds};
@@ -330,7 +330,7 @@ fn format_steamrt_friendly_phase(variant: SteamRtVariant, raw_msg: &str, cx: &Ap
     }
 }
 
-fn render_indeterminate_progress_bar(id: &'static str, t: &DesignTokens) -> AnyElement {
+fn render_indeterminate_progress_bar(t: &DesignTokens) -> AnyElement {
     div()
         .w_full()
         .h(Pixels::from(6.0))
@@ -343,14 +343,10 @@ fn render_indeterminate_progress_bar(id: &'static str, t: &DesignTokens) -> AnyE
                 .absolute()
                 .top_0()
                 .bottom_0()
+                .left(relative(0.0))
                 .w(relative(0.38))
                 .rounded(t.radius.full)
-                .bg(t.colors.accent_primary)
-                .with_animation(
-                    id,
-                    Animation::new(Duration::from_millis(1400)).repeat(),
-                    |el, delta| el.left(relative(-0.38 + delta * 1.38)),
-                ),
+                .bg(t.colors.accent_primary),
         )
         .into_any_element()
 }
@@ -425,11 +421,26 @@ fn find_matching_installed_proton<'a>(
     tag_name: &str,
     display_name: &str,
 ) -> Option<&'a dolphin_domain::InstalledProtonInfo> {
+    let tag = tag_name.trim();
+    let display = display_name.trim();
     status.installed_protons.iter().find(|p| {
-        p.version.as_deref() == Some(tag_name)
-            || p.folder_name == tag_name
-            || p.folder_name.contains(display_name)
+        let folder = p.folder_name.trim();
+        let version_match = p
+            .version
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|v| !tag.is_empty() && v.eq_ignore_ascii_case(tag));
+        let folder_match = (!tag.is_empty() && folder.eq_ignore_ascii_case(tag))
+            || (!display.is_empty() && folder.eq_ignore_ascii_case(display));
+        version_match || folder_match
     })
+}
+
+struct SegmentedTabItem {
+    label: &'static str,
+    active: bool,
+    compact: bool,
+    row: SettingsRow,
 }
 
 fn render_path_pill_content(
@@ -546,14 +557,22 @@ impl SettingsPanel {
 
     pub(super) fn sync_local_game_controls_from_session(&mut self, cx: &mut Context<Self>) {
         let overview = self.session.read(cx).local_runtime.clone();
-        // Clear pending remote Proton selection once installed.
+        // Clear pending remote Proton selection once installed and persist it as the default.
         if let Some((variant, ref tag)) = self.local_game_pending_proton_install {
             let disp = variant.tag_to_display(tag);
-            if find_matching_installed_proton(&overview.status, tag, &disp).is_some() {
+            if let Some(matched) = find_matching_installed_proton(&overview.status, tag, &disp) {
+                let installed_folder = matched.folder_name.clone();
                 self.local_game_pending_proton_install = None;
+                let mut next = overview.settings.clone();
+                if next.default_proton_name.as_deref() != Some(installed_folder.as_str()) {
+                    next.default_proton_name = Some(installed_folder);
+                    self.update_local_runtime_settings(next, cx);
+                }
             }
         }
-        // Clear pending SteamRT selection once installed.
+        // Clear pending SteamRT selection once installed and persist it as the default.
+        // Re-read overview first so a Proton update above isn't overwritten by a stale snapshot.
+        let overview = self.session.read(cx).local_runtime.clone();
         if let Some(pending_rt) = self.local_game_pending_steamrt {
             let now_installed = match pending_rt {
                 SteamRtVariant::SteamRt4 => overview.status.steamrt4_installed,
@@ -561,8 +580,14 @@ impl SettingsPanel {
             };
             if now_installed {
                 self.local_game_pending_steamrt = None;
+                let mut next = overview.settings.clone();
+                if next.default_steamrt != pending_rt {
+                    next.default_steamrt = pending_rt;
+                    self.update_local_runtime_settings(next, cx);
+                }
             }
         }
+        let overview = self.session.read(cx).local_runtime.clone();
         let next_proton_items = build_default_proton_items(&overview);
         if overview.status.installed_protons.is_empty()
             && self.local_game_pending_proton_install.is_none()
@@ -596,9 +621,11 @@ impl SettingsPanel {
             });
 
         let next_steamrt_items = build_default_steamrt_items(&overview);
-        if !overview.status.steamrt4_installed
-            && !overview.status.steamrt3_installed
-            && self.local_game_pending_steamrt.is_none()
+        let default_rt4_missing = overview.settings.default_steamrt == SteamRtVariant::SteamRt4
+            && !overview.status.steamrt4_installed;
+        let no_steamrt_installed =
+            !overview.status.steamrt4_installed && !overview.status.steamrt3_installed;
+        if (default_rt4_missing || no_steamrt_installed) && self.local_game_pending_steamrt.is_none()
         {
             self.local_game_pending_steamrt = Some(SteamRtVariant::SteamRt4);
         }
@@ -1131,7 +1158,7 @@ impl SettingsPanel {
 
         // Card 3: Default SteamRT (SelectDropdown + optional inline Download button)
         rows.push(SettingsRow::LocalGameDefaultSteamRt);
-        if self.local_game_pending_steamrt.is_some() {
+        if self.local_game_pending_steamrt.is_some() && steamrt_ready_deps {
             rows.push(SettingsRow::LocalGameDefaultSteamRtDownload);
         }
 
@@ -1189,13 +1216,15 @@ impl SettingsPanel {
             LocalGameTab::LegacySteamRt3 => {
                 if steamrt_ready_deps {
                     rows.push(SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt4));
-                    if status.steamrt4_installed {
-                        rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4));
-                    }
+                }
+                if status.steamrt4_installed {
+                    rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt4));
+                }
+                if steamrt_ready_deps {
                     rows.push(SettingsRow::LocalGameSteamRtAction(SteamRtVariant::SteamRt3));
-                    if status.steamrt3_installed {
-                        rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt3));
-                    }
+                }
+                if status.steamrt3_installed {
+                    rows.push(SettingsRow::LocalGameSteamRtRemove(SteamRtVariant::SteamRt3));
                 }
             }
         }
@@ -1205,6 +1234,26 @@ impl SettingsPanel {
 
     /// Executes the action associated with a `Configure Local Game` [`SettingsRow`].
     pub fn activate_local_game_row(&mut self, row: SettingsRow, cx: &mut Context<Self>) {
+        let (op_active, has_python3, steamrt_ready_deps) = {
+            let overview = &self.session.read(cx).local_runtime;
+            let op_active = is_op_active(&overview.op_state);
+            let has_python3 = overview.status.has_python3;
+            let steamrt_ready_deps = has_python3 && overview.status.umu_installed;
+            (op_active, has_python3, steamrt_ready_deps)
+        };
+        if op_active
+            && !matches!(
+                row,
+                SettingsRow::LocalGameCancelOp
+                    | SettingsRow::LocalGameSectionTab(_)
+                    | SettingsRow::LocalGameProtonTab(_)
+                    | SettingsRow::LocalGameCopyPath
+                    | SettingsRow::LocalGameOpenFolder
+                    | SettingsRow::LocalGameGuidePreview
+            )
+        {
+            return;
+        }
         self.active_zone = SettingsFocusZone::Content;
         self.focused_row = Some(row.clone());
         let backend = Arc::clone(&self.backend);
@@ -1228,6 +1277,9 @@ impl SettingsPanel {
                 );
             }
             SettingsRow::LocalGameUmuAction | SettingsRow::LocalGameUmuRepair => {
+                if !has_python3 {
+                    return;
+                }
                 self.spawn_local_runtime_action(
                     async move { backend.install_or_update_umu().await },
                     cx,
@@ -1237,6 +1289,9 @@ impl SettingsPanel {
                 self.request_local_game_uninstall(LocalGameUninstallPrompt::Umu, cx);
             }
             SettingsRow::LocalGameSteamRtAction(variant) => {
+                if !steamrt_ready_deps {
+                    return;
+                }
                 self.spawn_local_runtime_action(
                     async move { backend.install_or_update_steamrt(variant).await },
                     cx,
@@ -1266,6 +1321,9 @@ impl SettingsPanel {
                     .update(cx, |dd, cx| dd.toggle_open(cx));
             }
             SettingsRow::LocalGameDefaultSteamRtDownload => {
+                if !steamrt_ready_deps {
+                    return;
+                }
                 if let Some(variant) = self.local_game_pending_steamrt {
                     self.spawn_local_runtime_action(
                         async move { backend.install_or_update_steamrt(variant).await },
@@ -1361,13 +1419,16 @@ impl SettingsPanel {
     fn render_segmented_tab_button(
         &self,
         id: impl Into<ElementId>,
-        label: &'static str,
-        active: bool,
-        compact: bool,
-        row: SettingsRow,
+        item: SegmentedTabItem,
         t: &DesignTokens,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let SegmentedTabItem {
+            label,
+            active,
+            compact,
+            row,
+        } = item;
         let focused = self.is_row_focused(&row, cx);
         let bounds_map = Rc::clone(&self.focus_bounds);
         let row_for_click = row.clone();
@@ -1475,7 +1536,7 @@ impl SettingsPanel {
                         )
                         .into_any_element()
                 } else {
-                    render_indeterminate_progress_bar("cfg_dl_indeterminate_anim", t)
+                    render_indeterminate_progress_bar(t)
                 };
                 Some(
                     self.row_container(
@@ -1571,10 +1632,7 @@ impl SettingsPanel {
                                 })),
                         ),
                 )
-                .child(render_indeterminate_progress_bar(
-                    "cfg_extract_bar_anim",
-                    t,
-                ))
+                .child(render_indeterminate_progress_bar(t))
                 .into_any_element(),
             ),
             LocalRuntimeOpState::SettingUpSteamRt { variant, message } => {
@@ -1618,10 +1676,7 @@ impl SettingsPanel {
                                     })),
                             ),
                     )
-                    .child(render_indeterminate_progress_bar(
-                        "cfg_steamrt_bar_anim",
-                        t,
-                    ))
+                    .child(render_indeterminate_progress_bar(t))
                     .into_any_element(),
                 )
             }
@@ -1812,7 +1867,7 @@ impl SettingsPanel {
                             .id("gp_set_local_game_umu_install_btn")
                             .size(ButtonSize::Sm)
                             .tone(ButtonTone::Primary)
-                            .disabled(op_active)
+                            .disabled(op_active || !status.has_python3)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.activate_local_game_row(SettingsRow::LocalGameUmuAction, cx);
                             })),
@@ -2120,10 +2175,12 @@ impl SettingsPanel {
         for variant in ProtonVariant::ALL {
             sub_tabs = sub_tabs.child(self.render_segmented_tab_button(
                 format!("gp_set_local_game_proton_tab_{}", variant.slug()),
-                proton_tab_label(variant, cx),
-                variant == active_variant,
-                true,
-                SettingsRow::LocalGameProtonTab(variant),
+                SegmentedTabItem {
+                    label: proton_tab_label(variant, cx),
+                    active: variant == active_variant,
+                    compact: true,
+                    row: SettingsRow::LocalGameProtonTab(variant),
+                },
                 t,
                 cx,
             ));
@@ -3173,10 +3230,12 @@ impl SettingsPanel {
         for tab in LocalGameTab::ALL {
             main_tabs = main_tabs.child(self.render_segmented_tab_button(
                 format!("gp_set_local_game_tab_{}", tab.slug()),
-                tab.localized_label(cx),
-                tab == self.local_game_tab,
-                false,
-                SettingsRow::LocalGameSectionTab(tab),
+                SegmentedTabItem {
+                    label: tab.localized_label(cx),
+                    active: tab == self.local_game_tab,
+                    compact: false,
+                    row: SettingsRow::LocalGameSectionTab(tab),
+                },
                 t,
                 cx,
             ));
@@ -3200,5 +3259,64 @@ impl SettingsPanel {
         items.push(div().h(Pixels::from(140.0)).flex_shrink_0().into_any_element());
 
         items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn installed(folder_name: &str, version: Option<&str>) -> dolphin_domain::InstalledProtonInfo {
+        dolphin_domain::InstalledProtonInfo {
+            folder_name: folder_name.to_string(),
+            variant: Some(ProtonVariant::Ge),
+            version: version.map(str::to_string),
+            path: format!("/tmp/{folder_name}"),
+            size_bytes: 0,
+        }
+    }
+
+    #[test]
+    fn find_matching_installed_proton_requires_exact_case_insensitive_match() {
+        let mut status = dolphin_domain::LocalRuntimeStatus::default();
+        status.installed_protons = vec![
+            installed("GE-Proton10-10", None),
+            installed("GE-Proton9-25", Some("GE-Proton9-25")),
+            installed("  CachyOS-Custom  ", Some("  v10.0  ")),
+        ];
+
+        assert!(
+            find_matching_installed_proton(&status, "GE-Proton10-1", "GE-Proton10-1").is_none(),
+            "GE-Proton10-1 must not match installed GE-Proton10-10"
+        );
+        assert!(
+            find_matching_installed_proton(&status, "GE-Proton9-2", "GE-Proton9-2").is_none(),
+            "GE-Proton9-2 must not match installed GE-Proton9-25"
+        );
+        assert!(
+            find_matching_installed_proton(&status, "", "").is_none(),
+            "empty tag/display must not match"
+        );
+
+        assert_eq!(
+            find_matching_installed_proton(&status, "GE-Proton10-10", "GE-Proton10-10")
+                .map(|p| p.folder_name.as_str()),
+            Some("GE-Proton10-10")
+        );
+        assert_eq!(
+            find_matching_installed_proton(&status, "ge-proton9-25", "other")
+                .map(|p| p.folder_name.as_str()),
+            Some("GE-Proton9-25")
+        );
+        assert_eq!(
+            find_matching_installed_proton(&status, "other", "ge-proton10-10")
+                .map(|p| p.folder_name.as_str()),
+            Some("GE-Proton10-10")
+        );
+        assert_eq!(
+            find_matching_installed_proton(&status, " V10.0 ", "")
+                .map(|p| p.folder_name.as_str()),
+            Some("  CachyOS-Custom  ")
+        );
     }
 }

@@ -244,6 +244,9 @@ pub fn apply_install_setting_patch(settings: &mut InstallSettings, patch: &Insta
     if let Some(sc) = patch.shader_cache_size_gb {
         settings.shader_cache_size_gb = normalize_shader_cache_size_gb(sc);
     }
+    if let Some(ref lr) = patch.local_runtime {
+        settings.local_runtime = lr.clone();
+    }
 }
 
 /// Constructs [`UninstallOptions`] when acknowledgement is confirmed.
@@ -542,8 +545,10 @@ mod tests {
             "Local Runtime"
         );
 
-        let mut ctrl = GameSettingsController::default();
-        ctrl.active_tab = GameSettingTab::Compat;
+        let mut ctrl = GameSettingsController {
+            active_tab: GameSettingTab::Compat,
+            ..Default::default()
+        };
         assert_eq!(ctrl.step_tab_for(false, false), GameSettingTab::Shader);
 
         ctrl.active_tab = GameSettingTab::LocalRuntime;
@@ -775,5 +780,28 @@ mod tests {
         };
         apply_install_setting_patch(&mut settings, &patch_off);
         assert!(!settings.enable_wayland);
+    }
+
+    #[test]
+    fn apply_patch_updates_local_runtime() {
+        let mut settings = default_install_settings("local-1");
+        let patch = InstallSettingPatch {
+            local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
+                proton_name: Some("GE-Proton9-25".into()),
+                enable_anticheat: true,
+                enable_voices: true,
+                prefer_sdl: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        apply_install_setting_patch(&mut settings, &patch);
+        assert_eq!(
+            settings.local_runtime.proton_name.as_deref(),
+            Some("GE-Proton9-25")
+        );
+        assert!(settings.local_runtime.enable_anticheat);
+        assert!(settings.local_runtime.enable_voices);
+        assert!(settings.local_runtime.prefer_sdl);
     }
 }

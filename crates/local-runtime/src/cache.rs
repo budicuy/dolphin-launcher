@@ -120,6 +120,8 @@ struct ReleaseDto {
     #[serde(default)]
     draft: bool,
     #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
     assets: Vec<ReleaseAssetDto>,
 }
 
@@ -174,15 +176,19 @@ pub fn build_no_auth_request(http: &reqwest::Client, url: &str) -> reqwest::Requ
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
 }
 
+/// Builds an unauthenticated GET request for binary downloads with Dolphin's `User-Agent`,
+/// no `Accept: application/json`, no `Authorization` header, and no fixed total timeout.
+pub(crate) fn build_no_auth_binary_request(
+    http: &reqwest::Client,
+    url: &str,
+) -> reqwest::RequestBuilder {
+    http.get(url).header(reqwest::header::USER_AGENT, USER_AGENT)
+}
+
 /// Returns `true` when the given asset filename is compatible with `target_arch`.
 pub fn is_asset_compatible_with_arch(asset_name: &str, target_arch: &str) -> bool {
     let lower = asset_name.to_ascii_lowercase();
-    if target_arch == "x86_64" {
-        if lower.contains("aarch64") || lower.contains("arm64") {
-            return false;
-        }
-    }
-    true
+    !(target_arch == "x86_64" && (lower.contains("aarch64") || lower.contains("arm64")))
 }
 
 /// Selects the official `Open-Wine-Components/umu-launcher` zipapp archive asset
@@ -215,10 +221,10 @@ pub fn select_component_asset<'a>(
         .map(|(name, url, size)| (name.as_str(), url.as_str(), *size))
 }
 
-fn select_proton_asset<'a>(
-    assets: &'a [ReleaseAssetDto],
+fn select_proton_asset(
+    assets: &[ReleaseAssetDto],
     variant: ProtonVariant,
-) -> Option<&'a ReleaseAssetDto> {
+) -> Option<&ReleaseAssetDto> {
     let arch = std::env::consts::ARCH;
     let compatible: Vec<&ReleaseAssetDto> = assets
         .iter()
@@ -235,13 +241,13 @@ fn select_proton_asset<'a>(
     }
 
     // Prefer baseline x86_64 build (without _v3/_v4 microarch suffix) when available.
-    if arch == "x86_64" {
-        if let Some(asset) = compatible.iter().find(|a| {
+    if arch == "x86_64"
+        && let Some(asset) = compatible.iter().find(|a| {
             let lower = a.name.to_ascii_lowercase();
             lower.contains("x86_64") && !lower.contains("x86_64_v")
-        }) {
-            return Some(*asset);
-        }
+        })
+    {
+        return Some(*asset);
     }
 
     // Otherwise follow preferred extension order (e.g. .tar.xz before .tar.gz for GE-Proton).
@@ -325,6 +331,7 @@ pub async fn fetch_proton_releases_cached(
                 .into_iter()
                 .filter(|r| {
                     !r.draft
+                        && !r.prerelease
                         && !r.tag_name.trim().is_empty()
                         && (prefix.is_empty()
                             || starts_with_ignore_ascii_case(r.tag_name.trim(), prefix))
@@ -435,7 +442,30 @@ pub async fn fetch_latest_release_cached(
 
     match fetch_raw_releases(http, api_url).await {
         FetchOutcome::Ok(dtos) => {
-            let release = dtos.into_iter().find(|r| !r.draft && !r.tag_name.trim().is_empty());
+            let is_umu = cache_name.eq_ignore_ascii_case("umu")
+                || cache_name.to_ascii_lowercase().starts_with("umu-");
+            let release = dtos.into_iter().find(|r| {
+                if r.draft || r.prerelease || r.tag_name.trim().is_empty() {
+                    return false;
+                }
+                if !is_umu {
+                    return true;
+                }
+                let candidate_assets: Vec<(String, String, u64)> = r
+                    .assets
+                    .iter()
+                    .filter(|a| !a.name.trim().is_empty() && !a.browser_download_url.trim().is_empty())
+                    .map(|a| {
+                        (
+                            a.name.trim().to_string(),
+                            a.browser_download_url.trim().to_string(),
+                            a.size,
+                        )
+                    })
+                    .collect();
+                select_umu_zipapp_asset(&candidate_assets).is_some()
+                    || select_umu_run_asset(&candidate_assets).is_some()
+            });
             let (tag, assets) = match release {
                 Some(r) => {
                     let assets = r
@@ -988,6 +1018,54 @@ mod tests {
         assert_eq!(
             select_umu_run_asset(&legacy_assets).map(|(_, u, _)| u),
             Some("https://example.invalid/umu-run")
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_latest_release_skips_umu_prereleases_and_missing_assets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::new();
+
+        let body = serde_json::json!([
+            {
+                "tag_name": "1.5.0-rc1",
+                "draft": false,
+                "prerelease": true,
+                "assets": [{
+                    "name": "umu-launcher-1.5.0-rc1-zipapp.tar",
+                    "browser_download_url": "https://example.invalid/rc.tar",
+                    "size": 100
+                }]
+            },
+            {
+                "tag_name": "1.4.5",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{
+                    "name": "umu-launcher-1.4.5-zipapp.tar.sha256",
+                    "browser_download_url": "https://example.invalid/145.sha256",
+                    "size": 64
+                }]
+            },
+            {
+                "tag_name": "1.4.4",
+                "draft": false,
+                "prerelease": false,
+                "assets": [{
+                    "name": "umu-launcher-1.4.4-zipapp.tar",
+                    "browser_download_url": "https://example.invalid/144.tar",
+                    "size": 430080
+                }]
+            }
+        ])
+        .to_string();
+
+        let (url, _, _) = spawn_mock_server(200, vec![], body).await;
+        let state = fetch_latest_release_cached(&http, tmp.path(), "umu", &url).await;
+        assert_eq!(state.tag.as_deref(), Some("1.4.4"));
+        assert_eq!(
+            select_umu_zipapp_asset(&state.assets).map(|(_, u, _)| u),
+            Some("https://example.invalid/144.tar")
         );
     }
 }

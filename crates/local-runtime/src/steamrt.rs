@@ -44,9 +44,25 @@ pub fn build_steamrt_setup_command(
         .env("UMU_ZENITY", "")
         .env("UMU_RUNTIME_UPDATE", "1")
         .env_remove("PROTONPATH")
-        .env_remove("UMU_NO_RUNTIME");
+        .env_remove("UMU_NO_RUNTIME")
+        .env_remove("UMU_USE_STEAM");
+    clear_host_steam_env(&mut cmd, std::env::vars_os().map(|(k, _)| k));
 
     Ok(cmd)
+}
+
+fn clear_host_steam_env(
+    cmd: &mut std::process::Command,
+    keys: impl IntoIterator<Item = std::ffi::OsString>,
+) {
+    for key in keys {
+        if key
+            .to_str()
+            .is_some_and(|k| k.starts_with("STEAM_COMPAT_") || k.starts_with("STEAM_RUNTIME"))
+        {
+            cmd.env_remove(&key);
+        }
+    }
 }
 
 fn prepare_setup_dirs(paths: &LocalRuntimePaths) -> Result<(), BackendError> {
@@ -122,6 +138,7 @@ pub async fn install_or_update_steamrt(
     let status = loop {
         if cancel.load(Ordering::Acquire) {
             kill_process_group(&mut child).await;
+            cleanup_output_tasks(stdout_task, stderr_task, true).await;
             return Err(BackendError::Runtime("SteamRT setup cancelled.".to_string()));
         }
         match child.try_wait() {
@@ -129,6 +146,7 @@ pub async fn install_or_update_steamrt(
             Ok(None) => tokio::time::sleep(Duration::from_millis(120)).await,
             Err(e) => {
                 kill_process_group(&mut child).await;
+                cleanup_output_tasks(stdout_task, stderr_task, true).await;
                 return Err(BackendError::Runtime(format!(
                     "Failed waiting for umu-run setup: {e}"
                 )));
@@ -136,12 +154,7 @@ pub async fn install_or_update_steamrt(
         }
     };
 
-    if let Some(t) = stdout_task {
-        let _ = t.await;
-    }
-    if let Some(t) = stderr_task {
-        let _ = t.await;
-    }
+    cleanup_output_tasks(stdout_task, stderr_task, false).await;
 
     if !status.success() {
         let tail = last_line.lock().unwrap_or_else(|p| p.into_inner()).clone();
@@ -169,6 +182,28 @@ pub async fn install_or_update_steamrt(
     Ok(())
 }
 
+async fn cleanup_output_tasks(
+    stdout_task: Option<tokio::task::JoinHandle<()>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+    abort_immediately: bool,
+) {
+    for task in [stdout_task, stderr_task].into_iter().flatten() {
+        if abort_immediately {
+            task.abort();
+            let _ = task.await;
+        } else {
+            let mut task = task;
+            if tokio::time::timeout(Duration::from_secs(2), &mut task)
+                .await
+                .is_err()
+            {
+                task.abort();
+                let _ = task.await;
+            }
+        }
+    }
+}
+
 async fn kill_process_group(child: &mut tokio::process::Child) {
     #[cfg(unix)]
     if let Some(pid) = child.id() {
@@ -177,17 +212,17 @@ async fn kill_process_group(child: &mut tokio::process::Child) {
             libc::kill(pgid, libc::SIGTERM);
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
-        if let Ok(None) = child.try_wait() {
-            unsafe {
-                libc::kill(pgid, libc::SIGKILL);
-            }
+        // Always send SIGKILL to the process group so orphaned grandchildren cannot survive
+        // even if the group leader already exited after SIGTERM.
+        unsafe {
+            libc::kill(pgid, libc::SIGKILL);
         }
     }
     let _ = child.kill().await;
     let _ = child.wait().await;
 }
 
-/// Safely removes an installed SteamRT directory inside `paths.umu_dir`.
+/// Safely removes an installed SteamRT directory or dangling symlink inside `paths.umu_dir`.
 pub fn remove_steamrt_dir(
     paths: &LocalRuntimePaths,
     variant: SteamRtVariant,
@@ -199,19 +234,38 @@ pub fn remove_steamrt_dir(
             target.display()
         )));
     }
-    if target.exists() {
-        fs::remove_dir_all(&target).map_err(|e| {
-            BackendError::Io(format!("Failed removing {}: {e}", target.display()))
-        })?;
+    match fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                fs::remove_file(&target).map_err(|e| {
+                    BackendError::Io(format!("Failed removing {}: {e}", target.display()))
+                })?;
+            } else {
+                fs::remove_dir_all(&target).map_err(|e| {
+                    BackendError::Io(format!("Failed removing {}: {e}", target.display()))
+                })?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(BackendError::Io(format!(
+                "Failed inspecting {}: {e}",
+                target.display()
+            )));
+        }
     }
     Ok(())
 }
 
-/// Scans `paths.tmp_dir` and `paths.cache_dir` (shallow depth) for an active
-/// `SteamLinuxRuntime*.parts` download file created by `umu-run` and returns its
-/// current byte size on disk.
-pub fn find_steamrt_parts_downloaded_bytes(paths: &LocalRuntimePaths) -> u64 {
-    fn scan_dir(dir: &std::path::Path, depth: u8, best: &mut u64) {
+fn variant_parts_prefix(variant: SteamRtVariant) -> &'static str {
+    match variant {
+        SteamRtVariant::SteamRt4 => "SteamLinuxRuntime_4",
+        SteamRtVariant::SteamRt3 => "SteamLinuxRuntime_sniper",
+    }
+}
+
+fn scan_steamrt_parts_bytes(paths: &LocalRuntimePaths, name_prefix: &str) -> u64 {
+    fn scan_dir(dir: &std::path::Path, depth: u8, name_prefix: &str, best: &mut u64) {
         let Ok(entries) = fs::read_dir(dir) else {
             return;
         };
@@ -222,21 +276,38 @@ pub fn find_steamrt_parts_downloaded_bytes(paths: &LocalRuntimePaths) -> u64 {
             };
             if ft.is_file() {
                 let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with("SteamLinuxRuntime") && name.contains(".parts")
+                if name.starts_with(name_prefix)
+                    && name.contains(".parts")
                     && let Ok(meta) = entry.metadata()
                 {
                     *best = (*best).max(meta.len());
                 }
             } else if ft.is_dir() && depth > 0 {
-                scan_dir(&p, depth - 1, best);
+                scan_dir(&p, depth - 1, name_prefix, best);
             }
         }
     }
 
     let mut best = 0u64;
-    scan_dir(&paths.tmp_dir, 2, &mut best);
-    scan_dir(&paths.cache_dir.join("umu"), 2, &mut best);
+    scan_dir(&paths.tmp_dir, 2, name_prefix, &mut best);
+    scan_dir(&paths.cache_dir.join("umu"), 2, name_prefix, &mut best);
     best
+}
+
+/// Scans `paths.tmp_dir` and `paths.cache_dir` (shallow depth) for an active
+/// `SteamLinuxRuntime*.parts` download file created by `umu-run` and returns its
+/// current byte size on disk.
+pub fn find_steamrt_parts_downloaded_bytes(paths: &LocalRuntimePaths) -> u64 {
+    scan_steamrt_parts_bytes(paths, "SteamLinuxRuntime")
+}
+
+/// Scans `paths.tmp_dir` and `paths.cache_dir` (shallow depth) for an active
+/// `.parts` download file matching `variant`'s archive prefix.
+pub fn find_steamrt_parts_downloaded_bytes_for(
+    paths: &LocalRuntimePaths,
+    variant: SteamRtVariant,
+) -> u64 {
+    scan_steamrt_parts_bytes(paths, variant_parts_prefix(variant))
 }
 
 #[cfg(test)]
@@ -325,10 +396,38 @@ mod tests {
                 .collect();
             assert_eq!(raw_envs.get("PROTONPATH"), Some(&None));
             assert_eq!(raw_envs.get("UMU_NO_RUNTIME"), Some(&None));
+            assert_eq!(raw_envs.get("UMU_USE_STEAM"), Some(&None));
 
             assert_eq!(envs.get("UMU_RUNTIME_UPDATE"), Some(&"1".to_string()));
             assert!(paths.tmp_dir.is_dir(), "TMPDIR must be created before spawn");
         }
+    }
+
+    #[test]
+    fn clear_host_steam_env_removes_steam_compat_and_runtime_prefixes() {
+        let mut cmd = std::process::Command::new("/bin/true");
+        clear_host_steam_env(
+            &mut cmd,
+            [
+                std::ffi::OsString::from("STEAM_COMPAT_DATA_PATH"),
+                std::ffi::OsString::from("STEAM_RUNTIME"),
+                std::ffi::OsString::from("STEAM_RUNTIME_PREFER_HOST_LIBRARIES"),
+                std::ffi::OsString::from("UNRELATED_VAR"),
+            ],
+        );
+        let raw_envs: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().to_string(),
+                    v.map(|val| val.to_string_lossy().to_string()),
+                )
+            })
+            .collect();
+        assert_eq!(raw_envs.get("STEAM_COMPAT_DATA_PATH"), Some(&None));
+        assert_eq!(raw_envs.get("STEAM_RUNTIME"), Some(&None));
+        assert_eq!(raw_envs.get("STEAM_RUNTIME_PREFER_HOST_LIBRARIES"), Some(&None));
+        assert!(!raw_envs.contains_key("UNRELATED_VAR"));
     }
 
     #[tokio::test]
@@ -372,5 +471,43 @@ mod tests {
         remove_steamrt_dir(&paths, SteamRtVariant::SteamRt4).unwrap();
         assert!(!rt4.exists());
         assert!(rt3.exists());
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path().join("does-not-exist"), &rt4).unwrap();
+            assert!(fs::symlink_metadata(&rt4).is_ok());
+            remove_steamrt_dir(&paths, SteamRtVariant::SteamRt4).unwrap();
+            assert!(fs::symlink_metadata(&rt4).is_err());
+        }
+    }
+
+    #[test]
+    fn find_steamrt_parts_downloaded_bytes_for_filters_by_variant() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = LocalRuntimePaths::from_roots(
+            tmp.path().join("data/local-runtime"),
+            tmp.path().join("cache/local-runtime"),
+        );
+        fs::create_dir_all(&paths.tmp_dir).unwrap();
+        fs::write(
+            paths.tmp_dir.join("SteamLinuxRuntime_4.tar.xz.parts"),
+            vec![0u8; 123],
+        )
+        .unwrap();
+        fs::write(
+            paths.tmp_dir.join("SteamLinuxRuntime_sniper.tar.xz.parts"),
+            vec![0u8; 4567],
+        )
+        .unwrap();
+
+        assert_eq!(
+            find_steamrt_parts_downloaded_bytes_for(&paths, SteamRtVariant::SteamRt4),
+            123
+        );
+        assert_eq!(
+            find_steamrt_parts_downloaded_bytes_for(&paths, SteamRtVariant::SteamRt3),
+            4567
+        );
+        assert_eq!(find_steamrt_parts_downloaded_bytes(&paths), 4567);
     }
 }

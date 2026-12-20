@@ -6,7 +6,7 @@
 //! `~/.local/share/umu`, `~/.local/share/Steam`, Flatpak Steam, `~/Faugus`, or `prefixes/shared/`.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,21 +15,23 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use dolphin_backend_api::BackendFuture;
 use dolphin_domain::{
     AfterLaunchAction, BackendError, BackendEvent, FAUGUS_COMPONENTS_LATEST_API,
-    LocalRuntimeOpState, LocalRuntimeOverview, LocalRuntimeSettings, PIPER_VOICE_JSON_URL,
-    PIPER_VOICE_ONNX_URL, ProtonVariant, ReleaseCatalogState, RunningState, SteamRtVariant,
-    UMU_LAUNCHER_RELEASES_API,
+    LocalRuntimeOpState, LocalRuntimeOverview, LocalRuntimeSettings, LocalRuntimeStatus,
+    PIPER_VOICE_JSON_URL, PIPER_VOICE_ONNX_URL, ProtonVariant, ReleaseCatalogState, RunningState,
+    SteamRtVariant, UMU_LAUNCHER_RELEASES_API,
 };
 use dolphin_local_runtime::archive::extract_umu_run_from_zipapp_tar;
 use dolphin_local_runtime::cache::select_umu_zipapp_asset;
 use dolphin_local_runtime::{
-    LocalLaunchRequest, LocalRuntimePaths, build_local_launch_plan, download_file_with_progress,
-    download_single_file_atomic, extract_component_archive_atomic, extract_proton_archive_atomic,
-    fetch_latest_release_cached, fetch_proton_releases_cached, fetch_steamrt_download_size_cached,
-    find_steamrt_parts_downloaded_bytes, install_or_update_steamrt, load_cached_proton_releases,
+    LocalLaunchPlan, LocalLaunchRequest, LocalRuntimePaths, RELEASE_CACHE_TTL_SECS,
+    build_local_launch_plan, download_file_with_progress, download_single_file_atomic,
+    extract_component_archive_atomic, extract_proton_archive_atomic, fetch_latest_release_cached,
+    fetch_proton_releases_cached, fetch_steamrt_download_size_cached,
+    find_steamrt_parts_downloaded_bytes_for, install_or_update_steamrt, load_cached_proton_releases,
     load_cached_steamrt_size, probe_local_runtime, remove_steamrt_dir, select_component_asset,
     select_umu_run_asset,
 };
 use dolphin_storage::{LinuxDirs, PersistedInstall, atomic_write_bytes};
+use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::ops::launch_ops::{apply_dolphin_hud_env_vars, apply_shader_cache_env_vars};
@@ -54,6 +56,8 @@ pub struct ActiveLocalRuntime {
 #[derive(Debug, Default)]
 pub struct LocalRuntimeInnerState {
     pub op_state: LocalRuntimeOpState,
+    pub op_gen: u64,
+    pub cached_status: Option<LocalRuntimeStatus>,
     pub releases: BTreeMap<ProtonVariant, ReleaseCatalogState>,
     pub umu_latest_version: Option<String>,
     pub umu_latest_url: Option<String>,
@@ -65,6 +69,49 @@ pub struct LocalRuntimeInnerState {
     pub components_be_url: Option<String>,
     pub components_eac_url: Option<String>,
     pub components_refresh_in_secs: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct DiskLatestReleaseCache {
+    #[serde(default)]
+    fetched_at_unix: u64,
+    #[serde(default)]
+    rate_limited_until_unix: u64,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    assets: Vec<(String, String, u64)>,
+}
+
+struct CachedLatestReleaseSnapshot {
+    tag: Option<String>,
+    assets: Vec<(String, String, u64)>,
+    next_refresh_in_secs: u64,
+}
+
+fn load_cached_latest_release_from_disk(
+    cache_dir: &Path,
+    cache_name: &str,
+) -> Option<CachedLatestReleaseSnapshot> {
+    let safe = dolphin_storage::sanitize_session_filename(cache_name);
+    let raw = std::fs::read_to_string(cache_dir.join(format!("{safe}.json"))).ok()?;
+    let parsed: DiskLatestReleaseCache = serde_json::from_str(&raw).ok()?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cooldown = if now < parsed.rate_limited_until_unix {
+        parsed.rate_limited_until_unix - now
+    } else if parsed.fetched_at_unix > 0 {
+        RELEASE_CACHE_TTL_SECS.saturating_sub(now.saturating_sub(parsed.fetched_at_unix))
+    } else {
+        0
+    };
+    Some(CachedLatestReleaseSnapshot {
+        tag: parsed.tag,
+        assets: parsed.assets,
+        next_refresh_in_secs: cooldown,
+    })
 }
 
 /// RAII guard serializing active local-runtime download/extract/SteamRT operations
@@ -119,13 +166,113 @@ fn is_debug_log_enabled() -> bool {
     std::env::var("DOLPHIN_DEBUG_LOG").is_ok_and(|v| v == "1")
 }
 
-fn acquire_op_guard(inner: &LinuxBackendInner) -> Result<AtomicFlagGuard<'_>, BackendError> {
-    AtomicFlagGuard::try_acquire(&inner.local_runtime_op_in_progress, &inner.local_runtime_cancel)
+fn acquire_op_guard(inner: &LinuxBackendInner) -> Result<(AtomicFlagGuard<'_>, u64), BackendError> {
+    let guard = AtomicFlagGuard::try_acquire(&inner.local_runtime_op_in_progress, &inner.local_runtime_cancel)
         .ok_or_else(|| {
             BackendError::Validation(
                 "Another local runtime operation is already in progress.".to_string(),
             )
+        })?;
+    let my_gen = {
+        let mut st = inner
+            .local_runtime_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        st.op_gen = st.op_gen.wrapping_add(1);
+        st.op_gen
+    };
+    Ok((guard, my_gen))
+}
+
+fn remove_path_or_symlink(path: &Path, label: &str) -> Result<(), BackendError> {
+    let meta = match path.symlink_metadata() {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(BackendError::Io(format!(
+                "Failed inspecting {label} ({}): {e}",
+                path.display()
+            )));
+        }
+    };
+    if meta.file_type().is_symlink() || meta.is_file() {
+        std::fs::remove_file(path)
+    } else {
+        std::fs::remove_dir_all(path)
+    }
+    .map_err(|e| BackendError::Io(format!("Failed removing {label} ({}): {e}", path.display())))
+}
+
+fn backup_sibling_path(path: &Path, prefix: &str) -> Result<Option<PathBuf>, String> {
+    if path.symlink_metadata().is_err() {
+        return Ok(None);
+    }
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let backup = path.with_file_name(format!(".{prefix}.bak-{ts}"));
+    std::fs::rename(path, &backup)
+        .map_err(|e| format!("Failed backing up {}: {e}", path.display()))?;
+    Ok(Some(backup))
+}
+
+fn restore_sibling_backup(path: &Path, backup: Option<PathBuf>) {
+    let _ = remove_path_or_symlink(path, "partial component");
+    if let Some(bak) = backup {
+        let _ = std::fs::rename(bak, path);
+    }
+}
+
+fn discard_sibling_backup(backup: Option<PathBuf>) {
+    if let Some(bak) = backup {
+        let _ = remove_path_or_symlink(&bak, "component backup");
+    }
+}
+
+/// Resolves active runtime metadata for a recovered local game session on launcher restart
+/// so `remove_proton`, `remove_steamrt`, `remove_umu`, `remove_anticheat`, and `remove_voices`
+/// continue protecting assets used by the running session.
+pub(crate) fn resolve_recovered_local_runtime(
+    inner: &LinuxBackendInner,
+    install_id: &str,
+    session_proton_path: &Path,
+) -> Option<ActiveLocalRuntime> {
+    let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+    let inst = guard.installs.iter().find(|i| i.id == install_id)?;
+    if !inst.is_local_game {
+        return None;
+    }
+    let global_lr = guard.global.local_runtime.to_domain();
+    let game_lr = inst.settings.local_runtime.to_domain();
+    let steamrt = game_lr.steamrt.unwrap_or(global_lr.default_steamrt);
+    let proton_folder = session_proton_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            game_lr
+                .proton_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
         })
+        .or_else(|| {
+            global_lr
+                .default_proton_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    Some(ActiveLocalRuntime {
+        proton_folder,
+        steamrt,
+    })
 }
 
 fn validate_safe_folder_name(name: &str) -> Result<String, BackendError> {
@@ -187,12 +334,11 @@ fn is_steamrt_in_use(inner: &LinuxBackendInner, variant: SteamRtVariant) -> bool
     })
 }
 
-/// Builds a fresh [`LocalRuntimeOverview`] by probing disk strictly inside Dolphin's isolated
-/// local-runtime directories and combining with in-memory op/release cache state.
+/// Builds a [`LocalRuntimeOverview`] strictly from cached disk probe state and in-memory
+/// op/release cache state (zero synchronous `WalkDir` on Tokio async workers).
 pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntimeOverview {
-    let paths = local_runtime_paths(&inner.config.dirs);
-    let mut status = probe_local_runtime(&paths);
     let (
+        cached_status,
         op_state,
         releases,
         umu_latest_version,
@@ -207,6 +353,7 @@ pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntime
             .lock()
             .unwrap_or_else(|p| p.into_inner());
         (
+            st.cached_status.clone(),
             st.op_state.clone(),
             st.releases.clone(),
             st.umu_latest_version.clone(),
@@ -217,6 +364,19 @@ pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntime
             st.components_refresh_in_secs,
         )
     };
+    let mut status = cached_status.unwrap_or_else(|| {
+        let mut fallback = LocalRuntimeStatus {
+            runtime_dir: inner
+                .config
+                .dirs
+                .local_runtime_dir()
+                .to_string_lossy()
+                .into_owned(),
+            ..LocalRuntimeStatus::default()
+        };
+        fallback.recompute_readiness();
+        fallback
+    });
     status.umu_latest_version = umu_latest_version;
     status.umu_latest_size_bytes = umu_latest_size_bytes;
     status.steamrt4_download_size_bytes = steamrt4_download_size_bytes;
@@ -239,6 +399,33 @@ pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntime
     }
 }
 
+async fn refresh_cached_status_blocking(inner: &LinuxBackendInner) -> LocalRuntimeStatus {
+    let paths = local_runtime_paths(&inner.config.dirs);
+    let status = tokio::task::spawn_blocking(move || probe_local_runtime(&paths))
+        .await
+        .unwrap_or_else(|_| {
+            let mut fallback = LocalRuntimeStatus {
+                runtime_dir: inner
+                    .config
+                    .dirs
+                    .local_runtime_dir()
+                    .to_string_lossy()
+                    .into_owned(),
+                ..LocalRuntimeStatus::default()
+            };
+            fallback.recompute_readiness();
+            fallback
+        });
+    {
+        let mut st = inner
+            .local_runtime_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        st.cached_status = Some(status.clone());
+    }
+    status
+}
+
 pub(crate) fn emit_local_runtime_overview(inner: &LinuxBackendInner) -> LocalRuntimeOverview {
     let overview = build_overview_snapshot(inner);
     inner.emit(BackendEvent::LocalRuntimeUpdated(overview.clone()));
@@ -256,6 +443,33 @@ fn set_op_state_and_emit(inner: &LinuxBackendInner, op_state: LocalRuntimeOpStat
     let _ = emit_local_runtime_overview(inner);
 }
 
+fn set_op_state_if_active(
+    inner: &LinuxBackendInner,
+    my_gen: u64,
+    cancel: &AtomicBool,
+    op_state: LocalRuntimeOpState,
+) -> bool {
+    if cancel.load(Ordering::Acquire) {
+        return false;
+    }
+    let updated = {
+        let mut st = inner
+            .local_runtime_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if st.op_gen != my_gen || cancel.load(Ordering::Acquire) {
+            false
+        } else {
+            st.op_state = op_state;
+            true
+        }
+    };
+    if updated {
+        let _ = emit_local_runtime_overview(inner);
+    }
+    updated
+}
+
 /// Runs fast synchronous local disk probe and loads cached release metadata on startup,
 /// then spawns a non-blocking background fetch obeying the 15-minute disk cache TTL
 /// (unless `DOLPHIN_DISABLE_AUTO_NETWORK=1`).
@@ -269,17 +483,36 @@ pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
     }
     let rt4_cached_sz = load_cached_steamrt_size(&paths.releases_cache_dir, SteamRtVariant::SteamRt4);
     let rt3_cached_sz = load_cached_steamrt_size(&paths.releases_cache_dir, SteamRtVariant::SteamRt3);
+    let umu_cached = load_cached_latest_release_from_disk(&paths.releases_cache_dir, "umu");
+    let components_cached =
+        load_cached_latest_release_from_disk(&paths.releases_cache_dir, "faugus-components");
+    // Synchronously verify local readiness without touching the network and seed cached_status.
+    let initial_status = probe_local_runtime(&paths);
     {
         let mut st = inner
             .local_runtime_state
             .lock()
             .unwrap_or_else(|p| p.into_inner());
+        st.cached_status = Some(initial_status);
         st.releases = cached_releases;
         st.steamrt4_download_size_bytes = rt4_cached_sz;
         st.steamrt3_download_size_bytes = rt3_cached_sz;
+        if let Some(umu) = umu_cached {
+            st.umu_latest_version = umu.tag;
+            let umu_asset = select_preferred_umu_asset(&umu.assets);
+            st.umu_latest_url = umu_asset.map(|(_, url, _, _)| url.to_string());
+            st.umu_latest_size_bytes = umu_asset.map(|(_, _, sz, _)| sz).filter(|&sz| sz > 0);
+            st.umu_refresh_in_secs = umu.next_refresh_in_secs;
+        }
+        if let Some(comp) = components_cached {
+            st.components_latest_version = comp.tag;
+            st.components_be_url =
+                select_component_asset(&comp.assets, "be.tar.gz").map(|(_, u, _)| u.to_string());
+            st.components_eac_url =
+                select_component_asset(&comp.assets, "eac.tar.gz").map(|(_, u, _)| u.to_string());
+            st.components_refresh_in_secs = comp.next_refresh_in_secs;
+        }
     }
-    // Synchronously verify local readiness without touching the network.
-    let _ = probe_local_runtime(&paths);
 
     if is_auto_network_disabled() {
         return;
@@ -318,30 +551,41 @@ pub(crate) async fn fetch_all_release_metadata(
     let paths = local_runtime_paths(&inner.config.dirs);
     let cache_dir = &paths.releases_cache_dir;
 
-    let umu_state =
-        fetch_latest_release_cached(&inner.http, cache_dir, "umu", UMU_LAUNCHER_RELEASES_API).await;
-    let components_state = fetch_latest_release_cached(
-        &inner.http,
-        cache_dir,
-        "faugus-components",
-        FAUGUS_COMPONENTS_LATEST_API,
-    )
-    .await;
-
-    let rt4_size =
-        fetch_steamrt_download_size_cached(&inner.http, cache_dir, SteamRtVariant::SteamRt4).await;
-    let rt3_size =
-        fetch_steamrt_download_size_cached(&inner.http, cache_dir, SteamRtVariant::SteamRt3).await;
-
-    let variants: Vec<ProtonVariant> = match variant_filter {
-        Some(v) => vec![v],
-        None => ProtonVariant::ALL.to_vec(),
+    let fetch_variant = |variant: ProtonVariant| {
+        let should_fetch = variant_filter.is_none_or(|f| f == variant);
+        let http = &inner.http;
+        async move {
+            if should_fetch {
+                Some((
+                    variant,
+                    fetch_proton_releases_cached(http, cache_dir, variant, None).await,
+                ))
+            } else {
+                None
+            }
+        }
     };
-    let mut updated_catalogs = Vec::with_capacity(variants.len());
-    for variant in variants {
-        let cat = fetch_proton_releases_cached(&inner.http, cache_dir, variant, None).await;
-        updated_catalogs.push((variant, cat));
-    }
+
+    let (umu_state, components_state, rt4_size, rt3_size, p_ge, p_cachy, p_dw, p_wineland) = tokio::join!(
+        fetch_latest_release_cached(&inner.http, cache_dir, "umu", UMU_LAUNCHER_RELEASES_API),
+        fetch_latest_release_cached(
+            &inner.http,
+            cache_dir,
+            "faugus-components",
+            FAUGUS_COMPONENTS_LATEST_API,
+        ),
+        fetch_steamrt_download_size_cached(&inner.http, cache_dir, SteamRtVariant::SteamRt4),
+        fetch_steamrt_download_size_cached(&inner.http, cache_dir, SteamRtVariant::SteamRt3),
+        fetch_variant(ProtonVariant::Ge),
+        fetch_variant(ProtonVariant::CachyOs),
+        fetch_variant(ProtonVariant::Dw),
+        fetch_variant(ProtonVariant::Wineland),
+    );
+    let updated_catalogs: Vec<(ProtonVariant, ReleaseCatalogState)> =
+        [p_ge, p_cachy, p_dw, p_wineland]
+            .into_iter()
+            .flatten()
+            .collect();
 
     {
         let mut st = inner
@@ -400,12 +644,17 @@ fn archive_extension_for_name(asset_name: &str) -> &'static str {
 
 fn make_progress_cb(
     inner: &Arc<LinuxBackendInner>,
+    my_gen: u64,
+    cancel: Arc<AtomicBool>,
     target: String,
     message: String,
 ) -> Arc<dyn Fn(u64, Option<u64>) + Send + Sync> {
     let inner_cb = Arc::clone(inner);
     let last_emit_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
     Arc::new(move |downloaded, total| {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -416,8 +665,10 @@ fn make_progress_cb(
             return;
         }
         last_emit_ms.store(now_ms, Ordering::Relaxed);
-        set_op_state_and_emit(
+        let _ = set_op_state_if_active(
             &inner_cb,
+            my_gen,
+            cancel.as_ref(),
             LocalRuntimeOpState::Downloading {
                 target: target.clone(),
                 downloaded_bytes: downloaded,
@@ -439,6 +690,54 @@ fn fail_op(inner: &LinuxBackendInner, message: String) -> BackendError {
     BackendError::Runtime(message)
 }
 
+fn finish_op_err(
+    inner: &LinuxBackendInner,
+    cancel: &AtomicBool,
+    message: String,
+    cancel_message: &str,
+) -> BackendError {
+    if cancel.load(Ordering::Acquire) {
+        set_op_state_and_emit(inner, LocalRuntimeOpState::Idle);
+        inner.emit(BackendEvent::info_toast(cancel_message.to_string()));
+        BackendError::Runtime(cancel_message.to_string())
+    } else {
+        fail_op(inner, message)
+    }
+}
+
+fn apply_local_launch_env(
+    cmd: &mut tokio::process::Command,
+    plan: &LocalLaunchPlan,
+    session_token: &str,
+) {
+    cmd.env_remove("UMU_NO_RUNTIME")
+        .env_remove("UMU_NO_PROTON")
+        .env_remove("UMU_USE_STEAM")
+        .env_remove("PROTONPATH");
+    for (k, _) in std::env::vars_os() {
+        let key = k.to_string_lossy();
+        if key.starts_with("STEAM_COMPAT_") || key.starts_with("STEAM_RUNTIME") {
+            cmd.env_remove(&k);
+        }
+    }
+    for (k, v) in &plan.env_pairs {
+        if k == "UMU_NO_PROTON" && v.is_empty() {
+            cmd.env_remove("UMU_NO_PROTON");
+        } else {
+            cmd.env(k, v);
+        }
+    }
+    // Re-enforce isolation after applying user env pairs so overrides cannot break runtime
+    // isolation or touch host Steam. `PROTONPATH` is cleared and re-pinned strictly to
+    // Dolphin's validated isolated `plan.proton_dir`.
+    cmd.env_remove("UMU_NO_RUNTIME")
+        .env_remove("UMU_NO_PROTON")
+        .env_remove("UMU_USE_STEAM")
+        .env_remove("PROTONPATH");
+    cmd.env("PROTONPATH", &plan.proton_dir);
+    cmd.env("DOLPHIN_SESSION_ID", session_token);
+}
+
 /// Launches a local `.exe` game exclusively through `umu-run` (`dolphin-local-runtime`).
 /// Never touches `Dolphin-Proton`, `prefixes/shared/`, or catalog bridges (`nte`/`endfield`/`silver_palace`/`xxmi`).
 pub(crate) async fn launch_local_game(
@@ -454,7 +753,7 @@ pub(crate) async fn launch_local_game(
     })?;
 
     // Validate readiness before touching executable or prefix paths.
-    let status = probe_local_runtime(&paths);
+    let status = refresh_cached_status_blocking(&inner).await;
     if !status.is_ready {
         return Err(BackendError::Validation(format!(
             "Local game runtime is not ready (missing: {}). Open Settings -> Setup Local Game.",
@@ -594,18 +893,8 @@ pub(crate) async fn launch_local_game(
         .to_string();
 
     let mut cmd = tokio::process::Command::new(&plan.program);
-    cmd.args(&plan.args)
-        .current_dir(&plan.working_dir)
-        .env_remove("UMU_NO_RUNTIME")
-        .env_remove("UMU_NO_PROTON");
-    for (k, v) in &plan.env_pairs {
-        if k == "UMU_NO_PROTON" && v.is_empty() {
-            cmd.env_remove("UMU_NO_PROTON");
-        } else {
-            cmd.env(k, v);
-        }
-    }
-    cmd.env("DOLPHIN_SESSION_ID", &session_token);
+    cmd.args(&plan.args).current_dir(&plan.working_dir);
+    apply_local_launch_env(&mut cmd, &plan, &session_token);
     #[cfg(unix)]
     cmd.process_group(0);
 
@@ -684,9 +973,13 @@ pub(crate) async fn launch_local_game(
     inner.set_install_running_state(&inst.id, RunningState::Running);
 
     let stderr_pipe = child.stderr.take();
+    let reaped_or_reported = Arc::new(AtomicBool::new(false));
+    let attach_exited = Arc::new(AtomicBool::new(false));
+    let user_cancelled = Arc::new(AtomicBool::new(false));
     let inner_for_attach = Arc::clone(&inner);
     let attach_install_id = inst.id.clone();
     let attach_token = session_token.clone();
+    let attach_exited_cb = Arc::clone(&attach_exited);
     let session = attach_persisted_session_with_options(
         info.clone(),
         session_file.clone(),
@@ -702,11 +995,27 @@ pub(crate) async fn launch_local_game(
                     .connectivity
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()) = connectivity;
-                if running == RunningState::Idle
-                    && !inner_for_attach
-                        .remove_launch_handle_if_token(&attach_install_id, &attach_token)
-                {
-                    return;
+                if running == RunningState::Idle {
+                    let removed = {
+                        let mut handles = inner_for_attach
+                            .active_launch_handles
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner());
+                        let matches = handles
+                            .get(&attach_install_id)
+                            .and_then(|s| s.session_token())
+                            == Some(attach_token.as_str());
+                        if matches {
+                            handles.remove(&attach_install_id);
+                            attach_exited_cb.store(true, Ordering::Release);
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !removed {
+                        return;
+                    }
                 }
                 inner_for_attach.set_install_running_state(&attach_install_id, running);
             } else {
@@ -729,6 +1038,9 @@ pub(crate) async fn launch_local_game(
         let reap_install_id = inst.id.clone();
         let reap_token = session_token.clone();
         let reap_session_file = session_file.clone();
+        let reap_reported = Arc::clone(&reaped_or_reported);
+        let reap_attach_exited = Arc::clone(&attach_exited);
+        let reap_user_cancelled = Arc::clone(&user_cancelled);
         inner.handle.spawn(async move {
             let stderr_task = tokio::spawn(async move {
                 let mut tail: VecDeque<String> = VecDeque::with_capacity(MAX_STDERR_TAIL_LINES);
@@ -747,7 +1059,7 @@ pub(crate) async fn launch_local_game(
             let wait_res = child.wait().await;
             let stderr_tail = stderr_task.await.unwrap_or_default();
 
-            let removed_handle = {
+            let (removed_handle, was_attach_exit) = {
                 let mut handles = inner_reap
                     .active_launch_handles
                     .lock()
@@ -757,19 +1069,26 @@ pub(crate) async fn launch_local_game(
                     .and_then(|s| s.session_token())
                     == Some(reap_token.as_str());
                 if matches {
-                    handles.remove(&reap_install_id)
+                    (handles.remove(&reap_install_id), false)
                 } else {
-                    None
+                    (None, reap_attach_exited.load(Ordering::Acquire))
                 }
             };
-            let was_cancelled = removed_handle.is_none();
             if let Some(session) = removed_handle {
                 session.handle.abort();
                 PersistedSessionInfo::remove_file_if_token(&reap_session_file, &reap_token);
                 inner_reap.set_install_running_state(&reap_install_id, RunningState::Idle);
+            } else if !was_attach_exit {
+                reap_user_cancelled.store(true, Ordering::Release);
             }
 
-            if was_cancelled {
+            if reap_user_cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            if reap_reported
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
                 return;
             }
             match wait_res {
@@ -822,7 +1141,10 @@ impl LinuxBackend {
     pub(crate) fn get_local_runtime_overview_impl(
         &self,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
-        self.bridge(|inner| async move { Ok(build_overview_snapshot(&inner)) })
+        self.bridge(|inner| async move {
+            let _ = refresh_cached_status_blocking(&inner).await;
+            Ok(build_overview_snapshot(&inner))
+        })
     }
 
     pub(crate) fn refresh_local_runtime_releases_impl(
@@ -838,7 +1160,7 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(|inner| async move {
-            let guard = acquire_op_guard(&inner)?;
+            let (guard, my_gen) = acquire_op_guard(&inner)?;
             let cancel = guard.cancel_token();
             let paths = local_runtime_paths(&inner.config.dirs);
             paths
@@ -868,6 +1190,8 @@ impl LinuxBackend {
 
             let cb = make_progress_cb(
                 &inner,
+                my_gen,
+                Arc::clone(&cancel),
                 "umu-run".to_string(),
                 format!("Downloading umu-run {tag}..."),
             );
@@ -884,11 +1208,18 @@ impl LinuxBackend {
                     .await;
                     if let Err(err) = dl_res {
                         let _ = std::fs::remove_file(&tmp_archive);
-                        return Err(fail_op(&inner, err));
+                        return Err(finish_op_err(
+                            &inner,
+                            cancel.as_ref(),
+                            err,
+                            "Cancelled umu-run installation",
+                        ));
                     }
 
-                    set_op_state_and_emit(
+                    let _ = set_op_state_if_active(
                         &inner,
+                        my_gen,
+                        cancel.as_ref(),
                         LocalRuntimeOpState::Extracting {
                             target: "umu-run".to_string(),
                         },
@@ -904,7 +1235,12 @@ impl LinuxBackend {
                     .and_then(|r| r);
                     let _ = std::fs::remove_file(&tmp_archive);
                     if let Err(err) = extract_res {
-                        return Err(fail_op(&inner, err));
+                        return Err(finish_op_err(
+                            &inner,
+                            cancel.as_ref(),
+                            err,
+                            "Cancelled umu-run installation",
+                        ));
                     }
                 }
                 UmuAssetKind::StandaloneBin => {
@@ -917,13 +1253,30 @@ impl LinuxBackend {
                         cb.as_ref(),
                     )
                     .await
-                    .map_err(|e| fail_op(&inner, e))?;
+                    .map_err(|e| {
+                        finish_op_err(
+                            &inner,
+                            cancel.as_ref(),
+                            e,
+                            "Cancelled umu-run installation",
+                        )
+                    })?;
                 }
+            }
+
+            if cancel.load(Ordering::Acquire) {
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    "Cancelled".to_string(),
+                    "Cancelled umu-run installation",
+                ));
             }
 
             atomic_write_bytes(&paths.umu_version_file, tag.as_bytes())
                 .map_err(|e| fail_op(&inner, format!("Failed writing umu-run version: {e}")))?;
 
+            let _ = refresh_cached_status_blocking(&inner).await;
             {
                 let mut st = inner
                     .local_runtime_state
@@ -963,6 +1316,7 @@ impl LinuxBackend {
                     )));
                 }
             }
+            let _ = refresh_cached_status_blocking(&inner).await;
             drop(_guard);
             let overview = emit_local_runtime_overview(&inner);
             inner.emit(BackendEvent::info_toast("Removed umu-run"));
@@ -975,7 +1329,7 @@ impl LinuxBackend {
         variant: SteamRtVariant,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(move |inner| async move {
-            let guard = acquire_op_guard(&inner)?;
+            let (guard, my_gen) = acquire_op_guard(&inner)?;
             let cancel = guard.cancel_token();
             let paths = local_runtime_paths(&inner.config.dirs);
             paths
@@ -1016,8 +1370,10 @@ impl LinuxBackend {
             };
 
             let phase_post_download = Arc::new(AtomicBool::new(false));
-            set_op_state_and_emit(
+            let _ = set_op_state_if_active(
                 &inner,
+                my_gen,
+                cancel.as_ref(),
                 LocalRuntimeOpState::Downloading {
                     target: variant.folder_name().to_string(),
                     downloaded_bytes: 0,
@@ -1039,25 +1395,33 @@ impl LinuxBackend {
                     if poll_phase.load(Ordering::Acquire) || poll_cancel.load(Ordering::Acquire) {
                         break;
                     }
-                    let current = find_steamrt_parts_downloaded_bytes(&poll_paths);
+                    let current = find_steamrt_parts_downloaded_bytes_for(&poll_paths, variant);
                     if current > last_bytes {
                         last_bytes = current;
-                        set_op_state_and_emit(
+                        if !set_op_state_if_active(
                             &poll_inner,
+                            my_gen,
+                            poll_cancel.as_ref(),
                             LocalRuntimeOpState::Downloading {
                                 target: variant.folder_name().to_string(),
                                 downloaded_bytes: current,
                                 total_bytes,
                                 message: format!("Downloading {}...", variant.folder_name()),
                             },
-                        );
+                        ) {
+                            break;
+                        }
                     }
                 }
             });
 
             let inner_line = Arc::clone(&inner);
             let line_phase = Arc::clone(&phase_post_download);
+            let line_cancel = Arc::clone(&cancel);
             let on_line: Arc<dyn Fn(String) + Send + Sync> = Arc::new(move |line: String| {
+                if line_cancel.load(Ordering::Acquire) {
+                    return;
+                }
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     return;
@@ -1070,8 +1434,10 @@ impl LinuxBackend {
                     || lower.contains("unpack")
                 {
                     line_phase.store(true, Ordering::Release);
-                    set_op_state_and_emit(
+                    let _ = set_op_state_if_active(
                         &inner_line,
+                        my_gen,
+                        line_cancel.as_ref(),
                         LocalRuntimeOpState::SettingUpSteamRt {
                             variant,
                             message: trimmed.to_string(),
@@ -1080,13 +1446,21 @@ impl LinuxBackend {
                 }
             });
 
-            let res = install_or_update_steamrt(&paths, variant, cancel, on_line).await;
+            let res = install_or_update_steamrt(&paths, variant, Arc::clone(&cancel), on_line).await;
             phase_post_download.store(true, Ordering::Release);
             poll_handle.abort();
+            let _ = poll_handle.await;
             if let Err(err) = res {
-                return Err(fail_op(&inner, err.to_string()));
+                let _ = refresh_cached_status_blocking(&inner).await;
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    err.to_string(),
+                    &format!("Cancelled {} setup", variant.folder_name()),
+                ));
             }
 
+            let _ = refresh_cached_status_blocking(&inner).await;
             {
                 let mut st = inner
                     .local_runtime_state
@@ -1118,6 +1492,7 @@ impl LinuxBackend {
             let _guard = acquire_op_guard(&inner)?;
             let paths = local_runtime_paths(&inner.config.dirs);
             remove_steamrt_dir(&paths, variant)?;
+            let _ = refresh_cached_status_blocking(&inner).await;
             drop(_guard);
             let overview = emit_local_runtime_overview(&inner);
             inner.emit(BackendEvent::info_toast(format!(
@@ -1134,7 +1509,7 @@ impl LinuxBackend {
         tag: String,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(move |inner| async move {
-            let guard = acquire_op_guard(&inner)?;
+            let (guard, my_gen) = acquire_op_guard(&inner)?;
             let cancel = guard.cancel_token();
             let paths = local_runtime_paths(&inner.config.dirs);
             paths
@@ -1191,6 +1566,8 @@ impl LinuxBackend {
             let archive_path = temp_archive_path(&paths, &entry.display_name, ext);
             let cb = make_progress_cb(
                 &inner,
+                my_gen,
+                Arc::clone(&cancel),
                 entry.display_name.clone(),
                 format!("Downloading {}...", entry.display_name),
             );
@@ -1204,11 +1581,18 @@ impl LinuxBackend {
             .await;
             if let Err(err) = dl_res {
                 let _ = std::fs::remove_file(&archive_path);
-                return Err(fail_op(&inner, err));
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    err,
+                    &format!("Cancelled {} installation", entry.display_name),
+                ));
             }
 
-            set_op_state_and_emit(
+            let _ = set_op_state_if_active(
                 &inner,
+                my_gen,
+                cancel.as_ref(),
                 LocalRuntimeOpState::Extracting {
                     target: entry.display_name.clone(),
                 },
@@ -1232,9 +1616,15 @@ impl LinuxBackend {
 
             let _ = std::fs::remove_file(&archive_path);
             if let Err(err) = extract_res {
-                return Err(fail_op(&inner, err));
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    err,
+                    &format!("Cancelled {} installation", entry.display_name),
+                ));
             }
 
+            let _ = refresh_cached_status_blocking(&inner).await;
             {
                 let mut st = inner
                     .local_runtime_state
@@ -1277,18 +1667,7 @@ impl LinuxBackend {
                 )));
             }
 
-            if target
-                .symlink_metadata()
-                .is_ok_and(|m| m.file_type().is_symlink() || m.is_file())
-            {
-                std::fs::remove_file(&target).map_err(|e| {
-                    BackendError::Io(format!("Failed removing Proton '{safe_name}': {e}"))
-                })?;
-            } else {
-                std::fs::remove_dir_all(&target).map_err(|e| {
-                    BackendError::Io(format!("Failed removing Proton '{safe_name}': {e}"))
-                })?;
-            }
+            remove_path_or_symlink(&target, &format!("Proton '{safe_name}'"))?;
 
             // If the removed build matched global default_proton_name, clear it to None & save.
             let cleared_default = {
@@ -1307,6 +1686,8 @@ impl LinuxBackend {
                 inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global));
             }
 
+            let _ = refresh_cached_status_blocking(&inner).await;
+            drop(_guard);
             let overview = emit_local_runtime_overview(&inner);
             inner.emit(BackendEvent::info_toast(format!("Removed {safe_name}")));
             Ok(overview)
@@ -1317,7 +1698,7 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(|inner| async move {
-            let guard = acquire_op_guard(&inner)?;
+            let (guard, my_gen) = acquire_op_guard(&inner)?;
             let cancel = guard.cancel_token();
             let paths = local_runtime_paths(&inner.config.dirs);
             paths
@@ -1338,56 +1719,134 @@ impl LinuxBackend {
                 .map(|(_, u, _)| u.to_string())
                 .ok_or_else(|| fail_op(&inner, "eac.tar.gz not found in Faugus/components".into()))?;
 
-            for (label, url, target_dir) in [
-                ("BattlEye", be_url, paths.be_dir.clone()),
-                ("Easy Anti-Cheat", eac_url, paths.eac_dir.clone()),
-            ] {
-                let tmp_path = temp_archive_path(&paths, label, ".tar.gz");
-                let cb = make_progress_cb(
+            // Download & extract BE first while preserving a sibling backup so failure/cancel of
+            // EAC cleans up partial BE state or restores the previous healthy installation.
+            let be_tmp = temp_archive_path(&paths, "BattlEye", ".tar.gz");
+            let be_cb = make_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                "Anti-Cheat".to_string(),
+                "Downloading BattlEye runtime...".to_string(),
+            );
+            if let Err(err) = download_file_with_progress(
+                &inner.http,
+                &be_url,
+                &be_tmp,
+                cancel.as_ref(),
+                be_cb.as_ref(),
+            )
+            .await
+            {
+                let _ = std::fs::remove_file(&be_tmp);
+                return Err(finish_op_err(
                     &inner,
-                    "Anti-Cheat".to_string(),
-                    format!("Downloading {label} runtime..."),
-                );
-                let dl_res = download_file_with_progress(
-                    &inner.http,
-                    &url,
-                    &tmp_path,
                     cancel.as_ref(),
-                    cb.as_ref(),
-                )
-                .await;
-                if let Err(err) = dl_res {
-                    let _ = std::fs::remove_file(&tmp_path);
+                    err,
+                    "Cancelled Anti-Cheat installation",
+                ));
+            }
+            let _ = set_op_state_if_active(
+                &inner,
+                my_gen,
+                cancel.as_ref(),
+                LocalRuntimeOpState::Extracting {
+                    target: "BattlEye".to_string(),
+                },
+            );
+            let be_backup = match backup_sibling_path(&paths.be_dir, "be") {
+                Ok(b) => b,
+                Err(err) => {
+                    let _ = std::fs::remove_file(&be_tmp);
                     return Err(fail_op(&inner, err));
                 }
-                set_op_state_and_emit(
+            };
+            let be_tmp_ext = be_tmp.clone();
+            let be_dir_ext = paths.be_dir.clone();
+            let be_cancel_ext = Arc::clone(&cancel);
+            let be_ext_res = tokio::task::spawn_blocking(move || {
+                extract_component_archive_atomic(&be_tmp_ext, &be_dir_ext, be_cancel_ext.as_ref())
+            })
+            .await
+            .map_err(|e| format!("Extraction task failed: {e}"))
+            .and_then(|r| r);
+            let _ = std::fs::remove_file(&be_tmp);
+            if let Err(err) = be_ext_res {
+                restore_sibling_backup(&paths.be_dir, be_backup);
+                return Err(finish_op_err(
                     &inner,
-                    LocalRuntimeOpState::Extracting {
-                        target: label.to_string(),
-                    },
-                );
-                let tmp_for_ext = tmp_path.clone();
-                let cancel_for_ext = Arc::clone(&cancel);
-                let ext_res = tokio::task::spawn_blocking(move || {
-                    extract_component_archive_atomic(
-                        &tmp_for_ext,
-                        &target_dir,
-                        cancel_for_ext.as_ref(),
-                    )
-                })
-                .await
-                .map_err(|e| format!("Extraction task failed: {e}"))
-                .and_then(|r| r);
-                let _ = std::fs::remove_file(&tmp_path);
-                if let Err(err) = ext_res {
-                    return Err(fail_op(&inner, err));
-                }
+                    cancel.as_ref(),
+                    err,
+                    "Cancelled Anti-Cheat installation",
+                ));
             }
 
+            let eac_tmp = temp_archive_path(&paths, "Easy Anti-Cheat", ".tar.gz");
+            let eac_cb = make_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                "Anti-Cheat".to_string(),
+                "Downloading Easy Anti-Cheat runtime...".to_string(),
+            );
+            if let Err(err) = download_file_with_progress(
+                &inner.http,
+                &eac_url,
+                &eac_tmp,
+                cancel.as_ref(),
+                eac_cb.as_ref(),
+            )
+            .await
+            {
+                let _ = std::fs::remove_file(&eac_tmp);
+                restore_sibling_backup(&paths.be_dir, be_backup);
+                let _ = refresh_cached_status_blocking(&inner).await;
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    err,
+                    "Cancelled Anti-Cheat installation",
+                ));
+            }
+            let _ = set_op_state_if_active(
+                &inner,
+                my_gen,
+                cancel.as_ref(),
+                LocalRuntimeOpState::Extracting {
+                    target: "Easy Anti-Cheat".to_string(),
+                },
+            );
+            let eac_tmp_ext = eac_tmp.clone();
+            let eac_dir_ext = paths.eac_dir.clone();
+            let eac_cancel_ext = Arc::clone(&cancel);
+            let eac_ext_res = tokio::task::spawn_blocking(move || {
+                extract_component_archive_atomic(
+                    &eac_tmp_ext,
+                    &eac_dir_ext,
+                    eac_cancel_ext.as_ref(),
+                )
+            })
+            .await
+            .map_err(|e| format!("Extraction task failed: {e}"))
+            .and_then(|r| r);
+            let _ = std::fs::remove_file(&eac_tmp);
+            if let Err(err) = eac_ext_res {
+                restore_sibling_backup(&paths.be_dir, be_backup);
+                let _ = refresh_cached_status_blocking(&inner).await;
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    err,
+                    "Cancelled Anti-Cheat installation",
+                ));
+            }
+
+            discard_sibling_backup(be_backup);
             if let Some(ref tag) = comp_state.tag {
                 let _ = atomic_write_bytes(&paths.components_version_file, tag.as_bytes());
             }
 
+            let _ = refresh_cached_status_blocking(&inner).await;
             {
                 let mut st = inner
                     .local_runtime_state
@@ -1410,18 +1869,17 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(|inner| async move {
+            if is_any_local_game_running(&inner) {
+                return Err(BackendError::Validation(
+                    "Cannot remove Anti-Cheat runtimes while a local game is running.".to_string(),
+                ));
+            }
             let _guard = acquire_op_guard(&inner)?;
             let paths = local_runtime_paths(&inner.config.dirs);
-            for dir in [&paths.be_dir, &paths.eac_dir] {
-                if dir.exists() {
-                    std::fs::remove_dir_all(dir).map_err(|e| {
-                        BackendError::Io(format!("Failed removing {}: {e}", dir.display()))
-                    })?;
-                }
-            }
-            if paths.components_version_file.exists() {
-                let _ = std::fs::remove_file(&paths.components_version_file);
-            }
+            remove_path_or_symlink(&paths.be_dir, "BattlEye runtime")?;
+            remove_path_or_symlink(&paths.eac_dir, "Easy Anti-Cheat runtime")?;
+            let _ = remove_path_or_symlink(&paths.components_version_file, "components version");
+            let _ = refresh_cached_status_blocking(&inner).await;
             drop(_guard);
             let overview = emit_local_runtime_overview(&inner);
             inner.emit(BackendEvent::info_toast("Removed Anti-Cheat runtimes"));
@@ -1433,35 +1891,99 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(|inner| async move {
-            let guard = acquire_op_guard(&inner)?;
+            let (guard, my_gen) = acquire_op_guard(&inner)?;
             let cancel = guard.cancel_token();
             let paths = local_runtime_paths(&inner.config.dirs);
             paths
                 .ensure_base_dirs()
                 .map_err(|e| fail_op(&inner, format!("Failed creating runtime dirs: {e}")))?;
 
-            for (name, url) in [
-                (PIPER_VOICE_ONNX_NAME, PIPER_VOICE_ONNX_URL),
-                (PIPER_VOICE_JSON_NAME, PIPER_VOICE_JSON_URL),
-            ] {
-                let dest = paths.voices_dir.join(name);
-                let cb = make_progress_cb(
+            let onnx_dest = paths.voices_dir.join(PIPER_VOICE_ONNX_NAME);
+            let json_dest = paths.voices_dir.join(PIPER_VOICE_JSON_NAME);
+            let onnx_tmp = paths.voices_dir.join(format!(".{PIPER_VOICE_ONNX_NAME}.tmp"));
+            let json_tmp = paths.voices_dir.join(format!(".{PIPER_VOICE_JSON_NAME}.tmp"));
+
+            let onnx_cb = make_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                "Voices".to_string(),
+                format!("Downloading {PIPER_VOICE_ONNX_NAME}..."),
+            );
+            if let Err(err) = download_single_file_atomic(
+                &inner.http,
+                PIPER_VOICE_ONNX_URL,
+                &onnx_tmp,
+                false,
+                cancel.as_ref(),
+                onnx_cb.as_ref(),
+            )
+            .await
+            {
+                let _ = remove_path_or_symlink(&onnx_tmp, "partial voice model");
+                return Err(finish_op_err(
                     &inner,
-                    "Voices".to_string(),
-                    format!("Downloading {name}..."),
-                );
-                download_single_file_atomic(
-                    &inner.http,
-                    url,
-                    &dest,
-                    false,
                     cancel.as_ref(),
-                    cb.as_ref(),
-                )
-                .await
-                .map_err(|e| fail_op(&inner, e))?;
+                    err,
+                    "Cancelled Proton voice files installation",
+                ));
             }
 
+            let json_cb = make_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                "Voices".to_string(),
+                format!("Downloading {PIPER_VOICE_JSON_NAME}..."),
+            );
+            if let Err(err) = download_single_file_atomic(
+                &inner.http,
+                PIPER_VOICE_JSON_URL,
+                &json_tmp,
+                false,
+                cancel.as_ref(),
+                json_cb.as_ref(),
+            )
+            .await
+            {
+                let _ = remove_path_or_symlink(&onnx_tmp, "partial voice model");
+                let _ = remove_path_or_symlink(&json_tmp, "partial voice metadata");
+                return Err(finish_op_err(
+                    &inner,
+                    cancel.as_ref(),
+                    err,
+                    "Cancelled Proton voice files installation",
+                ));
+            }
+
+            let onnx_backup = match backup_sibling_path(&onnx_dest, "voice-onnx") {
+                Ok(b) => b,
+                Err(err) => {
+                    let _ = remove_path_or_symlink(&onnx_tmp, "partial voice model");
+                    let _ = remove_path_or_symlink(&json_tmp, "partial voice metadata");
+                    return Err(fail_op(&inner, err));
+                }
+            };
+            if let Err(err) = std::fs::rename(&onnx_tmp, &onnx_dest) {
+                let _ = remove_path_or_symlink(&onnx_tmp, "partial voice model");
+                let _ = remove_path_or_symlink(&json_tmp, "partial voice metadata");
+                restore_sibling_backup(&onnx_dest, onnx_backup);
+                return Err(fail_op(
+                    &inner,
+                    format!("Failed installing {PIPER_VOICE_ONNX_NAME}: {err}"),
+                ));
+            }
+            if let Err(err) = std::fs::rename(&json_tmp, &json_dest) {
+                let _ = remove_path_or_symlink(&json_tmp, "partial voice metadata");
+                restore_sibling_backup(&onnx_dest, onnx_backup);
+                return Err(fail_op(
+                    &inner,
+                    format!("Failed installing {PIPER_VOICE_JSON_NAME}: {err}"),
+                ));
+            }
+            discard_sibling_backup(onnx_backup);
+
+            let _ = refresh_cached_status_blocking(&inner).await;
             {
                 let mut st = inner
                     .local_runtime_state
@@ -1480,13 +2002,15 @@ impl LinuxBackend {
         &self,
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(|inner| async move {
+            if is_any_local_game_running(&inner) {
+                return Err(BackendError::Validation(
+                    "Cannot remove Proton voice files while a local game is running.".to_string(),
+                ));
+            }
             let _guard = acquire_op_guard(&inner)?;
             let paths = local_runtime_paths(&inner.config.dirs);
-            if paths.voices_dir.exists() {
-                std::fs::remove_dir_all(&paths.voices_dir).map_err(|e| {
-                    BackendError::Io(format!("Failed removing voices directory: {e}"))
-                })?;
-            }
+            remove_path_or_symlink(&paths.voices_dir, "voices directory")?;
+            let _ = refresh_cached_status_blocking(&inner).await;
             drop(_guard);
             let overview = emit_local_runtime_overview(&inner);
             inner.emit(BackendEvent::info_toast("Removed Proton voice files"));
@@ -1516,17 +2040,21 @@ impl LinuxBackend {
             paths
                 .ensure_base_dirs()
                 .map_err(|e| BackendError::Io(format!("Failed creating runtime dirs: {e}")))?;
-            if let Ok(mut child) = tokio::process::Command::new("xdg-open")
+            let mut child = tokio::process::Command::new("xdg-open")
                 .arg(&paths.root)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn()
-            {
-                tokio::spawn(async move {
-                    let _ = child.wait().await;
-                });
-            }
+                .map_err(|e| {
+                    BackendError::Io(format!(
+                        "Failed to open local runtime directory {}: {e}",
+                        paths.root.display()
+                    ))
+                })?;
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
             Ok(())
         })
     }
@@ -1800,5 +2328,356 @@ mod tests {
         } else {
             assert!(!overview.status.is_ready);
         }
+    }
+
+    #[tokio::test]
+    async fn op_gen_rejects_stale_and_cancelled_updates() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+        let inner = &backend.inner;
+
+        let (guard, gen1) = acquire_op_guard(inner).expect("acquire gen1");
+        let cancel1 = guard.cancel_token();
+        assert!(set_op_state_if_active(
+            inner,
+            gen1,
+            cancel1.as_ref(),
+            LocalRuntimeOpState::SettingUpSteamRt {
+                variant: SteamRtVariant::SteamRt4,
+                message: "initial".into(),
+            },
+        ));
+        // Stale gen must be rejected without overwriting op_state.
+        assert!(!set_op_state_if_active(
+            inner,
+            gen1.wrapping_sub(1),
+            cancel1.as_ref(),
+            LocalRuntimeOpState::Downloading {
+                target: "steamrt4".into(),
+                downloaded_bytes: 99,
+                total_bytes: Some(100),
+                message: "stale".into(),
+            },
+        ));
+        assert!(matches!(
+            inner.local_runtime_state.lock().unwrap().op_state,
+            LocalRuntimeOpState::SettingUpSteamRt { ref message, .. } if message == "initial"
+        ));
+
+        // Cancelled token must reject updates and finish_op_err resets to Idle + info toast.
+        let rx = backend.subscribe_events();
+        cancel1.store(true, Ordering::Release);
+        assert!(!set_op_state_if_active(
+            inner,
+            gen1,
+            cancel1.as_ref(),
+            LocalRuntimeOpState::Extracting {
+                target: "steamrt4".into(),
+            },
+        ));
+        let _ = finish_op_err(inner, cancel1.as_ref(), "boom".into(), "Cancelled op");
+        assert!(matches!(
+            inner.local_runtime_state.lock().unwrap().op_state,
+            LocalRuntimeOpState::Idle
+        ));
+        let mut saw_info_toast = false;
+        let mut saw_error_toast = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let BackendEvent::Toast {
+                is_error, message, ..
+            } = ev
+            {
+                if is_error {
+                    saw_error_toast = true;
+                } else if message == "Cancelled op" {
+                    saw_info_toast = true;
+                }
+            }
+        }
+        assert!(saw_info_toast, "must emit info toast on cancel");
+        assert!(!saw_error_toast, "must not emit error toast on cancel");
+    }
+
+    #[tokio::test]
+    async fn build_overview_snapshot_reuses_cached_status_without_panicking() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs.clone())).expect("backend");
+
+        // Clearing cached_status must return safe fallback with runtime_dir instead of panicking.
+        backend.inner.local_runtime_state.lock().unwrap().cached_status = None;
+        let fallback = build_overview_snapshot(&backend.inner);
+        assert_eq!(
+            fallback.status.runtime_dir,
+            dirs.local_runtime_dir().to_string_lossy().into_owned()
+        );
+        assert!(!fallback.status.is_ready);
+
+        // Populated cached_status is returned verbatim even when disk differs.
+        let mut sentinel = LocalRuntimeStatus {
+            runtime_dir: "/sentinel/runtime".into(),
+            umu_installed: true,
+            umu_version: Some("9.9.9".into()),
+            ..Default::default()
+        };
+        sentinel.recompute_readiness();
+        backend.inner.local_runtime_state.lock().unwrap().cached_status = Some(sentinel);
+        let cached = build_overview_snapshot(&backend.inner);
+        assert_eq!(cached.status.runtime_dir, "/sentinel/runtime");
+        assert!(cached.status.umu_installed);
+        assert_eq!(cached.status.umu_version.as_deref(), Some("9.9.9"));
+    }
+
+    #[tokio::test]
+    async fn apply_local_launch_env_enforces_isolation_after_user_overrides() {
+        let plan = LocalLaunchPlan {
+            program: PathBuf::from("python3"),
+            args: vec![],
+            working_dir: PathBuf::from("/tmp"),
+            wineprefix: PathBuf::from("/tmp/pfx"),
+            shader_cache_dir: PathBuf::from("/tmp/pfx/shader"),
+            proton_dir: PathBuf::from("/dolphin/local-runtime/compat/GE-Proton9-25"),
+            env_pairs: vec![
+                ("UMU_NO_RUNTIME".into(), "1".into()),
+                ("UMU_NO_PROTON".into(), "1".into()),
+                ("UMU_USE_STEAM".into(), "1".into()),
+                ("PROTONPATH".into(), "/host/steam/proton".into()),
+                ("MY_CUSTOM".into(), "ok".into()),
+            ],
+        };
+        let mut cmd = tokio::process::Command::new(&plan.program);
+        apply_local_launch_env(&mut cmd, &plan, "hx-test-token");
+        let envs: BTreeMap<String, Option<String>> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+
+        assert_eq!(envs.get("UMU_NO_RUNTIME"), Some(&None));
+        assert_eq!(envs.get("UMU_NO_PROTON"), Some(&None));
+        assert_eq!(envs.get("UMU_USE_STEAM"), Some(&None));
+        assert_eq!(
+            envs.get("PROTONPATH"),
+            Some(&Some("/dolphin/local-runtime/compat/GE-Proton9-25".into()))
+        );
+        assert_eq!(envs.get("MY_CUSTOM"), Some(&Some("ok".into())));
+        assert_eq!(
+            envs.get("DOLPHIN_SESSION_ID"),
+            Some(&Some("hx-test-token".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn init_loads_umu_and_components_cache_offline() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let paths = LocalRuntimePaths::from_dirs(&dirs);
+        paths.ensure_base_dirs().expect("ensure_base_dirs");
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        std::fs::write(
+            paths.releases_cache_dir.join("umu.json"),
+            serde_json::json!({
+                "fetched_at_unix": now,
+                "tag": "1.4.5",
+                "assets": [["umu-launcher-1.4.5-zipapp.tar", "https://example.invalid/umu.tar", 4242]]
+            })
+            .to_string(),
+        )
+        .expect("write umu cache");
+        std::fs::write(
+            paths.releases_cache_dir.join("faugus-components.json"),
+            serde_json::json!({
+                "fetched_at_unix": now,
+                "tag": "v2.0",
+                "assets": [
+                    ["be.tar.gz", "https://example.invalid/be.tar.gz", 100],
+                    ["eac.tar.gz", "https://example.invalid/eac.tar.gz", 200]
+                ]
+            })
+            .to_string(),
+        )
+        .expect("write components cache");
+
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+        let st = backend.inner.local_runtime_state.lock().unwrap();
+        assert_eq!(st.umu_latest_version.as_deref(), Some("1.4.5"));
+        assert_eq!(st.umu_latest_size_bytes, Some(4242));
+        assert_eq!(st.components_latest_version.as_deref(), Some("v2.0"));
+        assert_eq!(
+            st.components_be_url.as_deref(),
+            Some("https://example.invalid/be.tar.gz")
+        );
+        assert_eq!(
+            st.components_eac_url.as_deref(),
+            Some("https://example.invalid/eac.tar.gz")
+        );
+    }
+
+    #[tokio::test]
+    async fn remove_anticheat_and_voices_check_running_and_clean_dangling_symlinks() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let paths = make_ready_local_runtime(&dirs, "GE-Proton9-25");
+        let _ = std::fs::remove_dir_all(&paths.be_dir);
+        let _ = std::fs::remove_dir_all(&paths.voices_dir);
+        std::os::unix::fs::symlink("/nonexistent/be-target", &paths.be_dir).expect("be symlink");
+        std::os::unix::fs::symlink("/nonexistent/voices-target", &paths.voices_dir)
+            .expect("voices symlink");
+        assert!(paths.be_dir.symlink_metadata().is_ok());
+        assert!(paths.voices_dir.symlink_metadata().is_ok());
+
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+
+        // Reject while a local game is running.
+        backend
+            .inner
+            .running_installs
+            .lock()
+            .unwrap()
+            .insert("local-1".into(), RunningState::Running);
+        backend.inner.active_local_runtimes.lock().unwrap().insert(
+            "local-1".into(),
+            ActiveLocalRuntime {
+                proton_folder: "GE-Proton9-25".into(),
+                steamrt: SteamRtVariant::SteamRt4,
+            },
+        );
+        assert!(matches!(
+            backend.remove_anticheat().await,
+            Err(BackendError::Validation(_))
+        ));
+        assert!(matches!(
+            backend.remove_voices().await,
+            Err(BackendError::Validation(_))
+        ));
+
+        // Succeed and clean dangling symlinks when idle.
+        backend
+            .inner
+            .set_install_running_state("local-1", RunningState::Idle);
+        backend.remove_anticheat().await.expect("remove anticheat");
+        backend.remove_voices().await.expect("remove voices");
+        assert!(paths.be_dir.symlink_metadata().is_err());
+        assert!(paths.voices_dir.symlink_metadata().is_err());
+    }
+
+    #[tokio::test]
+    async fn sibling_backup_restores_or_cleans_partial_component() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let be_dir = tmp.path().join("be");
+
+        // Fresh install failure: no backup -> partial dir removed.
+        let bak_none = backup_sibling_path(&be_dir, "be").expect("no backup");
+        assert!(bak_none.is_none());
+        std::fs::create_dir_all(&be_dir).expect("create partial");
+        restore_sibling_backup(&be_dir, bak_none);
+        assert!(be_dir.symlink_metadata().is_err());
+
+        // Update failure: previous healthy dir restored.
+        std::fs::create_dir_all(&be_dir).expect("create old");
+        std::fs::write(be_dir.join("marker.txt"), b"old").expect("write old");
+        let bak_some = backup_sibling_path(&be_dir, "be").expect("backup");
+        assert!(bak_some.is_some());
+        std::fs::create_dir_all(&be_dir).expect("create partial new");
+        std::fs::write(be_dir.join("marker.txt"), b"new").expect("write new");
+        restore_sibling_backup(&be_dir, bak_some);
+        assert_eq!(
+            std::fs::read_to_string(be_dir.join("marker.txt")).expect("read restored"),
+            "old"
+        );
+    }
+
+    #[tokio::test]
+    async fn resolve_recovered_local_runtime_uses_schema_defaults() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+        {
+            let mut guard = backend.inner.schema.lock().unwrap();
+            guard.global.local_runtime.default_proton_name = Some("DW-Proton-10.0-1".into());
+            guard.global.local_runtime.default_steamrt = SteamRtVariant::SteamRt3.into();
+            guard.installs.push(PersistedInstall {
+                id: "local-rec".into(),
+                game_id: "local".into(),
+                display_name: "My Local Game".into(),
+                icon_path: None,
+                installed_version: "1.0".into(),
+                sort_order: 0,
+                install_path: "/tmp/game".into(),
+                executable_path: "/tmp/game/game.exe".into(),
+                installed_size_bytes: 0,
+                selected_optional_packages: Vec::new(),
+                is_local_game: true,
+                background_image_path: None,
+                last_played_at: None,
+                settings: Default::default(),
+            });
+            guard.installs.push(PersistedInstall {
+                id: "cat-rec".into(),
+                game_id: "nte".into(),
+                display_name: "Catalog Game".into(),
+                icon_path: None,
+                installed_version: "1.0".into(),
+                sort_order: 1,
+                install_path: "/tmp/cat".into(),
+                executable_path: "/tmp/cat/game.exe".into(),
+                installed_size_bytes: 0,
+                selected_optional_packages: Vec::new(),
+                is_local_game: false,
+                background_image_path: None,
+                last_played_at: None,
+                settings: Default::default(),
+            });
+        }
+
+        let from_session = resolve_recovered_local_runtime(
+            &backend.inner,
+            "local-rec",
+            Path::new("/dolphin/compat/GE-Proton9-25"),
+        )
+        .expect("recovered local runtime");
+        assert_eq!(from_session.proton_folder, "GE-Proton9-25");
+        assert_eq!(from_session.steamrt, SteamRtVariant::SteamRt3);
+
+        let from_global = resolve_recovered_local_runtime(&backend.inner, "local-rec", Path::new(""))
+            .expect("recovered from global default");
+        assert_eq!(from_global.proton_folder, "DW-Proton-10.0-1");
+        assert_eq!(from_global.steamrt, SteamRtVariant::SteamRt3);
+
+        assert!(resolve_recovered_local_runtime(&backend.inner, "cat-rec", Path::new("/x")).is_none());
     }
 }

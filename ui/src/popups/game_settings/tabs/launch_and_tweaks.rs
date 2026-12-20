@@ -4,7 +4,7 @@ use gpui::{
 };
 use dolphin_app_state::format_bytes;
 use dolphin_components::{Button, ButtonSize, ButtonTone, LocaleExt, RadioItem};
-use dolphin_components::tokens::{DesignTokens, ThemeExt};
+use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::DolphinHudHealth;
 use dolphin_game_settings_ctrl::resolve_active_wuwa_quality;
 
@@ -495,39 +495,9 @@ impl GameSettingsModal {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let lr = self.active_local_runtime_settings(cx);
         let overview = self.session.read(cx).local_runtime.clone();
         let ac_installed = overview.status.anticheat_installed;
         let voices_installed = overview.status.voices_installed;
-        let prefix_display = lr
-            .prefix_path
-            .clone()
-            .filter(|p| !p.trim().is_empty())
-            .unwrap_or_else(|| self.computed_local_prefix_path(cx));
-
-        let prefix_path_tooltip = self.local_prefix_tooltip.clone();
-        prefix_path_tooltip.update(cx, |tip, cx| {
-            tip.set_text(prefix_display.clone(), cx);
-            let display_copy = prefix_display.clone();
-            tip.set_content_builder(
-                move |_window, cx| {
-                    let t = *cx.tokens();
-                    div()
-                        .w_full()
-                        .px(t.scale.space_sm())
-                        .py(t.scale.space_xs())
-                        .rounded(t.radius.sm)
-                        .bg(t.colors.bg_input)
-                        .border_1()
-                        .border_color(t.colors.border_subtle)
-                        .font_family("JetBrains Mono")
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_secondary)
-                        .child(display_copy.clone())
-                },
-                cx,
-            );
-        });
 
         let divider = || {
             div()
@@ -723,7 +693,8 @@ impl GameSettingsModal {
                                     .child(
                                         div()
                                             .flex_1()
-                                            .min_w(Pixels::from(200.0))
+                                            .min_w_0()
+                                            .truncate()
                                             .child(self.local_prefix_tooltip.clone()),
                                     )
                                     .child(

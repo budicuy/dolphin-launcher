@@ -1382,9 +1382,10 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                             .game_settings_modal()
                             .read(app)
                             .focus_rows_for_active_tab(app);
-                        assert_eq!(launch_rows[0], vec![SettingsFocusTarget::LaunchArgs]);
-                        assert_eq!(launch_rows[1], vec![SettingsFocusTarget::EnvVars]);
-                        assert_eq!(launch_rows.len(), 2);
+                        assert_eq!(launch_rows[0], vec![SettingsFocusTarget::EnableWayland]);
+                        assert_eq!(launch_rows[1], vec![SettingsFocusTarget::LaunchArgs]);
+                        assert_eq!(launch_rows[2], vec![SettingsFocusTarget::EnvVars]);
+                        assert_eq!(launch_rows.len(), 3);
 
                         // If WuWa install is active, WuwaQuality(0..=2) must be at the VERY TOP before LaunchArgs
                         shell.game_settings_modal().update(app, |modal, cx| {
@@ -1422,9 +1423,10 @@ fn embedded_game_settings_launch_save_position_and_shader_two_rows() {
                         assert_eq!(wuwa_rows[1], vec![SettingsFocusTarget::WuwaQuality(1)]);
                         assert_eq!(wuwa_rows[2], vec![SettingsFocusTarget::WuwaQuality(2)]);
                         assert_eq!(wuwa_rows[3], vec![SettingsFocusTarget::GraphicsApiDropdown]);
-                        assert_eq!(wuwa_rows[4], vec![SettingsFocusTarget::LaunchArgs]);
-                        assert_eq!(wuwa_rows[5], vec![SettingsFocusTarget::EnvVars]);
-                        assert_eq!(wuwa_rows.len(), 6);
+                        assert_eq!(wuwa_rows[4], vec![SettingsFocusTarget::EnableWayland]);
+                        assert_eq!(wuwa_rows[5], vec![SettingsFocusTarget::LaunchArgs]);
+                        assert_eq!(wuwa_rows[6], vec![SettingsFocusTarget::EnvVars]);
+                        assert_eq!(wuwa_rows.len(), 7);
 
                         // Switch to Shader tab: Launch -> Compatibility -> Shader
                         for _ in 0..2 {
@@ -1694,8 +1696,8 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                         assert!(shell.handle_gamepad_command(GamepadCommand::Submit, win, app));
                         assert_eq!(shell.active_surface(), GamepadSurface::SettingsDrawer);
 
-                        // Navigate Down 5x to SettingsCategory::Prefixes
-                        for _ in 0..5 {
+                        // Navigate Down 6x to SettingsCategory::Prefixes
+                        for _ in 0..6 {
                             assert!(shell.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 win,
@@ -2449,6 +2451,7 @@ fn root_shell_gamepad_mode_add_local_game_popup_consumes_commands_and_back_close
                     let mut sess = SessionEntity::default();
                     sess.global_settings.setup_completed = true;
                     sess.global_settings.gamepad_mode_ui = true;
+                    sess.local_runtime.status.is_ready = true;
                     sess
                 });
 

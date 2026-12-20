@@ -107,6 +107,8 @@ fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Ve
     paths
 }
 
+type WindowCloseCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// Root view assembling Layer 0 through Layer 7 of Dolphin Launcher.
 pub struct RootShell {
     _backend: Arc<dyn LauncherBackend>,
@@ -145,7 +147,7 @@ pub struct RootShell {
     active_resize_edge: Option<ResizeEdge>,
     drag_pill_hovered: bool,
     drag_pill_anim_gen: usize,
-    on_close_window: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close_window: Option<WindowCloseCallback>,
 }
 
 impl RootShell {
@@ -358,6 +360,7 @@ impl RootShell {
             );
             shell.attach_background_stage(background_stage.clone(), cx);
             shell.attach_download_modal(download_game_modal.clone(), cx);
+            shell.set_classic_restore_focus(focus_handle.clone());
             shell
         });
 
@@ -742,7 +745,7 @@ impl RootShell {
     /// Registers the callback invoked by the native CSD Close (`×`) button on the top bar and Setup screen.
     pub fn set_on_close_window(
         &mut self,
-        callback: Rc<dyn Fn(&mut Window, &mut App)>,
+        callback: WindowCloseCallback,
         cx: &mut Context<Self>,
     ) {
         self.on_close_window = Some(Rc::clone(&callback));

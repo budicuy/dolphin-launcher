@@ -43,6 +43,7 @@ impl LinuxBackend {
                 || prefix_name == "."
                 || prefix_name == ".."
                 || prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::OVERLAYS_DIR_NAME)
+                || prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::LOCAL_PREFIXES_DIR_NAME)
                 || !is_safe_user_subdir_for_removal(&target)
             {
                 return Err(BackendError::Validation(format!(
@@ -102,7 +103,9 @@ impl LinuxBackend {
                 }
             }
 
-            if prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::OVERLAYS_DIR_NAME) {
+            if prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::OVERLAYS_DIR_NAME)
+                || prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::LOCAL_PREFIXES_DIR_NAME)
+            {
                 return Err(BackendError::Validation(format!(
                     "Invalid prefix name '{prefix_name}'"
                 )));
@@ -682,11 +685,14 @@ mod tests {
         assert!(overlay_a.exists());
         assert!(overlay_b.exists());
 
-        // 1. Both endpoints reject "overlays" (case-insensitive) with Validation.
-        for bad_name in ["overlays", "OVERLAYS"] {
+        // 1. Both endpoints reject "overlays" and "local" (case-insensitive) with Validation.
+        let local_game_dir = prefixes_root.join("local").join(&install_id);
+        std::fs::create_dir_all(&local_game_dir).expect("create local prefix");
+        std::fs::write(local_game_dir.join("sentinel.txt"), "keep-local").expect("local sentinel");
+        for bad_name in ["overlays", "OVERLAYS", "local", "LOCAL"] {
             let err = rt
                 .block_on(backend.delete_prefix(bad_name))
-                .expect_err("delete_prefix(overlays) must fail");
+                .expect_err("delete_prefix reserved dir must fail");
             assert!(
                 matches!(err, BackendError::Validation(ref msg) if msg.contains(bad_name)),
                 "unexpected error for delete_prefix({bad_name}): {err:?}"
@@ -694,12 +700,16 @@ mod tests {
 
             let err = rt
                 .block_on(backend.delete_game_data_in_prefix(bad_name, &install_id))
-                .expect_err("delete_game_data_in_prefix(overlays) must fail");
+                .expect_err("delete_game_data_in_prefix reserved dir must fail");
             assert!(
                 matches!(err, BackendError::Validation(ref msg) if msg.contains(bad_name)),
                 "unexpected error for delete_game_data_in_prefix({bad_name}): {err:?}"
             );
         }
+        assert!(
+            local_game_dir.join("sentinel.txt").is_file(),
+            "local game prefixes must never be deleted by Prefix Manager"
+        );
 
         // 2. delete_game_data_in_prefix("SHARED", &install_id) removes only install_id's overlay,
         //    preserves SHARED sentinel & other overlays, and reports deletion in toast.
@@ -736,6 +746,78 @@ mod tests {
         assert!(
             !dolphin_wine_prefix::overlays_root_path(&prefixes_root).exists(),
             "overlays root must be removed when SHARED is deleted"
+        );
+    }
+
+    #[test]
+    fn clear_shader_cache_refuses_shared_overlays_and_local_root_for_local_game() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let dirs = dolphin_storage::LinuxDirs {
+            config_dir: dir.path().join("config"),
+            data_dir: dir.path().join("data"),
+            cache_dir: dir.path().join("cache"),
+        };
+        let prefixes_root = dirs.prefixes_dir();
+        let shared_shader = prefixes_root.join("SHARED/shadercache");
+        std::fs::create_dir_all(&shared_shader).expect("create shared shadercache");
+        std::fs::write(shared_shader.join("keep.bin"), b"catalog").expect("write sentinel");
+
+        let game_dir = dir.path().join("local-game");
+        std::fs::create_dir_all(&game_dir).expect("create game_dir");
+        let game_exe = game_dir.join("game.exe");
+        std::fs::write(&game_exe, b"stub").expect("write exe");
+
+        let config = LinuxBackendConfig::with_dirs(dirs);
+        let backend = LinuxBackend::with_config(config).expect("backend");
+        let install_id = rt
+            .block_on(backend.add_install(dolphin_domain::CreateInstallRequest {
+                game_id: "local-shader-guard".to_string(),
+                display_name: Some("Local Shader Guard".to_string()),
+                install_dir: game_dir.to_string_lossy().to_string(),
+                executable_path: game_exe.to_string_lossy().to_string(),
+                prefix_dir: String::new(),
+                existing_install: true,
+                skip_hash: true,
+                is_local_game: true,
+                ..Default::default()
+            }))
+            .expect("add local install");
+
+        for bad_prefix in [
+            prefixes_root.join("SHARED"),
+            prefixes_root.join("shared"),
+            prefixes_root.join("overlays"),
+            prefixes_root.join("local"),
+        ] {
+            rt.block_on(backend.update_install_setting(
+                &install_id,
+                dolphin_domain::InstallSettingPatch {
+                    local_runtime: Some(dolphin_domain::LocalGameRuntimeSettings {
+                        prefix_path: Some(bad_prefix.to_string_lossy().to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ))
+            .expect("persist custom prefix");
+
+            let err = rt
+                .block_on(backend.clear_shader_cache(&install_id))
+                .expect_err("clear_shader_cache must reject reserved prefix");
+            assert!(
+                matches!(err, BackendError::Validation(_)),
+                "expected Validation error for {}, got {err:?}",
+                bad_prefix.display()
+            );
+        }
+
+        assert!(
+            shared_shader.join("keep.bin").is_file(),
+            "catalog SHARED/shadercache must remain intact"
         );
     }
 }

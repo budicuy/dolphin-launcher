@@ -388,7 +388,10 @@ impl LinuxBackend {
                 env_map.insert(k, v);
             }
             let enable_wayland = inst.settings.resolved_enable_wayland(&inst.game_id);
-            apply_game_launch_env_defaults(&inst.game_id, enable_wayland, &mut env_map);
+            let host_wayland = std::env::var("WAYLAND_DISPLAY").ok();
+            let effective_wayland =
+                should_inject_wayland(enable_wayland, &env_map, host_wayland.as_deref());
+            apply_game_launch_env_defaults(&inst.game_id, effective_wayland, &mut env_map);
             if active_xxmi_pkg.is_some() {
                 apply_xxmi_proton_game_rule_env(&inst.game_id, &mut env_map);
             }
@@ -870,6 +873,23 @@ fn set_proton_steam_shim(map: &mut BTreeMap<String, String>, force: bool) {
     } else {
         map.insert("DOLPHIN_PROTON_NO_STEAM_SHIM".to_string(), "1".to_string());
     }
+}
+
+/// Returns `true` only when the per-install `enable_wayland` toggle is enabled AND a
+/// non-empty `WAYLAND_DISPLAY` is present in either `env_map` or the host session environment.
+pub(crate) fn should_inject_wayland(
+    enable_wayland: bool,
+    env_map: &BTreeMap<String, String>,
+    host_wayland_display: Option<&str>,
+) -> bool {
+    if !enable_wayland {
+        return false;
+    }
+    env_map
+        .get("WAYLAND_DISPLAY")
+        .map(String::as_str)
+        .or(host_wayland_display)
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 /// Applies per-game default Proton environment variables for titles that do not yet have
@@ -2114,6 +2134,36 @@ mod tests {
                 .map(String::as_str),
             Some("0")
         );
+    }
+
+    #[test]
+    fn should_inject_wayland_requires_nonempty_wayland_display() {
+        let empty_env = std::collections::BTreeMap::new();
+        assert!(!super::should_inject_wayland(true, &empty_env, None));
+        assert!(!super::should_inject_wayland(true, &empty_env, Some("")));
+        assert!(!super::should_inject_wayland(true, &empty_env, Some("   ")));
+        assert!(super::should_inject_wayland(
+            true,
+            &empty_env,
+            Some("wayland-0")
+        ));
+        assert!(!super::should_inject_wayland(
+            false,
+            &empty_env,
+            Some("wayland-0")
+        ));
+
+        let mut env_with_wayland = std::collections::BTreeMap::new();
+        env_with_wayland.insert("WAYLAND_DISPLAY".into(), "wayland-1".into());
+        assert!(super::should_inject_wayland(true, &env_with_wayland, None));
+
+        let mut env_clearing_wayland = std::collections::BTreeMap::new();
+        env_clearing_wayland.insert("WAYLAND_DISPLAY".into(), String::new());
+        assert!(!super::should_inject_wayland(
+            true,
+            &env_clearing_wayland,
+            Some("wayland-0")
+        ));
     }
 
     #[test]
