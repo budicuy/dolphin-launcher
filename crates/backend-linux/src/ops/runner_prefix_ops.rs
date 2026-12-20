@@ -165,6 +165,7 @@ impl LinuxBackend {
                     dolphin_domain::shader_cache_slug(&display_name, &game_id, &install_id);
                 let slug_shared = guard.installs.iter().any(|other| {
                     other.id != install_id
+                        && !other.is_local_game
                         && dolphin_domain::shader_cache_slug(
                             &other.display_name,
                             &other.game_id,
@@ -240,7 +241,13 @@ impl LinuxBackend {
                 ));
             }
 
-            let (domain_global, prev_prefix_dir, prev_setup_completed, prev_update_channel) = {
+            let (
+                domain_global,
+                prev_prefix_dir,
+                prev_setup_completed,
+                prev_update_channel,
+                local_runtime_changed,
+            ) = {
                 let mut guard = inner
                     .schema
                     .lock()
@@ -248,6 +255,7 @@ impl LinuxBackend {
                 let prev_prefix_dir = guard.global.default_prefix_dir.clone();
                 let prev_setup_completed = guard.global.setup_completed;
                 let prev_update_channel = guard.global.to_domain().update_channel;
+                let prev_local_runtime = guard.global.local_runtime.to_domain();
 
                 if let Some(locale) = patch.locale {
                     guard.global.locale = locale;
@@ -311,6 +319,12 @@ impl LinuxBackend {
                 if let Some(steamgriddb_api_key) = patch.steamgriddb_api_key {
                     guard.global.steamgriddb_api_key = steamgriddb_api_key.trim().to_string();
                 }
+                let local_runtime_changed = if let Some(ref local_runtime) = patch.local_runtime {
+                    guard.global.local_runtime = local_runtime.into();
+                    prev_local_runtime != *local_runtime
+                } else {
+                    false
+                };
 
                 inner.store.save_atomic(&guard)?;
                 (
@@ -318,6 +332,7 @@ impl LinuxBackend {
                     prev_prefix_dir,
                     prev_setup_completed,
                     prev_update_channel,
+                    local_runtime_changed,
                 )
             };
 
@@ -326,6 +341,9 @@ impl LinuxBackend {
             let channel_changed = prev_update_channel != domain_global.update_channel;
 
             inner.emit(BackendEvent::GlobalSettingsUpdated(domain_global.clone()));
+            if local_runtime_changed {
+                crate::ops::local_runtime_ops::emit_local_runtime_overview(&inner);
+            }
             inner.emit(BackendEvent::info_toast("Global settings saved"));
 
             if channel_changed {
@@ -393,6 +411,22 @@ pub(crate) fn resolve_install_shader_cache_dir(
     default_prefix_dir: &str,
     inst: &dolphin_storage::PersistedInstall,
 ) -> PathBuf {
+    if inst.is_local_game {
+        let base = if default_prefix_dir.trim().is_empty() {
+            dirs.prefixes_dir()
+        } else {
+            PathBuf::from(default_prefix_dir.trim())
+        };
+        let local_prefix = dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
+            &base,
+            &inst.id,
+            inst.settings.local_runtime.prefix_path.as_deref(),
+        )
+        .unwrap_or_else(|_| LinuxDirs::local_game_prefix_path(&base, &inst.id));
+        return dolphin_local_runtime::LocalRuntimePaths::resolve_local_shader_cache_dir(
+            &local_prefix,
+        );
+    }
     let root = resolve_shader_cache_root(dirs, default_prefix_dir);
     let slug = dolphin_domain::shader_cache_slug(&inst.display_name, &inst.game_id, &inst.id);
     root.join(slug)
@@ -425,6 +459,22 @@ impl LinuxBackend {
             .iter()
             .find(|i| i.id == install_id)
             .ok_or_else(|| BackendError::NotFound(format!("Install '{install_id}' not found")))?;
+        if inst.is_local_game {
+            let base = if guard.global.default_prefix_dir.trim().is_empty() {
+                inner.config.dirs.prefixes_dir()
+            } else {
+                PathBuf::from(guard.global.default_prefix_dir.trim())
+            };
+            let local_prefix = dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
+                &base,
+                &inst.id,
+                inst.settings.local_runtime.prefix_path.as_deref(),
+            )?;
+            let shader_dir = dolphin_local_runtime::LocalRuntimePaths::resolve_local_shader_cache_dir(
+                &local_prefix,
+            );
+            return Ok((local_prefix, shader_dir, inst.display_name.clone()));
+        }
         let shader_root =
             resolve_shader_cache_root(&inner.config.dirs, &guard.global.default_prefix_dir);
         let shader_dir = resolve_install_shader_cache_dir(

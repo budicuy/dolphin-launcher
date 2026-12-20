@@ -882,40 +882,44 @@ impl LinuxBackend {
                 if let Some(raw_name) = patch.display_name {
                     let trimmed = raw_name.trim();
                     if !trimmed.is_empty() && trimmed != inst.display_name {
-                        let old_slug = dolphin_domain::shader_cache_slug(
-                            &inst.display_name,
-                            &inst.game_id,
-                            &inst.id,
-                        );
-                        let new_slug = dolphin_domain::shader_cache_slug(
-                            trimmed,
-                            &inst.game_id,
-                            &inst.id,
-                        );
-                        if old_slug != new_slug {
-                            let is_idle = *inner
-                                .running_state
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner())
-                                == dolphin_domain::RunningState::Idle;
-                            if is_idle {
-                                let shared_prefix =
-                                    dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
-                                let shader_root = shared_prefix.join("shadercache");
-                                let old_dir = shader_root.join(&old_slug);
-                                let new_dir = shader_root.join(&new_slug);
-                                if old_dir.exists()
-                                    && !new_dir.exists()
-                                    && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                        &shader_root,
-                                        &old_dir,
-                                    )
-                                    && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                        &shader_root,
-                                        &new_dir,
-                                    )
-                                {
-                                    let _ = std::fs::rename(&old_dir, &new_dir);
+                        // Local game shader caches live at `<local_prefix>/shadercache/`,
+                        // keyed by prefix path rather than display_name slug.
+                        if !inst.is_local_game {
+                            let old_slug = dolphin_domain::shader_cache_slug(
+                                &inst.display_name,
+                                &inst.game_id,
+                                &inst.id,
+                            );
+                            let new_slug = dolphin_domain::shader_cache_slug(
+                                trimmed,
+                                &inst.game_id,
+                                &inst.id,
+                            );
+                            if old_slug != new_slug {
+                                let is_idle = *inner
+                                    .running_state
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    == dolphin_domain::RunningState::Idle;
+                                if is_idle {
+                                    let shared_prefix =
+                                        dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
+                                    let shader_root = shared_prefix.join("shadercache");
+                                    let old_dir = shader_root.join(&old_slug);
+                                    let new_dir = shader_root.join(&new_slug);
+                                    if old_dir.exists()
+                                        && !new_dir.exists()
+                                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                            &shader_root,
+                                            &old_dir,
+                                        )
+                                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                            &shader_root,
+                                            &new_dir,
+                                        )
+                                    {
+                                        let _ = std::fs::rename(&old_dir, &new_dir);
+                                    }
                                 }
                             }
                         }
@@ -974,6 +978,9 @@ impl LinuxBackend {
                 if let Some(gb) = patch.shader_cache_size_gb {
                     inst.settings.shader_cache_size_gb =
                         dolphin_domain::normalize_shader_cache_size_gb(gb);
+                }
+                if let Some(local_runtime) = patch.local_runtime {
+                    inst.settings.local_runtime = (&local_runtime).into();
                 }
 
                 let updated = inst.settings.to_domain(&inst.id, &inst.executable_path);
@@ -1066,44 +1073,47 @@ impl LinuxBackend {
                 };
                 let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
-                // Always clean up the per-install symlink overlay directory safely (never follows symlinks),
-                // regardless of `delete_prefix_data`, to avoid leaving orphaned overlays.
-                let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
-                    &default_prefix_dir,
-                    &target.id,
-                );
-
-                // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
-                if effective_opts.delete_prefix_data {
-                    let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
-                        &shared_prefix,
-                        &target.game_id,
+                if !target.is_local_game {
+                    // Always clean up the per-install symlink overlay directory safely (never follows symlinks),
+                    // regardless of `delete_prefix_data`, to avoid leaving orphaned overlays.
+                    let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
+                        &default_prefix_dir,
+                        &target.id,
                     );
-                }
 
-                // Clean per-game shader cache if no remaining install shares the same slug
-                let target_slug = dolphin_domain::shader_cache_slug(
-                    &target.display_name,
-                    &target.game_id,
-                    &target.id,
-                );
-                let slug_shared = guard.installs.iter().any(|other| {
-                    dolphin_domain::shader_cache_slug(
-                        &other.display_name,
-                        &other.game_id,
-                        &other.id,
-                    ) == target_slug
-                });
-                if !slug_shared {
-                    let shader_root = shared_prefix.join("shadercache");
-                    let target_shader_dir = shader_root.join(&target_slug);
-                    if target_shader_dir.exists()
-                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                            &shader_root,
-                            &target_shader_dir,
-                        )
-                    {
-                        let _ = std::fs::remove_dir_all(&target_shader_dir);
+                    // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
+                    if effective_opts.delete_prefix_data {
+                        let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
+                            &shared_prefix,
+                            &target.game_id,
+                        );
+                    }
+
+                    // Clean per-game shader cache if no remaining catalog install shares the same slug
+                    let target_slug = dolphin_domain::shader_cache_slug(
+                        &target.display_name,
+                        &target.game_id,
+                        &target.id,
+                    );
+                    let slug_shared = guard.installs.iter().any(|other| {
+                        !other.is_local_game
+                            && dolphin_domain::shader_cache_slug(
+                                &other.display_name,
+                                &other.game_id,
+                                &other.id,
+                            ) == target_slug
+                    });
+                    if !slug_shared {
+                        let shader_root = shared_prefix.join("shadercache");
+                        let target_shader_dir = shader_root.join(&target_slug);
+                        if target_shader_dir.exists()
+                            && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
+                                &shader_root,
+                                &target_shader_dir,
+                            )
+                        {
+                            let _ = std::fs::remove_dir_all(&target_shader_dir);
+                        }
                     }
                 }
 
@@ -1194,10 +1204,10 @@ async fn add_local_install(
         (id, pfx_dir)
     };
 
-    let prefix_path = dolphin_wine_prefix::shared_prefix_path(&default_pfx_dir);
+    let prefix_path = LinuxDirs::local_game_prefix_path(&default_pfx_dir, &id);
     std::fs::create_dir_all(&prefix_path).map_err(|e| {
         BackendError::Io(format!(
-            "Failed to create prefix directory {}: {e}",
+            "Failed to create local prefix directory {}: {e}",
             prefix_path.display()
         ))
     })?;

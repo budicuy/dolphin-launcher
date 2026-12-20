@@ -1714,6 +1714,7 @@ dependencies = [
  "dolphin-game-launcher",
  "dolphin-game-manifest",
  "dolphin-local-game",
+ "dolphin-local-runtime",
  "dolphin-media-cache",
  "dolphin-queue-engine",
  "dolphin-self-updater",

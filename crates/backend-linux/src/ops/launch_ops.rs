@@ -310,6 +310,22 @@ impl LinuxBackend {
             };
             let exit_after_launch = after_launch.exits_launcher();
             let terminate_on_drop = after_launch == dolphin_domain::AfterLaunchAction::KeepOpen;
+
+            if inst.is_local_game {
+                let res = crate::ops::local_runtime_ops::launch_local_game(
+                    Arc::clone(&inner),
+                    inst,
+                    after_launch,
+                    allow_downloads_while_playing,
+                    default_prefix_dir,
+                )
+                .await;
+                if res.is_ok() {
+                    launch_reset_guard.armed = false;
+                }
+                return res;
+            }
+
             let active_xxmi_pkg = dolphin_domain::XxmiPackageId::from_game_id(&inst.game_id)
                 .filter(|&pkg| {
                     xxmi_settings.is_active_for(&inst.game_id)

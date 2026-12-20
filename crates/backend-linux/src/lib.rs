@@ -272,7 +272,15 @@ impl LinuxBackend {
             endfield_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_sources,
             xxmi_runtime: std::sync::Mutex::new(ops::xxmi_ops::XxmiRuntimeState::default()),
+            local_runtime_op_in_progress: std::sync::atomic::AtomicBool::new(false),
+            local_runtime_cancel: std::sync::Mutex::new(None),
+            local_runtime_state: std::sync::Mutex::new(
+                ops::local_runtime_ops::LocalRuntimeInnerState::default(),
+            ),
+            active_local_runtimes: std::sync::Mutex::new(std::collections::HashMap::new()),
         });
+
+        ops::local_runtime_ops::init_local_runtime_on_startup(&inner);
 
         if !recovered_sessions.is_empty() {
             struct RecoveredCallbackState {
@@ -746,6 +754,93 @@ impl LauncherBackend for LinuxBackend {
         enabled: bool,
     ) -> BackendFuture<Result<dolphin_domain::XxmiOverview, BackendError>> {
         self.set_nrmm_auto_launch_impl(enabled)
+    }
+
+    fn get_local_runtime_overview(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.get_local_runtime_overview_impl()
+    }
+
+    fn refresh_local_runtime_releases(
+        &self,
+        variant: Option<dolphin_domain::ProtonVariant>,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.refresh_local_runtime_releases_impl(variant)
+    }
+
+    fn install_or_update_umu(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.install_or_update_umu_impl()
+    }
+
+    fn install_or_update_steamrt(
+        &self,
+        variant: dolphin_domain::SteamRtVariant,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.install_or_update_steamrt_impl(variant)
+    }
+
+    fn remove_steamrt(
+        &self,
+        variant: dolphin_domain::SteamRtVariant,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.remove_steamrt_impl(variant)
+    }
+
+    fn install_proton_release(
+        &self,
+        variant: dolphin_domain::ProtonVariant,
+        tag: String,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.install_proton_release_impl(variant, tag)
+    }
+
+    fn remove_proton(
+        &self,
+        folder_name: String,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.remove_proton_impl(folder_name)
+    }
+
+    fn install_or_update_anticheat(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.install_or_update_anticheat_impl()
+    }
+
+    fn remove_anticheat(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.remove_anticheat_impl()
+    }
+
+    fn install_or_update_voices(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.install_or_update_voices_impl()
+    }
+
+    fn remove_voices(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.remove_voices_impl()
+    }
+
+    fn cancel_local_runtime_operation(&self) -> BackendFuture<Result<(), BackendError>> {
+        self.cancel_local_runtime_operation_impl()
+    }
+
+    fn open_local_runtime_dir(&self) -> BackendFuture<Result<(), BackendError>> {
+        self.open_local_runtime_dir_impl()
+    }
+
+    fn update_local_runtime_settings(
+        &self,
+        settings: dolphin_domain::LocalRuntimeSettings,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.update_local_runtime_settings_impl(settings)
     }
 
     fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
