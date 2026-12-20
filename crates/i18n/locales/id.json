@@ -370,7 +370,7 @@
   "local_runtime.badge_up_to_date": "Sudah terbaru",
   "local_runtime.badge_update_available": "Pembaruan tersedia",
   "local_runtime.beta_badge": "Beta · Fitur Eksperimental",
-  "local_runtime.beta_notice": "Runtime Game Lokal masih dalam tahap beta awal. Fitur ini menyediakan umu-run resmi (Open-Wine-Components/umu-launcher), SteamRT, build Proton kustom, dan prefix Wine terisolasi per game agar game Windows .exe berjalan lancar tanpa mengubah game catalog Dolphin-Proton. Sebagian game atau driver mungkin masih memiliki kendala kecil.",
+  "local_runtime.beta_notice": "Fitur Game Lokal masih dalam tahap uji coba awal. Fitur ini membantu kamu menambahkan dan menjalankan game Windows (.exe) yang sudah ada di PC langsung dari Dolphin Launcher dan menambahkannya ke dalam LIBRARY. Beberapa game mungkin masih mengalami kendala kecil, harap laporkan jika anda menemukan BUG/ERROR yang Fatal.",
   "local_runtime.confirm_uninstall_anticheat_msg": "Hapus Runtime Anti-Cheat (BE + EAC)? Game lokal yang membutuhkan BattlEye atau Easy Anti-Cheat mungkin gagal dijalankan hingga dipasang kembali.",
   "local_runtime.confirm_uninstall_proton_msg": "Hapus build Proton {name}? Jika ini adalah build Proton terakhir yang terpasang, runtime game lokal akan menjadi tidak lengkap hingga build lain dipasang.",
   "local_runtime.confirm_uninstall_steamrt_msg": "Hapus {name}? Jika tidak ada Steam Linux Runtime lain yang terpasang, runtime game lokal akan menjadi tidak lengkap hingga dipasang kembali.",

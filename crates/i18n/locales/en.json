@@ -370,7 +370,7 @@
   "local_runtime.badge_up_to_date": "Up to date",
   "local_runtime.badge_update_available": "Update available",
   "local_runtime.beta_badge": "Beta · Experimental Feature",
-  "local_runtime.beta_notice": "Local Game Runtime is in early beta. It provides an isolated umu-run (Open-Wine-Components/umu-launcher), SteamRT, custom Proton builds, and per-game Wine prefixes so Windows .exe games run cleanly without changing Dolphin-Proton catalog games. Some games or drivers may still show quirks.",
+  "local_runtime.beta_notice": "Local Games is still in early testing. It helps you add and run Windows (.exe) games already on your PC directly from Dolphin Launcher and place them in your LIBRARY. Some games may still have minor issues, please report any fatal BUG/ERROR you encounter.",
   "local_runtime.confirm_uninstall_anticheat_msg": "Remove the Anti-Cheat Runtime (BE + EAC)? Local games that depend on BattlEye or Easy Anti-Cheat may fail to launch until it is reinstalled.",
   "local_runtime.confirm_uninstall_proton_msg": "Remove Proton build {name}? If this is your last installed Proton build, the local game runtime will become incomplete until another is installed.",
   "local_runtime.confirm_uninstall_steamrt_msg": "Remove {name}? If no other Steam Linux Runtime is installed, the local game runtime will become incomplete until one is reinstalled.",
