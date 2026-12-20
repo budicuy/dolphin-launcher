@@ -23,8 +23,13 @@ use crate::assets::CachedImageHandle;
 
 const MAX_BACKGROUND_WIDTH: u32 = 2560;
 
-fn decode_static_image_to_render(path: &Path) -> Result<CachedImageHandle, String> {
-    let img = image::open(path).map_err(|e| format!("failed to decode image: {e}"))?;
+/// Prefix for embedded assets decoded into `BackgroundStage` (e.g. `"asset:backgrounds/setup-wall.jpg"`).
+pub const EMBEDDED_BG_PREFIX: &str = "asset:";
+
+/// Default full-bleed background used for local games that have no custom wallpaper.
+pub const LOCAL_GAME_DEFAULT_BG: &str = "asset:backgrounds/setup-wall.jpg";
+
+fn decode_dynamic_image_to_render(img: image::DynamicImage) -> CachedImageHandle {
     let resized = if img.width() > MAX_BACKGROUND_WIDTH {
         let ratio = MAX_BACKGROUND_WIDTH as f32 / img.width() as f32;
         let target_h = ((img.height() as f32) * ratio).round().max(1.0) as u32;
@@ -38,7 +43,19 @@ fn decode_static_image_to_render(path: &Path) -> Result<CachedImageHandle, Strin
         px.0.swap(0, 2);
     }
     let frame = image::Frame::new(rgba);
-    Ok(Arc::new(gpui::RenderImage::new(vec![frame])))
+    Arc::new(gpui::RenderImage::new(vec![frame]))
+}
+
+fn decode_static_image_to_render(path: &str) -> Result<CachedImageHandle, String> {
+    if let Some(asset_path) = path.strip_prefix(EMBEDDED_BG_PREFIX) {
+        let file = crate::assets::DolphinAssets::get(asset_path)
+            .ok_or_else(|| format!("embedded asset not found: {asset_path}"))?;
+        let img = image::load_from_memory(&file.data)
+            .map_err(|e| format!("failed to decode embedded asset {asset_path}: {e}"))?;
+        return Ok(decode_dynamic_image_to_render(img));
+    }
+    let img = image::open(Path::new(path)).map_err(|e| format!("failed to decode image: {e}"))?;
+    Ok(decode_dynamic_image_to_render(img))
 }
 
 /// Full-bleed static image background view implementing Layer 0 of the launcher Z-stack.
@@ -124,7 +141,9 @@ impl BackgroundStage {
     pub fn set_background_image(&mut self, image_path: Option<String>, cx: &mut Context<Self>) {
         let (path_is_file, has_cached_image) = match image_path.as_deref() {
             Some(path) => (
-                Path::new(path).is_file(),
+                path.strip_prefix(EMBEDDED_BG_PREFIX)
+                    .is_some_and(|rel| crate::assets::DolphinAssets::get(rel).is_some())
+                    || Path::new(path).is_file(),
                 self.image_cache.contains_key(path),
             ),
             None => (false, false),
@@ -160,9 +179,7 @@ impl BackgroundStage {
                     let path_for_decode = image_path.clone();
                     let decoded = cx
                         .background_executor()
-                        .spawn(async move {
-                            decode_static_image_to_render(Path::new(&path_for_decode))
-                        })
+                        .spawn(async move { decode_static_image_to_render(&path_for_decode) })
                         .await;
 
                     let _ = entity.update(cx, |this, cx| {
@@ -256,7 +273,7 @@ impl BackgroundStage {
                 let decoded = cx
                     .background_executor()
                     .spawn(async move {
-                        decode_static_image_to_render(Path::new(&path_for_decode))
+                        decode_static_image_to_render(&path_for_decode)
                     })
                     .await;
 

@@ -69,6 +69,23 @@ fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
         )
 }
 
+fn resolve_active_background_image(lib: &dolphin_app_state::LibraryState) -> Option<String> {
+    if let Some(active_card) = lib.active_install() {
+        if let Some(path) = active_card
+            .background_image_path
+            .as_ref()
+            .filter(|p| !p.trim().is_empty())
+        {
+            return Some(path.clone());
+        }
+        if active_card.is_local_game {
+            return Some(crate::home_stage::background_stage::LOCAL_GAME_DEFAULT_BG.to_string());
+        }
+    }
+    lib.active_catalog_entry()
+        .and_then(|e| e.background_image_path.clone())
+}
+
 fn collect_prewarm_background_paths(lib: &dolphin_app_state::LibraryState) -> Vec<String> {
     let mut paths = Vec::new();
     for card in &lib.installs {
@@ -359,13 +376,7 @@ impl RootShell {
         let gamepad_gate = Arc::new(GamepadFocusGate::new(true, initial_focus_active));
         let (initial_image_path, initial_prewarm_paths) = {
             let lib = library.read(cx);
-            let initial_image_path = lib
-                .active_install()
-                .and_then(|c| c.background_image_path.clone())
-                .or_else(|| {
-                    lib.active_catalog_entry()
-                        .and_then(|e| e.background_image_path.clone())
-                });
+            let initial_image_path = resolve_active_background_image(lib);
             (initial_image_path, collect_prewarm_background_paths(lib))
         };
         background_stage.update(cx, |stage, cx| {
@@ -387,13 +398,7 @@ impl RootShell {
         cx.observe(&library, move |_this, lib_entity, cx| {
             let (image_path, has_installs, prewarm_paths) = {
                 let lib = lib_entity.read(cx);
-                let active_card = lib.active_install();
-                let image_path = active_card
-                    .and_then(|c| c.background_image_path.clone())
-                    .or_else(|| {
-                        lib.active_catalog_entry()
-                            .and_then(|e| e.background_image_path.clone())
-                    });
+                let image_path = resolve_active_background_image(lib);
                 (
                     image_path,
                     !lib.installs.is_empty(),
