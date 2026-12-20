@@ -21,8 +21,7 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
 ];
 
 /// Complete canonical list of visible Linux GameSettings tabs for local `.exe` games.
-pub const GAME_SETTING_TABS_LOCAL: [GameSettingTab; 8] = [
-    GameSettingTab::Overview,
+pub const GAME_SETTING_TABS_LOCAL: [GameSettingTab; 7] = [
     GameSettingTab::Launch,
     GameSettingTab::Compat,
     GameSettingTab::LocalRuntime,
@@ -527,11 +526,12 @@ mod tests {
         assert!(!catalog_tabs.contains(&GameSettingTab::LocalRuntime));
 
         let local_tabs = game_setting_tabs_for(true);
-        assert_eq!(local_tabs.len(), 8);
+        assert_eq!(local_tabs.len(), 7);
+        assert!(!local_tabs.contains(&GameSettingTab::Overview));
         assert!(local_tabs.contains(&GameSettingTab::LocalRuntime));
-        assert_eq!(local_tabs[0], GameSettingTab::Overview);
-        assert_eq!(local_tabs[2], GameSettingTab::Compat);
-        assert_eq!(local_tabs[3], GameSettingTab::LocalRuntime);
+        assert_eq!(local_tabs[0], GameSettingTab::Launch);
+        assert_eq!(local_tabs[1], GameSettingTab::Compat);
+        assert_eq!(local_tabs[2], GameSettingTab::LocalRuntime);
         assert_eq!(
             game_setting_tab_label(GameSettingTab::LocalRuntime),
             "Local Runtime"

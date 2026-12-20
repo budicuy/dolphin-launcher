@@ -979,13 +979,14 @@ impl GamepadShell {
             .update(cx, |m, cx| m.clear_gamepad_focus(cx));
         match card {
             GamepadCardRef::Installed(install_id) => {
-                let is_installed = self
+                let (is_installed, is_local_game) = self
                     .library
                     .read(cx)
                     .installs
                     .iter()
                     .find(|i| i.id == *install_id)
-                    .is_some_and(|i| i.is_local_game || i.installed_version != "0.0.0");
+                    .map(|i| (i.is_local_game || i.installed_version != "0.0.0", i.is_local_game))
+                    .unwrap_or((false, false));
                 self.controller.set_opened_is_installed(is_installed);
                 self.opened_target = Some(card.clone());
                 self.sync_selected_card(card, cx);
@@ -993,6 +994,10 @@ impl GamepadShell {
                     modal.sync_for_install(install_id, GameSettingTab::Launch, cx);
                 });
                 self.start_morph_timer(false, cx);
+                if is_local_game {
+                    self.controller.set_detail_tab(GamepadDetailTab::Launch);
+                    self.detail_focus = DetailFocusZone::Tab(GamepadDetailTab::Launch);
+                }
             }
             GamepadCardRef::Catalog(game_id) => {
                 self.controller.set_opened_is_installed(false);

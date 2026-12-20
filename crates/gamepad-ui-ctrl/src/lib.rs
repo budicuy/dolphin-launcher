@@ -48,8 +48,7 @@ impl GamepadDetailTab {
         Self::Uninstall,
     ];
 
-    pub const ALL_LOCAL: [Self; 8] = [
-        Self::Overview,
+    pub const ALL_LOCAL: [Self; 7] = [
         Self::Launch,
         Self::Compatibility,
         Self::LocalRuntime,
@@ -735,11 +734,14 @@ mod tests {
     #[test]
     fn detail_tabs_for_includes_local_runtime_only_for_local_games() {
         assert!(!GamepadDetailTab::tabs_for(false).contains(&GamepadDetailTab::LocalRuntime));
+        assert!(GamepadDetailTab::tabs_for(false).contains(&GamepadDetailTab::Overview));
         assert_eq!(GamepadDetailTab::tabs_for(false).len(), 7);
         let local_tabs = GamepadDetailTab::tabs_for(true);
-        assert_eq!(local_tabs.len(), 8);
-        assert_eq!(local_tabs[2], GamepadDetailTab::Compatibility);
-        assert_eq!(local_tabs[3], GamepadDetailTab::LocalRuntime);
+        assert_eq!(local_tabs.len(), 7);
+        assert!(!local_tabs.contains(&GamepadDetailTab::Overview));
+        assert_eq!(local_tabs[0], GamepadDetailTab::Launch);
+        assert_eq!(local_tabs[1], GamepadDetailTab::Compatibility);
+        assert_eq!(local_tabs[2], GamepadDetailTab::LocalRuntime);
         assert_eq!(GamepadDetailTab::LocalRuntime.label(), "LOCAL RUNTIME");
     }
 

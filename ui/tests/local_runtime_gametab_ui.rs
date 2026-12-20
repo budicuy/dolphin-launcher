@@ -202,10 +202,11 @@ fn local_runtime_tab_hidden_for_catalog_games_and_shown_for_local_games() {
                         assert!(m.handle_gamepad_command(GamepadCommand::NextTab, window, cx));
                         assert_eq!(m.active_tab(), GameSettingTab::Shader);
 
-                        // Local game: LocalRuntime present immediately after Compat.
+                        // Local game: Overview hidden, LocalRuntime present immediately after Compat.
                         m.sync_for_install("local-1", GameSettingTab::Compat, cx);
+                        assert!(!m.visible_tabs(cx).contains(&GameSettingTab::Overview));
                         assert!(m.visible_tabs(cx).contains(&GameSettingTab::LocalRuntime));
-                        assert_eq!(m.visible_tabs(cx).len(), 8);
+                        assert_eq!(m.visible_tabs(cx).len(), 7);
                         assert!(m.handle_gamepad_command(GamepadCommand::NextTab, window, cx));
                         assert_eq!(m.active_tab(), GameSettingTab::LocalRuntime);
                     })
