@@ -391,7 +391,7 @@ fn swap_dir_with_backup(
 ) -> Result<(), String> {
     let ts = now_millis();
     let backup = parent.join(format!(".backup-{name}-{ts}"));
-    let had_existing = target.exists();
+    let had_existing = target.symlink_metadata().is_ok();
     if had_existing {
         fs::rename(target, &backup)
             .map_err(|e| format!("Failed backing up existing {}: {e}", target.display()))?;
@@ -404,8 +404,12 @@ fn swap_dir_with_backup(
         return Err(format!("Failed moving extracted directory into place: {e}"));
     }
 
-    if had_existing && backup.exists() {
-        let _ = fs::remove_dir_all(&backup);
+    if had_existing && let Ok(meta) = backup.symlink_metadata() {
+        if meta.file_type().is_dir() {
+            let _ = fs::remove_dir_all(&backup);
+        } else {
+            let _ = fs::remove_file(&backup);
+        }
     }
     Ok(())
 }
@@ -495,6 +499,23 @@ mod tests {
             extract_proton_archive_atomic(&xz, &compat, "Proton-CachyOS-9.0", &cancel).unwrap();
         assert!(out_xz.join("proton").is_file());
         assert!(out_xz.join("version").is_file());
+        assert_no_staging_leftovers(&compat);
+    }
+
+    #[test]
+    fn extract_proton_replaces_dangling_symlink_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let compat = tmp.path().join("compat");
+        fs::create_dir_all(&compat).unwrap();
+        let target = compat.join("GE-Proton9-25");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(tmp.path().join("does-not-exist"), &target).unwrap();
+
+        let gz = tmp.path().join("ge.tar.gz");
+        write_proton_tar_gz(&gz, "GE-Proton9-25", true);
+        let cancel = AtomicBool::new(false);
+        let out = extract_proton_archive_atomic(&gz, &compat, "GE-Proton9-25", &cancel).unwrap();
+        assert!(out.join("proton").is_file());
         assert_no_staging_leftovers(&compat);
     }
 

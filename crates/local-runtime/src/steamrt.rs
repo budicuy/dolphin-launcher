@@ -42,7 +42,9 @@ pub fn build_steamrt_setup_command(
         .env("UMU_NO_PROTON", "1")
         .env("RUNTIMEPATH", variant.runtime_id())
         .env("UMU_ZENITY", "")
-        .env("UMU_RUNTIME_UPDATE", "1");
+        .env("UMU_RUNTIME_UPDATE", "1")
+        .env_remove("PROTONPATH")
+        .env_remove("UMU_NO_RUNTIME");
 
     Ok(cmd)
 }
@@ -280,6 +282,18 @@ mod tests {
             );
             assert_ne!(envs.get("RUNTIMEPATH").map(String::as_str), Some("sniper"));
             assert_eq!(envs.get("UMU_ZENITY"), Some(&String::new()));
+            let raw_envs: HashMap<String, Option<String>> = cmd
+                .get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().to_string(),
+                        v.map(|val| val.to_string_lossy().to_string()),
+                    )
+                })
+                .collect();
+            assert_eq!(raw_envs.get("PROTONPATH"), Some(&None));
+            assert_eq!(raw_envs.get("UMU_NO_RUNTIME"), Some(&None));
+
             assert_eq!(envs.get("UMU_RUNTIME_UPDATE"), Some(&"1".to_string()));
             assert!(paths.tmp_dir.is_dir(), "TMPDIR must be created before spawn");
         }

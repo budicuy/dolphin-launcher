@@ -91,13 +91,8 @@ pub fn build_local_launch_plan(
         set_env(&mut env_pairs, k, v);
     }
 
-    // Core `umu-run` runtime & isolation controls.
-    set_env(&mut env_pairs, "UMU_RUNTIME_UPDATE", "0");
-    set_env(&mut env_pairs, "WINEPREFIX", wineprefix.to_string_lossy().into_owned());
-    set_env(&mut env_pairs, "PROTONPATH", proton_dir.to_string_lossy().into_owned());
-    set_env(&mut env_pairs, "RUNTIMEPATH", steamrt.runtime_id());
+    // Core `umu-run` runtime & isolation controls (safety keys re-pinned after user_env_pairs).
     set_env(&mut env_pairs, "GAMEID", generate_umu_game_id(req.install_id));
-    set_env(&mut env_pairs, "UMU_ZENITY", "");
 
     // Optional components: attach ONLY when enabled AND installed.
     if req.game.enable_anticheat {
@@ -140,12 +135,27 @@ pub fn build_local_launch_plan(
         set_env(&mut env_pairs, "UMU_LOG", "1");
     }
 
-    // User env overrides apply before pinned isolation vars.
+    // User env overrides apply before pinned safety & isolation vars.
     for (k, v) in req.user_env_pairs {
         set_env(&mut env_pairs, k, v);
     }
 
-    // Pin isolation environment variables LAST so user env vars can never leak host SteamRT/UMU.
+    // Pin safety & isolation environment variables LAST so user env vars can never
+    // bypass runtime validation, leak host SteamRT/UMU, or hit `prefixes/shared/`.
+    set_env(&mut env_pairs, "UMU_RUNTIME_UPDATE", "0");
+    set_env(
+        &mut env_pairs,
+        "WINEPREFIX",
+        wineprefix.to_string_lossy().into_owned(),
+    );
+    set_env(
+        &mut env_pairs,
+        "PROTONPATH",
+        proton_dir.to_string_lossy().into_owned(),
+    );
+    set_env(&mut env_pairs, "RUNTIMEPATH", steamrt.runtime_id());
+    set_env(&mut env_pairs, "UMU_NO_PROTON", "");
+    set_env(&mut env_pairs, "UMU_ZENITY", "");
     set_env(
         &mut env_pairs,
         "UMU_FOLDERS_PATH",
@@ -432,6 +442,13 @@ mod tests {
                 ("XDG_DATA_HOME".into(), "/evil/data".into()),
                 ("XDG_CACHE_HOME".into(), "/evil/cache".into()),
                 ("TMPDIR".into(), "/evil/tmp".into()),
+                ("UMU_RUNTIME_UPDATE".into(), "1".into()),
+                ("WINEPREFIX".into(), "/evil/prefixes/shared".into()),
+                ("PROTONPATH".into(), "GE-Proton".into()),
+                ("RUNTIMEPATH".into(), "sniper".into()),
+                ("UMU_NO_PROTON".into(), "1".into()),
+                ("UMU_ZENITY".into(), "1".into()),
+                ("GAMEID".into(), "umu-custom123".into()),
                 ("CUSTOM_VAR".into(), "hello".into()),
             ],
             enable_gamescope: true,
@@ -453,6 +470,7 @@ mod tests {
         assert_eq!(env.get("XDG_CACHE_HOME"), Some(&paths.cache_dir.to_string_lossy().to_string()));
         assert_eq!(env.get("TMPDIR"), Some(&paths.tmp_dir.to_string_lossy().to_string()));
         assert_eq!(env.get("UMU_RUNTIME_UPDATE"), Some(&"0".to_string()));
+        assert_eq!(env.get("WINEPREFIX"), Some(&plan.wineprefix.to_string_lossy().to_string()));
         assert_eq!(env.get("RUNTIMEPATH"), Some(&"steamrt4".to_string()));
         assert_eq!(
             env.get("PROTONPATH"),
@@ -464,7 +482,9 @@ mod tests {
                     .to_string()
             )
         );
-        assert_eq!(env.get("GAMEID"), Some(&generate_umu_game_id("local-1")));
+        assert_eq!(env.get("UMU_NO_PROTON"), Some(&String::new()));
+        assert_eq!(env.get("UMU_ZENITY"), Some(&String::new()));
+        assert_eq!(env.get("GAMEID"), Some(&"umu-custom123".to_string()));
         assert_eq!(env.get("PROTON_EAC_RUNTIME"), Some(&paths.eac_dir.to_string_lossy().to_string()));
         assert_eq!(env.get("PROTON_BATTLEYE_RUNTIME"), Some(&paths.be_dir.to_string_lossy().to_string()));
         assert_eq!(env.get("PROTON_VOICE_FILES"), Some(&paths.voices_dir.to_string_lossy().to_string()));
