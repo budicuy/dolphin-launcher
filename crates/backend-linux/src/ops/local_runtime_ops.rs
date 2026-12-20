@@ -152,6 +152,20 @@ fn is_proton_in_use(inner: &LinuxBackendInner, folder_name: &str) -> bool {
     })
 }
 
+fn is_any_local_game_running(inner: &LinuxBackendInner) -> bool {
+    let running = inner
+        .running_installs
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let active = inner
+        .active_local_runtimes
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    active.keys().any(|install_id| {
+        running.get(install_id).copied().unwrap_or(RunningState::Idle) != RunningState::Idle
+    })
+}
+
 fn is_steamrt_in_use(inner: &LinuxBackendInner, variant: SteamRtVariant) -> bool {
     let running = inner
         .running_installs
@@ -831,6 +845,34 @@ impl LinuxBackend {
         })
     }
 
+    pub(crate) fn remove_umu_impl(
+        &self,
+    ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        self.bridge(|inner| async move {
+            if is_any_local_game_running(&inner) {
+                return Err(BackendError::Validation(
+                    "Cannot remove umu-run while a local game is running.".to_string(),
+                ));
+            }
+            let _guard = acquire_op_guard(&inner)?;
+            let paths = local_runtime_paths(&inner.config.dirs);
+            for target in [&paths.umu_bin, &paths.umu_version_file] {
+                if let Err(err) = std::fs::remove_file(target)
+                    && err.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err(BackendError::Io(format!(
+                        "Failed removing {}: {err}",
+                        target.display()
+                    )));
+                }
+            }
+            drop(_guard);
+            let overview = emit_local_runtime_overview(&inner);
+            inner.emit(BackendEvent::info_toast("Removed umu-run"));
+            Ok(overview)
+        })
+    }
+
     pub(crate) fn install_or_update_steamrt_impl(
         &self,
         variant: SteamRtVariant,
@@ -1439,6 +1481,85 @@ mod tests {
             "unexpected error: {err:?}"
         );
         assert!(paths.steamrt_dir(SteamRtVariant::SteamRt4).exists());
+    }
+
+    #[tokio::test]
+    async fn remove_umu_rejects_when_local_game_running() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let paths = make_ready_local_runtime(&dirs, "GE-Proton9-25");
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+
+        backend
+            .inner
+            .running_installs
+            .lock()
+            .unwrap()
+            .insert("local-test".to_string(), RunningState::Running);
+        backend.inner.active_local_runtimes.lock().unwrap().insert(
+            "local-test".to_string(),
+            ActiveLocalRuntime {
+                proton_folder: "GE-Proton9-25".to_string(),
+                steamrt: SteamRtVariant::SteamRt4,
+            },
+        );
+
+        let err = backend
+            .remove_umu()
+            .await
+            .expect_err("must reject removing umu-run while a local game is running");
+        assert!(
+            matches!(err, BackendError::Validation(ref msg) if msg.contains("running")),
+            "unexpected error: {err:?}"
+        );
+        assert!(paths.umu_bin.exists());
+        assert!(paths.umu_version_file.exists());
+    }
+
+    #[tokio::test]
+    async fn remove_umu_deletes_bin_and_version_when_idle() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = LinuxDirs {
+            config_dir: tmp.path().join("config"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let paths = make_ready_local_runtime(&dirs, "GE-Proton9-25");
+        let backend =
+            LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs)).expect("backend");
+        let rx = backend.subscribe_events();
+
+        let overview = backend.remove_umu().await.expect("remove umu");
+        assert!(!paths.umu_bin.exists());
+        assert!(!paths.umu_version_file.exists());
+        assert!(!overview.status.umu_installed);
+        assert!(!overview.status.is_ready);
+        assert!(overview
+            .status
+            .missing_requirements
+            .iter()
+            .any(|m| m == "umu-run"));
+        assert!(
+            paths.steamrt_dir(SteamRtVariant::SteamRt4).exists(),
+            "steamrt4 must remain intact"
+        );
+        assert!(
+            paths.compat_dir.join("GE-Proton9-25").exists(),
+            "proton dir must remain intact"
+        );
+
+        let mut saw_update = false;
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev, BackendEvent::LocalRuntimeUpdated(_)) {
+                saw_update = true;
+            }
+        }
+        assert!(saw_update, "must emit LocalRuntimeUpdated event");
     }
 
     #[tokio::test]

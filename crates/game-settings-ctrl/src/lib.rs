@@ -9,7 +9,7 @@ use dolphin_domain::{
     UninstallOptions, WuwaQualityTier, normalize_shader_cache_size_gb,
 };
 
-/// Complete canonical list of visible Linux GameSettings tabs.
+/// Complete canonical list of visible Linux GameSettings tabs for catalog games.
 pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
     GameSettingTab::Overview,
     GameSettingTab::Launch,
@@ -20,12 +20,36 @@ pub const GAME_SETTING_TABS: [GameSettingTab; 7] = [
     GameSettingTab::Uninstall,
 ];
 
+/// Complete canonical list of visible Linux GameSettings tabs for local `.exe` games.
+pub const GAME_SETTING_TABS_LOCAL: [GameSettingTab; 8] = [
+    GameSettingTab::Overview,
+    GameSettingTab::Launch,
+    GameSettingTab::Compat,
+    GameSettingTab::LocalRuntime,
+    GameSettingTab::Shader,
+    GameSettingTab::Manage,
+    GameSettingTab::Appearance,
+    GameSettingTab::Uninstall,
+];
+
+/// Returns the ordered GameSettings tabs for a catalog or local game.
+///
+/// Catalog games never include [`GameSettingTab::LocalRuntime`].
+pub fn game_setting_tabs_for(is_local_game: bool) -> &'static [GameSettingTab] {
+    if is_local_game {
+        &GAME_SETTING_TABS_LOCAL
+    } else {
+        &GAME_SETTING_TABS
+    }
+}
+
 /// Returns the display label for a [`GameSettingTab`].
 pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
     match tab {
         GameSettingTab::Overview => "Overview",
         GameSettingTab::Launch => "Launch",
         GameSettingTab::Compat => "Compatibility",
+        GameSettingTab::LocalRuntime => "Local Runtime",
         GameSettingTab::Shader => "Shader",
         GameSettingTab::Manage => "Manage",
         GameSettingTab::Appearance => "Appearance",
@@ -35,7 +59,14 @@ pub fn game_setting_tab_label(tab: GameSettingTab) -> &'static str {
 
 /// Computes the next tab index under Left / Right arrow wrapping.
 pub fn next_tab_index(current_idx: usize, reverse: bool) -> usize {
-    let len = GAME_SETTING_TABS.len();
+    next_tab_index_for(current_idx, reverse, GAME_SETTING_TABS.len())
+}
+
+/// Computes the next tab index under Left / Right arrow wrapping for an arbitrary tab count.
+pub fn next_tab_index_for(current_idx: usize, reverse: bool, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
     let idx = current_idx % len;
     if reverse {
         if idx == 0 {
@@ -390,14 +421,17 @@ impl GameSettingsController {
         self.active_tab = tab;
     }
 
-    /// Steps active tab forward or backward with wrap-around.
+    /// Steps active tab forward or backward with wrap-around across catalog tabs.
     pub fn step_tab(&mut self, reverse: bool) -> GameSettingTab {
-        let current_idx = GAME_SETTING_TABS
-            .iter()
-            .position(|&t| t == self.active_tab)
-            .unwrap_or(0);
-        let next_idx = next_tab_index(current_idx, reverse);
-        self.active_tab = GAME_SETTING_TABS[next_idx];
+        self.step_tab_for(reverse, false)
+    }
+
+    /// Steps active tab forward or backward with wrap-around for catalog or local games.
+    pub fn step_tab_for(&mut self, reverse: bool, is_local_game: bool) -> GameSettingTab {
+        let tabs = game_setting_tabs_for(is_local_game);
+        let current_idx = tabs.iter().position(|&t| t == self.active_tab).unwrap_or(0);
+        let next_idx = next_tab_index_for(current_idx, reverse, tabs.len());
+        self.active_tab = tabs[next_idx];
         self.active_tab
     }
 }
@@ -484,6 +518,32 @@ mod tests {
 
         assert_eq!(next_tab_index(0, true), 6);
         assert_eq!(next_tab_index(6, false), 0);
+    }
+
+    #[test]
+    fn game_setting_tabs_for_filters_local_runtime_tab() {
+        let catalog_tabs = game_setting_tabs_for(false);
+        assert_eq!(catalog_tabs.len(), 7);
+        assert!(!catalog_tabs.contains(&GameSettingTab::LocalRuntime));
+
+        let local_tabs = game_setting_tabs_for(true);
+        assert_eq!(local_tabs.len(), 8);
+        assert!(local_tabs.contains(&GameSettingTab::LocalRuntime));
+        assert_eq!(local_tabs[0], GameSettingTab::Overview);
+        assert_eq!(local_tabs[2], GameSettingTab::Compat);
+        assert_eq!(local_tabs[3], GameSettingTab::LocalRuntime);
+        assert_eq!(
+            game_setting_tab_label(GameSettingTab::LocalRuntime),
+            "Local Runtime"
+        );
+
+        let mut ctrl = GameSettingsController::default();
+        ctrl.active_tab = GameSettingTab::Compat;
+        assert_eq!(ctrl.step_tab_for(false, false), GameSettingTab::Shader);
+
+        ctrl.active_tab = GameSettingTab::Compat;
+        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::LocalRuntime);
+        assert_eq!(ctrl.step_tab_for(false, true), GameSettingTab::Shader);
     }
 
     #[test]

@@ -238,6 +238,11 @@ pub trait LauncherBackend: Send + Sync {
             "Local runtime not supported by this backend".into(),
         ))))
     }
+    fn remove_umu(&self) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Validation(
+            "Local runtime not supported by this backend".into(),
+        ))))
+    }
     fn install_or_update_steamrt(
         &self,
         _variant: SteamRtVariant,

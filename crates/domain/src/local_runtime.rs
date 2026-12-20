@@ -302,6 +302,7 @@ pub struct ReleaseCatalogState {
 /// Current local disk probe status and readiness calculation for local game execution.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalRuntimeStatus {
+    pub runtime_dir: String,
     pub has_python3: bool,
     pub umu_installed: bool,
     pub umu_version: Option<String>,
@@ -318,6 +319,31 @@ pub struct LocalRuntimeStatus {
 }
 
 impl LocalRuntimeStatus {
+    /// Returns `true` when `umu-run` is installed and a newer/different latest version is known,
+    /// comparing trimmed versions with an optional leading `'v'`/`'V'` stripped.
+    pub fn is_umu_outdated(&self) -> bool {
+        if !self.umu_installed {
+            return false;
+        }
+        let Some(installed) = self
+            .umu_version
+            .as_deref()
+            .map(normalize_version_tag)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        let Some(latest) = self
+            .umu_latest_version
+            .as_deref()
+            .map(normalize_version_tag)
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        installed != latest
+    }
+
     /// Recomputes `missing_requirements` and `is_ready` from core component flags.
     ///
     /// Optional components (`anticheat_installed`, `voices_installed`) never block readiness.
@@ -348,6 +374,15 @@ pub struct LocalRuntimeOverview {
     pub releases: BTreeMap<ProtonVariant, ReleaseCatalogState>,
     pub umu_refresh_in_secs: u64,
     pub components_refresh_in_secs: u64,
+}
+
+fn normalize_version_tag(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed)
+        .trim()
 }
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
@@ -489,5 +524,43 @@ mod tests {
         // Optional components do not block readiness
         assert!(!status.anticheat_installed);
         assert!(!status.voices_installed);
+    }
+
+    #[test]
+    fn is_umu_outdated_normalizes_version_prefix_and_whitespace() {
+        let mut status = LocalRuntimeStatus {
+            umu_installed: true,
+            umu_version: Some("1.4.4".into()),
+            umu_latest_version: Some("1.4.4".into()),
+            ..Default::default()
+        };
+        assert!(!status.is_umu_outdated());
+
+        status.umu_version = Some(" v1.4.4 ".into());
+        status.umu_latest_version = Some("1.4.4".into());
+        assert!(!status.is_umu_outdated());
+
+        status.umu_version = Some("1.4.4".into());
+        status.umu_latest_version = Some("V1.4.4".into());
+        assert!(!status.is_umu_outdated());
+
+        status.umu_version = Some("1.4.3".into());
+        status.umu_latest_version = Some("v1.4.4".into());
+        assert!(status.is_umu_outdated());
+
+        status.umu_latest_version = None;
+        assert!(!status.is_umu_outdated());
+
+        status.umu_latest_version = Some("   ".into());
+        assert!(!status.is_umu_outdated());
+
+        status.umu_version = Some("".into());
+        status.umu_latest_version = Some("1.4.4".into());
+        assert!(!status.is_umu_outdated());
+
+        status.umu_installed = false;
+        status.umu_version = Some("1.4.3".into());
+        status.umu_latest_version = Some("1.4.4".into());
+        assert!(!status.is_umu_outdated());
     }
 }

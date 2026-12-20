@@ -35,6 +35,7 @@ pub enum GameSettingTab {
     #[default]
     Launch,
     Compat,
+    LocalRuntime,
     Shader,
     Manage,
     Appearance,

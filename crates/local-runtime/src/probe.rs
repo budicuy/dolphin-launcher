@@ -154,6 +154,7 @@ pub(crate) fn probe_local_runtime_with_path(
     };
 
     let mut status = LocalRuntimeStatus {
+        runtime_dir: paths.root.to_string_lossy().to_string(),
         has_python3,
         umu_installed,
         umu_version,
@@ -268,6 +269,7 @@ mod tests {
         assert!(status.is_ready);
         assert!(status.missing_requirements.is_empty());
         assert!(status.total_size_bytes > 0);
+        assert_eq!(status.runtime_dir, paths.root.to_string_lossy().as_ref());
     }
 
     #[test]

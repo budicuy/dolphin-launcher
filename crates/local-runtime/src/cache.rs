@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub const RELEASE_CACHE_TTL_SECS: u64 = 15 * 60;
 
 /// Maximum number of remote releases retained per Proton variant.
-pub const MAX_PROTON_RELEASES: usize = 20;
+pub const MAX_PROTON_RELEASES: usize = 8;
 
 const USER_AGENT: &str = concat!("dolphin-launcher/", env!("CARGO_PKG_VERSION"));
 const REQUEST_TIMEOUT_SECS: u64 = 15;
@@ -671,7 +671,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cache_obeys_15_min_ttl_caps_at_20_and_sends_no_auth_header() {
+    async fn cache_obeys_15_min_ttl_caps_at_8_and_sends_no_auth_header() {
+        assert_eq!(MAX_PROTON_RELEASES, 8);
         let (url, hits, seen) = spawn_mock_server(200, vec![], sample_proton_releases(25)).await;
         let http = reqwest::Client::new();
         let tmp = tempfile::tempdir().unwrap();
@@ -679,7 +680,7 @@ mod tests {
         let first =
             fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&url)).await;
         assert_eq!(hits.load(Ordering::SeqCst), 1);
-        assert_eq!(first.entries.len(), MAX_PROTON_RELEASES);
+        assert_eq!(first.entries.len(), 8);
         assert!(!first.is_stale);
         assert!(first.error_notice.is_none());
         assert!(

@@ -775,6 +775,12 @@ impl LauncherBackend for LinuxBackend {
         self.install_or_update_umu_impl()
     }
 
+    fn remove_umu(
+        &self,
+    ) -> BackendFuture<Result<dolphin_domain::LocalRuntimeOverview, BackendError>> {
+        self.remove_umu_impl()
+    }
+
     fn install_or_update_steamrt(
         &self,
         variant: dolphin_domain::SteamRtVariant,
