@@ -7,7 +7,8 @@ use dolphin_app_state::{LibraryState, QueueState, SessionState};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::{
     ActivePopup, BackendEvent, GameSettingTab, InstallCard, InstallSettings, InstalledProtonInfo,
-    LocalRuntimeOverview, LocalRuntimeStatus, ProtonVariant,
+    LocalRuntimeOpState, LocalRuntimeOverview, LocalRuntimeStatus, ProtonVariant,
+    ReleaseCatalogState, RemoteReleaseInfo,
 };
 use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui::assets::DolphinAssetSource;
@@ -17,6 +18,10 @@ use dolphin_ui::entities::{
 };
 use dolphin_ui::gamepad::GamepadInputMode;
 use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory, SettingsFocusZone};
+use dolphin_ui::popups::local_runtime_required::{
+    WIZARD_MAX_PROTON_RELEASES, WizardStep, can_advance_from, initial_step_for_status,
+    is_step_complete, is_step_unlocked, visible_proton_releases,
+};
 use dolphin_ui::popups::{
     GameSettingsModal, LocalRuntimeRequiredModal, open_add_local_game_or_gate,
 };
@@ -65,8 +70,21 @@ fn incomplete_overview() -> LocalRuntimeOverview {
     }
 }
 
+fn mock_proton_releases(count: usize) -> Vec<RemoteReleaseInfo> {
+    (0..count)
+        .map(|i| RemoteReleaseInfo {
+            tag_name: format!("GE-Proton11-{count}-{i}"),
+            display_name: format!("GE-Proton11-{i}"),
+            asset_name: format!("GE-Proton11-{i}.tar.gz"),
+            download_url: format!("https://example.invalid/ge-{i}.tar.gz"),
+            size_bytes: 500_000_000 + (i as u64) * 1_000_000,
+            published_at: "2026-12-20T00:00:00Z".to_string(),
+        })
+        .collect()
+}
+
 #[test]
-fn add_local_game_opens_required_modal_when_runtime_not_ready_and_redirects_to_settings() {
+fn add_local_game_opens_wizard_when_not_ready_and_add_modal_when_ready() {
     gpui_platform::headless()
         .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
@@ -83,42 +101,8 @@ fn add_local_game_opens_required_modal_when_runtime_not_ready_and_redirects_to_s
 
                     open_add_local_game_or_gate(&nav, &session, cx);
                     assert_eq!(nav.read(cx).popup, ActivePopup::LocalRuntimeRequired);
-                    assert!(!nav.update(cx, |n, _| n.take_open_local_game_settings()));
 
-                    let modal = cx.new(|cx| {
-                        LocalRuntimeRequiredModal::new(nav.clone(), session.clone(), cx)
-                    });
-                    modal.update(cx, |m, cx| {
-                        m.go_to_setup(cx);
-                    });
-
-                    assert_eq!(nav.read(cx).popup, ActivePopup::None);
-                    assert!(nav.update(cx, |n, _| n.take_open_local_game_settings()));
-                    // Flag must be one-shot.
-                    assert!(!nav.update(cx, |n, _| n.take_open_local_game_settings()));
-                    cx.quit();
-                });
-            })
-            .detach();
-        });
-}
-
-#[test]
-fn add_local_game_opens_add_modal_when_runtime_ready() {
-    gpui_platform::headless()
-        .with_assets(DolphinAssetSource)
-        .with_quit_mode(QuitMode::Explicit)
-        .run(|cx: &mut App| {
-            cx.spawn(async move |cx| {
-                cx.update(|cx| {
-                    cx.set_global(DesignTokens::default());
-                    let nav = cx.new(|_| NavigationEntity::new());
-                    let session = cx.new(|_| {
-                        let mut s = SessionEntity::new();
-                        s.set_local_runtime(ready_overview());
-                        s
-                    });
-
+                    session.update(cx, |s, _| s.set_local_runtime(ready_overview()));
                     open_add_local_game_or_gate(&nav, &session, cx);
                     assert_eq!(nav.read(cx).popup, ActivePopup::AddLocalGame);
                     cx.quit();
@@ -129,7 +113,73 @@ fn add_local_game_opens_add_modal_when_runtime_ready() {
 }
 
 #[test]
-fn gamepad_back_closes_local_runtime_required_modal() {
+fn wizard_opens_on_first_incomplete_step_and_gates_progression() {
+    let mut status = LocalRuntimeStatus {
+        runtime_dir: "/tmp/dolphin-local-rt".to_string(),
+        has_python3: true,
+        umu_installed: false,
+        steamrt4_installed: false,
+        steamrt3_installed: false,
+        installed_protons: Vec::new(),
+        ..Default::default()
+    };
+    status.recompute_readiness();
+    assert_eq!(initial_step_for_status(&status), WizardStep::Bridge);
+    assert!(!can_advance_from(WizardStep::Bridge, &status));
+    assert!(!is_step_unlocked(WizardStep::SteamRt, &status));
+
+    // After installing umu-run, Step 2 unlocks and becomes initial step.
+    status.umu_installed = true;
+    status.umu_version = Some("1.4.4-patch".to_string());
+    status.recompute_readiness();
+    assert!(is_step_complete(WizardStep::Bridge, &status));
+    assert_eq!(initial_step_for_status(&status), WizardStep::SteamRt);
+    assert!(is_step_unlocked(WizardStep::SteamRt, &status));
+    assert!(!is_step_unlocked(WizardStep::Proton, &status));
+
+    // Either steamrt4 OR steamrt3 unlocks Step 3 (Proton).
+    status.steamrt3_installed = true;
+    status.recompute_readiness();
+    assert!(is_step_complete(WizardStep::SteamRt, &status));
+    assert_eq!(initial_step_for_status(&status), WizardStep::Proton);
+    assert!(is_step_unlocked(WizardStep::Proton, &status));
+    assert!(!is_step_unlocked(WizardStep::Addons, &status));
+
+    // Installing at least 1 Proton unlocks Step 4 (Add-ons) and marks runtime ready.
+    status.installed_protons.push(InstalledProtonInfo {
+        folder_name: "GE-Proton11-3".to_string(),
+        variant: Some(ProtonVariant::Ge),
+        version: Some("GE-Proton11-3".to_string()),
+        path: "/tmp/dolphin-local-rt/Steam/compatibilitytools.d/GE-Proton11-3".to_string(),
+        size_bytes: 507_900_000,
+    });
+    status.recompute_readiness();
+    assert!(status.is_ready);
+    assert!(is_step_complete(WizardStep::Proton, &status));
+    assert!(is_step_unlocked(WizardStep::Addons, &status));
+    assert_eq!(initial_step_for_status(&status), WizardStep::Addons);
+    assert!(can_advance_from(WizardStep::Addons, &status));
+}
+
+#[test]
+fn wizard_proton_releases_capped_at_8_and_no_refresh_source_refs() {
+    let entries = mock_proton_releases(15);
+    let visible = visible_proton_releases(&entries);
+    assert_eq!(WIZARD_MAX_PROTON_RELEASES, 8);
+    assert_eq!(visible.len(), 8);
+
+    // Ensure the wizard source contains zero Refresh buttons or cooldown UI references.
+    let src = include_str!("../src/popups/local_runtime_required.rs");
+    assert!(!src.contains("action_refresh"));
+    assert!(!src.contains("refresh_cooldown"));
+    assert!(!src.contains("refresh_local_runtime_releases"));
+    assert!(!src.contains("next_refresh_in_secs"));
+    assert!(!src.contains("umu_refresh_in_secs"));
+    assert!(!src.contains("components_refresh_in_secs"));
+}
+
+#[test]
+fn wizard_renders_all_4_steps_handles_update_badge_and_transitions_to_add_local_game() {
     gpui_platform::headless()
         .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
@@ -137,50 +187,169 @@ fn gamepad_back_closes_local_runtime_required_modal() {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
                     cx.set_global(DesignTokens::default());
+                    let backend = Arc::new(common::StubBackend::new());
                     let nav = cx.new(|_| {
                         let mut n = NavigationEntity::new();
                         n.open_popup(ActivePopup::LocalRuntimeRequired);
                         n
                     });
+
+                    // Start at Step 1 with up-to-date umu-run (must hide Update button).
+                    let mut overview = ready_overview();
+                    overview.status.runtime_dir = "/tmp/dolphin-test-runtime".to_string();
+                    overview.status.umu_version = Some("v1.4.4-patch".to_string());
+                    overview.status.umu_latest_version = Some("1.4.4-patch".to_string());
+                    overview.status.steamrt4_installed = false;
+                    overview.status.steamrt3_installed = true;
+                    overview.status.anticheat_installed = false;
+                    overview.status.voices_installed = false;
+                    overview.status.recompute_readiness();
+                    overview.releases.insert(
+                        ProtonVariant::Ge,
+                        ReleaseCatalogState {
+                            entries: mock_proton_releases(12),
+                            ..Default::default()
+                        },
+                    );
+                    overview.op_state = LocalRuntimeOpState::Downloading {
+                        target: "steamrt4".to_string(),
+                        downloaded_bytes: 62,
+                        total_bytes: Some(100),
+                        message: "Downloading steamrt4...".to_string(),
+                    };
+
                     let session = cx.new(|_| {
                         let mut s = SessionEntity::new();
-                        s.set_local_runtime(incomplete_overview());
+                        s.set_local_runtime(overview.clone());
                         s
                     });
 
-                    let nav_for_win = nav.clone();
-                    let session_for_win = session.clone();
+                    let nav_w = nav.clone();
+                    let session_w = session.clone();
+                    let backend_w = Arc::clone(&backend);
                     let window = cx
-                        .open_window(WindowOptions::default(), move |_window, cx| {
+                        .open_window(test_window_options(), move |_, cx| {
                             cx.new(|cx| {
-                                LocalRuntimeRequiredModal::new(nav_for_win, session_for_win, cx)
+                                LocalRuntimeRequiredModal::new(backend_w, nav_w, session_w, cx)
                             })
                         })
                         .expect("open LocalRuntimeRequiredModal window");
 
                     window
                         .update(cx, |modal, window, cx| {
+                            // Step 1: Bridge — up to date hides Update button.
+                            assert!(modal.set_step(WizardStep::Bridge, cx));
+                            assert!(!modal.has_umu_update_action(cx));
+                            let _ = modal.render(window, cx);
+
+                            // When outdated, Update action appears.
+                            session.update(cx, |s, _| {
+                                s.local_runtime.status.umu_version = Some("1.4.3".to_string());
+                            });
+                            assert!(modal.has_umu_update_action(cx));
+                            let _ = modal.render(window, cx);
+
+                            // Step 2: SteamRT (both steamrt4 and steamrt3).
+                            assert!(modal.set_step(WizardStep::SteamRt, cx));
+                            assert!(modal.can_advance(cx)); // steamrt3 is installed
+                            let _ = modal.render(window, cx);
+
+                            // Step 3: Proton (4 full-width tabs, max 8 releases).
+                            assert!(modal.set_step(WizardStep::Proton, cx));
+                            assert_eq!(modal.visible_releases_for_active_variant(cx).len(), 8);
+                            modal.select_proton_variant(ProtonVariant::CachyOs, cx);
+                            assert_eq!(modal.selected_proton_variant(), ProtonVariant::CachyOs);
+                            modal.select_proton_variant(ProtonVariant::Ge, cx);
+                            let _ = modal.render(window, cx);
+
+                            // Step 4: Add-ons — Skip label when add-ons not both installed.
+                            assert!(modal.set_step(WizardStep::Addons, cx));
+                            assert!(!modal.is_primary_finish_label(cx));
+                            let _ = modal.render(window, cx);
+
+                            // Both add-ons installed -> Finish label.
+                            session.update(cx, |s, _| {
+                                s.local_runtime.status.anticheat_installed = true;
+                                s.local_runtime.status.voices_installed = true;
+                            });
+                            assert!(modal.is_primary_finish_label(cx));
+                            let _ = modal.render(window, cx);
+
+                            // Primary action transitions straight to ActivePopup::AddLocalGame.
+                            assert!(modal.next_step(cx));
+                        })
+                        .expect("window update wizard steps");
+
+                    assert_eq!(nav.read(cx).popup, ActivePopup::AddLocalGame);
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn gamepad_back_steps_back_then_closes_wizard_modal() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let nav = cx.new(|_| {
+                        let mut n = NavigationEntity::new();
+                        n.open_popup(ActivePopup::LocalRuntimeRequired);
+                        n
+                    });
+                    let mut partial = incomplete_overview();
+                    partial.status.umu_installed = true;
+                    partial.status.recompute_readiness();
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(partial);
+                        s
+                    });
+
+                    let nav_for_win = nav.clone();
+                    let session_for_win = session.clone();
+                    let window = cx
+                        .open_window(test_window_options(), move |_window, cx| {
+                            cx.new(|cx| {
+                                LocalRuntimeRequiredModal::new(
+                                    backend,
+                                    nav_for_win,
+                                    session_for_win,
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("open LocalRuntimeRequiredModal window");
+
+                    window
+                        .update(cx, |modal, window, cx| {
+                            // Opens on Step 2 (SteamRT) because Bridge is complete.
+                            assert_eq!(modal.active_step(), WizardStep::SteamRt);
                             modal.focus_initial(window, cx);
-                            let handled =
-                                modal.handle_gamepad_command(GamepadCommand::Back, window, cx);
-                            assert!(handled);
+
+                            // First Back goes from Step 2 -> Step 1 without closing modal.
+                            assert!(modal.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                            assert_eq!(modal.active_step(), WizardStep::Bridge);
+                            assert_eq!(nav.read(cx).popup, ActivePopup::LocalRuntimeRequired);
+
+                            // Confirm on Step 1 advances back to Step 2.
+                            assert!(
+                                modal.handle_gamepad_command(GamepadCommand::Confirm, window, cx)
+                            );
+                            assert_eq!(modal.active_step(), WizardStep::SteamRt);
+
+                            // Back twice closes the modal cleanly.
+                            assert!(modal.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                            assert!(modal.handle_gamepad_command(GamepadCommand::Back, window, cx));
                         })
                         .expect("window update back");
                     assert_eq!(nav.read(cx).popup, ActivePopup::None);
-
-                    // Confirm triggers redirect to Setup Local Game settings when focused on primary button.
-                    nav.update(cx, |n, _| n.open_popup(ActivePopup::LocalRuntimeRequired));
-                    window
-                        .update(cx, |modal, window, cx| {
-                            modal.focus_initial(window, cx);
-                            let handled =
-                                modal.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
-                            assert!(handled);
-                        })
-                        .expect("window update confirm");
-
-                    assert_eq!(nav.read(cx).popup, ActivePopup::None);
-                    assert!(nav.update(cx, |n, _| n.take_open_local_game_settings()));
                     cx.quit();
                 });
             })

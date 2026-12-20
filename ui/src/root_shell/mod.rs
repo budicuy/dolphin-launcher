@@ -316,8 +316,14 @@ impl RootShell {
             )
         });
 
-        let local_runtime_required_modal =
-            cx.new(|cx| LocalRuntimeRequiredModal::new(navigation.clone(), session.clone(), cx));
+        let local_runtime_required_modal = cx.new(|cx| {
+            LocalRuntimeRequiredModal::new(
+                Arc::clone(&backend),
+                navigation.clone(),
+                session.clone(),
+                cx,
+            )
+        });
 
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
