@@ -431,6 +431,7 @@ pub enum SettingsRow {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    LocalGameGuidePreview,
     LocalGameCopyPath,
     LocalGameOpenFolder,
     LocalGameCancelOp,
@@ -548,6 +549,7 @@ pub struct SettingsPanel {
     expanded_hud_changelog: Option<String>,
     expanded_launcher_changelog: Option<String>,
     hud_preview_lightbox_open: bool,
+    local_game_guide_lightbox_open: bool,
     system_info_copied: bool,
 }
 
@@ -843,6 +845,7 @@ impl SettingsPanel {
             expanded_hud_changelog: None,
             expanded_launcher_changelog: None,
             hud_preview_lightbox_open: false,
+            local_game_guide_lightbox_open: false,
             system_info_copied: false,
         }
     }
@@ -912,6 +915,7 @@ impl SettingsPanel {
     /// Returns `true` when `Back` (`B` / `Esc`) should be captured by the panel rather than closing the drawer.
     pub fn is_capturing_back(&self, cx: &App) -> bool {
         self.hud_preview_lightbox_open
+            || self.local_game_guide_lightbox_open
             || self.is_editing_text()
             || self.language_dropdown.read(cx).is_open()
             || self.local_game_default_proton_dropdown.read(cx).is_open()
@@ -942,6 +946,27 @@ impl SettingsPanel {
     pub fn close_hud_preview_lightbox(&mut self, cx: &mut Context<Self>) {
         if self.hud_preview_lightbox_open {
             self.hud_preview_lightbox_open = false;
+            cx.notify();
+        }
+    }
+
+    /// Returns `true` when the Local Game guide preview lightbox is open.
+    pub fn is_local_game_guide_lightbox_open(&self) -> bool {
+        self.local_game_guide_lightbox_open
+    }
+
+    /// Opens the frameless Local Game guide preview lightbox.
+    pub fn open_local_game_guide_lightbox(&mut self, cx: &mut Context<Self>) {
+        if !self.local_game_guide_lightbox_open {
+            self.local_game_guide_lightbox_open = true;
+            cx.notify();
+        }
+    }
+
+    /// Closes the frameless Local Game guide preview lightbox.
+    pub fn close_local_game_guide_lightbox(&mut self, cx: &mut Context<Self>) {
+        if self.local_game_guide_lightbox_open {
+            self.local_game_guide_lightbox_open = false;
             cx.notify();
         }
     }
@@ -988,6 +1013,7 @@ impl SettingsPanel {
         self.focused_row = None;
         self.inline_prompt_choice = 0;
         self.hud_preview_lightbox_open = false;
+        self.local_game_guide_lightbox_open = false;
         self.pending_scroll_to_focus = false;
         self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
         self.local_game_default_proton_dropdown
@@ -1038,6 +1064,7 @@ impl SettingsPanel {
         self.focused_row = None;
         self.inline_prompt_choice = 0;
         self.hud_preview_lightbox_open = false;
+        self.local_game_guide_lightbox_open = false;
         self.pending_scroll_to_focus = false;
         self.language_dropdown.update(cx, |dd, cx| dd.close(cx));
         self.local_game_default_proton_dropdown
@@ -1260,6 +1287,12 @@ impl SettingsPanel {
         if self.hud_preview_lightbox_open {
             if matches!(cmd, GamepadCommand::Back | GamepadCommand::Confirm) {
                 self.close_hud_preview_lightbox(cx);
+            }
+            return true;
+        }
+        if self.local_game_guide_lightbox_open {
+            if matches!(cmd, GamepadCommand::Back | GamepadCommand::Confirm) {
+                self.close_local_game_guide_lightbox(cx);
             }
             return true;
         }
@@ -1942,7 +1975,8 @@ impl SettingsPanel {
             SettingsRow::AboutDolphinHud => {
                 self.open_external_url_via_backend(ABOUT_HUD_REPO_URL, cx);
             }
-            local_row @ (SettingsRow::LocalGameCopyPath
+            local_row @ (SettingsRow::LocalGameGuidePreview
+            | SettingsRow::LocalGameCopyPath
             | SettingsRow::LocalGameOpenFolder
             | SettingsRow::LocalGameCancelOp
             | SettingsRow::LocalGameUmuAction

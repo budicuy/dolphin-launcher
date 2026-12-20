@@ -230,12 +230,44 @@ impl GlobalHud {
             .update(cx, |p, cx| p.focus_local_game(cx));
     }
 
-    /// Returns `true` when any Dolphin HUD preview lightbox is currently open.
+    /// Returns `true` when any preview lightbox (Dolphin HUD or Local Game Guide) is currently open.
     pub fn is_hud_preview_lightbox_open(&self, cx: &gpui::App) -> bool {
         self.hud_preview_lightbox_open
             || ((self.active_drawer == Some(GlobalDrawer::Settings)
                 || self.closing_drawer == Some(GlobalDrawer::Settings))
-                && self.settings_panel.read(cx).is_hud_preview_lightbox_open())
+                && (self.settings_panel.read(cx).is_hud_preview_lightbox_open()
+                    || self
+                        .settings_panel
+                        .read(cx)
+                        .is_local_game_guide_lightbox_open()))
+    }
+
+    /// Returns `(title, image_path)` for the active preview lightbox, if any.
+    pub fn active_preview_lightbox(&self, cx: &gpui::App) -> Option<(String, &'static str)> {
+        if self.hud_preview_lightbox_open {
+            return Some((
+                format!("Dolphin HUD — {}", cx.tr("settings.hud_overlay_overview")),
+                "previews/dolphin-hud-preview.png",
+            ));
+        }
+        if self.active_drawer == Some(GlobalDrawer::Settings)
+            || self.closing_drawer == Some(GlobalDrawer::Settings)
+        {
+            let panel = self.settings_panel.read(cx);
+            if panel.is_hud_preview_lightbox_open() {
+                return Some((
+                    format!("Dolphin HUD — {}", cx.tr("settings.hud_overlay_overview")),
+                    "previews/dolphin-hud-preview.png",
+                ));
+            }
+            if panel.is_local_game_guide_lightbox_open() {
+                return Some((
+                    cx.tr("local_runtime.guide_overview_title").to_string(),
+                    "previews/local-game-guide.png",
+                ));
+            }
+        }
+        None
     }
 
     /// Opens the frameless full-window Dolphin HUD preview lightbox (usable with or without Settings drawer open).
@@ -246,15 +278,17 @@ impl GlobalHud {
         }
     }
 
-    /// Closes any open Dolphin HUD preview lightbox (both standalone and Settings-initiated).
+    /// Closes any open preview lightbox (Dolphin HUD or Local Game Guide).
     pub fn close_hud_preview_lightbox(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         if self.hud_preview_lightbox_open {
             self.hud_preview_lightbox_open = false;
             changed = true;
         }
-        self.settings_panel
-            .update(cx, |p, cx| p.close_hud_preview_lightbox(cx));
+        self.settings_panel.update(cx, |p, cx| {
+            p.close_hud_preview_lightbox(cx);
+            p.close_local_game_guide_lightbox(cx);
+        });
         if changed {
             cx.notify();
         }
@@ -653,14 +687,16 @@ impl Render for GlobalHud {
     }
 }
 
-/// Renders the blurred Dolphin HUD preview lightbox above drawers and modals while keeping
+/// Renders the blurred preview lightbox above drawers and modals while keeping
 /// the bottom navigation guide bar visible (`bottom_inset`).
-pub fn render_hud_preview_lightbox(
+pub fn render_image_preview_lightbox(
+    title: impl Into<gpui::SharedString>,
+    image_path: &'static str,
     bottom_inset: Pixels,
     on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
     t: &DesignTokens,
-    cx: &App,
 ) -> gpui::AnyElement {
+    let title = title.into();
     let on_close_backdrop = on_close.clone();
     let on_close_btn = on_close;
     div()
@@ -715,10 +751,7 @@ pub fn render_hud_preview_lightbox(
                                 .text_size(t.typography.sm())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.colors.text_primary)
-                                .child(format!(
-                                    "Dolphin HUD — {}",
-                                    cx.tr("settings.hud_overlay_overview")
-                                )),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -760,7 +793,7 @@ pub fn render_hud_preview_lightbox(
                         .border_color(t.colors.border_subtle)
                         .overflow_hidden()
                         .child(
-                            gpui::img("previews/dolphin-hud-preview.png")
+                            gpui::img(image_path)
                                 .size_full()
                                 .rounded(t.radius.md)
                                 .object_fit(gpui::ObjectFit::Contain),
@@ -768,6 +801,23 @@ pub fn render_hud_preview_lightbox(
                 ),
         )
         .into_any_element()
+}
+
+/// Renders the blurred Dolphin HUD preview lightbox above drawers and modals while keeping
+/// the bottom navigation guide bar visible (`bottom_inset`).
+pub fn render_hud_preview_lightbox(
+    bottom_inset: Pixels,
+    on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
+    t: &DesignTokens,
+    cx: &App,
+) -> gpui::AnyElement {
+    render_image_preview_lightbox(
+        format!("Dolphin HUD — {}", cx.tr("settings.hud_overlay_overview")),
+        "previews/dolphin-hud-preview.png",
+        bottom_inset,
+        on_close,
+        t,
+    )
 }
 
 #[cfg(test)]

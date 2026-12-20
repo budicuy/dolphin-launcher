@@ -26,7 +26,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, ElementId,
     Entity, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, relative, svg,
+    StatefulInteractiveElement, Styled, StyledImage, WeakEntity, Window, div, relative, svg,
 };
 
 use crate::gamepad::{focus_glow_shadow, record_focus_bounds};
@@ -908,6 +908,7 @@ impl SettingsPanel {
         let steamrt_ready_deps = status.has_python3 && status.umu_installed;
 
         let mut rows = Vec::new();
+        rows.push(SettingsRow::LocalGameGuidePreview);
         if !status.runtime_dir.trim().is_empty() {
             rows.push(SettingsRow::LocalGameCopyPath);
         }
@@ -1008,6 +1009,9 @@ impl SettingsPanel {
         self.focused_row = Some(row.clone());
         let backend = Arc::clone(&self.backend);
         match row {
+            SettingsRow::LocalGameGuidePreview => {
+                self.open_local_game_guide_lightbox(cx);
+            }
             SettingsRow::LocalGameCopyPath => {
                 self.copy_local_runtime_path(cx);
             }
@@ -2827,6 +2831,100 @@ impl SettingsPanel {
         let status = &overview.status;
 
         let mut items: Vec<AnyElement> = Vec::new();
+
+        // 0. Beta / Experimental Feature Banner (matching Dolphin HUD style)
+        items.push(
+            div()
+                .id("gp_set_local_game_beta_banner")
+                .w_full()
+                .p(t.scale.space_md())
+                .bg(t.colors.bg_surface)
+                .border_1()
+                .border_color(t.colors.warning)
+                .rounded(t.radius.md)
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs())
+                .child(
+                    div()
+                        .text_size(t.typography.sm())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.warning)
+                        .child(cx.tr("local_runtime.beta_badge")),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_secondary)
+                        .child(cx.tr("local_runtime.beta_notice")),
+                )
+                .into_any_element(),
+        );
+
+        // 0b. Guide Overview Preview Card (clickable + keyboard/gamepad focusable -> lightbox)
+        items.push(
+            self.row_container(
+                "gp_set_row_local_game_guide",
+                SettingsRow::LocalGameGuidePreview,
+                cx,
+                t,
+            )
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(cx.tr("local_runtime.guide_overview_title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child(cx.tr("settings.hud_preview_hint")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("gp_set_local_game_guide_thumb")
+                    .w_full()
+                    .h(t.scale.pixels(220.0))
+                    .rounded(t.radius.sm)
+                    .bg(t.colors.bg_surface_elevated)
+                    .border_1()
+                    .border_color(t.colors.border_subtle)
+                    .hover(|s| s.border_color(t.colors.accent_primary))
+                    .overflow_hidden()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_local_game_guide_lightbox(cx);
+                    }))
+                    .child(
+                        gpui::img("previews/local-game-guide.png")
+                            .size_full()
+                            .rounded(t.radius.sm)
+                            .object_fit(gpui::ObjectFit::Contain),
+                    ),
+            )
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(cx.tr("local_runtime.guide_overview_hint")),
+            )
+            .into_any_element(),
+        );
 
         // 1. Location bar (status badge + visible monospaced path w/ tooltip + Copy Path + Open Folder)
         items.push(self.render_location_bar(&overview, t, cx));
