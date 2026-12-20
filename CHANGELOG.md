@@ -6,6 +6,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Local Game Runtime (Experimental):** Added an isolated runtime manager so you can add and play your own Windows (`.exe`) games directly from Dolphin Launcher without affecting catalog games.
+- **Step-by-step Local Game Setup Wizard:** Guided first-time setup when adding a local game, complete with download progress bars, version badges, and optional anti-cheat and voice add-ons.
+- **Configure Local Game (`Settings → Configure Local Game`):** Manage Proton builds (GE-Proton, Proton-CachyOS, DW-Proton, Proton-Wineland), Steam Linux Runtime (`steamrt4` / `steamrt3`), optional add-ons, defaults, repair, and uninstall from one screen, including an illustrated setup guide.
+- **Per-game Local Runtime tab:** Dedicated **LOCAL RUNTIME** tab in Game Settings for local games to pick a Proton build, Steam Runtime version, isolated prefix folder, controller preference, 32-bit compatibility, and optional add-ons.
+- **Wayland toggle (`Game Settings → Launch`):** Added an **Enable Wayland** option for both catalog and local games (enabled by default for *Petit Planet* and *Girls' Frontline 2: Exilium* on Wayland sessions).
+
+### Changed
+- **Cleaner local game views & defaults:** Local games now open directly to the **LOCAL RUNTIME** tab, hide the catalog Overview tab, show the Dolphin emblem and setup wallpaper by default when no custom artwork is set, and clearly state that removing a local game leaves your game files untouched.
+- **Clearer experimental notices:** Simplified the **Configure Local Game** and **Dolphin HUD** beta banners into beginner-friendly explanations, with inline `INSERT` and `ALT + INSERT` shortcut badges for Dolphin HUD.
+- **Wider Settings layout & clearer Proton selector:** Widened the Settings drawer to fit translations cleanly and displayed the actual installed Proton name instead of a generic auto label.
+
+### Fixed
+- **Keyboard & controller navigation:** Fixed dropdown selection when opened via keyboard or gamepad, prevented focus loss after closing dropdowns in both Classic and Gamepad modes, and improved directional navigation across Settings tabs and the Setup Wizard.
+- **Prefix safety & uninstall protection:** Protected local game prefixes from accidental removal in Prefix Management, prevented deleting prefixes that are running or shared with another local game, and ensured Proton uninstall always removes the exact build selected.
+
 ## [0.15.2] - 2026-12-20
 
 ### Added
@@ -386,7 +402,12 @@ First public beta release of Dolphin Launcher, a native Linux desktop and gamepa
 - Vulkan-capable GPU
 - Wayland or X11 desktop session
 
-[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/budicuy/dolphin-launcher/compare/v0.15.2...HEAD
+[0.15.2]: https://github.com/budicuy/dolphin-launcher/compare/v0.15.1...v0.15.2
+[0.15.1]: https://github.com/budicuy/dolphin-launcher/compare/v0.15.0...v0.15.1
+[0.15.0]: https://github.com/budicuy/dolphin-launcher/compare/v0.14.0...v0.15.0
+[0.14.0]: https://github.com/budicuy/dolphin-launcher/compare/v0.13.0...v0.14.0
+[0.13.0]: https://github.com/budicuy/dolphin-launcher/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/budicuy/dolphin-launcher/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/budicuy/dolphin-launcher/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/budicuy/dolphin-launcher/compare/v0.9.0...v0.10.0
