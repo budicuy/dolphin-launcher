@@ -415,6 +415,14 @@ impl GamepadShell {
                     this.sync_controller_from_global_hud(cx);
                     cx.notify();
                 }
+                let open_local_game_settings =
+                    nav_entity.update(cx, |nav, _| nav.take_open_local_game_settings());
+                if open_local_game_settings {
+                    this.global_hud
+                        .update(cx, |hud, cx| hud.open_settings_at_local_game(cx));
+                    this.sync_controller_from_global_hud(cx);
+                    cx.notify();
+                }
                 let open_hud_lightbox =
                     nav_entity.update(cx, |nav, _| nav.take_open_hud_preview_lightbox());
                 if open_hud_lightbox {

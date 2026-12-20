@@ -1,19 +1,29 @@
 //! Headless GPUI integration tests for Local Game Runtime prerequisite gating
 //! modal, settings redirect flag, and gamepad navigation.
 
+mod common;
+
 use dolphin_app_state::{LibraryState, QueueState, SessionState};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::{
-    ActivePopup, BackendEvent, InstalledProtonInfo, LocalRuntimeOverview, LocalRuntimeStatus,
-    ProtonVariant,
+    ActivePopup, BackendEvent, GameSettingTab, InstallCard, InstallSettings, InstalledProtonInfo,
+    LocalRuntimeOverview, LocalRuntimeStatus, ProtonVariant,
 };
-use dolphin_gamepad::GamepadCommand;
+use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui::assets::DolphinAssetSource;
 use dolphin_ui::entities::{
-    DispatchTarget, NavigationEntity, SessionEntity, dispatch_backend_event_sync,
+    DispatchTarget, LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity,
+    dispatch_backend_event_sync,
 };
-use dolphin_ui::popups::{LocalRuntimeRequiredModal, open_add_local_game_or_gate};
-use gpui::{App, AppContext, QuitMode, WindowOptions};
+use dolphin_ui::gamepad::GamepadInputMode;
+use dolphin_ui::global_hud::{GlobalDrawer, GlobalHud, SettingsCategory, SettingsFocusZone};
+use dolphin_ui::popups::{
+    GameSettingsModal, LocalRuntimeRequiredModal, open_add_local_game_or_gate,
+};
+use gpui::{
+    App, AppContext, Pixels, QuitMode, Render, WindowBounds, WindowOptions, bounds, point, size,
+};
+use std::sync::Arc;
 
 fn ready_overview() -> LocalRuntimeOverview {
     let mut status = LocalRuntimeStatus {
@@ -195,4 +205,201 @@ fn dispatcher_updates_local_runtime_session_state() {
     assert_eq!(target, DispatchTarget::Session);
     assert_eq!(session.local_runtime, overview);
     assert!(session.local_runtime.status.is_ready);
+}
+
+fn test_window_options() -> WindowOptions {
+    WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds(
+            point(Pixels::ZERO, Pixels::ZERO),
+            size(Pixels::from(1280.0), Pixels::from(720.0)),
+        ))),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn settings_category_local_game_renders_and_handles_redirect() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let library = cx.new(|_| LibraryEntity(LibraryState::default()));
+                    let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(incomplete_overview());
+                        s
+                    });
+                    let nav = cx.new(|_| NavigationEntity::new());
+
+                    let win = cx
+                        .open_window(test_window_options(), move |_, cx| {
+                            cx.new(|cx| GlobalHud::new(backend, library, queue, session, cx))
+                        })
+                        .expect("open GlobalHud window");
+
+                    // Confirm SettingsCategory::LocalGame sits immediately after Proton.
+                    let proton_idx = SettingsCategory::ALL
+                        .iter()
+                        .position(|&c| c == SettingsCategory::Proton)
+                        .expect("Proton category");
+                    let local_idx = SettingsCategory::ALL
+                        .iter()
+                        .position(|&c| c == SettingsCategory::LocalGame)
+                        .expect("LocalGame category");
+                    assert_eq!(local_idx, proton_idx + 1);
+
+                    // Simulate redirect flag consumption -> open_settings_at_local_game.
+                    nav.update(cx, |n, _| n.request_open_local_game_settings());
+                    assert!(nav.update(cx, |n, _| n.take_open_local_game_settings()));
+                    win.update(cx, |hud, window, cx| {
+                        hud.open_settings_at_local_game(cx);
+                        assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
+                        let panel = hud.settings_panel().read(cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::LocalGame);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert!(!panel.focus_rows(cx).is_empty());
+                        let _ = hud.render(window, cx);
+                    })
+                    .expect("update hud");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn settings_category_local_game_gamepad_navigation_works() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let library = cx.new(|_| LibraryEntity(LibraryState::default()));
+                    let queue = cx.new(|_| QueueUiEntity(QueueState::default()));
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ready_overview());
+                        s
+                    });
+
+                    let win = cx
+                        .open_window(test_window_options(), move |_, cx| {
+                            cx.new(|cx| GlobalHud::new(backend, library, queue, session, cx))
+                        })
+                        .expect("open GlobalHud window");
+
+                    win.update(cx, |hud, window, cx| {
+                        hud.open_settings_at_local_game(cx);
+                        let handled_down = hud.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        assert!(handled_down);
+                        let handled_back =
+                            hud.handle_gamepad_command(GamepadCommand::Back, window, cx);
+                        assert!(handled_back);
+                        // Back from Content returns to Rail without closing Settings drawer.
+                        assert_eq!(hud.active_drawer(), Some(GlobalDrawer::Settings));
+                        assert_eq!(
+                            hud.settings_panel().read(cx).active_zone(),
+                            SettingsFocusZone::Rail
+                        );
+                    })
+                    .expect("update hud");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+}
+
+#[test]
+fn game_settings_local_runtime_controls_only_appear_for_local_games() {
+    gpui_platform::headless()
+        .with_assets(DolphinAssetSource)
+        .with_quit_mode(QuitMode::Explicit)
+        .run(|cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    cx.set_global(DesignTokens::default());
+                    cx.set_global(GamepadInputMode::default());
+                    let backend = Arc::new(common::StubBackend::new());
+                    let nav = cx.new(|_| NavigationEntity::new());
+                    let session = cx.new(|_| {
+                        let mut s = SessionEntity::new();
+                        s.set_local_runtime(ready_overview());
+                        s
+                    });
+                    let library = cx.new(|_| {
+                        let mut state = LibraryState::default();
+                        state.installs.push(InstallCard {
+                            id: "catalog-1".to_string(),
+                            game_id: "wuwa".to_string(),
+                            display_name: "Wuthering Waves".to_string(),
+                            icon_path: None,
+                            background_image_path: None,
+                            installed_version: "1.0.0".to_string(),
+                            latest_version: "1.0.0".to_string(),
+                            sort_order: 0,
+                            is_local_game: false,
+                            has_custom_background: false,
+                            last_played_at: None,
+                        });
+                        state.installs.push(InstallCard {
+                            id: "local-1".to_string(),
+                            game_id: "local-mygame".to_string(),
+                            display_name: "My Local Game".to_string(),
+                            icon_path: None,
+                            background_image_path: None,
+                            installed_version: "local".to_string(),
+                            latest_version: "local".to_string(),
+                            sort_order: 1,
+                            is_local_game: true,
+                            has_custom_background: false,
+                            last_played_at: None,
+                        });
+                        state
+                            .settings
+                            .insert("catalog-1".to_string(), InstallSettings::default());
+                        state
+                            .settings
+                            .insert("local-1".to_string(), InstallSettings::default());
+                        LibraryEntity(state)
+                    });
+
+                    let win = cx
+                        .open_window(test_window_options(), move |_, cx| {
+                            cx.new(|cx| {
+                                GameSettingsModal::new(backend, nav, session, library, cx)
+                            })
+                        })
+                        .expect("open GameSettingsModal window");
+
+                    win.update(cx, |modal, window, cx| {
+                        modal.sync_for_install("catalog-1", GameSettingTab::Compat, cx);
+                        assert!(!modal.shows_local_runtime_controls(cx));
+                        let _ = modal.render(window, cx);
+
+                        modal.sync_for_install("local-1", GameSettingTab::Compat, cx);
+                        assert!(modal.shows_local_runtime_controls(cx));
+                        let _ = modal.render(window, cx);
+                    })
+                    .expect("update game settings modal");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
 }

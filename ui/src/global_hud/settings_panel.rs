@@ -267,6 +267,7 @@ pub(crate) fn settings_category_badge_count(
         SettingsCategory::General
         | SettingsCategory::Downloads
         | SettingsCategory::Storage
+        | SettingsCategory::LocalGame
         | SettingsCategory::Prefixes
         | SettingsCategory::Xxmi
         | SettingsCategory::About => 0,
@@ -280,6 +281,7 @@ pub enum SettingsCategory {
     Downloads,
     Storage,
     Proton,
+    LocalGame,
     DolphinHud,
     Prefixes,
     Xxmi,
@@ -289,11 +291,12 @@ pub enum SettingsCategory {
 
 impl SettingsCategory {
     /// Ordered list of all settings categories in the left rail.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::General,
         Self::Downloads,
         Self::Storage,
         Self::Proton,
+        Self::LocalGame,
         Self::DolphinHud,
         Self::Prefixes,
         Self::Xxmi,
@@ -308,6 +311,7 @@ impl SettingsCategory {
             Self::Downloads => "downloads",
             Self::Storage => "storage",
             Self::Proton => "proton",
+            Self::LocalGame => "local_game",
             Self::DolphinHud => "dolphin_hud",
             Self::Prefixes => "prefixes",
             Self::Xxmi => "xxmi",
@@ -323,6 +327,7 @@ impl SettingsCategory {
             Self::Downloads => "Downloads",
             Self::Storage => "Paths & Storage",
             Self::Proton => "Dolphin Proton",
+            Self::LocalGame => "Setup Local Game",
             Self::DolphinHud => "Dolphin HUD",
             Self::Prefixes => "Prefix Management",
             Self::Xxmi => "XXMI Mods",
@@ -338,6 +343,7 @@ impl SettingsCategory {
             Self::Downloads => cx.tr("settings.cat_downloads"),
             Self::Storage => cx.tr("settings.cat_storage"),
             Self::Proton => cx.tr("settings.cat_proton"),
+            Self::LocalGame => cx.tr("settings.cat_local_game"),
             Self::DolphinHud => cx.tr("settings.cat_dolphin_hud"),
             Self::Prefixes => cx.tr("settings.cat_prefixes"),
             Self::Xxmi => cx.tr("settings.cat_xxmi"),
@@ -353,6 +359,7 @@ impl SettingsCategory {
             Self::Downloads => "Concurrent workers, bandwidth limit, and background downloads.",
             Self::Storage => "Default game installation and Wine prefix directories.",
             Self::Proton => "Managed Wine/Proton runtime status and updates.",
+            Self::LocalGame => "Isolated umu-run, SteamRT, Proton builds, and optional runtimes for local games.",
             Self::DolphinHud => "In-game FPS, hardware telemetry overlay, and updates.",
             Self::Prefixes => "Shared prefix overview and per-game Wine data cleanup.",
             Self::Xxmi => "Official GitHub 3DMigoto mod loader packages and per-game toggles.",
@@ -368,6 +375,7 @@ impl SettingsCategory {
             Self::Downloads => cx.tr("settings.cat_downloads_desc"),
             Self::Storage => cx.tr("settings.cat_storage_desc"),
             Self::Proton => cx.tr("settings.cat_proton_desc"),
+            Self::LocalGame => cx.tr("settings.cat_local_game_desc"),
             Self::DolphinHud => cx.tr("settings.cat_dolphin_hud_desc"),
             Self::Prefixes => cx.tr("settings.cat_prefixes_desc"),
             Self::Xxmi => cx.tr("settings.cat_xxmi_desc"),
@@ -383,6 +391,7 @@ impl SettingsCategory {
             Self::Downloads => "icons/download.svg",
             Self::Storage => "icons/folder.svg",
             Self::Proton => "icons/cpu.svg",
+            Self::LocalGame => "icons/layers.svg",
             Self::DolphinHud => "icons/monitor.svg",
             Self::Prefixes => "icons/layers.svg",
             Self::Xxmi => "icons/sliders.svg",
@@ -421,6 +430,23 @@ pub enum SettingsRow {
     ProtonCheckUpdate,
     ProtonInstallOrUpdate,
     ProtonRepair,
+    LocalGameOpenFolder,
+    LocalGameCancelOp,
+    LocalGameUmuAction,
+    LocalGameSteamRtAction(dolphin_domain::SteamRtVariant),
+    LocalGameSteamRtRemove(dolphin_domain::SteamRtVariant),
+    LocalGameDefaultProtonCycle,
+    LocalGameDefaultSteamRtCycle,
+    LocalGameProtonTab(dolphin_domain::ProtonVariant),
+    LocalGameRefreshReleases,
+    LocalGameRemoveProton(String),
+    LocalGameInstallProton(dolphin_domain::ProtonVariant, String),
+    LocalGameAnticheatAction,
+    LocalGameAnticheatRemove,
+    LocalGameAnticheatDefaultToggle,
+    LocalGameVoicesAction,
+    LocalGameVoicesRemove,
+    LocalGameVoicesDefaultToggle,
     HudPreviewOverview,
     HudCheckUpdate,
     HudInstallOrUpdate,
@@ -473,15 +499,16 @@ impl SettingsRow {
 
 /// Dedicated 2-zone split-pane Settings panel shared across Classic Mode and Gamepad Mode.
 pub struct SettingsPanel {
-    backend: Arc<dyn LauncherBackend>,
+    pub(super) backend: Arc<dyn LauncherBackend>,
     library: Entity<LibraryEntity>,
-    session: Entity<SessionEntity>,
-    state: LauncherSettingsState,
+    pub(super) session: Entity<SessionEntity>,
+    pub(super) state: LauncherSettingsState,
 
-    active_category: SettingsCategory,
-    active_zone: SettingsFocusZone,
-    focused_row: Option<SettingsRow>,
-    inline_prompt_choice: usize,
+    pub(super) active_category: SettingsCategory,
+    pub(super) active_zone: SettingsFocusZone,
+    pub(super) focused_row: Option<SettingsRow>,
+    pub(super) inline_prompt_choice: usize,
+    pub(super) local_game_proton_tab: dolphin_domain::ProtonVariant,
 
     gamepad_mode_ui_toggle: Entity<ToggleSwitch>,
     language_dropdown: Entity<SelectDropdown<AppLocale>>,
@@ -500,8 +527,8 @@ pub struct SettingsPanel {
 
     focus_bounds: FocusBoundsMap<SettingsRow>,
     scroll_handle: ScrollHandle,
-    pending_scroll_to_focus: bool,
-    text_edit: TwoStageEditState,
+    pub(super) pending_scroll_to_focus: bool,
+    pub(super) text_edit: TwoStageEditState,
     expanded_proton_changelog: Option<String>,
     expanded_hud_changelog: Option<String>,
     expanded_launcher_changelog: Option<String>,
@@ -721,6 +748,7 @@ impl SettingsPanel {
             active_zone: SettingsFocusZone::Rail,
             focused_row: None,
             inline_prompt_choice: 0,
+            local_game_proton_tab: dolphin_domain::ProtonVariant::Ge,
             gamepad_mode_ui_toggle,
             language_dropdown,
             ui_scale_slider,
@@ -980,6 +1008,7 @@ impl SettingsPanel {
                 }
                 rows
             }
+            SettingsCategory::LocalGame => self.local_game_focus_rows(cx),
             SettingsCategory::DolphinHud => {
                 let sess = self.session.read(cx);
                 let op_active = Self::hud_operation_active(&sess.dolphin_hud);
@@ -1323,6 +1352,9 @@ impl SettingsPanel {
             self.state.clear_all_delete_prompts();
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
+            if category == SettingsCategory::LocalGame {
+                self.refresh_local_runtime_overview_async(cx);
+            }
         }
         self.active_zone = SettingsFocusZone::Rail;
         cx.notify();
@@ -1345,6 +1377,9 @@ impl SettingsPanel {
             self.state.clear_all_delete_prompts();
             self.inline_prompt_choice = 0;
             self.reset_content_scroll();
+            if next_cat == SettingsCategory::LocalGame {
+                self.refresh_local_runtime_overview_async(cx);
+            }
             cx.notify();
         }
     }
@@ -1464,6 +1499,10 @@ impl SettingsPanel {
     }
 
     fn activate_row(&mut self, row: SettingsRow, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_category == SettingsCategory::LocalGame {
+            self.activate_local_game_row(row, cx);
+            return;
+        }
         match row {
             SettingsRow::GamepadModeUi => {
                 let next = !self.gamepad_mode_ui_toggle.read(cx).checked;
@@ -1791,6 +1830,25 @@ impl SettingsPanel {
             SettingsRow::AboutDolphinProton => open_external_url(ABOUT_PROTON_REPO_URL),
             SettingsRow::AboutDolphinHud => {
                 self.open_external_url_via_backend(ABOUT_HUD_REPO_URL, cx);
+            }
+            local_row @ (SettingsRow::LocalGameOpenFolder
+            | SettingsRow::LocalGameCancelOp
+            | SettingsRow::LocalGameUmuAction
+            | SettingsRow::LocalGameSteamRtAction(_)
+            | SettingsRow::LocalGameSteamRtRemove(_)
+            | SettingsRow::LocalGameDefaultProtonCycle
+            | SettingsRow::LocalGameDefaultSteamRtCycle
+            | SettingsRow::LocalGameProtonTab(_)
+            | SettingsRow::LocalGameRefreshReleases
+            | SettingsRow::LocalGameRemoveProton(_)
+            | SettingsRow::LocalGameInstallProton(_, _)
+            | SettingsRow::LocalGameAnticheatAction
+            | SettingsRow::LocalGameAnticheatRemove
+            | SettingsRow::LocalGameAnticheatDefaultToggle
+            | SettingsRow::LocalGameVoicesAction
+            | SettingsRow::LocalGameVoicesRemove
+            | SettingsRow::LocalGameVoicesDefaultToggle) => {
+                self.activate_local_game_row(local_row, cx);
             }
         }
     }
@@ -3173,7 +3231,7 @@ impl SettingsPanel {
         cx.notify();
     }
 
-    fn row_container(
+    pub(super) fn row_container(
         &self,
         id: impl Into<ElementId>,
         row: SettingsRow,
@@ -8004,6 +8062,7 @@ impl Render for SettingsPanel {
             SettingsCategory::Downloads => self.render_downloads_category(&t, cx),
             SettingsCategory::Storage => self.render_storage_category(cx),
             SettingsCategory::Proton => self.render_proton_category(&t, cx),
+            SettingsCategory::LocalGame => self.render_local_game_category(&t, cx),
             SettingsCategory::DolphinHud => self.render_dolphin_hud_category(&t, cx),
             SettingsCategory::Prefixes => self.render_prefixes_category(&t, cx),
             SettingsCategory::Xxmi => self.render_xxmi_category(&t, cx),
@@ -8090,6 +8149,7 @@ mod tests {
                 SettingsCategory::General
                 | SettingsCategory::Downloads
                 | SettingsCategory::Storage
+                | SettingsCategory::LocalGame
                 | SettingsCategory::Prefixes
                 | SettingsCategory::Xxmi
                 | SettingsCategory::About => 0,
@@ -8490,6 +8550,7 @@ mod tests {
                             SettingsCategory::Downloads,
                             SettingsCategory::Storage,
                             SettingsCategory::Proton,
+                            SettingsCategory::LocalGame,
                             SettingsCategory::DolphinHud,
                             SettingsCategory::Prefixes,
                             SettingsCategory::Xxmi,
@@ -8603,7 +8664,7 @@ mod tests {
                         assert!(!panel.is_capturing_back(cx));
 
                         // Navigate to Prefixes, enter Content, trigger inline confirmation
-                        for _ in 0..4 {
+                        for _ in 0..5 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -8692,7 +8753,7 @@ mod tests {
                 cx.update(|cx| {
                     let (win, _) = open_test_panel(cx, backend, vec![shared, legacy], Vec::new());
                     win.update(cx, |panel, window, cx| {
-                        for _ in 0..5 {
+                        for _ in 0..6 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -8851,7 +8912,7 @@ mod tests {
                 cx.update(|cx| {
                     let (win, _) = open_test_panel(cx, backend, vec![shared], Vec::new());
                     win.update(cx, |panel, window, cx| {
-                        for _ in 0..5 {
+                        for _ in 0..6 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -9028,8 +9089,8 @@ mod tests {
 
                 cx.update(|cx| {
                     win.update(cx, |panel, window, cx| {
-                        // Navigate rail down to Updates (7 steps from General)
-                        for _ in 0..7 {
+                        // Navigate rail down to Updates (8 steps from General)
+                        for _ in 0..8 {
                             panel.handle_gamepad_command(
                                 GamepadCommand::Navigate(Direction::Down),
                                 window,
@@ -9423,7 +9484,8 @@ mod tests {
 
     #[test]
     fn xxmi_category_rows_gate_enable_and_update_until_downloaded_and_outdated() {
-        assert_eq!(SettingsCategory::ALL.len(), 9);
+        assert_eq!(SettingsCategory::ALL.len(), 10);
+        assert!(SettingsCategory::ALL.contains(&SettingsCategory::LocalGame));
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::DolphinHud));
         assert!(SettingsCategory::ALL.contains(&SettingsCategory::Xxmi));
 

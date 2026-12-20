@@ -662,6 +662,101 @@ impl GameSettingsModal {
             })
     }
 
+    /// Returns `true` when per-game Local Runtime controls should be shown in the `Compat` tab.
+    pub fn shows_local_runtime_controls(&self, cx: &App) -> bool {
+        self.is_active_local_game(cx)
+    }
+
+    pub(crate) fn active_local_runtime_settings(
+        &self,
+        cx: &App,
+    ) -> dolphin_domain::LocalGameRuntimeSettings {
+        self.library
+            .read(cx)
+            .settings
+            .get(&self.ctrl.install_id)
+            .map(|s| s.local_runtime.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save_local_runtime_setting(
+        &mut self,
+        next: dolphin_domain::LocalGameRuntimeSettings,
+        cx: &mut Context<Self>,
+    ) {
+        if self.ctrl.install_id.is_empty() {
+            return;
+        }
+        let install_id = self.ctrl.install_id.clone();
+        let prev = self.active_local_runtime_settings(cx);
+        let next_for_patch = next.clone();
+        self.library.update(cx, |lib, cx| {
+            if let Some(s) = lib.settings.get_mut(&install_id) {
+                s.local_runtime = next;
+                cx.notify();
+            }
+        });
+        let backend = Arc::clone(&self.backend);
+        let library = self.library.clone();
+        let session = self.session.clone();
+        let id_for_task = install_id.clone();
+        let patch = InstallSettingPatch {
+            local_runtime: Some(next_for_patch),
+            ..Default::default()
+        };
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.update_install_setting(&id_for_task, patch).await });
+        cx.spawn(async move |_weak, cx| {
+            if let Err(err) = task.await {
+                library.update(cx, |lib, cx| {
+                    if let Some(s) = lib.settings.get_mut(&install_id) {
+                        s.local_runtime = prev;
+                        cx.notify();
+                    }
+                });
+                session.update(cx, |sess, cx| {
+                    sess.push_toast(err.to_string(), true);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn browse_local_prefix_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("local_runtime.game_prefix_label").into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    let mut next = this.active_local_runtime_settings(cx);
+                    next.prefix_path = Some(dir.to_string_lossy().to_string());
+                    this.save_local_runtime_setting(next, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn open_local_prefix_dir(&self, cx: &App) {
+        let lr = self.active_local_runtime_settings(cx);
+        let path = lr.prefix_path.unwrap_or_else(|| {
+            self.game_prefix_data_dir(cx)
+                .to_string_lossy()
+                .to_string()
+        });
+        if !path.trim().is_empty() {
+            let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        }
+    }
+
     pub fn focus_rows_for_active_tab(&self, cx: &App) -> Vec<Vec<SettingsFocusTarget>> {
         let mut rows = Vec::new();
         if !self.embedded_mode {

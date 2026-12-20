@@ -5,6 +5,7 @@
 
 pub mod downloads_panel;
 pub mod drawers;
+pub mod local_game_settings;
 pub mod notifications_panel;
 pub mod settings_panel;
 pub mod top_bar;
@@ -220,6 +221,13 @@ impl GlobalHud {
         self.open_drawer(GlobalDrawer::Settings, cx);
         self.settings_panel
             .update(cx, |p, cx| p.focus_dolphin_hud(cx));
+    }
+
+    /// Opens the Settings drawer and focuses the `Setup Local Game` category.
+    pub fn open_settings_at_local_game(&mut self, cx: &mut Context<Self>) {
+        self.open_drawer(GlobalDrawer::Settings, cx);
+        self.settings_panel
+            .update(cx, |p, cx| p.focus_local_game(cx));
     }
 
     /// Returns `true` when any Dolphin HUD preview lightbox is currently open.
