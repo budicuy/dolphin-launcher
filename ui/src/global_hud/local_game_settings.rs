@@ -24,9 +24,9 @@ use dolphin_domain::{
 use dolphin_gamepad::{Direction, GamepadCommand};
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardItem, Context, ElementId, Entity, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, div, relative, svg,
+    Animation, AnimationExt, AnyElement, App, AppContext, ClipboardItem, Context, ElementId,
+    Entity, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, div, relative, svg,
 };
 
 use crate::gamepad::{focus_glow_shadow, record_focus_bounds};
@@ -244,6 +244,56 @@ fn badge_installed(cx: &App, t: &DesignTokens) -> AnyElement {
         Some("icons/check.svg"),
         t,
     )
+}
+
+fn badge_latest(cx: &App, t: &DesignTokens) -> AnyElement {
+    badge_pill(
+        cx.tr("local_runtime.badge_latest"),
+        t.colors.success,
+        t.colors.success_soft,
+        with_alpha(t.colors.success, 0.4),
+        None,
+        t,
+    )
+}
+
+fn format_steamrt_friendly_phase(variant: SteamRtVariant, raw_msg: &str, cx: &App) -> String {
+    let lower = raw_msg.to_ascii_lowercase();
+    let v = variant.folder_name();
+    if lower.contains("sha256") || lower.contains("mtree") || lower.contains("verify") {
+        cx.tf("local_runtime.op_verifying_steamrt", &[("variant", v)])
+    } else if lower.contains("extract") || lower.contains("unpack") {
+        cx.tf("local_runtime.op_extracting_steamrt", &[("variant", v)])
+    } else if lower.contains("download") {
+        cx.tf("local_runtime.op_downloading_steamrt", &[("variant", v)])
+    } else {
+        cx.tf("local_runtime.op_setting_up_steamrt", &[("variant", v)])
+    }
+}
+
+fn render_indeterminate_progress_bar(id: &'static str, t: &DesignTokens) -> AnyElement {
+    div()
+        .w_full()
+        .h(Pixels::from(6.0))
+        .rounded(t.radius.full)
+        .bg(t.colors.bg_input)
+        .overflow_hidden()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(0.38))
+                .rounded(t.radius.full)
+                .bg(t.colors.accent_primary)
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    |el, delta| el.left(relative(-0.38 + delta * 1.38)),
+                ),
+        )
+        .into_any_element()
 }
 
 fn badge_default(cx: &App, t: &DesignTokens) -> AnyElement {
@@ -1239,35 +1289,45 @@ impl SettingsPanel {
                     t,
                 )
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap(t.scale.space_sm())
+                .flex_col()
+                .gap(t.scale.space_xs())
                 .child(
                     div()
-                        .text_size(t.typography.xs())
-                        .text_color(t.colors.text_primary)
-                        .child(cx.tf("local_runtime.op_extracting", &[("target", target)])),
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_sm())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(t.typography.xs())
+                                .text_color(t.colors.text_primary)
+                                .truncate()
+                                .child(cx.tf("local_runtime.op_extracting", &[("target", target)])),
+                        )
+                        .child(
+                            Button::new(cx.tr("local_runtime.action_cancel"))
+                                .id("gp_set_local_game_cancel_extract_btn")
+                                .size(ButtonSize::Sm)
+                                .tone(ButtonTone::Danger)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.activate_local_game_row(
+                                        SettingsRow::LocalGameCancelOp,
+                                        cx,
+                                    );
+                                })),
+                        ),
                 )
-                .child(
-                    Button::new(cx.tr("local_runtime.action_cancel"))
-                        .id("gp_set_local_game_cancel_extract_btn")
-                        .size(ButtonSize::Sm)
-                        .tone(ButtonTone::Danger)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.activate_local_game_row(SettingsRow::LocalGameCancelOp, cx);
-                        })),
-                )
+                .child(render_indeterminate_progress_bar(
+                    "cfg_extract_bar_anim",
+                    t,
+                ))
                 .into_any_element(),
             ),
             LocalRuntimeOpState::SettingUpSteamRt { variant, message } => {
-                let text = if message.is_empty() {
-                    cx.tf(
-                        "local_runtime.op_setting_up_steamrt",
-                        &[("variant", variant.label())],
-                    )
-                } else {
-                    message.clone()
-                };
+                let text = format_steamrt_friendly_phase(*variant, message, cx);
                 Some(
                     self.row_container(
                         "gp_set_local_game_op_steamrt",
@@ -1276,24 +1336,41 @@ impl SettingsPanel {
                         t,
                     )
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(t.scale.space_sm())
+                    .flex_col()
+                    .gap(t.scale.space_xs())
                     .child(
                         div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_primary)
-                            .child(text),
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(t.scale.space_sm())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_primary)
+                                    .truncate()
+                                    .child(text),
+                            )
+                            .child(
+                                Button::new(cx.tr("local_runtime.action_cancel"))
+                                    .id("gp_set_local_game_cancel_steamrt_btn")
+                                    .size(ButtonSize::Sm)
+                                    .tone(ButtonTone::Danger)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.activate_local_game_row(
+                                            SettingsRow::LocalGameCancelOp,
+                                            cx,
+                                        );
+                                    })),
+                            ),
                     )
-                    .child(
-                        Button::new(cx.tr("local_runtime.action_cancel"))
-                            .id("gp_set_local_game_cancel_steamrt_btn")
-                            .size(ButtonSize::Sm)
-                            .tone(ButtonTone::Danger)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.activate_local_game_row(SettingsRow::LocalGameCancelOp, cx);
-                            })),
-                    )
+                    .child(render_indeterminate_progress_bar(
+                        "cfg_steamrt_bar_anim",
+                        t,
+                    ))
                     .into_any_element(),
                 )
             }
@@ -1324,20 +1401,16 @@ impl SettingsPanel {
         let size_str = format_bytes_compact(status.total_size_bytes);
         let status_badge = if status.is_ready {
             badge_pill(
-                format!("● {} · {}", cx.tr("local_runtime.status_ready"), size_str),
+                cx.tr("local_runtime.status_ready"),
                 t.colors.success,
                 t.colors.success_soft,
                 with_alpha(t.colors.success, 0.4),
-                None,
+                Some("icons/check.svg"),
                 t,
             )
         } else {
             badge_pill(
-                format!(
-                    "● {} · {}",
-                    cx.tr("local_runtime.status_incomplete"),
-                    size_str
-                ),
+                cx.tr("local_runtime.status_incomplete"),
                 t.colors.warning,
                 t.colors.warning_soft,
                 with_alpha(t.colors.warning, 0.4),
@@ -1345,6 +1418,14 @@ impl SettingsPanel {
                 t,
             )
         };
+        let size_badge = badge_pill(
+            size_str,
+            t.colors.text_secondary,
+            t.colors.bg_surface_elevated,
+            t.colors.border_subtle,
+            Some("icons/hard-drive.svg"),
+            t,
+        );
         let copy_label = if self.local_game_path_copied {
             cx.tr("local_runtime.action_copied_path")
         } else {
@@ -1365,36 +1446,30 @@ impl SettingsPanel {
                 with_alpha(t.colors.warning, 0.42)
             })
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(t.scale.space_md())
+            .flex_col()
+            .gap(t.scale.space_sm())
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .w_full()
                     .flex()
-                    .flex_col()
+                    .flex_wrap()
+                    .items_center()
                     .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(t.scale.space_sm())
-                            .child(status_badge),
-                    )
-                    .child(
-                        div()
-                            .w_full()
-                            .min_w_0()
-                            .child(self.local_game_path_tooltip.clone()),
-                    ),
+                    .child(status_badge)
+                    .child(size_badge),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .child(self.local_game_path_tooltip.clone()),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(t.scale.space_xs())
-                    .flex_shrink_0()
                     .child(
                         self.focus_button_wrap(&SettingsRow::LocalGameCopyPath, t, cx)
                             .child(
@@ -1532,34 +1607,34 @@ impl SettingsPanel {
         }
         let umu_card = div()
             .id("gp_set_local_game_card_umu")
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .p(t.scale.space_md())
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface)
             .border_1()
             .border_color(t.colors.border_subtle)
             .flex()
-            .flex_col()
+            .items_center()
             .justify_between()
-            .gap(t.scale.space_sm())
+            .gap(t.scale.space_md())
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_xxs())
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .justify_between()
                             .gap(t.scale.space_xs())
                             .child(
                                 div()
                                     .text_size(t.typography.sm())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(t.colors.text_primary)
-                                    .truncate()
                                     .child(cx.tr("local_runtime.umu_title")),
                             )
                             .child(umu_badge),
@@ -1568,11 +1643,10 @@ impl SettingsPanel {
                         div()
                             .text_size(t.typography.xs())
                             .text_color(t.colors.text_secondary)
-                            .truncate()
                             .child(umu_subtitle),
                     ),
             )
-            .child(umu_actions);
+            .child(umu_actions.flex_shrink_0());
 
         // Card 2: steamrt4
         let rt4_badge = if status.steamrt4_installed {
@@ -1658,34 +1732,34 @@ impl SettingsPanel {
         }
         let rt4_card = div()
             .id("gp_set_local_game_card_steamrt4")
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .p(t.scale.space_md())
             .rounded(t.radius.md)
             .bg(t.colors.bg_surface)
             .border_1()
             .border_color(t.colors.border_subtle)
             .flex()
-            .flex_col()
+            .items_center()
             .justify_between()
-            .gap(t.scale.space_sm())
+            .gap(t.scale.space_md())
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(t.scale.space_xxs())
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .justify_between()
                             .gap(t.scale.space_xs())
                             .child(
                                 div()
                                     .text_size(t.typography.sm())
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(t.colors.text_primary)
-                                    .truncate()
                                     .child(SteamRtVariant::SteamRt4.folder_name()),
                             )
                             .child(rt4_badge),
@@ -1698,11 +1772,10 @@ impl SettingsPanel {
                             } else {
                                 t.colors.text_secondary
                             })
-                            .truncate()
                             .child(rt4_subtitle),
                     ),
             )
-            .child(rt4_actions);
+            .child(rt4_actions.flex_shrink_0());
 
         // Card 3: Default Proton (SelectDropdown)
         let installed_count = status.installed_protons.len();
@@ -1721,8 +1794,7 @@ impl SettingsPanel {
                 t,
                 cx,
             )
-            .flex_1()
-            .min_w_0()
+            .w_full()
             .p(t.scale.space_md())
             .bg(t.colors.bg_surface)
             .border_color(if self.is_row_focused(&SettingsRow::LocalGameDefaultProton, cx) {
@@ -1732,20 +1804,18 @@ impl SettingsPanel {
             })
             .flex()
             .flex_col()
-            .justify_between()
             .gap(t.scale.space_sm())
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
-                    .justify_between()
                     .gap(t.scale.space_xs())
                     .child(
                         div()
                             .text_size(t.typography.sm())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.colors.text_primary)
-                            .truncate()
                             .child(cx.tr("local_runtime.default_proton_label")),
                     )
                     .child(proton_count_badge),
@@ -1760,8 +1830,7 @@ impl SettingsPanel {
         div()
             .w_full()
             .flex()
-            .flex_row()
-            .items_stretch()
+            .flex_col()
             .gap(t.scale.space_sm())
             .child(umu_card)
             .child(rt4_card)
@@ -1847,7 +1916,9 @@ impl SettingsPanel {
             );
         } else {
             let mut cells: Vec<AnyElement> = Vec::with_capacity(available_entries.len());
-            for rel in available_entries {
+            for (idx, rel) in available_entries.iter().enumerate() {
+                let rank = idx + 1;
+                let is_latest = rank == 1;
                 let matched =
                     find_matching_installed_proton(status, &rel.tag_name, &rel.display_name);
                 let is_installed = matched.is_some();
@@ -1896,6 +1967,34 @@ impl SettingsPanel {
                         .into_any_element()
                 };
 
+                let rank_badge = div()
+                    .w(Pixels::from(22.0))
+                    .h(Pixels::from(22.0))
+                    .rounded(t.radius.full)
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(if is_latest {
+                        t.colors.accent_soft
+                    } else {
+                        t.colors.bg_surface_elevated
+                    })
+                    .border_1()
+                    .border_color(if is_latest {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.border_subtle
+                    })
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(if is_latest {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.text_secondary
+                    })
+                    .child(rank.to_string());
+
                 cells.push(
                     self.record_bounds_div(
                         format!(
@@ -1924,34 +2023,50 @@ impl SettingsPanel {
                     .gap(t.scale.space_sm())
                     .child(
                         div()
+                            .flex()
+                            .items_center()
+                            .gap(t.scale.space_xs())
                             .flex_1()
                             .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(Pixels::from(2.0))
+                            .child(rank_badge)
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
                                     .flex()
-                                    .flex_wrap()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
+                                    .flex_col()
+                                    .gap(Pixels::from(2.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(t.scale.space_xs())
+                                            .child(
+                                                div()
+                                                    .text_size(t.typography.xs())
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.colors.text_primary)
+                                                    .truncate()
+                                                    .child(rel.display_name.clone()),
+                                            )
+                                            .when(is_latest, |el| {
+                                                el.child(badge_latest(cx, t))
+                                            })
+                                            .when(is_installed, |el| {
+                                                el.child(badge_installed(cx, t))
+                                            })
+                                            .when(is_default, |el| {
+                                                el.child(badge_default(cx, t))
+                                            }),
+                                    )
                                     .child(
                                         div()
                                             .text_size(t.typography.xs())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
+                                            .text_color(t.colors.text_muted)
                                             .truncate()
-                                            .child(rel.display_name.clone()),
-                                    )
-                                    .when(is_installed, |el| el.child(badge_installed(cx, t)))
-                                    .when(is_default, |el| el.child(badge_default(cx, t))),
-                            )
-                            .child(
-                                div()
-                                    .text_size(t.typography.xs())
-                                    .text_color(t.colors.text_muted)
-                                    .truncate()
-                                    .child(format_bytes_compact(rel.size_bytes)),
+                                            .child(format_bytes_compact(rel.size_bytes)),
+                                    ),
                             ),
                     )
                     .child(action_btn)

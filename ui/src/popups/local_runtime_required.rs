@@ -2,6 +2,7 @@
 //! before the isolated local runtime (`python3`, `umu-run`, `SteamRT`, `>=1 Proton`) is ready.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use dolphin_app_state::format_bytes_compact;
 use dolphin_backend_api::LauncherBackend;
@@ -16,9 +17,9 @@ use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui_sfx::UiSfxKind;
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, MouseButton, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, relative,
+    Animation, AnimationExt, AnyElement, App, Context, Entity, FocusHandle, Focusable, FontWeight,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, relative,
 };
 
 use super::{cycle_modal_focus, focusable_button};
@@ -135,6 +136,45 @@ pub fn initial_step_for_status(status: &LocalRuntimeStatus) -> WizardStep {
     } else {
         WizardStep::Addons
     }
+}
+
+fn format_steamrt_friendly_phase(variant: SteamRtVariant, raw_msg: &str, cx: &App) -> String {
+    let lower = raw_msg.to_ascii_lowercase();
+    let v = variant.folder_name();
+    if lower.contains("sha256") || lower.contains("mtree") || lower.contains("verify") {
+        cx.tf("local_runtime.op_verifying_steamrt", &[("variant", v)])
+    } else if lower.contains("extract") || lower.contains("unpack") {
+        cx.tf("local_runtime.op_extracting_steamrt", &[("variant", v)])
+    } else if lower.contains("download") {
+        cx.tf("local_runtime.op_downloading_steamrt", &[("variant", v)])
+    } else {
+        cx.tf("local_runtime.op_setting_up_steamrt", &[("variant", v)])
+    }
+}
+
+fn render_indeterminate_progress_bar(id: &'static str, t: &DesignTokens) -> AnyElement {
+    div()
+        .w_full()
+        .h(t.scale.pixels(6.0))
+        .rounded(t.radius.full)
+        .bg(t.colors.bg_input)
+        .overflow_hidden()
+        .relative()
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .w(relative(0.38))
+                .rounded(t.radius.full)
+                .bg(t.colors.accent_primary)
+                .with_animation(
+                    id,
+                    Animation::new(Duration::from_millis(1400)).repeat(),
+                    |el, delta| el.left(relative(-0.38 + delta * 1.38)),
+                ),
+        )
+        .into_any_element()
 }
 
 /// Caps a slice of Proton releases to [`WIZARD_MAX_PROTON_RELEASES`] (`8`).
@@ -694,9 +734,8 @@ impl LocalRuntimeRequiredModal {
                 Some(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
+                        .flex_col()
+                        .gap(t.scale.space_xs())
                         .px(t.scale.space_sm())
                         .py(t.scale.space_sm())
                         .rounded(t.radius.md)
@@ -705,41 +744,43 @@ impl LocalRuntimeRequiredModal {
                         .border_color(t.colors.accent_primary)
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_primary)
-                                .truncate()
-                                .child(cx.tf("local_runtime.op_extracting", &[("target", target)])),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(
+                                            cx.tf("local_runtime.op_extracting", &[("target", target)]),
+                                        ),
+                                )
+                                .child(
+                                    Button::secondary(cx.tr("local_runtime.action_cancel"))
+                                        .id("wizard_cancel_extract_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Ghost)
+                                        .on_click(move |_, _, cx| {
+                                            entity.update(cx, |m, cx| m.cancel_active_op(cx));
+                                        }),
+                                ),
                         )
-                        .child(
-                            Button::secondary(cx.tr("local_runtime.action_cancel"))
-                                .id("wizard_cancel_extract_btn")
-                                .size(ButtonSize::Sm)
-                                .tone(ButtonTone::Ghost)
-                                .on_click(move |_, _, cx| {
-                                    entity.update(cx, |m, cx| m.cancel_active_op(cx));
-                                }),
-                        )
+                        .child(render_indeterminate_progress_bar("wizard_extract_bar_anim", t))
                         .into_any_element(),
                 )
             }
             LocalRuntimeOpState::SettingUpSteamRt { variant, message } => {
-                let text = if !message.is_empty() {
-                    SharedString::from(message.clone())
-                } else {
-                    SharedString::from(cx.tf(
-                        "local_runtime.op_setting_up_steamrt",
-                        &[("variant", variant.folder_name())],
-                    ))
-                };
+                let text = format_steamrt_friendly_phase(*variant, message, cx);
                 let entity = cx.entity();
                 Some(
                     div()
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(t.scale.space_sm())
+                        .flex_col()
+                        .gap(t.scale.space_xs())
                         .px(t.scale.space_sm())
                         .py(t.scale.space_sm())
                         .rounded(t.radius.md)
@@ -748,22 +789,30 @@ impl LocalRuntimeRequiredModal {
                         .border_color(t.colors.accent_primary)
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(t.typography.xs())
-                                .text_color(t.colors.text_primary)
-                                .truncate()
-                                .child(text),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(t.scale.space_sm())
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(text),
+                                )
+                                .child(
+                                    Button::secondary(cx.tr("local_runtime.action_cancel"))
+                                        .id("wizard_cancel_steamrt_btn")
+                                        .size(ButtonSize::Sm)
+                                        .tone(ButtonTone::Ghost)
+                                        .on_click(move |_, _, cx| {
+                                            entity.update(cx, |m, cx| m.cancel_active_op(cx));
+                                        }),
+                                ),
                         )
-                        .child(
-                            Button::secondary(cx.tr("local_runtime.action_cancel"))
-                                .id("wizard_cancel_steamrt_btn")
-                                .size(ButtonSize::Sm)
-                                .tone(ButtonTone::Ghost)
-                                .on_click(move |_, _, cx| {
-                                    entity.update(cx, |m, cx| m.cancel_active_op(cx));
-                                }),
-                        )
+                        .child(render_indeterminate_progress_bar("wizard_steamrt_bar_anim", t))
                         .into_any_element(),
                 )
             }
@@ -1184,9 +1233,11 @@ impl LocalRuntimeRequiredModal {
                     .child(cx.tr("local_runtime.wizard_proton_hint")),
             );
         } else {
-            for pair in entries.chunks(2) {
+            for (row_idx, pair) in entries.chunks(2).enumerate() {
                 let mut row = div().flex().w_full().gap(t.scale.space_xs());
-                for release in pair {
+                for (col_idx, release) in pair.iter().enumerate() {
+                    let rank = row_idx * 2 + col_idx + 1;
+                    let is_latest = rank == 1;
                     let installed = is_release_installed(
                         release,
                         self.selected_proton_variant,
@@ -1230,6 +1281,34 @@ impl LocalRuntimeRequiredModal {
                             .into_any_element()
                     };
 
+                    let rank_badge = div()
+                        .w(t.scale.pixels(22.0))
+                        .h(t.scale.pixels(22.0))
+                        .rounded(t.radius.full)
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(if is_latest {
+                            t.colors.accent_soft
+                        } else {
+                            t.colors.bg_surface_elevated
+                        })
+                        .border_1()
+                        .border_color(if is_latest {
+                            t.colors.accent_primary
+                        } else {
+                            t.colors.border_subtle
+                        })
+                        .text_size(t.typography.xs())
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(if is_latest {
+                            t.colors.accent_primary
+                        } else {
+                            t.colors.text_secondary
+                        })
+                        .child(rank.to_string());
+
                     row = row.child(
                         div()
                             .flex_1()
@@ -1251,24 +1330,47 @@ impl LocalRuntimeRequiredModal {
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .flex_1()
                                     .min_w_0()
+                                    .child(rank_badge)
                                     .child(
                                         div()
-                                            .text_size(t.typography.xs())
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .truncate()
-                                            .child(display_name),
-                                    )
-                                    .when(!size_label.is_empty(), |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(t.typography.xs())
-                                                .text_color(t.colors.text_muted)
-                                                .child(size_label),
-                                        )
-                                    }),
+                                            .flex()
+                                            .flex_col()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(t.scale.space_xs())
+                                                    .min_w_0()
+                                                    .child(
+                                                        div()
+                                                            .text_size(t.typography.xs())
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(t.colors.text_primary)
+                                                            .truncate()
+                                                            .child(display_name),
+                                                    )
+                                                    .when(is_latest, |el| {
+                                                        el.child(render_badge(
+                                                            cx.tr("local_runtime.badge_latest"),
+                                                            BadgeKind::Ok,
+                                                            t,
+                                                        ))
+                                                    }),
+                                            )
+                                            .when(!size_label.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_size(t.typography.xs())
+                                                        .text_color(t.colors.text_muted)
+                                                        .child(size_label),
+                                                )
+                                            }),
+                                    ),
                             )
                             .child(right_el),
                     );
@@ -1677,19 +1779,6 @@ impl Render for LocalRuntimeRequiredModal {
                                     .flex()
                                     .items_center()
                                     .gap(t.scale.space_sm())
-                                    .child(
-                                        div()
-                                            .w(t.scale.pixels(28.0))
-                                            .h(t.scale.pixels(28.0))
-                                            .rounded(t.radius.sm)
-                                            .bg(t.colors.accent_soft)
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .text_color(t.colors.accent_primary)
-                                            .font_weight(FontWeight::BOLD)
-                                            .child("\u{2726}"),
-                                    )
                                     .child(
                                         div()
                                             .flex()
