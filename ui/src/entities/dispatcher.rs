@@ -64,7 +64,8 @@ pub fn spawn_event_dispatcher(
                 | BackendEvent::RestartForUpdateRequested
                 | BackendEvent::GlobalSettingsUpdated(_)
                 | BackendEvent::PrefixesUpdated(_)
-                | BackendEvent::XxmiUpdated(_) => {
+                | BackendEvent::XxmiUpdated(_)
+                | BackendEvent::LocalRuntimeUpdated(_) => {
                     session.update(cx, |s, cx| {
                         let mut dummy_l = Default::default();
                         let mut dummy_q = Default::default();

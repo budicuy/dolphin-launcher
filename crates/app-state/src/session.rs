@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use dolphin_domain::{
     AppUpdateStatus, BootstrapSnapshot, ConnectivityStatus, DolphinHudStatus, GlobalSettings,
-    InstallId, NativeProtonStatus, PrefixEntryInfo, RunningState, XxmiOverview,
+    InstallId, LocalRuntimeOverview, NativeProtonStatus, PrefixEntryInfo, RunningState,
+    XxmiOverview,
 };
 pub use dolphin_notifications::{
     MAX_NOTIFICATION_HISTORY, NotificationState, SessionFileLogger, ToastNotification,
@@ -23,6 +24,7 @@ pub struct SessionState {
     pub app_update: AppUpdateStatus,
     pub prefixes: Vec<PrefixEntryInfo>,
     pub xxmi: XxmiOverview,
+    pub local_runtime: LocalRuntimeOverview,
     pub notifications: NotificationState,
     pub startup_warning: Option<String>,
     /// Monotonic counter incremented when the user explicitly requests hiding the launcher window.
@@ -99,6 +101,10 @@ impl SessionState {
 
     pub fn set_xxmi(&mut self, overview: XxmiOverview) {
         self.xxmi = overview;
+    }
+
+    pub fn set_local_runtime(&mut self, overview: LocalRuntimeOverview) {
+        self.local_runtime = overview;
     }
 
     /// Increments the manual hide nonce.

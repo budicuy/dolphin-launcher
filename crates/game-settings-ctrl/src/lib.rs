@@ -138,6 +138,7 @@ pub fn default_install_settings(install_id: &str) -> InstallSettings {
         wuwa_quality: None,
         graphics_api: GraphicsApi::Auto,
         shader_cache_size_gb: DEFAULT_SHADER_CACHE_SIZE_GB,
+        local_runtime: Default::default(),
     }
 }
 
@@ -169,6 +170,7 @@ pub fn build_install_setting_patch(
         display_name: None,
         custom_icon: None,
         custom_background: None,
+        local_runtime: None,
     }
 }
 

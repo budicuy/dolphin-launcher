@@ -42,7 +42,10 @@ use crate::home_stage::{BackgroundStage, HomeOverlaysView, InstallContextMenu, S
 use crate::library_view::{
     LIBRARY_OVERLAY_ANIM_MS, LIBRARY_OVERLAY_SLIDE_PX, LibraryView, compute_library_overlay_anim,
 };
-use crate::popups::{AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal};
+use crate::popups::{
+    AddLocalGameModal, DialogOverlay, DownloadGameModal, GameSettingsModal,
+    LocalRuntimeRequiredModal,
+};
 use crate::setup_screen::SetupScreen;
 use video_overlay::VideoOverlayHost;
 use window_chrome::{
@@ -60,7 +63,9 @@ fn is_gamepad_top_modal(nav: &NavigationEntity) -> bool {
     !nav.dialog_queue.is_empty()
         || matches!(
             nav.popup,
-            ActivePopup::DownloadGame { .. } | ActivePopup::AddLocalGame
+            ActivePopup::DownloadGame { .. }
+                | ActivePopup::AddLocalGame
+                | ActivePopup::LocalRuntimeRequired
         )
 }
 
@@ -107,6 +112,7 @@ pub struct RootShell {
     download_game_modal: Entity<DownloadGameModal>,
     game_settings_modal: Entity<GameSettingsModal>,
     add_local_game_modal: Entity<AddLocalGameModal>,
+    local_runtime_required_modal: Entity<LocalRuntimeRequiredModal>,
     dialog_overlay: Entity<DialogOverlay>,
     setup_screen: Entity<SetupScreen>,
     setup_gamescope_focus_initialized: bool,
@@ -309,6 +315,9 @@ impl RootShell {
                 cx,
             )
         });
+
+        let local_runtime_required_modal =
+            cx.new(|cx| LocalRuntimeRequiredModal::new(navigation.clone(), session.clone(), cx));
 
         let dialog_overlay = cx.new(|cx| DialogOverlay::new(navigation.clone(), cx));
 
@@ -561,7 +570,7 @@ impl RootShell {
                             modal.reset(cx);
                         });
                     }
-                    ActivePopup::None => {}
+                    ActivePopup::LocalRuntimeRequired | ActivePopup::None => {}
                 }
             }
             let open_sgdb_settings =
@@ -630,6 +639,7 @@ impl RootShell {
             download_game_modal,
             game_settings_modal,
             add_local_game_modal,
+            local_runtime_required_modal,
             dialog_overlay,
             setup_screen,
             setup_gamescope_focus_initialized: false,
@@ -1018,6 +1028,11 @@ impl RootShell {
                     }
                     return true;
                 }
+                ActivePopup::LocalRuntimeRequired => {
+                    return self
+                        .local_runtime_required_modal
+                        .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+                }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
             return self
@@ -1041,6 +1056,11 @@ impl RootShell {
             ActivePopup::DownloadGame { .. } => {
                 return self
                     .download_game_modal
+                    .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
+            }
+            ActivePopup::LocalRuntimeRequired => {
+                return self
+                    .local_runtime_required_modal
                     .update(cx, |m, cx| m.handle_gamepad_command(cmd, window, cx));
             }
             ActivePopup::AddLocalGame | ActivePopup::None => {}
@@ -1284,6 +1304,10 @@ impl RootShell {
             }
             ActiveOverlay::Popup(ActivePopup::AddLocalGame) => {
                 self.add_local_game_modal
+                    .update(cx, |m, cx| m.focus_initial(window, cx));
+            }
+            ActiveOverlay::Popup(ActivePopup::LocalRuntimeRequired) => {
+                self.local_runtime_required_modal
                     .update(cx, |m, cx| m.focus_initial(window, cx));
             }
             ActiveOverlay::Popup(ActivePopup::None) | ActiveOverlay::None => {
@@ -1778,6 +1802,9 @@ impl Render for RootShell {
                 ActivePopup::AddLocalGame => {
                     root = root.child(self.add_local_game_modal.clone());
                 }
+                ActivePopup::LocalRuntimeRequired => {
+                    root = root.child(self.local_runtime_required_modal.clone());
+                }
                 ActivePopup::GameSettings { .. } | ActivePopup::None => {}
             }
 
@@ -1899,6 +1926,9 @@ impl Render for RootShell {
             ActivePopup::DownloadGame { .. } => Some(self.download_game_modal.clone().into_any_element()),
             ActivePopup::GameSettings { .. } => Some(self.game_settings_modal.clone().into_any_element()),
             ActivePopup::AddLocalGame => Some(self.add_local_game_modal.clone().into_any_element()),
+            ActivePopup::LocalRuntimeRequired => {
+                Some(self.local_runtime_required_modal.clone().into_any_element())
+            }
             ActivePopup::None => None,
         };
         if let Some(popup_child) = popup_el {
