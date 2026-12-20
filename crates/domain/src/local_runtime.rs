@@ -310,6 +310,8 @@ pub struct LocalRuntimeStatus {
     pub umu_latest_size_bytes: Option<u64>,
     pub steamrt4_installed: bool,
     pub steamrt3_installed: bool,
+    pub steamrt4_version: Option<String>,
+    pub steamrt3_version: Option<String>,
     pub steamrt4_download_size_bytes: Option<u64>,
     pub steamrt3_download_size_bytes: Option<u64>,
     pub installed_protons: Vec<InstalledProtonInfo>,

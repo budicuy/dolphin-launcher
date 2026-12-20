@@ -1574,10 +1574,10 @@ impl SettingsPanel {
         } else {
             badge_up_to_date(cx, t)
         };
-        let umu_subtitle = match (&status.umu_version, &status.umu_latest_version) {
-            (Some(inst), Some(latest)) if umu_outdated => format!("{inst} → {latest}"),
-            (Some(inst), _) => inst.clone(),
-            (None, _) => cx.tr("local_runtime.umu_not_installed").to_string(),
+        let umu_version_badge = match (&status.umu_version, &status.umu_latest_version) {
+            (Some(inst), Some(latest)) if umu_outdated => Some(format!("{inst} → {latest}")),
+            (Some(inst), _) if !inst.trim().is_empty() => Some(inst.clone()),
+            _ => None,
         };
         let mut umu_actions = div()
             .flex()
@@ -1684,6 +1684,9 @@ impl SettingsPanel {
                                     .child(cx.tr("local_runtime.umu_title")),
                             )
                             .child(umu_badge)
+                            .when_some(umu_version_badge, |el, ver| {
+                                el.child(badge_pill(ver, t.colors.text_secondary, None, t))
+                            })
                             .when_some(status.umu_latest_size_bytes.filter(|&s| s > 0), |el, sz| {
                                 el.child(badge_pill(
                                     format_bytes_compact(sz),
@@ -1692,12 +1695,6 @@ impl SettingsPanel {
                                     t,
                                 ))
                             }),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child(umu_subtitle),
                     ),
             )
             .child(umu_actions.flex_shrink_0());
@@ -1708,7 +1705,12 @@ impl SettingsPanel {
         } else {
             badge_not_installed(cx, t)
         };
-        let rt4_is_default = overview.settings.default_steamrt == SteamRtVariant::SteamRt4;
+        let rt4_version_badge = status
+            .steamrt4_version
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         let mut rt4_actions = div()
             .flex()
             .flex_wrap()
@@ -1811,15 +1813,8 @@ impl SettingsPanel {
                                     .child(SteamRtVariant::SteamRt4.folder_name()),
                             )
                             .child(rt4_badge)
-                            .child(if rt4_is_default {
-                                badge_default(cx, t)
-                            } else {
-                                badge_pill(
-                                    cx.tr("local_runtime.badge_recommended"),
-                                    t.colors.text_secondary,
-                                    None,
-                                    t,
-                                )
+                            .when_some(rt4_version_badge, |el, ver| {
+                                el.child(badge_pill(ver, t.colors.text_secondary, None, t))
                             })
                             .when_some(
                                 status.steamrt4_download_size_bytes.filter(|&s| s > 0),
@@ -2587,6 +2582,22 @@ impl SettingsPanel {
                                     } else {
                                         badge_optional(cx, t)
                                     })
+                                    .when_some(
+                                        status
+                                            .steamrt3_version
+                                            .as_deref()
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            .map(|s| s.to_string()),
+                                        |el, ver| {
+                                            el.child(badge_pill(
+                                                ver,
+                                                t.colors.text_secondary,
+                                                None,
+                                                t,
+                                            ))
+                                        },
+                                    )
                                     .when_some(
                                         status.steamrt3_download_size_bytes.filter(|&s| s > 0),
                                         |el, sz| {

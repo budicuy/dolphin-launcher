@@ -89,6 +89,38 @@ pub fn is_steamrt_healthy(umu_dir: &Path, variant: SteamRtVariant) -> bool {
     })
 }
 
+/// Reads the installed SteamRT version from `VERSIONS.txt` (`depot\t<ver>`)
+/// or falls back to the `<platform_prefix>*` directory suffix.
+pub fn read_steamrt_version(umu_dir: &Path, variant: SteamRtVariant) -> Option<String> {
+    let dir = umu_dir.join(variant.folder_name());
+    if let Ok(content) = fs::read_to_string(dir.join("VERSIONS.txt")) {
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            let mut cols = trimmed.split('\t');
+            let name = cols.next().map(str::trim).unwrap_or("");
+            let ver = cols.next().map(str::trim).unwrap_or("");
+            if (name == "depot" || name == variant.folder_name()) && !ver.is_empty() {
+                return Some(ver.to_string());
+            }
+        }
+    }
+    let prefix = variant.platform_prefix();
+    let entries = fs::read_dir(&dir).ok()?;
+    for entry in entries.flatten() {
+        if entry.path().is_dir()
+            && let Some(name) = entry.file_name().to_str()
+            && let Some(ver) = name.strip_prefix(prefix)
+            && !ver.trim().is_empty()
+        {
+            return Some(ver.trim().to_string());
+        }
+    }
+    None
+}
+
 /// Probes ONLY `paths` (and `python3` in `PATH`).
 ///
 /// Never scans `~/.local/share/umu`, `~/.local/share/Steam/compatibilitytools.d/`,
@@ -112,6 +144,16 @@ pub(crate) fn probe_local_runtime_with_path(
 
     let steamrt4_installed = is_steamrt_healthy(&paths.umu_dir, SteamRtVariant::SteamRt4);
     let steamrt3_installed = is_steamrt_healthy(&paths.umu_dir, SteamRtVariant::SteamRt3);
+    let steamrt4_version = if steamrt4_installed {
+        read_steamrt_version(&paths.umu_dir, SteamRtVariant::SteamRt4)
+    } else {
+        None
+    };
+    let steamrt3_version = if steamrt3_installed {
+        read_steamrt_version(&paths.umu_dir, SteamRtVariant::SteamRt3)
+    } else {
+        None
+    };
 
     let mut installed_protons = Vec::new();
     if let Ok(entries) = fs::read_dir(&paths.compat_dir) {
@@ -162,6 +204,8 @@ pub(crate) fn probe_local_runtime_with_path(
         umu_latest_size_bytes: None,
         steamrt4_installed,
         steamrt3_installed,
+        steamrt4_version,
+        steamrt3_version,
         steamrt4_download_size_bytes: None,
         steamrt3_download_size_bytes: None,
         installed_protons,
