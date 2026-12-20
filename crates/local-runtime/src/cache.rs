@@ -1,0 +1,807 @@
+//! Strict 15-minute disk cache and unauthenticated release metadata client.
+//!
+//! NEVER reads `GITHUB_TOKEN` or attaches an `Authorization` header.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use dolphin_domain::{ProtonVariant, ReleaseCatalogState, RemoteReleaseInfo};
+use dolphin_storage::atomic_write_bytes;
+use serde::{Deserialize, Serialize};
+
+/// Strict disk cache TTL for all upstream release metadata endpoints (15 minutes).
+pub const RELEASE_CACHE_TTL_SECS: u64 = 15 * 60;
+
+/// Maximum number of remote releases retained per Proton variant.
+pub const MAX_PROTON_RELEASES: usize = 20;
+
+const USER_AGENT: &str = concat!("dolphin-launcher/", env!("CARGO_PKG_VERSION"));
+const REQUEST_TIMEOUT_SECS: u64 = 15;
+
+/// Cached metadata for single-release / latest-tag endpoints (`umu-run`, `faugus-components`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LatestReleaseCacheState {
+    pub tag: Option<String>,
+    pub assets: Vec<(String, String, u64)>,
+    pub fetched_at_unix: u64,
+    pub next_refresh_in_secs: u64,
+    pub is_stale: bool,
+    pub error_notice: Option<String>,
+}
+
+impl LatestReleaseCacheState {
+    /// Finds an asset download URL by case-insensitive exact filename.
+    pub fn find_asset_url(&self, filename: &str) -> Option<&str> {
+        self.assets
+            .iter()
+            .find(|(name, _, _)| name.eq_ignore_ascii_case(filename))
+            .map(|(_, url, _)| url.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedReleaseEntry {
+    tag_name: String,
+    display_name: String,
+    asset_name: String,
+    download_url: String,
+    size_bytes: u64,
+    published_at: String,
+}
+
+impl From<&RemoteReleaseInfo> for CachedReleaseEntry {
+    fn from(e: &RemoteReleaseInfo) -> Self {
+        Self {
+            tag_name: e.tag_name.clone(),
+            display_name: e.display_name.clone(),
+            asset_name: e.asset_name.clone(),
+            download_url: e.download_url.clone(),
+            size_bytes: e.size_bytes,
+            published_at: e.published_at.clone(),
+        }
+    }
+}
+
+impl From<CachedReleaseEntry> for RemoteReleaseInfo {
+    fn from(e: CachedReleaseEntry) -> Self {
+        Self {
+            tag_name: e.tag_name,
+            display_name: e.display_name,
+            asset_name: e.asset_name,
+            download_url: e.download_url,
+            size_bytes: e.size_bytes,
+            published_at: e.published_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CachedProtonCatalogFile {
+    #[serde(default)]
+    fetched_at_unix: u64,
+    #[serde(default)]
+    rate_limited_until_unix: u64,
+    #[serde(default)]
+    entries: Vec<CachedReleaseEntry>,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct CachedLatestReleaseFile {
+    #[serde(default)]
+    fetched_at_unix: u64,
+    #[serde(default)]
+    rate_limited_until_unix: u64,
+    #[serde(default)]
+    tag: Option<String>,
+    #[serde(default)]
+    assets: Vec<(String, String, u64)>,
+    #[serde(default)]
+    last_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseAssetDto {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    browser_download_url: String,
+    #[serde(default)]
+    size: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReleaseDto {
+    #[serde(default)]
+    tag_name: String,
+    #[serde(default)]
+    published_at: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    assets: Vec<ReleaseAssetDto>,
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn proton_cache_path(cache_dir: &Path, variant: ProtonVariant) -> PathBuf {
+    cache_dir.join(format!("proton-{}.json", variant.slug()))
+}
+
+fn latest_cache_path(cache_dir: &Path, cache_name: &str) -> PathBuf {
+    let safe = dolphin_storage::sanitize_session_filename(cache_name);
+    cache_dir.join(format!("{safe}.json"))
+}
+
+fn read_json_file<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_json_file<T: Serialize>(path: &Path, value: &T) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(value) {
+        let _ = atomic_write_bytes(path, &bytes);
+    }
+}
+
+fn parse_rate_limit_reset(headers: &reqwest::header::HeaderMap, now: u64) -> u64 {
+    headers
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .filter(|&ts| ts > now)
+        .unwrap_or(now + RELEASE_CACHE_TTL_SECS)
+}
+
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len()
+        && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+}
+
+/// Builds an unauthenticated GET request with Dolphin's `User-Agent`.
+///
+/// Guarantees no `Authorization` header is ever attached and `GITHUB_TOKEN` is never read.
+pub fn build_no_auth_request(http: &reqwest::Client, url: &str) -> reqwest::RequestBuilder {
+    http.get(url)
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
+}
+
+/// Returns `true` when the given asset filename is compatible with `target_arch`.
+pub fn is_asset_compatible_with_arch(asset_name: &str, target_arch: &str) -> bool {
+    let lower = asset_name.to_ascii_lowercase();
+    if target_arch == "x86_64" {
+        if lower.contains("aarch64") || lower.contains("arm64") {
+            return false;
+        }
+    }
+    true
+}
+
+/// Selects the `umu-run` executable asset from a release asset list.
+pub fn select_umu_run_asset(assets: &[(String, String, u64)]) -> Option<(&str, &str, u64)> {
+    select_component_asset(assets, "umu-run")
+}
+
+/// Selects a component archive asset (e.g. `"be.tar.gz"` / `"eac.tar.gz"`).
+pub fn select_component_asset<'a>(
+    assets: &'a [(String, String, u64)],
+    filename: &str,
+) -> Option<(&'a str, &'a str, u64)> {
+    assets
+        .iter()
+        .find(|(name, url, _)| name.eq_ignore_ascii_case(filename) && !url.trim().is_empty())
+        .map(|(name, url, size)| (name.as_str(), url.as_str(), *size))
+}
+
+fn select_proton_asset<'a>(
+    assets: &'a [ReleaseAssetDto],
+    variant: ProtonVariant,
+) -> Option<&'a ReleaseAssetDto> {
+    let arch = std::env::consts::ARCH;
+    let compatible: Vec<&ReleaseAssetDto> = assets
+        .iter()
+        .filter(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            !a.browser_download_url.trim().is_empty()
+                && variant.archive_exts().iter().any(|ext| lower.ends_with(ext))
+                && is_asset_compatible_with_arch(&a.name, arch)
+        })
+        .collect();
+
+    if compatible.is_empty() {
+        return None;
+    }
+
+    // Prefer baseline x86_64 build (without _v3/_v4 microarch suffix) when available.
+    if arch == "x86_64" {
+        if let Some(asset) = compatible.iter().find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.contains("x86_64") && !lower.contains("x86_64_v")
+        }) {
+            return Some(*asset);
+        }
+    }
+
+    // Otherwise follow preferred extension order (e.g. .tar.xz before .tar.gz for GE-Proton).
+    for ext in variant.archive_exts() {
+        if let Some(asset) = compatible
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase().ends_with(ext))
+        {
+            return Some(*asset);
+        }
+    }
+
+    compatible.first().copied()
+}
+
+/// Immediately reads cached Proton release metadata from disk without network I/O.
+pub fn load_cached_proton_releases(
+    cache_dir: &Path,
+    variant: ProtonVariant,
+) -> Option<ReleaseCatalogState> {
+    let cached: CachedProtonCatalogFile = read_json_file(&proton_cache_path(cache_dir, variant))?;
+    let now = now_unix_secs();
+    let cooldown = if now < cached.rate_limited_until_unix {
+        cached.rate_limited_until_unix - now
+    } else if cached.fetched_at_unix > 0 {
+        RELEASE_CACHE_TTL_SECS.saturating_sub(now.saturating_sub(cached.fetched_at_unix))
+    } else {
+        0
+    };
+    let is_stale =
+        now < cached.rate_limited_until_unix || cooldown == 0 || cached.last_error.is_some();
+    Some(ReleaseCatalogState {
+        entries: cached.entries.into_iter().map(Into::into).collect(),
+        fetched_at_unix: cached.fetched_at_unix,
+        next_refresh_in_secs: cooldown,
+        is_stale,
+        error_notice: cached.last_error,
+    })
+}
+
+/// Fetches Proton release metadata using a strict 15-minute atomic disk cache.
+pub async fn fetch_proton_releases_cached(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    variant: ProtonVariant,
+    api_url_override: Option<&str>,
+) -> ReleaseCatalogState {
+    let path = proton_cache_path(cache_dir, variant);
+    let cached = read_json_file::<CachedProtonCatalogFile>(&path);
+    let now = now_unix_secs();
+
+    if let Some(ref c) = cached {
+        if now < c.rate_limited_until_unix {
+            return ReleaseCatalogState {
+                entries: c.entries.iter().cloned().map(Into::into).collect(),
+                fetched_at_unix: c.fetched_at_unix,
+                next_refresh_in_secs: c.rate_limited_until_unix - now,
+                is_stale: true,
+                error_notice: c
+                    .last_error
+                    .clone()
+                    .or_else(|| Some("Rate limited — retrying after cooldown.".to_string())),
+            };
+        }
+        if c.fetched_at_unix > 0 && now.saturating_sub(c.fetched_at_unix) < RELEASE_CACHE_TTL_SECS {
+            return ReleaseCatalogState {
+                entries: c.entries.iter().cloned().map(Into::into).collect(),
+                fetched_at_unix: c.fetched_at_unix,
+                next_refresh_in_secs: RELEASE_CACHE_TTL_SECS - now.saturating_sub(c.fetched_at_unix),
+                is_stale: false,
+                error_notice: None,
+            };
+        }
+    }
+
+    let url = api_url_override.unwrap_or_else(|| variant.api_url());
+    match fetch_raw_releases(http, url).await {
+        FetchOutcome::Ok(dtos) => {
+            let prefix = variant.tag_prefix();
+            let entries: Vec<RemoteReleaseInfo> = dtos
+                .into_iter()
+                .filter(|r| {
+                    !r.draft
+                        && !r.tag_name.trim().is_empty()
+                        && (prefix.is_empty()
+                            || starts_with_ignore_ascii_case(r.tag_name.trim(), prefix))
+                })
+                .filter_map(|r| {
+                    let asset = select_proton_asset(&r.assets, variant)?;
+                    let tag = r.tag_name.trim().to_string();
+                    Some(RemoteReleaseInfo {
+                        display_name: variant.tag_to_display(&tag),
+                        tag_name: tag,
+                        asset_name: asset.name.trim().to_string(),
+                        download_url: asset.browser_download_url.trim().to_string(),
+                        size_bytes: asset.size,
+                        published_at: r.published_at.unwrap_or_default().trim().to_string(),
+                    })
+                })
+                .take(MAX_PROTON_RELEASES)
+                .collect();
+
+            let file_payload = CachedProtonCatalogFile {
+                fetched_at_unix: now,
+                rate_limited_until_unix: 0,
+                entries: entries.iter().map(CachedReleaseEntry::from).collect(),
+                last_error: None,
+            };
+            write_json_file(&path, &file_payload);
+
+            ReleaseCatalogState {
+                entries,
+                fetched_at_unix: now,
+                next_refresh_in_secs: RELEASE_CACHE_TTL_SECS,
+                is_stale: false,
+                error_notice: None,
+            }
+        }
+        FetchOutcome::RateLimited { reset_at, notice } => {
+            let stale_entries = cached
+                .as_ref()
+                .map(|c| c.entries.clone())
+                .unwrap_or_default();
+            let prev_fetched = cached.as_ref().map(|c| c.fetched_at_unix).unwrap_or(0);
+            let file_payload = CachedProtonCatalogFile {
+                fetched_at_unix: prev_fetched,
+                rate_limited_until_unix: reset_at,
+                entries: stale_entries.clone(),
+                last_error: Some(notice.clone()),
+            };
+            write_json_file(&path, &file_payload);
+
+            ReleaseCatalogState {
+                entries: stale_entries.into_iter().map(Into::into).collect(),
+                fetched_at_unix: prev_fetched,
+                next_refresh_in_secs: reset_at.saturating_sub(now),
+                is_stale: true,
+                error_notice: Some(notice),
+            }
+        }
+        FetchOutcome::Failed(notice) => {
+            let stale = cached.unwrap_or_default();
+            ReleaseCatalogState {
+                entries: stale.entries.into_iter().map(Into::into).collect(),
+                fetched_at_unix: stale.fetched_at_unix,
+                next_refresh_in_secs: 0,
+                is_stale: true,
+                error_notice: Some(notice),
+            }
+        }
+    }
+}
+
+/// Fetches a latest release (supporting both JSON object `/releases/latest` and array `/releases`)
+/// with a strict 15-minute atomic disk cache.
+pub async fn fetch_latest_release_cached(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    cache_name: &str,
+    api_url: &str,
+) -> LatestReleaseCacheState {
+    let path = latest_cache_path(cache_dir, cache_name);
+    let cached = read_json_file::<CachedLatestReleaseFile>(&path);
+    let now = now_unix_secs();
+
+    if let Some(ref c) = cached {
+        if now < c.rate_limited_until_unix {
+            return LatestReleaseCacheState {
+                tag: c.tag.clone(),
+                assets: c.assets.clone(),
+                fetched_at_unix: c.fetched_at_unix,
+                next_refresh_in_secs: c.rate_limited_until_unix - now,
+                is_stale: true,
+                error_notice: c
+                    .last_error
+                    .clone()
+                    .or_else(|| Some("Rate limited — retrying after cooldown.".to_string())),
+            };
+        }
+        if c.fetched_at_unix > 0 && now.saturating_sub(c.fetched_at_unix) < RELEASE_CACHE_TTL_SECS {
+            return LatestReleaseCacheState {
+                tag: c.tag.clone(),
+                assets: c.assets.clone(),
+                fetched_at_unix: c.fetched_at_unix,
+                next_refresh_in_secs: RELEASE_CACHE_TTL_SECS - now.saturating_sub(c.fetched_at_unix),
+                is_stale: false,
+                error_notice: None,
+            };
+        }
+    }
+
+    match fetch_raw_releases(http, api_url).await {
+        FetchOutcome::Ok(dtos) => {
+            let release = dtos.into_iter().find(|r| !r.draft && !r.tag_name.trim().is_empty());
+            let (tag, assets) = match release {
+                Some(r) => {
+                    let assets = r
+                        .assets
+                        .into_iter()
+                        .filter(|a| !a.name.trim().is_empty() && !a.browser_download_url.trim().is_empty())
+                        .map(|a| (a.name.trim().to_string(), a.browser_download_url.trim().to_string(), a.size))
+                        .collect();
+                    (Some(r.tag_name.trim().to_string()), assets)
+                }
+                None => (None, Vec::new()),
+            };
+
+            let file_payload = CachedLatestReleaseFile {
+                fetched_at_unix: now,
+                rate_limited_until_unix: 0,
+                tag: tag.clone(),
+                assets: assets.clone(),
+                last_error: None,
+            };
+            write_json_file(&path, &file_payload);
+
+            LatestReleaseCacheState {
+                tag,
+                assets,
+                fetched_at_unix: now,
+                next_refresh_in_secs: RELEASE_CACHE_TTL_SECS,
+                is_stale: false,
+                error_notice: None,
+            }
+        }
+        FetchOutcome::RateLimited { reset_at, notice } => {
+            let stale = cached.unwrap_or_default();
+            let file_payload = CachedLatestReleaseFile {
+                fetched_at_unix: stale.fetched_at_unix,
+                rate_limited_until_unix: reset_at,
+                tag: stale.tag.clone(),
+                assets: stale.assets.clone(),
+                last_error: Some(notice.clone()),
+            };
+            write_json_file(&path, &file_payload);
+
+            LatestReleaseCacheState {
+                tag: stale.tag,
+                assets: stale.assets,
+                fetched_at_unix: stale.fetched_at_unix,
+                next_refresh_in_secs: reset_at.saturating_sub(now),
+                is_stale: true,
+                error_notice: Some(notice),
+            }
+        }
+        FetchOutcome::Failed(notice) => {
+            let stale = cached.unwrap_or_default();
+            LatestReleaseCacheState {
+                tag: stale.tag,
+                assets: stale.assets,
+                fetched_at_unix: stale.fetched_at_unix,
+                next_refresh_in_secs: 0,
+                is_stale: true,
+                error_notice: Some(notice),
+            }
+        }
+    }
+}
+
+/// Convenience wrapper returning `(tag, asset_url, next_refresh_in_secs, is_stale, error_notice)`.
+pub async fn fetch_latest_tag_cached(
+    http: &reqwest::Client,
+    cache_dir: &Path,
+    cache_name: &str,
+    api_url: &str,
+) -> (Option<String>, Option<String>, u64, bool, Option<String>) {
+    let state = fetch_latest_release_cached(http, cache_dir, cache_name, api_url).await;
+    let asset_url = select_umu_run_asset(&state.assets)
+        .map(|(_, url, _)| url.to_string())
+        .or_else(|| state.assets.first().map(|(_, url, _)| url.clone()));
+    (
+        state.tag,
+        asset_url,
+        state.next_refresh_in_secs,
+        state.is_stale,
+        state.error_notice,
+    )
+}
+
+enum FetchOutcome {
+    Ok(Vec<ReleaseDto>),
+    RateLimited { reset_at: u64, notice: String },
+    Failed(String),
+}
+
+async fn fetch_raw_releases(http: &reqwest::Client, url: &str) -> FetchOutcome {
+    let resp = match build_no_auth_request(http, url).send().await {
+        Ok(r) => r,
+        Err(e) => return FetchOutcome::Failed(format!("Release check failed: {e}")),
+    };
+
+    let status = resp.status();
+    if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        let now = now_unix_secs();
+        let reset_at = parse_rate_limit_reset(resp.headers(), now);
+        return FetchOutcome::RateLimited {
+            reset_at,
+            notice: format!("Rate limited (HTTP {status}). Showing cached releases."),
+        };
+    }
+    if !status.is_success() {
+        return FetchOutcome::Failed(format!("Release server returned HTTP {status}."));
+    }
+
+    let body = match resp.text().await {
+        Ok(b) => b,
+        Err(e) => return FetchOutcome::Failed(format!("Failed reading release response: {e}")),
+    };
+
+    if let Ok(list) = serde_json::from_str::<Vec<ReleaseDto>>(&body) {
+        return FetchOutcome::Ok(list);
+    }
+    if let Ok(single) = serde_json::from_str::<ReleaseDto>(&body) {
+        return FetchOutcome::Ok(vec![single]);
+    }
+
+    FetchOutcome::Failed("Invalid release metadata JSON.".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    async fn spawn_mock_server(
+        status: u16,
+        extra_headers: Vec<(String, String)>,
+        body: String,
+    ) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let headers_seen = Arc::new(Mutex::new(Vec::new()));
+        let hits_c = Arc::clone(&hits);
+        let headers_c = Arc::clone(&headers_seen);
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let body = body.clone();
+                let extra_headers = extra_headers.clone();
+                let hits = Arc::clone(&hits_c);
+                let headers_seen = Arc::clone(&headers_c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let req_raw = String::from_utf8_lossy(&buf[..n]).to_string();
+                    headers_seen.lock().unwrap().push(req_raw);
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let reason = match status {
+                        200 => "OK",
+                        403 => "Forbidden",
+                        429 => "Too Many Requests",
+                        _ => "Error",
+                    };
+                    let mut extra = String::new();
+                    for (k, v) in extra_headers {
+                        extra.push_str(&format!("{k}: {v}\r\n"));
+                    }
+                    let head = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+
+        (format!("http://{addr}/releases"), hits, headers_seen)
+    }
+
+    fn sample_proton_releases(count: usize) -> String {
+        let mut items = Vec::new();
+        for i in 0..count {
+            let num = count - i;
+            items.push(serde_json::json!({
+                "tag_name": format!("GE-Proton9-{num}"),
+                "draft": false,
+                "published_at": "2026-12-01T00:00:00Z",
+                "assets": [
+                    {
+                        "name": format!("GE-Proton9-{num}-arm64.tar.gz"),
+                        "browser_download_url": format!("https://example.invalid/arm64-{num}.tar.gz"),
+                        "size": 100
+                    },
+                    {
+                        "name": format!("GE-Proton9-{num}.tar.gz"),
+                        "browser_download_url": format!("https://example.invalid/ge-{num}.tar.gz"),
+                        "size": 200
+                    }
+                ]
+            }));
+        }
+        serde_json::Value::Array(items).to_string()
+    }
+
+    #[test]
+    fn build_no_auth_request_has_user_agent_and_no_authorization() {
+        let http = reqwest::Client::new();
+        let req = build_no_auth_request(
+            &http,
+            "https://api.github.com/repos/Faugus/umu-launcher/releases",
+        )
+        .build()
+        .unwrap();
+        assert!(req.headers().get(reqwest::header::AUTHORIZATION).is_none());
+        let ua = req
+            .headers()
+            .get(reqwest::header::USER_AGENT)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(ua.starts_with("dolphin-launcher/"), "unexpected UA: {ua}");
+    }
+
+    #[test]
+    fn filter_proton_assets_rejects_arm64_on_x86_64() {
+        assert!(!is_asset_compatible_with_arch(
+            "GE-Proton10-1-arm64.tar.xz",
+            "x86_64"
+        ));
+        assert!(!is_asset_compatible_with_arch(
+            "proton-cachyos-9.0-aarch64.tar.xz",
+            "x86_64"
+        ));
+        assert!(is_asset_compatible_with_arch(
+            "proton-cachyos-9.0-x86_64.tar.xz",
+            "x86_64"
+        ));
+        assert!(is_asset_compatible_with_arch(
+            "GE-Proton9-25.tar.gz",
+            "x86_64"
+        ));
+    }
+
+    #[tokio::test]
+    async fn cache_obeys_15_min_ttl_caps_at_20_and_sends_no_auth_header() {
+        let (url, hits, seen) = spawn_mock_server(200, vec![], sample_proton_releases(25)).await;
+        let http = reqwest::Client::new();
+        let tmp = tempfile::tempdir().unwrap();
+
+        let first =
+            fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&url)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(first.entries.len(), MAX_PROTON_RELEASES);
+        assert!(!first.is_stale);
+        assert!(first.error_notice.is_none());
+        assert!(
+            first.next_refresh_in_secs > 0 && first.next_refresh_in_secs <= RELEASE_CACHE_TTL_SECS
+        );
+        assert!(first.entries.iter().all(|e| !e.asset_name.contains("arm64")));
+
+        let raw_headers = seen.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(
+            !raw_headers.contains("\nauthorization:"),
+            "Authorization header leaked: {raw_headers}"
+        );
+
+        // Repeated call within 900s must reuse disk cache without hitting mock server again.
+        let second =
+            fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&url)).await;
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(second.entries, first.entries);
+        assert!(second.next_refresh_in_secs > 0);
+    }
+
+    #[tokio::test]
+    async fn cache_falls_back_to_stale_on_403_429_and_respects_reset_header() {
+        let tmp = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::new();
+
+        // Prime cache with valid entries.
+        let (ok_url, _, _) = spawn_mock_server(200, vec![], sample_proton_releases(2)).await;
+        let initial =
+            fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&ok_url)).await;
+        assert_eq!(initial.entries.len(), 2);
+
+        // Age cache file past 15 minutes so next fetch hits the server.
+        let cache_file = tmp.path().join("proton-ge.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache_file).unwrap()).unwrap();
+        json["fetched_at_unix"] = serde_json::json!(1);
+        std::fs::write(&cache_file, serde_json::to_vec(&json).unwrap()).unwrap();
+
+        let reset_at = now_unix_secs() + 1200;
+        let (rl_url, rl_hits, _) = spawn_mock_server(
+            429,
+            vec![("X-RateLimit-Reset".into(), reset_at.to_string())],
+            r#"{"message":"API rate limit exceeded"}"#.into(),
+        )
+        .await;
+
+        let stale =
+            fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&rl_url)).await;
+        assert_eq!(rl_hits.load(Ordering::SeqCst), 1);
+        assert!(stale.is_stale);
+        assert!(stale.error_notice.is_some());
+        assert_eq!(stale.entries.len(), 2);
+        assert!(stale.next_refresh_in_secs >= 1100);
+
+        // Calling again while rate-limit window is active must NOT hammer server.
+        let stale2 =
+            fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&rl_url)).await;
+        assert_eq!(rl_hits.load(Ordering::SeqCst), 1);
+        assert!(stale2.is_stale);
+
+        // Simulate expired reset window and HTTP 403 without reset header.
+        let mut json2: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&cache_file).unwrap()).unwrap();
+        json2["rate_limited_until_unix"] = serde_json::json!(0);
+        std::fs::write(&cache_file, serde_json::to_vec(&json2).unwrap()).unwrap();
+        let (rl403_url, rl403_hits, _) =
+            spawn_mock_server(403, vec![], r#"{"message":"rate limit"}"#.into()).await;
+        let stale3 =
+            fetch_proton_releases_cached(&http, tmp.path(), ProtonVariant::Ge, Some(&rl403_url))
+                .await;
+        assert_eq!(rl403_hits.load(Ordering::SeqCst), 1);
+        assert!(stale3.is_stale);
+        assert_eq!(stale3.entries.len(), 2);
+        assert!(stale3.next_refresh_in_secs > 0);
+    }
+
+    #[tokio::test]
+    async fn latest_tag_cached_supports_array_and_object_responses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let http = reqwest::Client::new();
+
+        let umu_body = serde_json::json!([{
+            "tag_name": "1.4.4-patch",
+            "draft": false,
+            "assets": [{
+                "name": "umu-run",
+                "browser_download_url": "https://example.invalid/umu-run",
+                "size": 420000
+            }]
+        }])
+        .to_string();
+        let (umu_url, umu_hits, _) = spawn_mock_server(200, vec![], umu_body).await;
+        let (tag, asset_url, cooldown, is_stale, err) =
+            fetch_latest_tag_cached(&http, tmp.path(), "umu", &umu_url).await;
+        assert_eq!(tag.as_deref(), Some("1.4.4-patch"));
+        assert_eq!(asset_url.as_deref(), Some("https://example.invalid/umu-run"));
+        assert!(cooldown > 0);
+        assert!(!is_stale);
+        assert!(err.is_none());
+        assert_eq!(umu_hits.load(Ordering::SeqCst), 1);
+
+        let comp_body = serde_json::json!({
+            "tag_name": "v2026.12",
+            "draft": false,
+            "assets": [
+                {"name": "be.tar.gz", "browser_download_url": "https://example.invalid/be.tar.gz", "size": 10},
+                {"name": "eac.tar.gz", "browser_download_url": "https://example.invalid/eac.tar.gz", "size": 20}
+            ]
+        })
+        .to_string();
+        let (comp_url, _, _) = spawn_mock_server(200, vec![], comp_body).await;
+        let comp =
+            fetch_latest_release_cached(&http, tmp.path(), "faugus-components", &comp_url).await;
+        assert_eq!(comp.tag.as_deref(), Some("v2026.12"));
+        assert_eq!(
+            comp.find_asset_url("be.tar.gz"),
+            Some("https://example.invalid/be.tar.gz")
+        );
+        assert_eq!(
+            comp.find_asset_url("eac.tar.gz"),
+            Some("https://example.invalid/eac.tar.gz")
+        );
+    }
+}

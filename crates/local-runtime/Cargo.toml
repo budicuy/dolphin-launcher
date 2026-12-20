@@ -1,0 +1,26 @@
+[package]
+name = "dolphin-local-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dolphin_local_runtime"
+path = "src/lib.rs"
+
+[dependencies]
+dolphin-domain = { workspace = true }
+dolphin-storage = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+tar = { workspace = true }
+flate2 = { workspace = true }
+xz2 = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+libc = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
