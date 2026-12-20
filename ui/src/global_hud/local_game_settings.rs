@@ -110,7 +110,6 @@ fn parse_remote_proton(raw: &str) -> Option<(ProtonVariant, String)> {
 fn build_default_proton_items(overview: &LocalRuntimeOverview) -> Vec<Option<String>> {
     let mut items: Vec<Option<String>> = Vec::new();
     if !overview.status.installed_protons.is_empty() {
-        items.push(None);
         for p in &overview.status.installed_protons {
             let candidate = Some(p.folder_name.clone());
             if !items.contains(&candidate) {

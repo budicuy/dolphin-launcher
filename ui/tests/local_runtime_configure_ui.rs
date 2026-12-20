@@ -624,7 +624,7 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
                             .read(cx)
                             .items
                             .len(),
-                        3 // Auto + 2 installed Protons
+                        2 // 2 installed Protons (shown by real name, no generic Auto entry)
                     );
                     panel.activate_local_game_row(SettingsRow::LocalGameDefaultProton, cx);
                     assert!(panel.local_game_default_proton_dropdown().read(cx).is_open());
