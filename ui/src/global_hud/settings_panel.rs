@@ -441,7 +441,9 @@ pub enum SettingsRow {
     LocalGameSteamRtAction(dolphin_domain::SteamRtVariant),
     LocalGameSteamRtRemove(dolphin_domain::SteamRtVariant),
     LocalGameDefaultProton,
+    LocalGameDefaultProtonDownload,
     LocalGameDefaultSteamRt,
+    LocalGameDefaultSteamRtDownload,
     LocalGameSectionTab(super::local_game_settings::LocalGameTab),
     LocalGameProtonTab(dolphin_domain::ProtonVariant),
     LocalGameRemoveProton(String),
@@ -522,6 +524,8 @@ pub struct SettingsPanel {
     pub(super) local_game_default_proton_dropdown: Entity<SelectDropdown<Option<String>>>,
     pub(super) local_game_default_steamrt_dropdown:
         Entity<SelectDropdown<dolphin_domain::SteamRtVariant>>,
+    pub(super) local_game_pending_proton_install: Option<(dolphin_domain::ProtonVariant, String)>,
+    pub(super) local_game_pending_steamrt: Option<dolphin_domain::SteamRtVariant>,
     pub(super) local_game_anticheat_toggle: Entity<ToggleSwitch>,
     pub(super) local_game_voices_toggle: Entity<ToggleSwitch>,
     pub(super) local_game_path_tooltip: Entity<TooltipWrapper>,
@@ -820,6 +824,8 @@ impl SettingsPanel {
             local_game_copied_task_gen: 0,
             local_game_default_proton_dropdown,
             local_game_default_steamrt_dropdown,
+            local_game_pending_proton_install: None,
+            local_game_pending_steamrt: None,
             local_game_anticheat_toggle,
             local_game_voices_toggle,
             local_game_path_tooltip,
@@ -858,6 +864,11 @@ impl SettingsPanel {
     /// Returns the currently active focus zone (`Rail` or `Content`).
     pub fn active_zone(&self) -> SettingsFocusZone {
         self.active_zone
+    }
+
+    /// Returns the currently focused content row, if any.
+    pub fn focused_row_for_test(&self) -> Option<&SettingsRow> {
+        self.focused_row.as_ref()
     }
 
     /// Returns `true` while a settings text input is in two-stage edit mode.
@@ -1425,6 +1436,13 @@ impl SettingsPanel {
                         if row.is_horizontal_control() {
                             self.step_horizontal_row(&row, -1, cx);
                             cx.notify();
+                        } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
+                            && let Some(idx) = group.iter().position(|r| r == &row)
+                            && idx > 0
+                        {
+                            self.focused_row = Some(group[idx - 1].clone());
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
                         } else {
                             self.active_zone = SettingsFocusZone::Rail;
                             self.focused_row = None;
@@ -1440,11 +1458,18 @@ impl SettingsPanel {
                     true
                 }
                 GamepadCommand::Navigate(Direction::Right) => {
-                    if let Some(row) = self.current_content_row(cx)
-                        && row.is_horizontal_control()
-                    {
-                        self.step_horizontal_row(&row, 1, cx);
-                        cx.notify();
+                    if let Some(row) = self.current_content_row(cx) {
+                        if row.is_horizontal_control() {
+                            self.step_horizontal_row(&row, 1, cx);
+                            cx.notify();
+                        } else if let Some(group) = self.local_game_horizontal_group(&row, cx)
+                            && let Some(idx) = group.iter().position(|r| r == &row)
+                            && idx + 1 < group.len()
+                        {
+                            self.focused_row = Some(group[idx + 1].clone());
+                            self.pending_scroll_to_focus = true;
+                            cx.notify();
+                        }
                     }
                     true
                 }
@@ -1985,7 +2010,9 @@ impl SettingsPanel {
             | SettingsRow::LocalGameSteamRtAction(_)
             | SettingsRow::LocalGameSteamRtRemove(_)
             | SettingsRow::LocalGameDefaultProton
+            | SettingsRow::LocalGameDefaultProtonDownload
             | SettingsRow::LocalGameDefaultSteamRt
+            | SettingsRow::LocalGameDefaultSteamRtDownload
             | SettingsRow::LocalGameSectionTab(_)
             | SettingsRow::LocalGameProtonTab(_)
             | SettingsRow::LocalGameRemoveProton(_)

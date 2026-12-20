@@ -91,12 +91,74 @@ fn is_op_active(op: &LocalRuntimeOpState) -> bool {
     )
 }
 
+const REMOTE_PROTON_PREFIX: &str = "remote:";
+
+fn encode_remote_proton(variant: ProtonVariant, tag_name: &str) -> String {
+    format!("{REMOTE_PROTON_PREFIX}{}:{tag_name}", variant.slug())
+}
+
+fn parse_remote_proton(raw: &str) -> Option<(ProtonVariant, String)> {
+    let rest = raw.strip_prefix(REMOTE_PROTON_PREFIX)?;
+    let (slug, tag) = rest.split_once(':')?;
+    let variant = ProtonVariant::ALL.into_iter().find(|v| v.slug() == slug)?;
+    if tag.trim().is_empty() {
+        return None;
+    }
+    Some((variant, tag.to_string()))
+}
+
 fn build_default_proton_items(overview: &LocalRuntimeOverview) -> Vec<Option<String>> {
-    let mut items: Vec<Option<String>> = vec![None];
-    for p in &overview.status.installed_protons {
-        items.push(Some(p.folder_name.clone()));
+    let mut items: Vec<Option<String>> = Vec::new();
+    if !overview.status.installed_protons.is_empty() {
+        items.push(None);
+        for p in &overview.status.installed_protons {
+            let candidate = Some(p.folder_name.clone());
+            if !items.contains(&candidate) {
+                items.push(candidate);
+            }
+        }
+    }
+    for variant in ProtonVariant::ALL {
+        if let Some(latest) = overview.releases.get(&variant).and_then(|c| c.entries.first()) {
+            if let Some(matched) = find_matching_installed_proton(
+                &overview.status,
+                &latest.tag_name,
+                &latest.display_name,
+            ) {
+                let candidate = Some(matched.folder_name.clone());
+                if !items.contains(&candidate) {
+                    items.push(candidate);
+                }
+            } else {
+                items.push(Some(encode_remote_proton(variant, &latest.tag_name)));
+            }
+        }
+    }
+    if items.is_empty() {
+        items.push(None);
     }
     items
+}
+
+fn build_default_proton_selected(
+    items: &[Option<String>],
+    overview: &LocalRuntimeOverview,
+    pending: Option<&(ProtonVariant, String)>,
+) -> Option<usize> {
+    if let Some((variant, tag)) = pending {
+        let key = Some(encode_remote_proton(*variant, tag));
+        if let Some(idx) = items.iter().position(|opt| opt == &key) {
+            return Some(idx);
+        }
+    }
+    if !overview.status.installed_protons.is_empty()
+        && let Some(idx) = items
+            .iter()
+            .position(|opt| opt == &overview.settings.default_proton_name)
+    {
+        return Some(idx);
+    }
+    Some(0)
 }
 
 pub(super) fn build_default_proton_dropdown(
@@ -105,15 +167,22 @@ pub(super) fn build_default_proton_dropdown(
     cx: &mut Context<SettingsPanel>,
 ) -> Entity<SelectDropdown<Option<String>>> {
     let items = build_default_proton_items(overview);
-    let selected_idx = items
-        .iter()
-        .position(|opt| opt == &overview.settings.default_proton_name)
-        .or(Some(0));
+    let selected_idx = build_default_proton_selected(&items, overview, None);
     cx.new(|cx| {
         let mut dd = SelectDropdown::new(items, |_| SharedString::default(), cx)
             .with_localized_label_fn(|opt: &Option<String>, cx| match opt {
                 None => SharedString::from(cx.tr("local_runtime.default_proton_auto")),
-                Some(name) => SharedString::from(name.clone()),
+                Some(raw) => {
+                    if let Some((variant, tag)) = parse_remote_proton(raw) {
+                        SharedString::from(format!(
+                            "{} ({})",
+                            variant.tag_to_display(&tag),
+                            cx.tr("local_runtime.badge_latest")
+                        ))
+                    } else {
+                        SharedString::from(raw.clone())
+                    }
+                }
             });
         dd.set_selected_index(selected_idx, cx);
         dd.on_select = Some(Rc::new(move |chosen: &Option<String>, _window, cx| {
@@ -126,18 +195,8 @@ pub(super) fn build_default_proton_dropdown(
     })
 }
 
-fn build_default_steamrt_items(overview: &LocalRuntimeOverview) -> Vec<SteamRtVariant> {
-    let mut items = Vec::new();
-    if overview.status.steamrt4_installed {
-        items.push(SteamRtVariant::SteamRt4);
-    }
-    if overview.status.steamrt3_installed {
-        items.push(SteamRtVariant::SteamRt3);
-    }
-    if items.is_empty() {
-        items.push(SteamRtVariant::SteamRt4);
-    }
-    items
+fn build_default_steamrt_items(_overview: &LocalRuntimeOverview) -> Vec<SteamRtVariant> {
+    vec![SteamRtVariant::SteamRt4, SteamRtVariant::SteamRt3]
 }
 
 pub(super) fn build_default_steamrt_dropdown(
@@ -488,11 +547,36 @@ impl SettingsPanel {
 
     pub(super) fn sync_local_game_controls_from_session(&mut self, cx: &mut Context<Self>) {
         let overview = self.session.read(cx).local_runtime.clone();
+        // Clear pending remote Proton selection once installed.
+        if let Some((variant, ref tag)) = self.local_game_pending_proton_install {
+            let disp = variant.tag_to_display(tag);
+            if find_matching_installed_proton(&overview.status, tag, &disp).is_some() {
+                self.local_game_pending_proton_install = None;
+            }
+        }
+        // Clear pending SteamRT selection once installed.
+        if let Some(pending_rt) = self.local_game_pending_steamrt {
+            let now_installed = match pending_rt {
+                SteamRtVariant::SteamRt4 => overview.status.steamrt4_installed,
+                SteamRtVariant::SteamRt3 => overview.status.steamrt3_installed,
+            };
+            if now_installed {
+                self.local_game_pending_steamrt = None;
+            }
+        }
         let next_proton_items = build_default_proton_items(&overview);
-        let next_proton_idx = next_proton_items
-            .iter()
-            .position(|opt| opt == &overview.settings.default_proton_name)
-            .or(Some(0));
+        if overview.status.installed_protons.is_empty()
+            && self.local_game_pending_proton_install.is_none()
+            && let Some(Some(raw)) = next_proton_items.first()
+            && let Some((v, tag)) = parse_remote_proton(raw)
+        {
+            self.local_game_pending_proton_install = Some((v, tag));
+        }
+        let next_proton_idx = build_default_proton_selected(
+            &next_proton_items,
+            &overview,
+            self.local_game_pending_proton_install.as_ref(),
+        );
         self.local_game_default_proton_dropdown
             .update(cx, |dd, cx| {
                 let mut changed = false;
@@ -513,9 +597,18 @@ impl SettingsPanel {
             });
 
         let next_steamrt_items = build_default_steamrt_items(&overview);
+        if !overview.status.steamrt4_installed
+            && !overview.status.steamrt3_installed
+            && self.local_game_pending_steamrt.is_none()
+        {
+            self.local_game_pending_steamrt = Some(SteamRtVariant::SteamRt4);
+        }
+        let active_rt_variant = self
+            .local_game_pending_steamrt
+            .unwrap_or(overview.settings.default_steamrt);
         let next_steamrt_idx = next_steamrt_items
             .iter()
-            .position(|&v| v == overview.settings.default_steamrt)
+            .position(|&v| v == active_rt_variant)
             .or(Some(0));
         self.local_game_default_steamrt_dropdown
             .update(cx, |dd, cx| {
@@ -765,34 +858,51 @@ impl SettingsPanel {
     }
 
     pub(super) fn set_local_game_default_proton(
-        &self,
+        &mut self,
         next_name: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if let Some(ref raw) = next_name
+            && let Some((variant, tag)) = parse_remote_proton(raw)
+        {
+            self.local_game_pending_proton_install = Some((variant, tag));
+            cx.notify();
+            return;
+        }
+        self.local_game_pending_proton_install = None;
         let mut next = self.session.read(cx).local_runtime.settings.clone();
         if next.default_proton_name != next_name {
             next.default_proton_name = next_name;
             self.update_local_runtime_settings(next, cx);
+        } else {
+            cx.notify();
         }
     }
 
     pub(super) fn set_local_game_default_steamrt(
-        &self,
+        &mut self,
         variant: SteamRtVariant,
         cx: &mut Context<Self>,
     ) {
-        let overview = &self.session.read(cx).local_runtime;
-        let is_installed = match variant {
-            SteamRtVariant::SteamRt4 => overview.status.steamrt4_installed,
-            SteamRtVariant::SteamRt3 => overview.status.steamrt3_installed,
+        let is_installed = {
+            let status = &self.session.read(cx).local_runtime.status;
+            match variant {
+                SteamRtVariant::SteamRt4 => status.steamrt4_installed,
+                SteamRtVariant::SteamRt3 => status.steamrt3_installed,
+            }
         };
         if !is_installed {
+            self.local_game_pending_steamrt = Some(variant);
+            cx.notify();
             return;
         }
-        let mut next = overview.settings.clone();
+        self.local_game_pending_steamrt = None;
+        let mut next = self.session.read(cx).local_runtime.settings.clone();
         if next.default_steamrt != variant {
             next.default_steamrt = variant;
             self.update_local_runtime_settings(next, cx);
+        } else {
+            cx.notify();
         }
     }
 
@@ -901,6 +1011,91 @@ impl SettingsPanel {
         }
     }
 
+    pub(super) fn local_game_horizontal_group(
+        &self,
+        row: &SettingsRow,
+        cx: &App,
+    ) -> Option<Vec<SettingsRow>> {
+        let status = &self.session.read(cx).local_runtime.status;
+        match row {
+            SettingsRow::LocalGameCopyPath | SettingsRow::LocalGameOpenFolder => {
+                let mut g = Vec::new();
+                if !status.runtime_dir.trim().is_empty() {
+                    g.push(SettingsRow::LocalGameCopyPath);
+                }
+                g.push(SettingsRow::LocalGameOpenFolder);
+                Some(g)
+            }
+            SettingsRow::LocalGameUmuAction
+            | SettingsRow::LocalGameUmuRepair
+            | SettingsRow::LocalGameUmuUninstall => {
+                let mut g = Vec::new();
+                if !status.umu_installed {
+                    g.push(SettingsRow::LocalGameUmuAction);
+                } else {
+                    if status.is_umu_outdated() {
+                        g.push(SettingsRow::LocalGameUmuAction);
+                    }
+                    g.push(SettingsRow::LocalGameUmuRepair);
+                    g.push(SettingsRow::LocalGameUmuUninstall);
+                }
+                Some(g)
+            }
+            SettingsRow::LocalGameDefaultProton | SettingsRow::LocalGameDefaultProtonDownload => {
+                let mut g = vec![SettingsRow::LocalGameDefaultProton];
+                if self.local_game_pending_proton_install.is_some() {
+                    g.push(SettingsRow::LocalGameDefaultProtonDownload);
+                }
+                Some(g)
+            }
+            SettingsRow::LocalGameDefaultSteamRt | SettingsRow::LocalGameDefaultSteamRtDownload => {
+                let mut g = vec![SettingsRow::LocalGameDefaultSteamRt];
+                if self.local_game_pending_steamrt.is_some() {
+                    g.push(SettingsRow::LocalGameDefaultSteamRtDownload);
+                }
+                Some(g)
+            }
+            SettingsRow::LocalGameSectionTab(_) => Some(
+                LocalGameTab::ALL
+                    .into_iter()
+                    .map(SettingsRow::LocalGameSectionTab)
+                    .collect(),
+            ),
+            SettingsRow::LocalGameProtonTab(_) => Some(
+                ProtonVariant::ALL
+                    .into_iter()
+                    .map(SettingsRow::LocalGameProtonTab)
+                    .collect(),
+            ),
+            SettingsRow::LocalGameSteamRtAction(v) | SettingsRow::LocalGameSteamRtRemove(v) => {
+                let mut g = vec![SettingsRow::LocalGameSteamRtAction(*v)];
+                let installed = match v {
+                    SteamRtVariant::SteamRt4 => status.steamrt4_installed,
+                    SteamRtVariant::SteamRt3 => status.steamrt3_installed,
+                };
+                if installed {
+                    g.push(SettingsRow::LocalGameSteamRtRemove(*v));
+                }
+                Some(g)
+            }
+            SettingsRow::LocalGameAnticheatAction | SettingsRow::LocalGameAnticheatRemove => {
+                let mut g = vec![SettingsRow::LocalGameAnticheatAction];
+                if status.anticheat_installed {
+                    g.push(SettingsRow::LocalGameAnticheatRemove);
+                }
+                Some(g)
+            }
+            SettingsRow::LocalGameVoicesAction | SettingsRow::LocalGameVoicesRemove => {
+                let mut g = vec![SettingsRow::LocalGameVoicesAction];
+                if status.voices_installed {
+                    g.push(SettingsRow::LocalGameVoicesRemove);
+                }
+                Some(g)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn local_game_focus_rows(&self, cx: &App) -> Vec<SettingsRow> {
         let overview = &self.session.read(cx).local_runtime;
         let status = &overview.status;
@@ -929,11 +1124,17 @@ impl SettingsPanel {
             rows.push(SettingsRow::LocalGameUmuUninstall);
         }
 
-        // Card 2: Default Proton (SelectDropdown or empty-state Download button)
+        // Card 2: Default Proton (SelectDropdown + optional inline Download button)
         rows.push(SettingsRow::LocalGameDefaultProton);
+        if self.local_game_pending_proton_install.is_some() {
+            rows.push(SettingsRow::LocalGameDefaultProtonDownload);
+        }
 
-        // Card 3: Default SteamRT (SelectDropdown or empty-state Download button)
+        // Card 3: Default SteamRT (SelectDropdown + optional inline Download button)
         rows.push(SettingsRow::LocalGameDefaultSteamRt);
+        if self.local_game_pending_steamrt.is_some() {
+            rows.push(SettingsRow::LocalGameDefaultSteamRtDownload);
+        }
 
         // Top-level 3 full-width tabs
         for tab in LocalGameTab::ALL {
@@ -1046,41 +1247,31 @@ impl SettingsPanel {
                 self.request_local_game_uninstall(LocalGameUninstallPrompt::SteamRt(variant), cx);
             }
             SettingsRow::LocalGameDefaultProton => {
-                let no_protons = self
-                    .session
-                    .read(cx)
-                    .local_runtime
-                    .status
-                    .installed_protons
-                    .is_empty();
-                if no_protons {
-                    self.set_local_game_tab(LocalGameTab::ProtonBuilds, cx);
-                    self.focused_row =
-                        Some(SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds));
-                    self.pending_scroll_to_focus = true;
-                    cx.notify();
-                } else {
-                    self.local_game_default_steamrt_dropdown
-                        .update(cx, |dd, cx| dd.close(cx));
-                    self.local_game_default_proton_dropdown
-                        .update(cx, |dd, cx| dd.toggle_open(cx));
+                self.local_game_default_steamrt_dropdown
+                    .update(cx, |dd, cx| dd.close(cx));
+                self.local_game_default_proton_dropdown
+                    .update(cx, |dd, cx| dd.toggle_open(cx));
+            }
+            SettingsRow::LocalGameDefaultProtonDownload => {
+                if let Some((variant, tag)) = self.local_game_pending_proton_install.clone() {
+                    self.spawn_local_runtime_action(
+                        async move { backend.install_proton_release(variant, tag).await },
+                        cx,
+                    );
                 }
             }
             SettingsRow::LocalGameDefaultSteamRt => {
-                let status = &self.session.read(cx).local_runtime.status;
-                let no_steamrt = !status.steamrt4_installed && !status.steamrt3_installed;
-                if no_steamrt {
-                    self.set_local_game_tab(LocalGameTab::LegacySteamRt3, cx);
-                    self.focused_row = Some(SettingsRow::LocalGameSectionTab(
-                        LocalGameTab::LegacySteamRt3,
-                    ));
-                    self.pending_scroll_to_focus = true;
-                    cx.notify();
-                } else {
-                    self.local_game_default_proton_dropdown
-                        .update(cx, |dd, cx| dd.close(cx));
-                    self.local_game_default_steamrt_dropdown
-                        .update(cx, |dd, cx| dd.toggle_open(cx));
+                self.local_game_default_proton_dropdown
+                    .update(cx, |dd, cx| dd.close(cx));
+                self.local_game_default_steamrt_dropdown
+                    .update(cx, |dd, cx| dd.toggle_open(cx));
+            }
+            SettingsRow::LocalGameDefaultSteamRtDownload => {
+                if let Some(variant) = self.local_game_pending_steamrt {
+                    self.spawn_local_runtime_action(
+                        async move { backend.install_or_update_steamrt(variant).await },
+                        cx,
+                    );
                 }
             }
             SettingsRow::LocalGameSectionTab(tab) => {
@@ -1593,6 +1784,7 @@ impl SettingsPanel {
     ) -> AnyElement {
         let status = &overview.status;
         let op_active = is_op_active(&overview.op_state);
+        let steamrt_ready_deps = status.has_python3 && status.umu_installed;
 
         // Card 1: umu-run
         let umu_outdated = status.is_umu_outdated();
@@ -1728,7 +1920,7 @@ impl SettingsPanel {
             )
             .child(umu_actions.flex_shrink_0());
 
-        // Card 2: Default Proton (SelectDropdown or empty-state Download button)
+        // Card 2: Default Proton (SelectDropdown + aligned inline Download button when selected item is uninstalled)
         let installed_count = status.installed_protons.len();
         let proton_count_badge = if installed_count == 0 {
             badge_not_installed(cx, t)
@@ -1740,29 +1932,36 @@ impl SettingsPanel {
                 t,
             )
         };
-        let proton_control: AnyElement = if installed_count == 0 {
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(
-                    Button::new(cx.tr("common.download"))
-                        .id("gp_set_local_game_default_proton_download_btn")
-                        .size(ButtonSize::Sm)
-                        .tone(ButtonTone::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.activate_local_game_row(SettingsRow::LocalGameDefaultProton, cx);
-                        })),
+        let proton_download_ready = self.local_game_pending_proton_install.is_some();
+        let proton_control = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.local_game_default_proton_dropdown.clone()),
+            )
+            .when(proton_download_ready, |el| {
+                el.child(
+                    self.focus_button_wrap(&SettingsRow::LocalGameDefaultProtonDownload, t, cx)
+                        .child(
+                            Button::new(cx.tr("common.download"))
+                                .id("gp_set_local_game_default_proton_download_btn")
+                                .size(ButtonSize::Md)
+                                .tone(ButtonTone::Primary)
+                                .disabled(op_active)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.activate_local_game_row(
+                                        SettingsRow::LocalGameDefaultProtonDownload,
+                                        cx,
+                                    );
+                                })),
+                        ),
                 )
-                .into_any_element()
-        } else {
-            div()
-                .w_full()
-                .min_w_0()
-                .child(self.local_game_default_proton_dropdown.clone())
-                .into_any_element()
-        };
+            });
         let proton_card = self
             .record_bounds_div(
                 "gp_set_local_game_card_default_proton",
@@ -1798,7 +1997,7 @@ impl SettingsPanel {
             )
             .child(proton_control);
 
-        // Card 3: Default SteamRT (SelectDropdown or empty-state Download button)
+        // Card 3: Default SteamRT (SelectDropdown + aligned inline Download button when selected item is uninstalled)
         let steamrt_installed_count =
             usize::from(status.steamrt4_installed) + usize::from(status.steamrt3_installed);
         let steamrt_badge = if steamrt_installed_count == 0 {
@@ -1815,29 +2014,36 @@ impl SettingsPanel {
                 t,
             )
         };
-        let steamrt_control: AnyElement = if steamrt_installed_count == 0 {
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(
-                    Button::new(cx.tr("common.download"))
-                        .id("gp_set_local_game_default_steamrt_download_btn")
-                        .size(ButtonSize::Sm)
-                        .tone(ButtonTone::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.activate_local_game_row(SettingsRow::LocalGameDefaultSteamRt, cx);
-                        })),
+        let steamrt_download_ready = self.local_game_pending_steamrt.is_some();
+        let steamrt_control = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_sm())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.local_game_default_steamrt_dropdown.clone()),
+            )
+            .when(steamrt_download_ready, |el| {
+                el.child(
+                    self.focus_button_wrap(&SettingsRow::LocalGameDefaultSteamRtDownload, t, cx)
+                        .child(
+                            Button::new(cx.tr("common.download"))
+                                .id("gp_set_local_game_default_steamrt_download_btn")
+                                .size(ButtonSize::Md)
+                                .tone(ButtonTone::Primary)
+                                .disabled(op_active || !steamrt_ready_deps)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.activate_local_game_row(
+                                        SettingsRow::LocalGameDefaultSteamRtDownload,
+                                        cx,
+                                    );
+                                })),
+                        ),
                 )
-                .into_any_element()
-        } else {
-            div()
-                .w_full()
-                .min_w_0()
-                .child(self.local_game_default_steamrt_dropdown.clone())
-                .into_any_element()
-        };
+            });
         let steamrt_card = self
             .record_bounds_div(
                 "gp_set_local_game_card_default_steamrt",

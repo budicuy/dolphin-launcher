@@ -809,7 +809,7 @@ fn dropdowns_toggles_and_uninstall_confirmation_dialog_work() {
 
 
 #[test]
-fn default_steamrt_under_default_proton_and_empty_state_download_switches_tab() {
+fn default_proton_and_steamrt_dropdown_with_download_and_2d_left_right_nav() {
     gpui_platform::headless()
         .with_assets(DolphinAssetSource)
         .with_quit_mode(QuitMode::Explicit)
@@ -843,44 +843,106 @@ fn default_steamrt_under_default_proton_and_empty_state_download_switches_tab() 
                 });
 
                 win.update(cx, |panel, window, cx| {
+                    // When nothing is installed, Default Proton dropdown lists the 4 latest variants (no auto-tab-jump!)
+                    let proton_dd = panel.local_game_default_proton_dropdown().read(cx);
+                    assert!(proton_dd.items.len() <= 4);
+                    assert!(!proton_dd.items.is_empty());
+
+                    let steamrt_dd = panel.local_game_default_steamrt_dropdown().read(cx);
+                    assert_eq!(
+                        steamrt_dd.items,
+                        vec![SteamRtVariant::SteamRt4, SteamRtVariant::SteamRt3]
+                    );
+
+                    // Both cards have inline Download focus rows right after their dropdowns.
                     let rows = panel.focus_rows(cx);
                     let proton_idx = rows
                         .iter()
                         .position(|r| r == &SettingsRow::LocalGameDefaultProton)
                         .expect("LocalGameDefaultProton row");
+                    let proton_dl_idx = rows
+                        .iter()
+                        .position(|r| r == &SettingsRow::LocalGameDefaultProtonDownload)
+                        .expect("LocalGameDefaultProtonDownload row");
                     let steamrt_idx = rows
                         .iter()
                         .position(|r| r == &SettingsRow::LocalGameDefaultSteamRt)
                         .expect("LocalGameDefaultSteamRt row");
+                    let steamrt_dl_idx = rows
+                        .iter()
+                        .position(|r| r == &SettingsRow::LocalGameDefaultSteamRtDownload)
+                        .expect("LocalGameDefaultSteamRtDownload row");
                     let first_tab_idx = rows
                         .iter()
                         .position(|r| {
                             r == &SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds)
                         })
                         .expect("ProtonBuilds tab row");
-                    assert_eq!(steamrt_idx, proton_idx + 1);
-                    assert_eq!(first_tab_idx, steamrt_idx + 1);
+                    assert_eq!(proton_dl_idx, proton_idx + 1);
+                    assert_eq!(steamrt_idx, proton_dl_idx + 1);
+                    assert_eq!(steamrt_dl_idx, steamrt_idx + 1);
+                    assert_eq!(first_tab_idx, steamrt_dl_idx + 1);
 
-                    // From Add-ons tab, empty-state Download on Default Proton switches to ProtonBuilds.
+                    // Activating Default Proton/SteamRT toggles their dropdowns instead of switching tabs.
                     panel.set_local_game_tab(LocalGameTab::Addons, cx);
-                    assert_eq!(panel.local_game_tab(), LocalGameTab::Addons);
                     panel.activate_local_game_row(SettingsRow::LocalGameDefaultProton, cx);
-                    assert_eq!(panel.local_game_tab(), LocalGameTab::ProtonBuilds);
-                    assert!(!panel.local_game_default_proton_dropdown().read(cx).is_open());
+                    assert_eq!(panel.local_game_tab(), LocalGameTab::Addons);
+                    assert!(panel.local_game_default_proton_dropdown().read(cx).is_open());
+                    panel.local_game_default_proton_dropdown()
+                        .update(cx, |dd, cx| dd.close(cx));
 
-                    // From Add-ons tab, empty-state Download on Default SteamRT switches to LegacySteamRt3.
-                    panel.set_local_game_tab(LocalGameTab::Addons, cx);
                     panel.activate_local_game_row(SettingsRow::LocalGameDefaultSteamRt, cx);
-                    assert_eq!(panel.local_game_tab(), LocalGameTab::LegacySteamRt3);
-                    assert!(!panel.local_game_default_steamrt_dropdown().read(cx).is_open());
+                    assert_eq!(panel.local_game_tab(), LocalGameTab::Addons);
+                    assert!(panel.local_game_default_steamrt_dropdown().read(cx).is_open());
+                    panel.local_game_default_steamrt_dropdown()
+                        .update(cx, |dd, cx| dd.close(cx));
 
-                    // DefaultSteamRt must appear only once (above tabs, not inside LegacySteamRt3 tab).
-                    let rt_rows = panel.focus_rows(cx);
-                    let count = rt_rows
-                        .iter()
-                        .filter(|r| *r == &SettingsRow::LocalGameDefaultSteamRt)
-                        .count();
-                    assert_eq!(count, 1);
+                    // Verify 2D Left/Right navigation across top segmented tabs.
+                    panel.activate_local_game_row(
+                        SettingsRow::LocalGameSectionTab(LocalGameTab::ProtonBuilds),
+                        cx,
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Right),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameSectionTab(LocalGameTab::Addons))
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Right),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameSectionTab(LocalGameTab::LegacySteamRt3))
+                    );
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Left),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameSectionTab(LocalGameTab::Addons))
+                    );
+
+                    // Verify Left/Right navigation on Default Proton -> Download button.
+                    panel.activate_local_game_row(SettingsRow::LocalGameDefaultProton, cx);
+                    panel.local_game_default_proton_dropdown()
+                        .update(cx, |dd, cx| dd.close(cx));
+                    assert!(panel.handle_gamepad_command(
+                        GamepadCommand::Navigate(Direction::Right),
+                        window,
+                        cx
+                    ));
+                    assert_eq!(
+                        panel.focused_row_for_test(),
+                        Some(&SettingsRow::LocalGameDefaultProtonDownload)
+                    );
 
                     let _ = gpui::Render::render(panel, window, cx);
                     cx.quit();
