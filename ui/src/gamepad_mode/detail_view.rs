@@ -361,11 +361,22 @@ pub fn render_detail_view(
             .into_any_element()
     });
 
+    let show_local_default_bg =
+        props.is_local_game && poster_layer.is_none() && layer_b.is_none();
     let hero_parallax_el = div()
         .id("gamepad-morph-hero-parallax")
         .absolute()
         .inset_0()
         .overflow_hidden()
+        .when(show_local_default_bg, |d| {
+            d.child(
+                img("backgrounds/setup-wall.jpg")
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .object_fit(ObjectFit::Cover),
+            )
+        })
         .when_some(poster_layer, |d, handle| {
             d.child(
                 img(ImageSource::Render(handle))

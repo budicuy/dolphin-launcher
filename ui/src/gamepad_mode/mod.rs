@@ -2096,6 +2096,7 @@ impl Render for GamepadShell {
                         icon_path: install.icon_path.clone(),
                         poster_image: self.poster_cache.get(key),
                         is_installed: install.is_local_game || install.installed_version != "0.0.0",
+                        is_local_game: install.is_local_game,
                     })
                 }
                 GamepadCardRef::Catalog(game_id) => {
@@ -2106,6 +2107,7 @@ impl Render for GamepadShell {
                         icon_path: game.icon_url.clone(),
                         poster_image: self.poster_cache.get(key),
                         is_installed: false,
+                        is_local_game: false,
                     })
                 }
             })

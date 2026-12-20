@@ -38,6 +38,7 @@ pub struct CarouselCardItem {
     pub icon_path: Option<String>,
     pub poster_image: Option<CachedImageHandle>,
     pub is_installed: bool,
+    pub is_local_game: bool,
 }
 
 /// Returns the horizontal stride (`px`) between adjacent cards in the Gamepad Mode carousel.
@@ -235,16 +236,23 @@ pub fn render_home_carousel(
                 })
                 .shadow(card_shadow_idle.clone())
                 .on_click(move |_, window, cx| on_select(idx, window, cx))
-                .when_some(item.poster_image.clone(), |this, handle| {
-                    this.child(
-                        img(ImageSource::Render(handle))
-                            .absolute()
-                            .inset_0()
-                            .size_full()
-                            .rounded(t.radius.card_gamepad())
-                            .object_fit(ObjectFit::Cover)
-                            .grayscale(!item.is_installed),
-                    )
+                .child(match item.poster_image.clone() {
+                    Some(handle) => img(ImageSource::Render(handle))
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(t.radius.card_gamepad())
+                        .object_fit(ObjectFit::Cover)
+                        .grayscale(!item.is_installed)
+                        .into_any_element(),
+                    None if item.is_local_game => img("backgrounds/setup-wall.jpg")
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .rounded(t.radius.card_gamepad())
+                        .object_fit(ObjectFit::Cover)
+                        .into_any_element(),
+                    None => div().into_any_element(),
                 })
                 .child(
                     div()
@@ -526,6 +534,7 @@ use dolphin_gamepad_ui_ctrl::CardMorphPhase;
                 icon_path: None,
                 poster_image: None,
                 is_installed: true,
+                is_local_game: false,
             },
             CarouselCardItem {
                 title: "Uninstalled Game".to_string(),
@@ -533,6 +542,7 @@ use dolphin_gamepad_ui_ctrl::CardMorphPhase;
                 icon_path: None,
                 poster_image: None,
                 is_installed: false,
+                is_local_game: false,
             },
         ];
 
