@@ -156,34 +156,33 @@ pub(super) fn build_default_steamrt_dropdown(
 fn badge_pill(
     label: impl Into<SharedString>,
     fg: gpui::Hsla,
-    bg: gpui::Hsla,
-    border: gpui::Hsla,
     icon_path: Option<&'static str>,
     t: &DesignTokens,
 ) -> AnyElement {
-    div()
+    let mut el = div()
         .flex()
         .items_center()
         .gap(t.scale.space_xxs())
         .px(t.scale.space_xs())
-        .py(Pixels::from(2.0))
-        .rounded(t.radius.full)
-        .bg(bg)
-        .border_1()
-        .border_color(border)
-        .flex_shrink_0()
-        .when_some(icon_path, |el, path| {
-            el.child(svg().path(path).size(Pixels::from(11.0)).text_color(fg))
-        })
-        .child(
-            div()
-                .text_size(t.typography.xs())
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(fg)
-                .whitespace_nowrap()
-                .child(label.into()),
-        )
-        .into_any_element()
+        .py(t.scale.space_xxs())
+        .rounded(t.radius.sm)
+        .bg(t.colors.bg_surface_elevated)
+        .flex_shrink_0();
+    if let Some(path) = icon_path {
+        el = el
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .child(svg().path(path).size(t.scale.icon_sm()).text_color(fg));
+    }
+    el.child(
+        div()
+            .text_size(t.typography.xs())
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(fg)
+            .whitespace_nowrap()
+            .child(label.into()),
+    )
+    .into_any_element()
 }
 
 fn with_alpha(mut color: gpui::Hsla, alpha: f32) -> gpui::Hsla {
@@ -195,9 +194,7 @@ fn badge_up_to_date(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.badge_up_to_date"),
         t.colors.success,
-        t.colors.success_soft,
-        with_alpha(t.colors.success, 0.4),
-        Some("icons/check.svg"),
+        None,
         t,
     )
 }
@@ -206,8 +203,6 @@ fn badge_update_available(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.badge_update_available"),
         t.colors.accent_primary,
-        t.colors.accent_soft,
-        with_alpha(t.colors.accent_primary, 0.45),
         None,
         t,
     )
@@ -217,8 +212,6 @@ fn badge_not_installed(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.badge_not_installed"),
         t.colors.text_secondary,
-        t.colors.bg_surface_elevated,
-        t.colors.border_subtle,
         None,
         t,
     )
@@ -228,8 +221,6 @@ fn badge_optional(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.badge_optional"),
         t.colors.text_secondary,
-        t.colors.bg_surface_elevated,
-        t.colors.border_subtle,
         None,
         t,
     )
@@ -239,9 +230,7 @@ fn badge_installed(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.action_installed"),
         t.colors.success,
-        t.colors.success_soft,
-        with_alpha(t.colors.success, 0.4),
-        Some("icons/check.svg"),
+        None,
         t,
     )
 }
@@ -250,8 +239,6 @@ fn badge_latest(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.badge_latest"),
         t.colors.success,
-        t.colors.success_soft,
-        with_alpha(t.colors.success, 0.4),
         None,
         t,
     )
@@ -300,8 +287,6 @@ fn badge_default(cx: &App, t: &DesignTokens) -> AnyElement {
     badge_pill(
         cx.tr("local_runtime.badge_default"),
         t.colors.accent_primary,
-        t.colors.accent_soft,
-        with_alpha(t.colors.accent_primary, 0.45),
         None,
         t,
     )
@@ -1403,17 +1388,13 @@ impl SettingsPanel {
             badge_pill(
                 cx.tr("local_runtime.status_ready"),
                 t.colors.success,
-                t.colors.success_soft,
-                with_alpha(t.colors.success, 0.4),
-                Some("icons/check.svg"),
+                None,
                 t,
             )
         } else {
             badge_pill(
                 cx.tr("local_runtime.status_incomplete"),
                 t.colors.warning,
-                t.colors.warning_soft,
-                with_alpha(t.colors.warning, 0.4),
                 None,
                 t,
             )
@@ -1421,8 +1402,6 @@ impl SettingsPanel {
         let size_badge = badge_pill(
             size_str,
             t.colors.text_secondary,
-            t.colors.bg_surface_elevated,
-            t.colors.border_subtle,
             Some("icons/hard-drive.svg"),
             t,
         );
@@ -1782,8 +1761,6 @@ impl SettingsPanel {
         let proton_count_badge = badge_pill(
             format!("{} {}", installed_count, cx.tr("local_runtime.action_installed")),
             t.colors.text_secondary,
-            t.colors.bg_surface_elevated,
-            t.colors.border_subtle,
             None,
             t,
         );
@@ -1970,7 +1947,7 @@ impl SettingsPanel {
                 let rank_badge = div()
                     .w(Pixels::from(22.0))
                     .h(Pixels::from(22.0))
-                    .rounded(t.radius.full)
+                    .rounded(t.radius.sm)
                     .flex_shrink_0()
                     .flex()
                     .items_center()

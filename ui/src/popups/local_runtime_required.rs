@@ -239,29 +239,20 @@ enum BadgeKind {
 }
 
 fn render_badge(label: impl Into<SharedString>, kind: BadgeKind, t: &DesignTokens) -> AnyElement {
-    let (bg, fg, border) = match kind {
-        BadgeKind::Ok => (t.colors.success_soft, t.colors.success, t.colors.success),
-        BadgeKind::Update => (
-            t.colors.accent_soft,
-            t.colors.accent_primary,
-            t.colors.accent_primary,
-        ),
-        BadgeKind::Muted => (
-            t.colors.bg_surface_elevated,
-            t.colors.text_secondary,
-            t.colors.border_subtle,
-        ),
+    let fg = match kind {
+        BadgeKind::Ok => t.colors.success,
+        BadgeKind::Update => t.colors.accent_primary,
+        BadgeKind::Muted => t.colors.text_secondary,
     };
     div()
         .px(t.scale.space_xs())
-        .py(t.scale.pixels(2.0))
-        .rounded(t.radius.full)
-        .bg(bg)
-        .border_1()
-        .border_color(border)
+        .py(t.scale.space_xxs())
+        .rounded(t.radius.sm)
+        .bg(t.colors.bg_surface_elevated)
         .text_size(t.typography.xs())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(fg)
+        .whitespace_nowrap()
         .child(label.into())
         .into_any_element()
 }
@@ -842,9 +833,9 @@ impl LocalRuntimeRequiredModal {
         } else {
             let label = match status.umu_version.as_deref() {
                 Some(ver) if !ver.trim().is_empty() => {
-                    format!("\u{2713} {} \u{00b7} {}", cx.tr("local_runtime.badge_up_to_date"), ver)
+                    format!("{} \u{00b7} {}", cx.tr("local_runtime.badge_up_to_date"), ver)
                 }
-                _ => format!("\u{2713} {}", cx.tr("local_runtime.badge_up_to_date")),
+                _ => cx.tr("local_runtime.badge_up_to_date").to_string(),
             };
             render_badge(label, BadgeKind::Ok, t)
         };
@@ -1024,7 +1015,7 @@ impl LocalRuntimeRequiredModal {
                        cx: &mut Context<Self>| {
             let badge = if installed {
                 render_badge(
-                    format!("\u{2713} {}", cx.tr("local_runtime.badge_up_to_date")),
+                    cx.tr("local_runtime.badge_up_to_date").to_string(),
                     BadgeKind::Ok,
                     t,
                 )
@@ -1257,7 +1248,7 @@ impl LocalRuntimeRequiredModal {
 
                     let right_el: AnyElement = if installed {
                         render_badge(
-                            format!("\u{2713} {}", cx.tr("local_runtime.action_installed")),
+                            cx.tr("local_runtime.action_installed").to_string(),
                             BadgeKind::Ok,
                             t,
                         )
@@ -1284,7 +1275,7 @@ impl LocalRuntimeRequiredModal {
                     let rank_badge = div()
                         .w(t.scale.pixels(22.0))
                         .h(t.scale.pixels(22.0))
-                        .rounded(t.radius.full)
+                        .rounded(t.radius.sm)
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -1413,7 +1404,7 @@ impl LocalRuntimeRequiredModal {
                           cx: &mut Context<Self>| {
             let badge = if installed {
                 render_badge(
-                    format!("\u{2713} {}", cx.tr("local_runtime.badge_up_to_date")),
+                    cx.tr("local_runtime.badge_up_to_date").to_string(),
                     BadgeKind::Ok,
                     t,
                 )
