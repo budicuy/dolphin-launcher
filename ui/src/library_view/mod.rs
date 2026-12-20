@@ -754,6 +754,11 @@ impl LibraryView {
                     .grayscale(!item.is_installed)
                     .into_any_element()
             }
+            None if item.is_local_game => img("backgrounds/setup-wall.jpg")
+                .size_full()
+                .rounded(inner_radius)
+                .object_fit(ObjectFit::Cover)
+                .into_any_element(),
             None => div()
                 .size_full()
                 .rounded(inner_radius)
