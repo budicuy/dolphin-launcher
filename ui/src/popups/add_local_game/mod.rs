@@ -633,15 +633,19 @@ impl AddLocalGameModal {
                     .object_fit(ObjectFit::Cover)
                     .into_any_element()
             }
-            None => div()
+            None if has_selection => div()
                 .text_size(t.typography.xs())
                 .text_color(t.colors.text_muted)
-                .child(if has_selection {
-                    cx.tr("common.loading_ellipsis")
-                } else {
-                    cx.tr("add_local.no_artwork")
-                })
+                .child(cx.tr("common.loading_ellipsis"))
                 .into_any_element(),
+            None => img(if is_icon {
+                "icons/dolphin-logo.png"
+            } else {
+                "backgrounds/setup-wall.jpg"
+            })
+            .size_full()
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
         };
 
         let id_prefix = if is_icon { "icon" } else { "bg" };
