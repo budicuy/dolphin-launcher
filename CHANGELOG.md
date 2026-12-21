@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-21
+
+### Fixed
+- **DW-Proton downloads:** Automatically download DW-Proton builds from the official GitHub mirror when `dawn.wine` fails to serve files, and fall back to the mirror API if the primary release list is unreachable.
+
+### Changed
+- **Cleaner launch defaults for *Honkai: Star Rail* and *Petit Planet*:** Removed the legacy `STUB_WINTRUST=1` and `jsproxy=n,b` defaults since Dolphin Proton 0.2.3+ handles *Honkai: Star Rail* natively and *Petit Planet* only needs the Steam shim.
+
 ## [0.16.0] - 2026-12-21
 
 ### Added
