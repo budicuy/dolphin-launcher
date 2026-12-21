@@ -76,21 +76,14 @@ Menemukan bug atau ingin mengusulkan game baru? Buka issue langsung di GitHub:
 
 Kamu memerlukan toolchain Rust terbaru (Edition 2024) beserta pustaka pengembangan Wayland/X11 dan Vulkan yang dibutuhkan GPUI di Linux.
 
-Untuk menjalankan mode hot-reload (`make dev` dan `make fresh`), pasang `watchexec` terlebih dahulu:
+Perintah `cargo` umum dari direktori utama repositori:
 
 ```sh
-cargo install watchexec-cli
-```
-
-Perintah `Makefile` dari direktori utama repositori:
-
-```sh
-make dev               # Jalankan dengan auto-restart saat file berubah
-make fresh             # Reset state XDG/runtime launcher (folder game aman), lalu jalankan dev
-make test              # Jalankan seluruh test workspace
-make clippy            # Jalankan Clippy dengan -D warnings
-make build             # Build profil debug
-make build-production  # Build profil release (--release)
+cargo run                                            # Jalankan dalam mode pengembangan
+cargo test --workspace                               # Jalankan seluruh test workspace
+cargo clippy --workspace --all-targets -- -D warnings # Jalankan Clippy dengan -D warnings
+cargo build --workspace                              # Build profil debug
+cargo build --workspace --release                    # Build profil release
 ```
 
 ## Kredit & Lisensi

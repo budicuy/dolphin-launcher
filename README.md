@@ -76,21 +76,14 @@ Found a bug or want to suggest a game? Open an issue directly on GitHub:
 
 You need a current Rust toolchain (Edition 2024) along with the Wayland/X11 and Vulkan development libraries required by GPUI on Linux.
 
-For hot-reload development (`make dev` and `make fresh`), install `watchexec` first:
+Common `cargo` commands from the repository root:
 
 ```sh
-cargo install watchexec-cli
-```
-
-Available `Makefile` targets from the repository root:
-
-```sh
-make dev               # Run with auto-restart when files change
-make fresh             # Reset launcher XDG/runtime state (game folders stay untouched), then run dev
-make test              # Run all workspace tests
-make clippy            # Run Clippy with -D warnings
-make build             # Build debug binaries
-make build-production  # Build release binaries (--release)
+cargo run                                            # Run in development mode
+cargo test --workspace                               # Run all workspace tests
+cargo clippy --workspace --all-targets -- -D warnings # Run Clippy with -D warnings
+cargo build --workspace                              # Build debug binaries
+cargo build --workspace --release                    # Build release binaries
 ```
 
 ## Credits & License

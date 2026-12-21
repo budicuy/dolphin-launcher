@@ -82,24 +82,15 @@ Dolphin Launcher 内置 14 款游戏，支持直接下载、更新、修复和�
 
 请安装支持 Rust 2024 版的工具链，以及 GPUI 在 Linux 上所需的 Wayland、X11 和 Vulkan 开发库。
 
-如果希望修改文件后自动重启启动器，请先安装 `watchexec`，供 `make dev` 和 `make fresh` 使用。
+在仓库根目录中常用的 `cargo` 命令：
 
 ```sh
-cargo install watchexec-cli
+cargo run                                            # 启动开发模式
+cargo test --workspace                               # 运行工作区的全部测试
+cargo clippy --workspace --all-targets -- -D warnings # 运行 Clippy，将警告视为错误
+cargo build --workspace                              # 构建调试版
+cargo build --workspace --release                    # 构建发布版
 ```
-
-在仓库根目录中可以运行以下 `Makefile` 命令。
-
-```sh
-make dev               # 启动开发模式，文件变化时自动重启
-make fresh             # 清除启动器配置和运行环境后启动开发模式
-make test              # 运行工作区的全部测试
-make clippy            # 运行 Clippy，将警告视为错误
-make build             # 构建调试版
-make build-production  # 构建发布版（--release）
-```
-
-> **注意**　`make fresh` 会保留游戏安装目录，但会删除启动器配置、缓存、下载状态、Wine / Proton 前缀和部分运行环境。请先备份前缀中的本地存档等重要数据。
 
 ## 致谢与许可
 
