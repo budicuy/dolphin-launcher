@@ -29,6 +29,11 @@ on:
         required: false
         type: boolean
         default: false
+      preserve_tag:
+        description: 'When overwriting a release, replace assets without moving the existing git tag'
+        required: false
+        type: boolean
+        default: false
       dry_run:
         description: 'Build and package without creating or updating a GitHub Release'
         required: false
@@ -218,6 +223,7 @@ jobs:
           TAG: ${{ steps.meta.outputs.tag }}
           RELEASE_DATE: ${{ steps.meta.outputs.release_date }}
           OVERWRITE: ${{ steps.meta.outputs.overwrite }}
+          PRESERVE_TAG: ${{ inputs.preserve_tag }}
         run: |
           set -eu
           ASSET_TAR="dist/Dolphin-Launcher-x86_64-${TAG}-${RELEASE_DATE}.tar.gz"
@@ -236,8 +242,12 @@ jobs:
               echo "Error: release '$TAG' already exists and overwrite_existing is false." >&2
               exit 1
             fi
-            git tag -f "$TAG" "${GITHUB_SHA}"
-            git push --force origin "refs/tags/$TAG"
+            if [ "${PRESERVE_TAG:-false}" != "true" ]; then
+              git tag -f "$TAG" "${GITHUB_SHA}"
+              git push --force origin "refs/tags/$TAG"
+            else
+              echo "preserve_tag=true: keeping existing git tag '$TAG' untouched"
+            fi
             gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r asset; do
               [ -n "$asset" ] && gh release delete-asset "$TAG" "$asset" --yes
             done
