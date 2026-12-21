@@ -62,6 +62,70 @@ impl ProtonVariant {
         }
     }
 
+    /// Optional fallback release API endpoint used when `api_url()` fails or is rate-limited.
+    pub const fn fallback_api_url(self) -> Option<&'static str> {
+        match self {
+            Self::Dw => Some("https://api.github.com/repos/dawn-winery/dwproton-mirror/releases"),
+            _ => None,
+        }
+    }
+
+    /// Builds a direct GitHub mirror download URL for variants that maintain a release mirror.
+    pub fn mirror_download_url(self, tag_name: &str, asset_name: &str) -> Option<String> {
+        let tag = tag_name.trim();
+        let asset = asset_name.trim();
+        let is_safe_segment = |s: &str| {
+            !s.is_empty()
+                && s != "."
+                && s != ".."
+                && !s.contains(['/', '\\', '?', '#', ' ', '\t', '\r', '\n'])
+                && !s.contains("..")
+        };
+        if !is_safe_segment(tag) || !is_safe_segment(asset) {
+            return None;
+        }
+        match self {
+            Self::Dw => Some(format!(
+                "https://github.com/dawn-winery/dwproton-mirror/releases/download/{tag}/{asset}"
+            )),
+            _ => None,
+        }
+    }
+
+    /// Returns ordered download URL candidates for a release asset.
+    ///
+    /// For `DW-Proton`, `dawn.wine` / `git.dawn.wine` attachment redirects currently hit an S3
+    /// backend returning `403 InvalidAccessKeyId`, so the GitHub mirror asset URL is tried first
+    /// (direct release downloads do not consume GitHub REST API rate limits) with the original
+    /// URL retained as fallback.
+    pub fn candidate_download_urls(
+        self,
+        primary_url: &str,
+        tag_name: &str,
+        asset_name: &str,
+    ) -> Vec<String> {
+        let primary = primary_url.trim();
+        let Some(mirror) = self.mirror_download_url(tag_name, asset_name) else {
+            return if primary.is_empty() {
+                Vec::new()
+            } else {
+                vec![primary.to_string()]
+            };
+        };
+
+        if primary.is_empty() || primary == mirror {
+            return vec![mirror];
+        }
+
+        let is_dawn_wine = starts_with_ignore_ascii_case(primary, "https://dawn.wine/")
+            || starts_with_ignore_ascii_case(primary, "https://git.dawn.wine/");
+        if is_dawn_wine {
+            vec![mirror, primary.to_string()]
+        } else {
+            vec![primary.to_string(), mirror]
+        }
+    }
+
     /// Expected release tag prefix when filtering upstream releases (`""` matches all).
     pub const fn tag_prefix(self) -> &'static str {
         match self {
@@ -417,6 +481,36 @@ mod tests {
         assert_eq!(
             ProtonVariant::Dw.api_url(),
             "https://dawn.wine/api/v1/repos/dawn-winery/dwproton/releases"
+        );
+        assert_eq!(
+            ProtonVariant::Dw.fallback_api_url(),
+            Some("https://api.github.com/repos/dawn-winery/dwproton-mirror/releases")
+        );
+        assert_eq!(ProtonVariant::Ge.fallback_api_url(), None);
+        assert_eq!(
+            ProtonVariant::Dw.candidate_download_urls(
+                "https://dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-19/dwproton-11.0-19-x86_64.tar.xz",
+                "dwproton-11.0-19",
+                "dwproton-11.0-19-x86_64.tar.xz",
+            ),
+            vec![
+                "https://github.com/dawn-winery/dwproton-mirror/releases/download/dwproton-11.0-19/dwproton-11.0-19-x86_64.tar.xz".to_string(),
+                "https://dawn.wine/dawn-winery/dwproton/releases/download/dwproton-11.0-19/dwproton-11.0-19-x86_64.tar.xz".to_string(),
+            ]
+        );
+        assert_eq!(
+            ProtonVariant::Dw.candidate_download_urls(
+                "https://github.com/dawn-winery/dwproton-mirror/releases/download/dwproton-11.0-19/dwproton-11.0-19-x86_64.tar.xz",
+                "dwproton-11.0-19",
+                "dwproton-11.0-19-x86_64.tar.xz",
+            ),
+            vec![
+                "https://github.com/dawn-winery/dwproton-mirror/releases/download/dwproton-11.0-19/dwproton-11.0-19-x86_64.tar.xz".to_string(),
+            ]
+        );
+        assert_eq!(
+            ProtonVariant::Dw.mirror_download_url("../evil", "a.tar.xz"),
+            None
         );
         assert_eq!(
             ProtonVariant::Wineland.api_url(),

@@ -1571,14 +1571,38 @@ impl LinuxBackend {
                 entry.display_name.clone(),
                 format!("Downloading {}...", entry.display_name),
             );
-            let dl_res = download_file_with_progress(
-                &inner.http,
+            let candidate_urls = variant.candidate_download_urls(
                 &entry.download_url,
-                &archive_path,
-                cancel.as_ref(),
-                cb.as_ref(),
-            )
-            .await;
+                &entry.tag_name,
+                &entry.asset_name,
+            );
+            let mut dl_res: Result<(), String> =
+                Err("No download URL available for release.".to_string());
+            for (idx, url) in candidate_urls.iter().enumerate() {
+                if cancel.load(Ordering::Acquire) {
+                    break;
+                }
+                if idx > 0 {
+                    let _ = std::fs::remove_file(&archive_path);
+                }
+                match download_file_with_progress(
+                    &inner.http,
+                    url,
+                    &archive_path,
+                    cancel.as_ref(),
+                    cb.as_ref(),
+                )
+                .await
+                {
+                    Ok(()) => {
+                        dl_res = Ok(());
+                        break;
+                    }
+                    Err(err) => {
+                        dl_res = Err(err);
+                    }
+                }
+            }
             if let Err(err) = dl_res {
                 let _ = std::fs::remove_file(&archive_path);
                 return Err(finish_op_err(

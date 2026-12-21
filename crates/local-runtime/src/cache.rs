@@ -324,7 +324,22 @@ pub async fn fetch_proton_releases_cached(
     }
 
     let url = api_url_override.unwrap_or_else(|| variant.api_url());
-    match fetch_raw_releases(http, url).await {
+    let fallback_url = if api_url_override.is_none() {
+        variant.fallback_api_url()
+    } else {
+        None
+    };
+    let outcome = match fetch_raw_releases(http, url).await {
+        FetchOutcome::Ok(dtos) => FetchOutcome::Ok(dtos),
+        primary_err => match fallback_url {
+            Some(fb) => match fetch_raw_releases(http, fb).await {
+                FetchOutcome::Ok(dtos) => FetchOutcome::Ok(dtos),
+                _ => primary_err,
+            },
+            None => primary_err,
+        },
+    };
+    match outcome {
         FetchOutcome::Ok(dtos) => {
             let prefix = variant.tag_prefix();
             let entries: Vec<RemoteReleaseInfo> = dtos

@@ -903,8 +903,6 @@ pub(crate) fn apply_game_launch_env_defaults(
 ) {
     if game_id.eq_ignore_ascii_case("petit_planet") {
         set_proton_steam_shim(env_map, true);
-        set_env_if_absent(env_map, "STUB_WINTRUST", "1");
-        append_wine_dll_override(env_map, "jsproxy=n,b");
     }
     if enable_wayland {
         set_env_if_absent(env_map, "PROTON_ENABLE_WAYLAND", "1");
@@ -926,8 +924,6 @@ pub(crate) fn apply_xxmi_proton_game_rule_env(
         }
         "hsr" => {
             set_proton_steam_shim(env_map, true);
-            set_env_if_absent(env_map, "STUB_WINTRUST", "1");
-            append_wine_dll_override(env_map, "jsproxy=n,b");
         }
         "genshin" => {
             set_proton_steam_shim(env_map, true);
@@ -2032,8 +2028,8 @@ mod tests {
         let mut hsr = std::collections::BTreeMap::new();
         hsr.insert("WINEDLLOVERRIDES".into(), "foo=n".into());
         super::apply_xxmi_proton_game_rule_env("hsr", &mut hsr);
-        assert_eq!(hsr.get("STUB_WINTRUST").map(String::as_str), Some("1"));
-        assert_eq!(hsr.get("WINEDLLOVERRIDES").map(String::as_str), Some("foo=n;jsproxy=n,b"));
+        assert!(!hsr.contains_key("STUB_WINTRUST"));
+        assert_eq!(hsr.get("WINEDLLOVERRIDES").map(String::as_str), Some("foo=n"));
         assert_eq!(hsr.get("DOLPHIN_PROTON_FORCE_STEAM_SHIM").map(String::as_str), Some("1"));
 
         let mut wuwa = std::collections::BTreeMap::new();
@@ -2065,11 +2061,8 @@ mod tests {
                 .map(String::as_str),
             Some("1")
         );
-        assert_eq!(pp_wayland_on.get("STUB_WINTRUST").map(String::as_str), Some("1"));
-        assert_eq!(
-            pp_wayland_on.get("WINEDLLOVERRIDES").map(String::as_str),
-            Some("jsproxy=n,b")
-        );
+        assert!(!pp_wayland_on.contains_key("STUB_WINTRUST"));
+        assert!(!pp_wayland_on.contains_key("WINEDLLOVERRIDES"));
         assert_eq!(
             pp_wayland_on.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
             Some("1")
@@ -2079,7 +2072,13 @@ mod tests {
         // for petit_planet or gfl2.
         let mut pp_wayland_off = std::collections::BTreeMap::new();
         super::apply_game_launch_env_defaults("petit_planet", false, &mut pp_wayland_off);
-        assert_eq!(pp_wayland_off.get("STUB_WINTRUST").map(String::as_str), Some("1"));
+        assert_eq!(
+            pp_wayland_off
+                .get("DOLPHIN_PROTON_FORCE_STEAM_SHIM")
+                .map(String::as_str),
+            Some("1")
+        );
+        assert!(!pp_wayland_off.contains_key("STUB_WINTRUST"));
         assert!(!pp_wayland_off.contains_key("PROTON_ENABLE_WAYLAND"));
 
         let mut gfl2_wayland_off = std::collections::BTreeMap::new();
@@ -2101,7 +2100,7 @@ mod tests {
         assert!(!custom_env.contains_key("DOLPHIN_PROTON_FORCE_STEAM_SHIM"));
         assert_eq!(
             custom_env.get("WINEDLLOVERRIDES").map(String::as_str),
-            Some("foo=n;jsproxy=n,b")
+            Some("foo=n")
         );
 
         // Any catalog or local game honors enable_wayland = true/false.
