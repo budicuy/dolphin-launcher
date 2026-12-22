@@ -10,12 +10,9 @@ path = "src/lib.rs"
 
 [dependencies]
 dolphin-storage = { workspace = true }
-zstd = { workspace = true }
-
-[build-dependencies]
-cc = "1"
-
-[dev-dependencies]
 hex = { workspace = true }
 md-5 = { workspace = true }
+zstd = { workspace = true }
+
+[dev-dependencies]
 tempfile = { workspace = true }

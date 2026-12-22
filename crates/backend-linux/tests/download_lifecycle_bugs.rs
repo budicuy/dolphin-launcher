@@ -362,6 +362,7 @@ async fn test_cancel_fresh_install_while_cold_paused_or_queued_removes_install_a
         created_files: Vec::new(),
         part_files: HashSet::from(["PGR.exe.hxpart".to_string()]),
         temp_dirs: vec![temp_dir_cold.clone()],
+        verified_files: Default::default(),
     };
     fs::write(
         state_dir_cold.join("pgr.json"),
@@ -491,6 +492,7 @@ async fn prioritize_cold_paused_job_spawns_worker_and_runs() {
         created_files: Vec::new(),
         part_files: HashSet::new(),
         temp_dirs: Vec::new(),
+        verified_files: Default::default(),
     };
     fs::write(
         state_dir.join("pgr.json"),
@@ -571,6 +573,7 @@ async fn trigger_game_action_cancel_cleans_up_cold_paused_fresh_install() {
         created_files: Vec::new(),
         part_files: HashSet::from(["PGR.exe.hxpart".to_string()]),
         temp_dirs: vec![temp_dir.clone()],
+        verified_files: Default::default(),
     };
     fs::write(
         state_dir.join("pgr.json"),

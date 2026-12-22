@@ -92,6 +92,11 @@ impl WorkerPool {
         self.notify.notify_waiters();
     }
 
+    pub fn total_workers(&self) -> usize {
+        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        usize::from(guard.total_workers.max(1))
+    }
+
     pub async fn acquire(self: &Arc<Self>) -> WorkerPermit {
         loop {
             let notified = self.notify.notified();
@@ -109,5 +114,22 @@ impl WorkerPool {
             }
             notified.await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkerPool;
+
+    #[test]
+    fn worker_pool_total_workers_reflects_updates() {
+        let pool = WorkerPool::new(3);
+        assert_eq!(pool.total_workers(), 3);
+        pool.set_total_workers(6);
+        assert_eq!(pool.total_workers(), 6);
+        pool.set_total_workers(0);
+        assert_eq!(pool.total_workers(), 1);
+        pool.set_total_workers(99);
+        assert_eq!(pool.total_workers(), 8);
     }
 }

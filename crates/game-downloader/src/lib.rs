@@ -1,7 +1,7 @@
 //! Streaming game downloader with `.hxpart` atomic staging, MD5 verification,
 //! `.dolphin-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -114,6 +114,14 @@ impl DownloadPlan {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerifiedFileFingerprint {
+    pub size: u64,
+    pub mtime_secs: i64,
+    pub mtime_nanos: u32,
+    pub md5: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersistedDownloadState {
     pub install_id: String,
     pub game_id: String,
@@ -130,6 +138,8 @@ pub struct PersistedDownloadState {
     pub part_files: HashSet<String>,
     #[serde(default)]
     pub temp_dirs: Vec<PathBuf>,
+    #[serde(default)]
+    pub verified_files: HashMap<String, VerifiedFileFingerprint>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +155,7 @@ pub enum DownloadJobOutcome {
 pub mod archive_7z_worker;
 pub mod direct_file_worker;
 pub mod disk_and_hash;
+pub(crate) mod kuro_patch_plan;
 pub mod kuro_patch_worker;
 pub mod pool_and_limiter;
 pub mod sophon_worker;
@@ -290,6 +301,26 @@ impl ProgressTracker {
             self.cum_disk.fetch_add(bytes, Ordering::Relaxed);
             self.cum_done_active.fetch_add(bytes, Ordering::Relaxed);
             self.total_done.fetch_add(bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Records background disk I/O (e.g. concurrent patching during Phase 2 download)
+    /// so `disk_bps` reflects real disk activity without shifting `total_done` of the download bar.
+    pub(crate) fn add_disk_only(&self, disk_bytes: u64) {
+        if disk_bytes > 0 {
+            self.cum_disk.fetch_add(disk_bytes, Ordering::Relaxed);
+        }
+    }
+
+    /// Reduces `total_bytes` when a queued `.krpdiff` download fails on all CDNs and is
+    /// deferred to a post-pipeline fallback batch, keeping the Phase 2 bar accurate.
+    pub(crate) fn subtract_total_bytes(&self, bytes: u64) {
+        if bytes > 0 {
+            let _ = self
+                .total_bytes
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+                    Some(cur.saturating_sub(bytes))
+                });
         }
     }
 
@@ -536,6 +567,7 @@ pub async fn run_game_download_job_with_shared(
             created_files: Vec::new(),
             part_files: HashSet::new(),
             temp_dirs: Vec::new(),
+            verified_files: HashMap::new(),
         });
 
     if matches!(plan, DownloadPlan::KuroPatch(_)) {
@@ -1094,6 +1126,87 @@ mod tests {
         assert_eq!(capped_prealloc_capacity(Some(4096)), 4096);
         assert_eq!(capped_prealloc_capacity(None), 0);
     }
+
+    #[test]
+    fn persisted_state_deserializes_legacy_json_without_verified_files() {
+        let raw_json = r#"{
+            "install_id": "wuwa-1",
+            "game_id": "wuwa",
+            "install_dir": "/games/wuwa",
+            "target_version": "4.0.0",
+            "mode": "Update"
+        }"#;
+
+        let parsed: PersistedDownloadState =
+            serde_json::from_str(raw_json).expect("deserialize legacy json without verified_files");
+        assert!(parsed.verified_files.is_empty());
+
+        let mut with_fp = parsed;
+        with_fp.verified_files.insert(
+            "Client/data.pak".to_string(),
+            VerifiedFileFingerprint {
+                size: 1234,
+                mtime_secs: 1_700_000_000,
+                mtime_nanos: 42,
+                md5: "d41d8cd98f00b204e9800998ecf8427e".to_string(),
+            },
+        );
+        let serialized = serde_json::to_string(&with_fp).expect("serialize verified_files");
+        let reparsed: PersistedDownloadState =
+            serde_json::from_str(&serialized).expect("deserialize verified_files");
+        assert_eq!(reparsed.verified_files, with_fp.verified_files);
+    }
+
+    #[test]
+    fn progress_tracker_add_disk_only_does_not_advance_downloaded_bytes() {
+        let last_sample = Arc::new(Mutex::new(None::<JobProgressSample>));
+        let last_sample_cb = Arc::clone(&last_sample);
+        let tracker = ProgressTracker::new(
+            "job-disk-only".to_string(),
+            1000,
+            Arc::new(move |ev| {
+                if let BackendEvent::JobProgress(sample) = ev {
+                    *last_sample_cb.lock().unwrap() = Some(sample);
+                }
+            }),
+        );
+
+        tracker.add_net_and_disk(100, 100, 100);
+        tracker.add_disk_only(500);
+        tracker.maybe_emit(true);
+
+        let sample = last_sample.lock().unwrap().clone().expect("progress emitted");
+        assert_eq!(sample.bytes_downloaded, 100);
+        assert_eq!(sample.total_bytes, 1000);
+        assert!(sample.disk_bps > sample.net_bps);
+    }
+
+    #[test]
+    fn progress_tracker_subtract_total_bytes_saturates_safely() {
+        let last_sample = Arc::new(Mutex::new(None::<JobProgressSample>));
+        let last_sample_cb = Arc::clone(&last_sample);
+        let tracker = ProgressTracker::new(
+            "job-subtract".to_string(),
+            1000,
+            Arc::new(move |ev| {
+                if let BackendEvent::JobProgress(sample) = ev {
+                    *last_sample_cb.lock().unwrap() = Some(sample);
+                }
+            }),
+        );
+
+        tracker.subtract_total_bytes(400);
+        tracker.maybe_emit(true);
+        assert_eq!(
+            last_sample.lock().unwrap().as_ref().unwrap().total_bytes,
+            600
+        );
+
+        tracker.subtract_total_bytes(0);
+        tracker.subtract_total_bytes(9999);
+        tracker.maybe_emit(true);
+        assert_eq!(last_sample.lock().unwrap().as_ref().unwrap().total_bytes, 0);
+    }
 }
 
 #[cfg(test)]
@@ -1122,6 +1235,7 @@ mod temp_dir_cleanup_tests {
             created_files: Vec::new(),
             part_files: HashSet::new(),
             temp_dirs: vec![temp_dir.clone()],
+            verified_files: HashMap::new(),
         };
 
         cleanup_on_cancel(&state_dir, &install_dir, &state);

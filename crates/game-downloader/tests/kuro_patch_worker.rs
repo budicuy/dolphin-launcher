@@ -601,7 +601,7 @@ async fn kuro_patch_corrupt_krpdiff_triggers_cdn_failover_and_replaces_oversized
     let d_mod = fixture_bytes("modify_1to1.krpdiff");
     let part_path = install_dir
         .join(KURO_PATCH_STAGING_DIR_NAME)
-        .join("krp/common/0_g_mod.krpdiff.hxpart");
+        .join("common_0_g_mod.krpdiff.hxpart");
     std::fs::create_dir_all(part_path.parent().unwrap()).unwrap();
     std::fs::write(&part_path, vec![0xAA; d_mod.len() + 10]).unwrap();
 
@@ -773,6 +773,7 @@ async fn kuro_patch_stale_completed_keys_reverified_on_disk() {
         created_files: vec![],
         part_files: HashSet::new(),
         temp_dirs: vec![],
+        verified_files: HashMap::new(),
     };
     std::fs::write(
         state_dir.join("inst-stale.json"),
@@ -1290,4 +1291,722 @@ async fn kuro_patch_phase1_verify_does_not_double_count_dst_and_src_or_grow_tota
             "Phase 1 total must equal exact on-disk bytes to hash ({expected_on_disk}), got {t} (events: {totals:?})"
         );
     }
+}
+
+#[tokio::test]
+async fn kuro_patch_phase1_persists_fingerprints_and_skips_rehash_on_resume() {
+    use dolphin_game_downloader::kuro_patch_worker::{KuroPatchOptions, run_kuro_patch_job_for_test};
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let make_release = |base: String| KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: d_mod.len() as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![KuroPatchGroup {
+                group_id: "common:g_mod.krpdiff".into(),
+                diff_dest: "g_mod.krpdiff".into(),
+                diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                diff_md5: md5_hex(&d_mod),
+                diff_size: d_mod.len() as u64,
+                src_files: vec![file_plan("a.bin", &mod_old())],
+                dst_files: vec![file_plan("a.bin", &mod_new())],
+            }],
+            direct_files: vec![],
+            delete_files: vec![],
+        }],
+        fallback_files: vec![],
+    };
+
+    // Run 1: server returns 404 for both patch & full, so Phase 1 persists verified_files
+    // and the job fails in deferred fallback leaving the state JSON on disk.
+    let (bad_base, _h1, srv1) = start_server(HashMap::new()).await;
+    let verify_events_run1 = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let v1_c = Arc::clone(&verify_events_run1);
+    let err1 = run_kuro_patch_job_for_test(
+        &reqwest::Client::new(),
+        &install_dir,
+        &state_dir,
+        &make_release(bad_base),
+        "inst-fp",
+        "wuwa",
+        "job-fp-1",
+        2,
+        Arc::new(JobControl::default()),
+        KuroPatchOptions::default(),
+        move |ev| {
+            if let dolphin_domain::BackendEvent::JobProgress(s) = ev
+                && s.phase.as_deref() == Some("Verifying local files")
+            {
+                v1_c.lock().unwrap().push(s.bytes_downloaded);
+            }
+        },
+    )
+    .await;
+    srv1.abort();
+    assert!(err1.is_err(), "run 1 should fail with 404");
+    assert!(
+        !verify_events_run1.lock().unwrap().is_empty(),
+        "run 1 must hash a.bin during Phase 1"
+    );
+
+    let saved = load_incomplete_download_states(&state_dir);
+    assert_eq!(saved.len(), 1);
+    assert!(
+        saved[0].verified_files.contains_key("a.bin"),
+        "Phase 1 must persist verified fingerprint for a.bin"
+    );
+
+    // Run 2: same unchanged file + persisted state -> cache hit, zero Phase 1 verify events.
+    let (good_base, _h2, srv2) = start_server(HashMap::from([(
+        "/patch/g_mod.krpdiff".into(),
+        (200, d_mod.clone()),
+    )]))
+    .await;
+    let verify_events_run2 = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let v2_c = Arc::clone(&verify_events_run2);
+    let res2 = run_kuro_patch_job_for_test(
+        &reqwest::Client::new(),
+        &install_dir,
+        &state_dir,
+        &make_release(good_base),
+        "inst-fp",
+        "wuwa",
+        "job-fp-2",
+        2,
+        Arc::new(JobControl::default()),
+        KuroPatchOptions::default(),
+        move |ev| {
+            if let dolphin_domain::BackendEvent::JobProgress(s) = ev
+                && s.phase.as_deref() == Some("Verifying local files")
+            {
+                v2_c.lock().unwrap().push(s.bytes_downloaded);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    srv2.abort();
+    assert!(res2.is_some());
+    assert!(
+        verify_events_run2.lock().unwrap().is_empty(),
+        "run 2 must skip re-hashing unchanged cached file, got {:?}",
+        verify_events_run2.lock().unwrap()
+    );
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
+
+    // Run 3: corrupt content + stale fingerprint entry -> invalidates cache and re-hashes.
+    std::fs::write(install_dir.join("a.bin"), vec![0xEE; mod_old().len()]).unwrap();
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(
+        state_dir.join("inst-fp3.json"),
+        serde_json::to_vec(&PersistedDownloadState {
+            install_id: "inst-fp3".into(),
+            game_id: "wuwa".into(),
+            install_dir: install_dir.clone(),
+            target_version: "4.0.0".into(),
+            mode: GameDownloadMode::Update,
+            selected_components: vec![],
+            completed_keys: HashSet::new(),
+            created_files: vec![],
+            part_files: HashSet::new(),
+            temp_dirs: vec![],
+            verified_files: saved[0].verified_files.clone(),
+        })
+        .unwrap(),
+    )
+    .unwrap();
+    let (fb_base, fb_hits, srv3) = start_server(HashMap::from([(
+        "/full/a.bin".into(),
+        (200, mod_new()),
+    )]))
+    .await;
+    let verify_events_run3 = Arc::new(Mutex::new(Vec::<u64>::new()));
+    let v3_c = Arc::clone(&verify_events_run3);
+    let res3 = run_kuro_patch_job_for_test(
+        &reqwest::Client::new(),
+        &install_dir,
+        &state_dir,
+        &make_release(fb_base),
+        "inst-fp3",
+        "wuwa",
+        "job-fp-3",
+        2,
+        Arc::new(JobControl::default()),
+        KuroPatchOptions::default(),
+        move |ev| {
+            if let dolphin_domain::BackendEvent::JobProgress(s) = ev
+                && s.phase.as_deref() == Some("Verifying local files")
+            {
+                v3_c.lock().unwrap().push(s.bytes_downloaded);
+            }
+        },
+    )
+    .await
+    .unwrap();
+    srv3.abort();
+    assert!(res3.is_some());
+    assert!(
+        !verify_events_run3.lock().unwrap().is_empty(),
+        "run 3 must re-hash after content/mtime change"
+    );
+    assert!(fb_hits.lock().unwrap().iter().any(|p| p == "/full/a.bin"));
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
+}
+
+#[tokio::test]
+async fn kuro_patch_phase2_uses_single_unified_total_without_per_group_resets() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    let ren_src = "Client/Saved/Resources/3.8.0/Option_Pack_Test/pakchunk50.pak";
+    let ren_dst = "Client/Saved/Resources/4.0.0/Option_Pack_Test/pakchunk50.pak";
+    std::fs::create_dir_all(install_dir.join(ren_src).parent().unwrap()).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+    std::fs::write(install_dir.join(ren_src), ren_old()).unwrap();
+
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let d_ren = fixture_bytes("rename_dir.krpdiff");
+    let direct = b"direct-file-payload-123456".to_vec();
+    let expected_total = (direct.len() + d_mod.len() + d_ren.len()) as u64;
+
+    let (base, _h, srv) = start_server(HashMap::from([
+        ("/full/direct.bin".into(), (200, direct.clone())),
+        ("/patch/g_mod.krpdiff".into(), (200, d_mod.clone())),
+        ("/patch/g_ren.krpdiff".into(), (200, d_ren.clone())),
+    ]))
+    .await;
+
+    let plan = DownloadPlan::KuroPatch(KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: expected_total,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![
+                KuroPatchGroup {
+                    group_id: "common:g_mod.krpdiff".into(),
+                    diff_dest: "g_mod.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                    diff_md5: md5_hex(&d_mod),
+                    diff_size: d_mod.len() as u64,
+                    src_files: vec![file_plan("a.bin", &mod_old())],
+                    dst_files: vec![file_plan("a.bin", &mod_new())],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_ren.krpdiff".into(),
+                    diff_dest: "g_ren.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_ren.krpdiff".into(),
+                    diff_md5: md5_hex(&d_ren),
+                    diff_size: d_ren.len() as u64,
+                    src_files: vec![file_plan(ren_src, &ren_old())],
+                    dst_files: vec![file_plan(ren_dst, &ren_new())],
+                },
+            ],
+            direct_files: vec![DirectFileEntry {
+                dest: "direct.bin".into(),
+                url_rel_path: "full/direct.bin".into(),
+                source_offset: None,
+                md5: md5_hex(&direct),
+                size: direct.len() as u64,
+            }],
+            delete_files: vec![ren_src.into()],
+        }],
+        fallback_files: vec![],
+    });
+
+    let p2_samples = Arc::new(Mutex::new(Vec::<(u64, u64)>::new()));
+    let p2_c = Arc::clone(&p2_samples);
+    let outcome = run_game_download_job(
+        reqwest::Client::new(),
+        &state_dir,
+        plan,
+        GameDownloadMode::Update,
+        "inst-uni",
+        "wuwa",
+        &[],
+        &install_dir,
+        "job-uni",
+        2,
+        0,
+        Arc::new(JobControl::default()),
+        move |ev| {
+            if let dolphin_domain::BackendEvent::JobProgress(s) = ev
+                && s.phase.as_deref() == Some("Downloading update")
+            {
+                p2_c.lock().unwrap().push((s.bytes_downloaded, s.total_bytes));
+            }
+        },
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+    let samples = p2_samples.lock().unwrap();
+    assert!(!samples.is_empty(), "expected Phase 2 progress events");
+    let mut prev_done = 0u64;
+    for &(done, total) in samples.iter() {
+        assert_eq!(
+            total, expected_total,
+            "Phase 2 total must remain unified ({expected_total}), got {total} in {samples:?}"
+        );
+        assert!(
+            done >= prev_done,
+            "Phase 2 bytes_downloaded must be monotonically non-decreasing: {samples:?}"
+        );
+        prev_done = done;
+    }
+}
+
+#[tokio::test]
+async fn kuro_patch_reclaims_obsolete_src_files_immediately_and_protects_non_delete_and_shared_src() {
+    use dolphin_game_downloader::kuro_patch_worker::{KuroPatchOptions, run_kuro_patch_job_for_test};
+    use dolphin_hdiffpatch::apply_dir_patch;
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    let ren_src = "Client/Saved/Resources/3.8.0/Option_Pack_Test/pakchunk50.pak";
+    let ren_dst = "Client/Saved/Resources/4.0.0/Option_Pack_Test/pakchunk50.pak";
+
+    std::fs::create_dir_all(install_dir.join(ren_src).parent().unwrap()).unwrap();
+    std::fs::write(install_dir.join(ren_src), ren_old()).unwrap();
+    // Group 2 modifies a.bin (NOT in deleteFiles -> must survive).
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+    // Shared/skip obsolete files:
+    // - skip_obs.bin is src of a Skip group (dst already exists) and in deleteFiles -> reclaimed pre-preflight.
+    std::fs::write(install_dir.join("skip_obs.bin"), b"skip-old").unwrap();
+    std::fs::write(install_dir.join("skip_dst.bin"), b"skip-new").unwrap();
+    // - part1.bin / part2.bin used by merge_2to1 (in deleteFiles)
+    std::fs::write(install_dir.join("part1.bin"), merge_p1()).unwrap();
+    std::fs::write(install_dir.join("part2.bin"), merge_p2()).unwrap();
+    // - stale out_* dir in staging must be removed pre-preflight.
+    let stale_out = install_dir
+        .join(KURO_PATCH_STAGING_DIR_NAME)
+        .join("out_stale_old");
+    std::fs::create_dir_all(&stale_out).unwrap();
+    std::fs::write(stale_out.join("leftover.bin"), b"trash").unwrap();
+
+    let d_ren = fixture_bytes("rename_dir.krpdiff");
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let d_merge = fixture_bytes("merge_2to1.krpdiff");
+    let (base, _h, srv) = start_server(HashMap::from([
+        ("/patch/g_ren.krpdiff".into(), (200, d_ren.clone())),
+        ("/patch/g_mod.krpdiff".into(), (200, d_mod.clone())),
+        ("/patch/g_merge.krpdiff".into(), (200, d_merge.clone())),
+    ]))
+    .await;
+
+    let release = KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: (d_ren.len() + d_mod.len() + d_merge.len()) as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![
+                KuroPatchGroup {
+                    group_id: "common:g_skip.krpdiff".into(),
+                    diff_dest: "g_skip.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_skip.krpdiff".into(),
+                    diff_md5: md5_hex(b"unused"),
+                    diff_size: 6,
+                    src_files: vec![file_plan("skip_obs.bin", b"skip-old")],
+                    dst_files: vec![file_plan("skip_dst.bin", b"skip-new")],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_mod.krpdiff".into(),
+                    diff_dest: "g_mod.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                    diff_md5: md5_hex(&d_mod),
+                    diff_size: d_mod.len() as u64,
+                    src_files: vec![file_plan("a.bin", &mod_old())],
+                    dst_files: vec![file_plan("a.bin", &mod_new())],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_ren.krpdiff".into(),
+                    diff_dest: "g_ren.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_ren.krpdiff".into(),
+                    diff_md5: md5_hex(&d_ren),
+                    diff_size: d_ren.len() as u64,
+                    src_files: vec![file_plan(ren_src, &ren_old())],
+                    dst_files: vec![file_plan(ren_dst, &ren_new())],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_merge.krpdiff".into(),
+                    diff_dest: "g_merge.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_merge.krpdiff".into(),
+                    diff_md5: md5_hex(&d_merge),
+                    diff_size: d_merge.len() as u64,
+                    src_files: vec![
+                        file_plan("part1.bin", &merge_p1()),
+                        file_plan("part2.bin", &merge_p2()),
+                    ],
+                    dst_files: vec![file_plan("merged.bin", &merge_new())],
+                },
+            ],
+            direct_files: vec![],
+            // Notice: a.bin is NOT in delete_files; ren_src, skip_obs.bin, part1.bin, part2.bin ARE.
+            delete_files: vec![
+                ren_src.into(),
+                "skip_obs.bin".into(),
+                "part1.bin".into(),
+                "part2.bin".into(),
+            ],
+        }],
+        fallback_files: vec![],
+    };
+
+    // Observe filesystem state right as each group runs to confirm ordering + immediate reclamation.
+    let order = Arc::new(Mutex::new(Vec::<String>::new()));
+    let order_c = Arc::clone(&order);
+    let inst_c = install_dir.clone();
+    let stale_out_c = stale_out.clone();
+    let ren_src_s = ren_src.to_string();
+    let opts = KuroPatchOptions {
+        apply_patch_fn: Arc::new(move |req| {
+            let dst = req.allowed_dst_files.join(",");
+            if order_c.lock().unwrap().is_empty() {
+                // Pre-preflight cleanup must already have removed Skip-group obsolete src & stale out_*.
+                assert!(
+                    !inst_c.join("skip_obs.bin").exists(),
+                    "Skip-group obsolete src must be reclaimed pre-preflight"
+                );
+                assert!(
+                    !stale_out_c.exists(),
+                    "stale out_* dir must be cleaned pre-preflight"
+                );
+            }
+            if dst == "a.bin" {
+                // Because merge_2to1 and rename_dir reclaim more obsolete bytes than mod_1to1,
+                // both ren_src and part1/part2 must already be deleted before mod_1to1 runs.
+                assert!(
+                    !inst_c.join(&ren_src_s).exists(),
+                    "rename_dir obsolete src must be deleted immediately upon commit, before later groups"
+                );
+            }
+            if dst == "merged.bin" || dst == ren_dst {
+                // Non-deleteFiles src a.bin must remain intact while earlier groups run.
+                assert!(inst_c.join("a.bin").exists());
+            }
+            order_c.lock().unwrap().push(dst);
+            apply_dir_patch(req)
+        }),
+        ..KuroPatchOptions::default()
+    };
+
+    let res = run_kuro_patch_job_for_test(
+        &reqwest::Client::new(),
+        &install_dir,
+        &state_dir,
+        &release,
+        "inst-reclaim",
+        "wuwa",
+        "job-reclaim",
+        2,
+        Arc::new(JobControl::default()),
+        opts,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    srv.abort();
+
+    assert!(res.is_some());
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
+    assert_eq!(std::fs::read(install_dir.join(ren_dst)).unwrap(), ren_new());
+    assert_eq!(std::fs::read(install_dir.join("merged.bin")).unwrap(), merge_new());
+    assert!(!install_dir.join(ren_src).exists());
+    assert!(!install_dir.join("part1.bin").exists());
+    assert!(!install_dir.join("part2.bin").exists());
+    let recorded_order = order.lock().unwrap().clone();
+    assert_eq!(
+        recorded_order.last().map(String::as_str),
+        Some("a.bin"),
+        "expected reclaiming groups before non-reclaiming a.bin, got {recorded_order:?}"
+    );
+}
+
+#[tokio::test]
+async fn kuro_patch_out_of_space_fails_fast_with_zero_fallback_requests() {
+    use dolphin_domain::BackendError;
+    use dolphin_game_downloader::kuro_patch_worker::{KuroPatchOptions, run_kuro_patch_job_for_test};
+    use dolphin_hdiffpatch::PatchError;
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    std::fs::create_dir_all(&install_dir).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let (base, hits, srv) = start_server(HashMap::from([
+        ("/patch/g_mod.krpdiff".into(), (200, d_mod.clone())),
+        ("/full/a.bin".into(), (200, mod_new())),
+    ]))
+    .await;
+
+    let release = KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: d_mod.len() as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![KuroPatchGroup {
+                group_id: "common:g_mod.krpdiff".into(),
+                diff_dest: "g_mod.krpdiff".into(),
+                diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                diff_md5: md5_hex(&d_mod),
+                diff_size: d_mod.len() as u64,
+                src_files: vec![file_plan("a.bin", &mod_old())],
+                dst_files: vec![file_plan("a.bin", &mod_new())],
+            }],
+            direct_files: vec![],
+            delete_files: vec![],
+        }],
+        fallback_files: vec![],
+    };
+
+    let opts = KuroPatchOptions {
+        apply_patch_fn: Arc::new(|_| Err(PatchError::OutOfSpace("No space left on device".into()))),
+        ..KuroPatchOptions::default()
+    };
+
+    let err = run_kuro_patch_job_for_test(
+        &reqwest::Client::new(),
+        &install_dir,
+        &state_dir,
+        &release,
+        "inst-enospc",
+        "wuwa",
+        "job-enospc",
+        2,
+        Arc::new(JobControl::default()),
+        opts,
+        |_| {},
+    )
+    .await
+    .expect_err("OutOfSpace must fail fast");
+    srv.abort();
+
+    assert!(
+        matches!(err, BackendError::Io(_)),
+        "expected BackendError::Io, got {err:?}"
+    );
+    let h = hits.lock().unwrap();
+    assert!(
+        !h.iter().any(|p| p.starts_with("/full/")),
+        "OutOfSpace must NEVER fall back to /full/, got hits: {h:?}"
+    );
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_old());
+}
+
+#[tokio::test]
+async fn kuro_patch_cdn_404_on_mid_sequence_krpdiff_defers_fallback_without_deadlocking_ordered_patcher() {
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    let ren_src = "Client/Saved/Resources/3.8.0/Option_Pack_Test/pakchunk50.pak";
+    let ren_dst = "Client/Saved/Resources/4.0.0/Option_Pack_Test/pakchunk50.pak";
+    std::fs::create_dir_all(install_dir.join(ren_src).parent().unwrap()).unwrap();
+    std::fs::write(install_dir.join(ren_src), ren_old()).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+
+    let d_ren = fixture_bytes("rename_dir.krpdiff");
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    // Group 0 (rename_dir, sorted first due to delete_files reclamation) returns 404 on .krpdiff;
+    // Group 1 (modify_1to1) succeeds on .krpdiff.
+    let (base, hits, srv) = start_server(HashMap::from([
+        ("/patch/g_mod.krpdiff".into(), (200, d_mod.clone())),
+        ("/full/".to_string() + ren_dst, (200, ren_new())),
+    ]))
+    .await;
+
+    let plan = DownloadPlan::KuroPatch(KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: (d_ren.len() + d_mod.len()) as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![
+                KuroPatchGroup {
+                    group_id: "common:g_ren.krpdiff".into(),
+                    diff_dest: "g_ren.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_ren.krpdiff".into(),
+                    diff_md5: md5_hex(&d_ren),
+                    diff_size: d_ren.len() as u64,
+                    src_files: vec![file_plan(ren_src, &ren_old())],
+                    dst_files: vec![file_plan(ren_dst, &ren_new())],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_mod.krpdiff".into(),
+                    diff_dest: "g_mod.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                    diff_md5: md5_hex(&d_mod),
+                    diff_size: d_mod.len() as u64,
+                    src_files: vec![file_plan("a.bin", &mod_old())],
+                    dst_files: vec![file_plan("a.bin", &mod_new())],
+                },
+            ],
+            direct_files: vec![],
+            delete_files: vec![ren_src.into()],
+        }],
+        fallback_files: vec![],
+    });
+
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_game_download_job(
+            reqwest::Client::new(),
+            &state_dir,
+            plan,
+            GameDownloadMode::Update,
+            "inst-defer",
+            "wuwa",
+            &[],
+            &install_dir,
+            "job-defer",
+            2,
+            0,
+            Arc::new(JobControl::default()),
+            |_| {},
+        ),
+    )
+    .await
+    .expect("ordered patcher must not deadlock on mid-sequence 404")
+    .unwrap();
+    srv.abort();
+
+    assert!(matches!(outcome, DownloadJobOutcome::Completed { .. }));
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
+    assert_eq!(std::fs::read(install_dir.join(ren_dst)).unwrap(), ren_new());
+    assert!(!install_dir.join(ren_src).exists());
+    let h = hits.lock().unwrap();
+    assert!(h.iter().any(|p| p == "/patch/g_mod.krpdiff"));
+    assert!(h.iter().any(|p| p == &format!("/full/{ren_dst}")));
+}
+
+#[tokio::test]
+async fn kuro_patch_resumed_staged_krpdiff_charges_budget_without_deadlock_even_above_cap() {
+    use dolphin_game_downloader::kuro_patch_worker::{KuroPatchOptions, run_kuro_patch_job_for_test};
+
+    let tmp = tempdir().unwrap();
+    let install_dir = tmp.path().join("game");
+    let state_dir = tmp.path().join("state");
+    let staging_dir = install_dir.join(KURO_PATCH_STAGING_DIR_NAME);
+    std::fs::create_dir_all(&staging_dir).unwrap();
+    std::fs::write(install_dir.join("a.bin"), mod_old()).unwrap();
+    std::fs::write(install_dir.join("part1.bin"), merge_p1()).unwrap();
+    std::fs::write(install_dir.join("part2.bin"), merge_p2()).unwrap();
+
+    let d_mod = fixture_bytes("modify_1to1.krpdiff");
+    let d_merge = fixture_bytes("merge_2to1.krpdiff");
+    // Pre-place BOTH valid .krpdiff files in flat staging layout.
+    std::fs::write(staging_dir.join("common_0_g_mod.krpdiff"), &d_mod).unwrap();
+    std::fs::write(staging_dir.join("common_1_g_merge.krpdiff"), &d_merge).unwrap();
+
+    // Server serves nothing: any HTTP fetch for these .krpdiff files fails the test!
+    let (base, hits, srv) = start_server(HashMap::new()).await;
+
+    let release = KuroPatchRelease {
+        version: "4.0.0".into(),
+        from_version: "3.8.0".into(),
+        cdn_base_urls: vec![base],
+        total_download_bytes: (d_mod.len() + d_merge.len()) as u64,
+        packs: vec![KuroPatchPack {
+            pack_id: "common".into(),
+            patch_base_path: "patch".into(),
+            full_base_path: "full".into(),
+            required_disk_bytes: 0,
+            groups: vec![
+                KuroPatchGroup {
+                    group_id: "common:g_mod.krpdiff".into(),
+                    diff_dest: "g_mod.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_mod.krpdiff".into(),
+                    diff_md5: md5_hex(&d_mod),
+                    diff_size: d_mod.len() as u64,
+                    src_files: vec![file_plan("a.bin", &mod_old())],
+                    dst_files: vec![file_plan("a.bin", &mod_new())],
+                },
+                KuroPatchGroup {
+                    group_id: "common:g_merge.krpdiff".into(),
+                    diff_dest: "g_merge.krpdiff".into(),
+                    diff_url_rel_path: "patch/g_merge.krpdiff".into(),
+                    diff_md5: md5_hex(&d_merge),
+                    diff_size: d_merge.len() as u64,
+                    src_files: vec![
+                        file_plan("part1.bin", &merge_p1()),
+                        file_plan("part2.bin", &merge_p2()),
+                    ],
+                    dst_files: vec![file_plan("merged.bin", &merge_new())],
+                },
+            ],
+            direct_files: vec![],
+            delete_files: vec![],
+        }],
+        fallback_files: vec![],
+    };
+
+    // Tiny staging_budget_mib = 1 (smaller than 2 * 1 MiB cost_mib for two staged .krpdiff files).
+    let opts = KuroPatchOptions {
+        staging_budget_mib: 1,
+        ..KuroPatchOptions::default()
+    };
+
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        run_kuro_patch_job_for_test(
+            &reqwest::Client::new(),
+            &install_dir,
+            &state_dir,
+            &release,
+            "inst-resume-cap",
+            "wuwa",
+            "job-resume-cap",
+            2,
+            Arc::new(JobControl::default()),
+            opts,
+            |_| {},
+        ),
+    )
+    .await
+    .expect("resumed staged .krpdiff above budget cap must not deadlock")
+    .unwrap();
+    srv.abort();
+
+    assert!(res.is_some());
+    assert!(
+        hits.lock().unwrap().is_empty(),
+        "expected zero HTTP requests for pre-existing staged .krpdiff files, got {:?}",
+        hits.lock().unwrap()
+    );
+    assert_eq!(std::fs::read(install_dir.join("a.bin")).unwrap(), mod_new());
+    assert_eq!(std::fs::read(install_dir.join("merged.bin")).unwrap(), merge_new());
 }

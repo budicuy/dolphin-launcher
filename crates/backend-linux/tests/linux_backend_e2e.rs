@@ -943,6 +943,7 @@ async fn test_e2e_startup_crash_recovery_restores_paused_download() {
             created_files: vec![],
             part_files: Default::default(),
             temp_dirs: Vec::new(),
+            verified_files: Default::default(),
         })
         .unwrap(),
     )
@@ -1491,6 +1492,7 @@ async fn test_e2e_cold_start_resume_starts_restored_paused_download_and_complete
             created_files: vec![],
             part_files: Default::default(),
             temp_dirs: Vec::new(),
+            verified_files: Default::default(),
         })
         .unwrap(),
     )

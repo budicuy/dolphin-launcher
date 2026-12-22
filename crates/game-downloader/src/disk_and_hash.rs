@@ -1,15 +1,17 @@
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 
 use dolphin_domain::BackendError;
 use dolphin_queue_engine::JobControl;
 use dolphin_storage::atomic_write_bytes;
 use md5::{Digest, Md5};
 
-use super::{PersistedDownloadState, ProgressTracker};
+use super::{PersistedDownloadState, ProgressTracker, VerifiedFileFingerprint};
 
 /// Returns `(available_bytes, total_bytes)` for `path` (walking up to the nearest existing ancestor).
 pub fn disk_space_for_path(path: &Path) -> Result<(u64, u64), BackendError> {
@@ -367,9 +369,135 @@ pub(super) async fn scan_file_matches_size_and_md5(
     }
 }
 
+/// Reads `(size, mtime_secs, mtime_nanos)` for a regular file at `path`.
+/// Returns `None` if the file is missing, inaccessible, or not a regular file.
+pub(crate) fn read_file_mtime_and_size(path: &Path) -> Option<(u64, i64, u32)> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let mtime = meta.modified().ok()?;
+    let (secs, nanos) = match mtime.duration_since(UNIX_EPOCH) {
+        Ok(d) => (i64::try_from(d.as_secs()).ok()?, d.subsec_nanos()),
+        Err(err) => {
+            let d = err.duration();
+            let neg_secs = i64::try_from(d.as_secs()).ok()?.checked_neg()?;
+            if d.subsec_nanos() == 0 {
+                (neg_secs, 0)
+            } else {
+                (neg_secs.checked_sub(1)?, 1_000_000_000 - d.subsec_nanos())
+            }
+        }
+    };
+    Some((meta.len(), secs, nanos))
+}
+
+/// Returns `true` when `cache[key]` matches the file's current `(size, mtime_secs, mtime_nanos)`
+/// and `expected_md5` (case-insensitive).
+pub(crate) fn fingerprint_matches_cache(
+    cache: &HashMap<String, VerifiedFileFingerprint>,
+    key: &str,
+    size: u64,
+    mtime_secs: i64,
+    mtime_nanos: u32,
+    expected_md5: &str,
+) -> bool {
+    let Some(entry) = cache.get(key) else {
+        return false;
+    };
+    entry.size == size
+        && entry.mtime_secs == mtime_secs
+        && entry.mtime_nanos == mtime_nanos
+        && entry.md5.eq_ignore_ascii_case(expected_md5)
+}
+
+/// Builds a [`VerifiedFileFingerprint`] only when the pre-hash and post-hash `(size, mtime)`
+/// tuples are identical, preventing concurrent modifications from poisoning the resume cache.
+pub(crate) fn fingerprint_if_unchanged(
+    before: (u64, i64, u32),
+    after: (u64, i64, u32),
+    md5: &str,
+) -> Option<VerifiedFileFingerprint> {
+    if before != after {
+        return None;
+    }
+    Some(VerifiedFileFingerprint {
+        size: before.0,
+        mtime_secs: before.1,
+        mtime_nanos: before.2,
+        md5: md5.to_ascii_lowercase(),
+    })
+}
+
+/// Hashes `path` during Phase 1 local verification and returns `Some((matched, fingerprint))`.
+/// `fingerprint` is `Some` only when the hash matched AND `(size, mtime)` did not change while hashing.
+/// Returns `None` if cancelled or paused.
+pub(crate) async fn scan_file_and_record_fingerprint(
+    path: &Path,
+    expected_size: u64,
+    expected_md5: &str,
+    ctrl: Arc<JobControl>,
+    tracker: Arc<ProgressTracker>,
+) -> Option<(bool, Option<VerifiedFileFingerprint>)> {
+    if ctrl.is_cancelled() || ctrl.is_paused() {
+        return None;
+    }
+    let Some(before) = read_file_mtime_and_size(path) else {
+        tracker.add_resumed_offset(expected_size);
+        tracker.maybe_emit(false);
+        return Some((false, None));
+    };
+    let expected = if before.0 == expected_size {
+        parse_expected_hash(expected_md5)
+    } else {
+        None
+    };
+    let Some(expected) = expected else {
+        tracker.add_resumed_offset(expected_size);
+        tracker.maybe_emit(false);
+        return Some((false, None));
+    };
+    let (use_crc64, expected_str) = match expected {
+        ExpectedHash::Md5(hex_str) => (false, hex_str),
+        ExpectedHash::Crc64(val) => (true, val.to_string()),
+    };
+    let path_owned = path.to_path_buf();
+    let tracker_c = Arc::clone(&tracker);
+    let ctrl_c = Arc::clone(&ctrl);
+    let Ok(res) = tokio::task::spawn_blocking(move || {
+        compute_file_hash_cancellable(path_owned, use_crc64, ctrl_c, tracker_c)
+    })
+    .await
+    else {
+        return Some((false, None));
+    };
+    match res {
+        None => None,
+        Some(Ok(actual)) => {
+            tracker.maybe_emit(false);
+            if actual == expected_str {
+                let fp = read_file_mtime_and_size(path)
+                    .and_then(|after| fingerprint_if_unchanged(before, after, &actual));
+                Some((true, fp))
+            } else {
+                Some((false, None))
+            }
+        }
+        Some(Err(_)) => Some((false, None)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Crc64EcmaHasher;
+    use std::collections::HashMap;
+
+    use super::{
+        Crc64EcmaHasher, fingerprint_if_unchanged, fingerprint_matches_cache,
+        read_file_mtime_and_size, scan_file_and_record_fingerprint,
+    };
+    use crate::{ProgressTracker, VerifiedFileFingerprint};
+    use dolphin_queue_engine::JobControl;
+    use std::sync::Arc;
 
     #[test]
     fn crc64_ecma_matches_standard_vector_and_empty() {
@@ -379,5 +507,115 @@ mod tests {
         let mut h = Crc64EcmaHasher::new();
         h.update(b"123456789");
         assert_eq!(h.finalize(), 0x995D_C9BB_DF19_39FA);
+    }
+
+    #[test]
+    fn fingerprint_cache_hits_on_matching_size_mtime_md5_and_misses_on_mtime_change() {
+        let mut cache = HashMap::new();
+        cache.insert(
+            "a/b.pak".to_string(),
+            VerifiedFileFingerprint {
+                size: 4096,
+                mtime_secs: 1_700_000_000,
+                mtime_nanos: 123_456,
+                md5: "abcdef0123456789abcdef0123456789".to_string(),
+            },
+        );
+
+        assert!(fingerprint_matches_cache(
+            &cache,
+            "a/b.pak",
+            4096,
+            1_700_000_000,
+            123_456,
+            "ABCDEF0123456789ABCDEF0123456789"
+        ));
+        assert!(!fingerprint_matches_cache(
+            &cache,
+            "a/b.pak",
+            4096,
+            1_700_000_001,
+            123_456,
+            "abcdef0123456789abcdef0123456789"
+        ));
+        assert!(!fingerprint_matches_cache(
+            &cache,
+            "a/b.pak",
+            4097,
+            1_700_000_000,
+            123_456,
+            "abcdef0123456789abcdef0123456789"
+        ));
+        assert!(!fingerprint_matches_cache(
+            &cache,
+            "a/b.pak",
+            4096,
+            1_700_000_000,
+            123_456,
+            "00000000000000000000000000000000"
+        ));
+        assert!(!fingerprint_matches_cache(
+            &cache,
+            "missing.pak",
+            4096,
+            1_700_000_000,
+            123_456,
+            "abcdef0123456789abcdef0123456789"
+        ));
+    }
+
+    #[test]
+    fn scan_file_does_not_cache_fingerprint_if_file_modified_during_hash() {
+        let before = (100u64, 1_700_000_000i64, 10u32);
+        let same = (100u64, 1_700_000_000i64, 10u32);
+        let changed_mtime = (100u64, 1_700_000_000i64, 11u32);
+        let changed_size = (101u64, 1_700_000_000i64, 10u32);
+
+        let fp = fingerprint_if_unchanged(before, same, "ABCD")
+            .expect("unchanged metadata yields fingerprint");
+        assert_eq!(fp.size, 100);
+        assert_eq!(fp.mtime_secs, 1_700_000_000);
+        assert_eq!(fp.mtime_nanos, 10);
+        assert_eq!(fp.md5, "abcd");
+
+        assert!(fingerprint_if_unchanged(before, changed_mtime, "abcd").is_none());
+        assert!(fingerprint_if_unchanged(before, changed_size, "abcd").is_none());
+    }
+
+    #[tokio::test]
+    async fn scan_file_and_record_fingerprint_matches_and_returns_metadata() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file_path = tmp.path().join("sample.bin");
+        let payload = b"hello world";
+        std::fs::write(&file_path, payload).unwrap();
+        let expected_md5 = "5eb63bbbe01eeed093cb22bb8f5acdc3";
+
+        let (size, mtime_secs, mtime_nanos) =
+            read_file_mtime_and_size(&file_path).expect("metadata for regular file");
+        assert_eq!(size, payload.len() as u64);
+        assert!(read_file_mtime_and_size(tmp.path()).is_none());
+        assert!(read_file_mtime_and_size(&tmp.path().join("nope")).is_none());
+
+        let ctrl = Arc::new(JobControl::default());
+        let tracker = Arc::new(ProgressTracker::new(
+            "job-fp".to_string(),
+            payload.len() as u64,
+            Arc::new(|_| {}),
+        ));
+        let res = scan_file_and_record_fingerprint(
+            &file_path,
+            payload.len() as u64,
+            expected_md5,
+            ctrl,
+            tracker,
+        )
+        .await;
+        let (matched, fp) = res.expect("not cancelled");
+        assert!(matched);
+        let fp = fp.expect("fingerprint recorded");
+        assert_eq!(fp.size, size);
+        assert_eq!(fp.mtime_secs, mtime_secs);
+        assert_eq!(fp.mtime_nanos, mtime_nanos);
+        assert_eq!(fp.md5, expected_md5);
     }
 }
