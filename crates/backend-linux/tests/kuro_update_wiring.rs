@@ -72,6 +72,25 @@ fn ignores_empty_and_zero_versions() {
 }
 
 #[test]
+fn falls_back_to_launcher_config_when_dolphin_manifest_is_zero_version() {
+    let tmp = tempdir().unwrap();
+    std::fs::write(
+        tmp.path().join(".dolphin-manifest.json"),
+        r#"{"version":"0.0.0"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        tmp.path().join("launcherDownloadConfig.json"),
+        r#"{"version":"3.8.0"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_update_from_version(&wuwa_spec(), tmp.path(), "3.7.0").as_deref(),
+        Some("3.8.0")
+    );
+}
+
+#[test]
 fn release_paths_collects_all_kuro_patch_targets() {
     let rel = UnifiedResolvedRelease::KuroPatch(KuroPatchRelease {
         version: "4.0.0".into(),

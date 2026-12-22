@@ -724,3 +724,87 @@ async fn resolve_release_for_update_keeps_non_kuro_on_standard_path() {
         assert!(!matches!(rel, UnifiedResolvedRelease::KuroPatch(_)));
     }
 }
+
+#[tokio::test]
+async fn kuro_update_falls_back_when_exclude_prefix_matches_group_dst() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let routes: Arc<HashMap<String, (u16, Vec<u8>)>> = Arc::new(HashMap::from([
+        (
+            "/index.json".into(),
+            json_route(serde_json::json!({
+                "cdnList": [{ "P": 100, "url": format!("{base}/cdn") }],
+                "resourcePacks": {
+                    "common": {
+                        "version": "4.0.0",
+                        "indexFile": "common/full.json",
+                        "baseUrl": "common/4.0.0/zip/",
+                        "size": 1000,
+                        "patchConfig": [{
+                            "version": "3.8.0",
+                            "indexFile": "common/patch.json",
+                            "baseUrl": "common/3.8.0/resources",
+                            "size": 100
+                        }]
+                    }
+                }
+            })),
+        ),
+        (
+            "/cdn/common/patch.json".into(),
+            json_route(serde_json::json!({
+                "applyTypes": ["group"],
+                "patchInfos": [],
+                "resource": [{ "dest": "g0.krpdiff", "md5": "a", "size": 10 }],
+                "groupInfos": [{
+                    "dest": "g0.krpdiff",
+                    "srcFiles": [],
+                    "dstFiles": [{ "dest": "Client/Excluded/a.pak", "md5": "b", "size": 10 }]
+                }]
+            })),
+        ),
+        (
+            "/cdn/common/full.json".into(),
+            json_route(serde_json::json!({
+                "resource": [{ "dest": "Client/keep.pak", "md5": "999", "size": 500 }]
+            })),
+        ),
+    ]));
+    let srv = tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                break;
+            };
+            let routes = Arc::clone(&routes);
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                if let Some((status, body)) = routes.get(path) {
+                    let hdr = format!(
+                        "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(body).await;
+                }
+            });
+        }
+    });
+
+    let mut spec = wuwa_spec(format!("{base}/index.json"));
+    spec.exclude_prefixes = vec!["Client/Excluded/".into()];
+    let res = resolve_release_for_update(&default_http_client(), &spec, &[], Some("3.8.0"))
+        .await
+        .unwrap();
+    srv.abort();
+    assert!(
+        matches!(res, UnifiedResolvedRelease::DirectFiles(_)),
+        "expected DirectFiles fallback when exclude_prefixes drops a group dst, got {res:?}"
+    );
+}

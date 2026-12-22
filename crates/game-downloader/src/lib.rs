@@ -391,6 +391,13 @@ impl ProgressTracker {
         self.reset_phase(new_total_bytes);
     }
 
+    /// Extends the current phase total (e.g. when a group requires extra Phase 1 src verification).
+    pub(crate) fn add_total_bytes(&self, extra_bytes: u64) {
+        if extra_bytes > 0 {
+            self.total_bytes.fetch_add(extra_bytes, Ordering::Relaxed);
+        }
+    }
+
     /// Resets progress counters and updates the phase total when transitioning between
     /// multi-phase operations (e.g. SplitZip download -> extract), keeping throughput anchors aligned.
     pub(crate) fn reset_phase(&self, new_total_bytes: u64) {

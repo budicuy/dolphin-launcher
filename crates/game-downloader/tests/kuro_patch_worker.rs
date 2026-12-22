@@ -601,7 +601,7 @@ async fn kuro_patch_corrupt_krpdiff_triggers_cdn_failover_and_replaces_oversized
     let d_mod = fixture_bytes("modify_1to1.krpdiff");
     let part_path = install_dir
         .join(KURO_PATCH_STAGING_DIR_NAME)
-        .join("krp/common/g_mod.krpdiff.hxpart");
+        .join("krp/common/0_g_mod.krpdiff.hxpart");
     std::fs::create_dir_all(part_path.parent().unwrap()).unwrap();
     std::fs::write(&part_path, vec![0xAA; d_mod.len() + 10]).unwrap();
 

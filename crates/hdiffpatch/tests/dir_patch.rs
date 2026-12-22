@@ -290,3 +290,31 @@ fn apply_dir_patch_rejects_corrupt_header_compressed_zstd_without_hanging() {
         "got {err:?}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn apply_dir_patch_rejects_preexisting_symlink_escape_in_staging() {
+    let tmp = tempdir().unwrap();
+    let outside = tmp.path().join("outside_dst.bin");
+    std::fs::write(&outside, b"KEEP").unwrap();
+
+    let old_dir = tmp.path().join("old");
+    let new_dir = tmp.path().join("new");
+    std::fs::create_dir_all(&old_dir).unwrap();
+    std::fs::create_dir_all(&new_dir).unwrap();
+    std::fs::write(old_dir.join("a.bin"), b"hello old world\n".repeat(64)).unwrap();
+    std::os::unix::fs::symlink(&outside, new_dir.join("a.bin")).unwrap();
+
+    let diff = fixture_path("modify_1to1.krpdiff");
+    let err = apply_dir_patch(&DirPatchRequest {
+        diff_file: &diff,
+        old_root_dir: &old_dir,
+        new_staging_dir: &new_dir,
+        allowed_src_files: &["a.bin".to_string()],
+        allowed_dst_files: &["a.bin".to_string()],
+        cancel_flag: None,
+    })
+    .expect_err("pre-existing symlink escape in staging must be rejected");
+    assert!(matches!(err, PatchError::InvalidPath(_)), "got {err:?}");
+    assert_eq!(std::fs::read(&outside).unwrap(), b"KEEP");
+}

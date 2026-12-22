@@ -104,7 +104,9 @@ extern "C" fn dhp_zstd_open(
         let Ok(mut decoder) = Decoder::new() else {
             return std::ptr::null_mut();
         };
-        let _ = decoder.set_parameter(DParameter::WindowLogMax(30));
+        if decoder.set_parameter(DParameter::WindowLogMax(30)).is_err() {
+            return std::ptr::null_mut();
+        }
         let handle = Box::new(ZstdHandle {
             decoder,
             code_stream,
@@ -191,7 +193,9 @@ struct PatchContext<'a> {
     old_prefix: String,
     new_prefix: String,
     old_root_canonical: PathBuf,
+    new_staging_canonical: PathBuf,
     old_root_dir: &'a Path,
+    new_staging_dir: &'a Path,
     allowed_src: HashSet<String>,
     allowed_dst: HashSet<String>,
     cancel_flag: Option<&'a AtomicBool>,
@@ -221,23 +225,35 @@ fn normalize_rel_key(raw: &str) -> Result<String, PatchError> {
         .join("/"))
 }
 
-fn path_has_symlink_escape(root_dir: &Path, root_canonical: &Path, rel: &str) -> Result<(), PatchError> {
+fn path_has_symlink_escape(
+    root_dir: &Path,
+    root_canonical: &Path,
+    rel: &str,
+    allow_missing: bool,
+) -> Result<(), PatchError> {
     let mut cur = root_dir.to_path_buf();
     for part in rel.split('/') {
         if part.is_empty() {
             continue;
         }
         cur.push(part);
-        let meta = std::fs::symlink_metadata(&cur).map_err(|e| {
-            PatchError::Io(format!("symlink_metadata failed for {}: {e}", cur.display()))
-        })?;
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(m) => m,
+            Err(e) if allow_missing && e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => {
+                return Err(PatchError::Io(format!(
+                    "symlink_metadata failed for {}: {e}",
+                    cur.display()
+                )));
+            }
+        };
         if meta.file_type().is_symlink() {
             let resolved = std::fs::canonicalize(&cur).map_err(|e| {
                 PatchError::InvalidPath(format!("unresolvable symlink {}: {e}", cur.display()))
             })?;
             if !resolved.starts_with(root_canonical) {
                 return Err(PatchError::InvalidPath(format!(
-                    "symlink escapes old_root_dir: {}",
+                    "symlink escapes root dir: {}",
                     cur.display()
                 )));
             }
@@ -271,7 +287,7 @@ extern "C" fn validate_old_cb(ctx: *mut c_void, full_path: *const c_char, is_dir
         if is_dir == 0 && !ctx.allowed_src.contains(&key) {
             return DHP_ERR_PATH_NOT_ALLOW;
         }
-        if path_has_symlink_escape(ctx.old_root_dir, &ctx.old_root_canonical, &key).is_err() {
+        if path_has_symlink_escape(ctx.old_root_dir, &ctx.old_root_canonical, &key, false).is_err() {
             return DHP_ERR_INVALID_PATH;
         }
         DHP_OK
@@ -299,12 +315,16 @@ extern "C" fn validate_new_cb(ctx: *mut c_void, full_path: *const c_char, is_dir
             };
         }
         let trimmed = rel_raw.trim_end_matches('/');
-        if trimmed.is_empty() || normalize_rel_key(trimmed).is_err() {
+        let Ok(key) = normalize_rel_key(trimmed) else {
             return DHP_ERR_INVALID_PATH;
-        }
-        let key = normalize_rel_key(trimmed).unwrap();
+        };
         if is_dir == 0 && !ctx.allowed_dst.contains(&key) {
             return DHP_ERR_PATH_NOT_ALLOW;
+        }
+        if path_has_symlink_escape(ctx.new_staging_dir, &ctx.new_staging_canonical, &key, true)
+            .is_err()
+        {
+            return DHP_ERR_INVALID_PATH;
         }
         DHP_OK
     });
@@ -312,13 +332,16 @@ extern "C" fn validate_new_cb(ctx: *mut c_void, full_path: *const c_char, is_dir
 }
 
 extern "C" fn is_cancelled_cb(ctx: *mut c_void) -> c_int {
-    if ctx.is_null() {
-        return 0;
-    }
-    let ctx = unsafe { &*(ctx as *const PatchContext<'_>) };
-    ctx.cancel_flag
-        .is_some_and(|f| f.load(Ordering::Relaxed))
-        .into()
+    let res = std::panic::catch_unwind(|| {
+        if ctx.is_null() {
+            return 0;
+        }
+        let ctx = unsafe { &*(ctx as *const PatchContext<'_>) };
+        ctx.cancel_flag
+            .is_some_and(|f| f.load(Ordering::Relaxed))
+            .into()
+    });
+    res.unwrap_or(1)
 }
 
 fn c_path(path: &Path) -> Result<CString, PatchError> {
@@ -342,6 +365,8 @@ pub fn apply_dir_patch(req: &DirPatchRequest<'_>) -> Result<(), PatchError> {
 
     let old_root_canonical = std::fs::canonicalize(req.old_root_dir)
         .map_err(|e| PatchError::Io(format!("canonicalize old_root_dir failed: {e}")))?;
+    let new_staging_canonical = std::fs::canonicalize(req.new_staging_dir)
+        .map_err(|e| PatchError::Io(format!("canonicalize new_staging_dir failed: {e}")))?;
     let old_prefix = ensure_trailing_slash(req.old_root_dir)?;
     let new_prefix = ensure_trailing_slash(req.new_staging_dir)?;
 
@@ -364,7 +389,9 @@ pub fn apply_dir_patch(req: &DirPatchRequest<'_>) -> Result<(), PatchError> {
         old_prefix,
         new_prefix,
         old_root_canonical,
+        new_staging_canonical,
         old_root_dir: req.old_root_dir,
+        new_staging_dir: req.new_staging_dir,
         allowed_src,
         allowed_dst,
         cancel_flag: req.cancel_flag,

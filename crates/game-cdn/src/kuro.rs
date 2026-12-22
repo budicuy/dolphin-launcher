@@ -587,7 +587,9 @@ async fn try_build_patch_pack(
             let norm = df.dest.trim_start_matches('/').to_string();
             let _ = validate_safe_relative_path(&norm)?;
             if is_excluded_dest(&norm, exclude_prefixes) {
-                continue;
+                // Dropping a dstFile out of a group diff would cause HDiffPatch PathNotAllowed
+                // after downloading the .krpdiff; fall back the entire pack to full manifest instead.
+                return Ok(None);
             }
             dst_files.push(KuroFilePlan {
                 dest: norm,
@@ -644,6 +646,29 @@ async fn try_build_patch_pack(
         direct_files,
         delete_files: payload.delete_files,
     }))
+}
+
+async fn fetch_full_direct_entries(
+    http: &reqwest::Client,
+    cdns: &[String],
+    packs: &[(&str, &KuroResourcePackEntry)],
+    exclude_prefixes: &[String],
+    entries: &mut Vec<crate::DirectFileEntry>,
+    total_size: &mut u64,
+    seen: &mut HashMap<String, usize>,
+) -> Result<(), BackendError> {
+    for (_, pack) in packs {
+        let payload = fetch_kuro_resource_payload_from_cdns(http, cdns, &pack.index_file).await?;
+        append_kuro_direct_entries(
+            payload.resource,
+            &pack.base_url,
+            exclude_prefixes,
+            entries,
+            total_size,
+            seen,
+        )?;
+    }
+    Ok(())
 }
 
 fn primary_pack_with_id(
@@ -708,17 +733,16 @@ pub async fn resolve_kuro_update_release(
         let mut entries = Vec::new();
         let mut total_size = 0u64;
         let mut seen = HashMap::new();
-        for (_, pack) in selected_packs {
-            let payload = fetch_kuro_resource_payload_from_cdns(http, &cdns, &pack.index_file).await?;
-            append_kuro_direct_entries(
-                payload.resource,
-                &pack.base_url,
-                &spec.exclude_prefixes,
-                &mut entries,
-                &mut total_size,
-                &mut seen,
-            )?;
-        }
+        fetch_full_direct_entries(
+            http,
+            &cdns,
+            &selected_packs,
+            &spec.exclude_prefixes,
+            &mut entries,
+            &mut total_size,
+            &mut seen,
+        )
+        .await?;
         return Ok(crate::UnifiedResolvedRelease::DirectFiles(
             crate::DirectFileRelease {
                 version: target_version.to_string(),
@@ -760,15 +784,16 @@ pub async fn resolve_kuro_update_release(
             total_download_bytes = total_download_bytes.saturating_add(pack_bytes);
             patch_packs.push(patch_pack);
         } else {
-            let payload = fetch_kuro_resource_payload_from_cdns(http, &cdns, &pack.index_file).await?;
-            append_kuro_direct_entries(
-                payload.resource,
-                &pack.base_url,
+            fetch_full_direct_entries(
+                http,
+                &cdns,
+                &[(pack_id, pack)],
                 &spec.exclude_prefixes,
                 &mut fallback_files,
                 &mut fallback_total,
                 &mut fallback_seen,
-            )?;
+            )
+            .await?;
         }
     }
 
@@ -1066,15 +1091,19 @@ pub fn detect_kuro_local_version(install_dir: &Path) -> Option<String> {
     }
     if let Ok(raw) = std::fs::read_to_string(install_dir.join(".dolphin-manifest.json"))
         && let Ok(parsed) = serde_json::from_str::<LocalManifest>(&raw)
-        && !parsed.version.trim().is_empty()
     {
-        return Some(parsed.version);
+        let v = parsed.version.trim();
+        if !v.is_empty() && v != "0.0.0" {
+            return Some(v.to_string());
+        }
     }
     if let Ok(raw) = std::fs::read_to_string(install_dir.join("launcherDownloadConfig.json"))
         && let Ok(parsed) = serde_json::from_str::<LocalManifest>(&raw)
-        && !parsed.version.trim().is_empty()
     {
-        return Some(parsed.version);
+        let v = parsed.version.trim();
+        if !v.is_empty() && v != "0.0.0" {
+            return Some(v.to_string());
+        }
     }
     None
 }

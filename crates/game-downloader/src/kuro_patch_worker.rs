@@ -336,18 +336,20 @@ fn run_phase4_deletes(
                 continue;
             };
             if meta.file_type().is_symlink() {
-                if let Ok(resolved) = std::fs::canonicalize(&target)
-                    && !resolved.starts_with(install_canonical)
-                {
-                    on_event(BackendEvent::info_toast(format!(
-                        "Skipped delete entry escaping install dir: {key}"
-                    )));
-                    continue;
-                } else if std::fs::canonicalize(&target).is_err() {
-                    on_event(BackendEvent::info_toast(format!(
-                        "Skipped dangling symlink delete entry: {key}"
-                    )));
-                    continue;
+                match std::fs::canonicalize(&target) {
+                    Ok(resolved) if !resolved.starts_with(install_canonical) => {
+                        on_event(BackendEvent::info_toast(format!(
+                            "Skipped delete entry escaping install dir: {key}"
+                        )));
+                        continue;
+                    }
+                    Err(_) => {
+                        on_event(BackendEvent::info_toast(format!(
+                            "Skipped dangling symlink delete entry: {key}"
+                        )));
+                        continue;
+                    }
+                    Ok(_) => {}
                 }
             }
             if meta.is_file() || meta.file_type().is_symlink() {
@@ -426,11 +428,6 @@ pub(crate) async fn run_kuro_patch_job(
         for g in &pack.groups {
             scan_total = scan_total.saturating_add(
                 g.dst_files
-                    .iter()
-                    .fold(0u64, |acc, f| acc.saturating_add(f.size)),
-            );
-            scan_total = scan_total.saturating_add(
-                g.src_files
                     .iter()
                     .fold(0u64, |acc, f| acc.saturating_add(f.size)),
             );
@@ -540,6 +537,11 @@ pub(crate) async fn run_kuro_patch_job(
                 group_actions.push((p_idx, g_idx, GroupAction::Patch));
                 continue;
             }
+            let src_bytes = g
+                .src_files
+                .iter()
+                .fold(0u64, |acc, f| acc.saturating_add(f.size));
+            tracker.add_total_bytes(src_bytes);
             let mut all_src_ok = true;
             for sf in &g.src_files {
                 let key = normalize_rel_key(&sf.dest)?;
@@ -635,7 +637,7 @@ pub(crate) async fn run_kuro_patch_job(
             GroupAction::Patch => {
                 let safe_pack = sanitize_path_segment(&pack.pack_id);
                 let safe_diff = sanitize_path_segment(&group.diff_dest);
-                let krp_rel = format!("krp/{safe_pack}/{safe_diff}");
+                let krp_rel = format!("krp/{safe_pack}/{g_idx}_{safe_diff}");
                 let krp_path = staging_root.join(&krp_rel);
                 let out_dir = staging_root
                     .join("out")
@@ -751,16 +753,16 @@ pub(crate) async fn run_kuro_patch_job(
                     .fold(0u64, |acc, f| acc.saturating_add(f.size));
                 tracker.reset_phase_with_label(dst_total, Some("Applying patch"));
 
-                let allowed_src: Vec<String> = group
+                let allowed_src = group
                     .src_files
                     .iter()
-                    .filter_map(|f| normalize_rel_key(&f.dest).ok())
-                    .collect();
-                let allowed_dst: Vec<String> = group
+                    .map(|f| normalize_rel_key(&f.dest))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let allowed_dst = group
                     .dst_files
                     .iter()
-                    .filter_map(|f| normalize_rel_key(&f.dest).ok())
-                    .collect();
+                    .map(|f| normalize_rel_key(&f.dest))
+                    .collect::<Result<Vec<_>, _>>()?;
 
                 let cancel_flag = Arc::new(AtomicBool::new(
                     ctrl.is_cancelled() || ctrl.is_paused() || ctrl.is_shutting_down(),

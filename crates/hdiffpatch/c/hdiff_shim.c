@@ -237,6 +237,29 @@ static hpatch_BOOL dhp_cancel_write(
     return self->inner->write(self->inner, write_to_pos, data, data_end);
 }
 
+/* Cancel-aware read wrapper around diff_file so TDirPatcher_checksum aborts promptly */
+typedef struct DhpCancelInStream {
+    hpatch_TStreamInput base;
+    const hpatch_TStreamInput* inner;
+    void* ctx;
+    dhp_is_cancelled_fn is_cancelled;
+    int cancelled;
+} DhpCancelInStream;
+
+static hpatch_BOOL dhp_cancel_read(
+    const hpatch_TStreamInput* stream,
+    hpatch_StreamPos_t read_from_pos,
+    unsigned char* out_data,
+    unsigned char* out_data_end
+) {
+    DhpCancelInStream* self = (DhpCancelInStream*)stream;
+    if (self->is_cancelled && self->is_cancelled(self->ctx)) {
+        self->cancelled = 1;
+        return hpatch_FALSE;
+    }
+    return self->inner->read(self->inner, read_from_pos, out_data, out_data_end);
+}
+
 int dhp_apply_dir_patch(
     const char* diff_path,
     const char* old_dir,
@@ -260,6 +283,7 @@ int dhp_apply_dir_patch(
     hpatch_TDecompress zstd_plugin;
     DhpListenerState lst;
     IDirPatchListener listener;
+    DhpCancelInStream cancel_in;
     DhpCancelOutStream cancel_out;
     hpatch_BOOL diff_opened = hpatch_FALSE;
     hpatch_BOOL patcher_opened = hpatch_FALSE;
@@ -298,9 +322,21 @@ int dhp_apply_dir_patch(
     }
     diff_opened = hpatch_TRUE;
 
-    if (!TDirPatcher_open(&patcher, &diff_file.base, &dir_info) || !dir_info) {
-        write_err(err_buf, err_buf_len, "failed to parse dir diff header");
-        rc = DHP_ERR_CORRUPT;
+    memset(&cancel_in, 0, sizeof(cancel_in));
+    cancel_in.base = diff_file.base;
+    cancel_in.base.read = dhp_cancel_read;
+    cancel_in.inner = &diff_file.base;
+    cancel_in.ctx = ctx;
+    cancel_in.is_cancelled = is_cancelled_fn;
+
+    if (!TDirPatcher_open(&patcher, &cancel_in.base, &dir_info) || !dir_info) {
+        if (cancel_in.cancelled) {
+            write_err(err_buf, err_buf_len, "patch cancelled");
+            rc = DHP_ERR_CANCELLED;
+        } else {
+            write_err(err_buf, err_buf_len, "failed to parse dir diff header");
+            rc = DHP_ERR_CORRUPT;
+        }
         goto cleanup;
     }
     patcher_opened = hpatch_TRUE;
@@ -355,6 +391,11 @@ int dhp_apply_dir_patch(
     }
 
     for (size_t i = 0; i < patcher.dirDiffHead.sameFilePairCount; ++i) {
+        if (is_cancelled_fn && is_cancelled_fn(ctx)) {
+            write_err(err_buf, err_buf_len, "patch cancelled");
+            rc = DHP_ERR_CANCELLED;
+            goto cleanup;
+        }
         size_t old_idx = patcher._newDir.dataSamePairList[i].oldIndex;
         const char* p = TDirPatcher_getOldPathByIndex(&patcher, old_idx, path_buf, path_buf + sizeof(path_buf));
         if (!p) {
@@ -414,12 +455,16 @@ int dhp_apply_dir_patch(
         cs.isCheck_copyFileData = hpatch_TRUE;
         cs.isCheck_diffData = hpatch_TRUE;
         if (!TDirPatcher_checksum(&patcher, &cs, temp_buf, temp_buf + temp_buf_size)) {
-            if (TDirPatcher_isDiffDataChecksumError(&patcher)) {
+            if (cancel_in.cancelled || (is_cancelled_fn && is_cancelled_fn(ctx))) {
+                write_err(err_buf, err_buf_len, "patch cancelled");
+                rc = DHP_ERR_CANCELLED;
+            } else if (TDirPatcher_isDiffDataChecksumError(&patcher)) {
                 write_err(err_buf, err_buf_len, "diff data fadler64 checksum mismatch");
+                rc = DHP_ERR_CORRUPT;
             } else {
                 write_err(err_buf, err_buf_len, "failed to initialize fadler64 checksums");
+                rc = DHP_ERR_CORRUPT;
             }
-            rc = DHP_ERR_CORRUPT;
             goto cleanup;
         }
     }
@@ -449,7 +494,7 @@ int dhp_apply_dir_patch(
     cancel_out.st = &lst;
 
     if (!TDirPatcher_patch(&patcher, &cancel_out.base, old_ref_stream, temp_buf, temp_buf + temp_buf_size, 1)) {
-        if (lst.cancelled) {
+        if (lst.cancelled || cancel_in.cancelled) {
             write_err(err_buf, err_buf_len, "patch cancelled");
             rc = DHP_ERR_CANCELLED;
         } else if (TDirPatcher_isOldRefDataChecksumError(&patcher)) {
