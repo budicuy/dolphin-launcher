@@ -6,6 +6,7 @@ members = [
     "crates/storage",
     "crates/game-manifest",
     "crates/game-cdn",
+    "crates/hdiffpatch",
     "crates/queue-engine",
     "crates/game-downloader",
     "crates/game-import",
@@ -49,6 +50,7 @@ dolphin-backend-api = { path = "crates/backend-api" }
 dolphin-storage = { path = "crates/storage" }
 dolphin-game-manifest = { path = "crates/game-manifest" }
 dolphin-game-cdn = { path = "crates/game-cdn" }
+dolphin-hdiffpatch = { path = "crates/hdiffpatch" }
 dolphin-queue-engine = { path = "crates/queue-engine" }
 dolphin-game-downloader = { path = "crates/game-downloader" }
 dolphin-game-import = { path = "crates/game-import" }
