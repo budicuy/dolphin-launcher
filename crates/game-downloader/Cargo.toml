@@ -13,6 +13,7 @@ dolphin-domain = { workspace = true }
 dolphin-storage = { workspace = true }
 dolphin-queue-engine = { workspace = true }
 dolphin-game-cdn = { workspace = true }
+dolphin-hdiffpatch = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

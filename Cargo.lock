@@ -1807,6 +1807,7 @@ version = "0.16.1"
 dependencies = [
  "dolphin-domain",
  "dolphin-game-cdn",
+ "dolphin-hdiffpatch",
  "dolphin-queue-engine",
  "dolphin-storage",
  "hex",

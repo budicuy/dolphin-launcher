@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dolphin_game_cdn::{
-    Archive7zRelease, DirectFileRelease, SophonResolvedRelease, SplitZipRelease,
+    Archive7zRelease, DirectFileRelease, KuroPatchRelease, SophonResolvedRelease, SplitZipRelease,
     UnifiedResolvedRelease,
 };
 use dolphin_domain::{BackendError, BackendEvent, JobId, JobProgressSample};
@@ -64,6 +64,7 @@ impl GameDownloadMode {
 pub enum DownloadPlan {
     Sophon(SophonResolvedRelease),
     DirectFiles(DirectFileRelease),
+    KuroPatch(KuroPatchRelease),
     SplitZip(SplitZipRelease),
     Archive7z(Archive7zRelease),
 }
@@ -73,6 +74,7 @@ impl DownloadPlan {
         match release {
             UnifiedResolvedRelease::Sophon(r) => Self::Sophon(r),
             UnifiedResolvedRelease::DirectFiles(r) => Self::DirectFiles(r),
+            UnifiedResolvedRelease::KuroPatch(r) => Self::KuroPatch(r),
             UnifiedResolvedRelease::SplitZip(r) => Self::SplitZip(r),
             UnifiedResolvedRelease::Archive7z(r) => Self::Archive7z(r),
         }
@@ -82,6 +84,7 @@ impl DownloadPlan {
         match self {
             Self::Sophon(r) => &r.version,
             Self::DirectFiles(r) => &r.version,
+            Self::KuroPatch(r) => &r.version,
             Self::SplitZip(r) => &r.version,
             Self::Archive7z(r) => &r.version,
         }
@@ -91,6 +94,7 @@ impl DownloadPlan {
         match self {
             Self::Sophon(r) => r.required_disk_bytes.max(r.download_size_bytes),
             Self::DirectFiles(r) => r.total_size_bytes,
+            Self::KuroPatch(r) => r.total_download_bytes,
             Self::SplitZip(r) => {
                 if r.download_size_bytes > 0 {
                     r.download_size_bytes
@@ -141,6 +145,7 @@ pub enum DownloadJobOutcome {
 pub mod archive_7z_worker;
 pub mod direct_file_worker;
 pub mod disk_and_hash;
+pub mod kuro_patch_worker;
 pub mod pool_and_limiter;
 pub mod sophon_worker;
 pub mod split_zip_worker;
@@ -516,7 +521,7 @@ pub async fn run_game_download_job_with_shared(
         .map_err(|e| BackendError::Io(e.to_string()))?;
 
     let state_path = state_file_path(state_dir, install_id);
-    let initial_state = std::fs::read_to_string(&state_path)
+    let mut initial_state = std::fs::read_to_string(&state_path)
         .ok()
         .and_then(|s| serde_json::from_str::<PersistedDownloadState>(&s).ok())
         .filter(|s| s.target_version == plan.version())
@@ -532,6 +537,13 @@ pub async fn run_game_download_job_with_shared(
             part_files: HashSet::new(),
             temp_dirs: Vec::new(),
         });
+
+    if matches!(plan, DownloadPlan::KuroPatch(_)) {
+        let staging = PathBuf::from(kuro_patch_worker::KURO_PATCH_STAGING_DIR_NAME);
+        if !initial_state.temp_dirs.contains(&staging) {
+            initial_state.temp_dirs.push(staging);
+        }
+    }
 
     save_state(state_dir, &initial_state)?;
     if ctrl.is_paused() || ctrl.is_shutting_down() {
@@ -795,6 +807,24 @@ pub async fn run_game_download_job_with_shared(
                 }
             }
         }
+        DownloadPlan::KuroPatch(rel) => {
+            if let Some(files) = kuro_patch_worker::run_kuro_patch_job(
+                &http,
+                install_dir,
+                state_dir,
+                &rel,
+                &ctrl,
+                &worker_pool,
+                rate_limiter.as_ref(),
+                &state,
+                &tracker,
+                &on_event,
+            )
+            .await?
+            {
+                managed_files = files;
+            }
+        }
         DownloadPlan::SplitZip(rel) => {
             if let Some((files, sizes)) = split_zip_worker::run_split_zip_job(
                 &http,
@@ -857,7 +887,18 @@ pub async fn run_game_download_job_with_shared(
             if !next_set.contains(old_file.as_str())
                 && let Ok(safe) = validate_safe_relative_path(&old_file)
             {
-                let _ = std::fs::remove_file(install_dir.join(safe));
+                let full = install_dir.join(safe);
+                let _ = std::fs::remove_file(&full);
+                let mut cur = full.parent();
+                while let Some(dir) = cur {
+                    if dir == install_dir || !dir.starts_with(install_dir) {
+                        break;
+                    }
+                    if std::fs::remove_dir(dir).is_err() {
+                        break;
+                    }
+                    cur = dir.parent();
+                }
             }
         }
     }
