@@ -10,7 +10,7 @@ use dolphin_components::LocaleExt;
 use dolphin_domain::{
     ExternalTarget, GameSettingTab, InstallSettingPatch, OptionalPackAction, VerifyScope,
 };
-use dolphin_game_settings_ctrl::{
+use dolphin_ui_controllers::game_settings::{
     apply_install_setting_patch, build_install_setting_patch, build_uninstall_options,
 };
 use dolphin_gamepad::{Direction, GamepadCommand};
@@ -690,23 +690,17 @@ impl GameSettingsModal {
     pub fn computed_local_prefix_path(&self, cx: &App) -> String {
         let base = self.session.read(cx).global_settings.default_prefix_dir.trim();
         let install_id = self.ctrl.install_id.trim();
-        let sanitized_id: String = install_id
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        let id_part = if sanitized_id.is_empty() {
-            "default"
+        let sanitized_id = if install_id.is_empty() {
+            "default".to_string()
         } else {
-            &sanitized_id
+            dolphin_domain::sanitize_install_id(install_id)
         };
         if !base.is_empty() {
-            std::path::Path::new(base)
-                .join("local")
-                .join(id_part)
+            dolphin_domain::default_local_prefix_path(std::path::Path::new(base), &sanitized_id)
                 .to_string_lossy()
                 .to_string()
         } else {
-            format!("~/.local/share/dolphin-launcher/prefixes/local/{id_part}")
+            format!("~/.local/share/dolphin-launcher/prefixes/local/{sanitized_id}")
         }
     }
 
@@ -958,6 +952,107 @@ impl GameSettingsModal {
         .detach();
     }
 
+    pub(crate) fn request_prefix_relocate(&mut self, new_dir: String, cx: &mut Context<Self>) {
+        let current_dir = self.game_prefix_dir(cx);
+        let has_existing_prefix = current_dir.join("pfx").exists()
+            || current_dir.join("shadercache").exists()
+            || current_dir.join("drive_c").exists();
+        if has_existing_prefix {
+            self.pending_prefix_relocate = Some(super::PendingPrefixRelocate {
+                old_dir: current_dir.to_string_lossy().to_string(),
+                new_dir,
+                is_moving: false,
+            });
+            cx.notify();
+        } else {
+            self.execute_prefix_relocate(
+                new_dir,
+                dolphin_domain::PrefixRelocateMode::CreateNew,
+                cx,
+            );
+        }
+    }
+
+    pub(crate) fn cancel_prefix_relocate(&mut self, cx: &mut Context<Self>) {
+        if self
+            .pending_prefix_relocate
+            .as_ref()
+            .is_some_and(|p| p.is_moving)
+        {
+            return;
+        }
+        self.pending_prefix_relocate = None;
+        cx.notify();
+    }
+
+    pub(crate) fn execute_prefix_relocate(
+        &mut self,
+        new_dir: String,
+        mode: dolphin_domain::PrefixRelocateMode,
+        cx: &mut Context<Self>,
+    ) {
+        let install_id = self.ctrl.install_id.clone();
+        if install_id.is_empty() {
+            return;
+        }
+        if let Some(pending) = self.pending_prefix_relocate.as_mut() {
+            if pending.is_moving {
+                return;
+            }
+            pending.is_moving = true;
+            cx.notify();
+        }
+
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let task = cx
+            .background_executor()
+            .spawn(async move { backend.relocate_game_prefix(&install_id, &new_dir, mode).await });
+        cx.spawn(async move |weak, cx| {
+            let res = task.await;
+            match res {
+                Ok(_details) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.pending_prefix_relocate = None;
+                        let display = this.game_prefix_dir(cx).to_string_lossy().to_string();
+                        this.update_local_prefix_tooltip(display, cx);
+                        cx.notify();
+                    });
+                }
+                Err(err) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.pending_prefix_relocate = None;
+                        cx.notify();
+                    });
+                    session.update(cx, |sess, cx| {
+                        sess.push_toast(err.to_string(), true);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(crate) fn browse_catalog_prefix_dir(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(cx.tr("prefix_location.label").into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(dir) = paths.into_iter().next()
+            {
+                let _ = weak.update(cx, |this, cx| {
+                    this.request_prefix_relocate(dir.to_string_lossy().to_string(), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(crate) fn browse_local_prefix_dir(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
@@ -970,9 +1065,7 @@ impl GameSettingsModal {
                 && let Some(dir) = paths.into_iter().next()
             {
                 let _ = weak.update(cx, |this, cx| {
-                    let mut next = this.active_local_runtime_settings(cx);
-                    next.prefix_path = Some(dir.to_string_lossy().to_string());
-                    this.save_local_runtime_setting(next, cx);
+                    this.request_prefix_relocate(dir.to_string_lossy().to_string(), cx);
                 });
             }
         })
@@ -1680,7 +1773,14 @@ impl GameSettingsModal {
                     && let Some(safe_url) =
                         crate::gamepad_mode::overview_tab::validate_official_link_url(&link.url)
                 {
-                    let _ = std::process::Command::new("xdg-open").arg(safe_url).spawn();
+                    let backend = Arc::clone(&self.backend);
+                    let url = safe_url.to_string();
+                    cx.spawn(async move |_, _| {
+                        let _ = backend
+                            .open_external(dolphin_domain::ExternalTarget::Url(url))
+                            .await;
+                    })
+                    .detach();
                 }
             }
             SettingsFocusTarget::WuwaQuality(idx) => {
@@ -2048,7 +2148,7 @@ impl GameSettingsModal {
         let normalized = dolphin_domain::normalize_shader_cache_size_gb(size_gb);
         let prev_gb = self.ctrl.active_shader_cache_size_gb;
         self.ctrl.active_shader_cache_size_gb = normalized;
-        let idx = dolphin_game_settings_ctrl::shader_cache_size_index(normalized);
+        let idx = dolphin_ui_controllers::game_settings::shader_cache_size_index(normalized);
         self.shader_cache_size_dropdown.update(cx, |dd, cx| {
             dd.set_selected_index(Some(idx), cx);
         });
@@ -2083,7 +2183,7 @@ impl GameSettingsModal {
                         {
                             modal.ctrl.active_shader_cache_size_gb = prev_gb;
                             let prev_idx =
-                                dolphin_game_settings_ctrl::shader_cache_size_index(prev_gb);
+                                dolphin_ui_controllers::game_settings::shader_cache_size_index(prev_gb);
                             modal.shader_cache_size_dropdown.update(cx, |dd, cx| {
                                 dd.set_selected_index(Some(prev_idx), cx);
                             });

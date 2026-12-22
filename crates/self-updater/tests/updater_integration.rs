@@ -811,7 +811,7 @@ async fn end_to_end_download_verify_and_atomic_apply_with_rollback_backup() {
     assert!(
         states
             .iter()
-            .any(|s| matches!(s, AppUpdateOperationState::Applying))
+            .any(|s| matches!(s, AppUpdateOperationState::Applying { .. }))
     );
 }
 

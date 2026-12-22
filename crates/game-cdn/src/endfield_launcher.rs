@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use dolphin_domain::BackendError;
-use dolphin_endfield_bridge::{
+use dolphin_win32_bridges::endfield::{
     BRIDGE_EXE_NAME, bridge_exe_sha256, bridge_exe_size, materialize_bridge_exe,
 };
 use flate2::Crc;

@@ -1106,7 +1106,7 @@ fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
             let info = loaded_info.expect("shader_cache_info should be loaded");
             assert_eq!(info.size_bytes, 406_218_342);
             assert_eq!(
-                dolphin_game_settings_ctrl::format_shader_cache_size_mb(info.size_bytes),
+                dolphin_ui_controllers::game_settings::format_shader_cache_size_mb(info.size_bytes),
                 "387.4 MB"
             );
 
@@ -1167,7 +1167,7 @@ fn game_settings_shader_tab_loads_size_autosaves_dropdown_and_confirms_clear() {
             let after_info = after_clear.expect("shader_cache_info should be refreshed after clear");
             assert_eq!(after_info.size_bytes, 0);
             assert_eq!(
-                dolphin_game_settings_ctrl::format_shader_cache_size_mb(after_info.size_bytes),
+                dolphin_ui_controllers::game_settings::format_shader_cache_size_mb(after_info.size_bytes),
                 "0.0 MB"
             );
             let _ = stub;

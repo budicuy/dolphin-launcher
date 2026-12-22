@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -150,7 +151,7 @@ pub(super) async fn process_sophon_asset(
         .await
         .is_ok_and(|m| m.is_file() && m.len() == asset.asset_size);
     {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         if !part_usable {
             st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
         }
@@ -179,7 +180,7 @@ pub(super) async fn process_sophon_asset(
         }
         let key = format!("{}#{}@{}", asset.relative_path, ch.chunk_name, ch.offset);
         let already = {
-            let st = state.lock().unwrap_or_else(|p| p.into_inner());
+            let st = state.lock_unpoisoned();
             st.completed_keys.contains(&key)
         };
         if already {
@@ -235,7 +236,7 @@ pub(super) async fn process_sophon_asset(
         let written_len = decompressed.len() as u64;
         tracker.add_disk_write_and_done(written_len);
         tracker.maybe_emit(false);
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         st.completed_keys.insert(key);
     }
 
@@ -258,7 +259,7 @@ pub(super) async fn process_sophon_asset(
         .await
     {
         let _ = tokio::fs::remove_file(&part_path).await;
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
         st.part_files.remove(&part_rel);
         return Err(BackendError::Validation(format!(
@@ -272,7 +273,7 @@ pub(super) async fn process_sophon_asset(
         .map_err(|e| BackendError::Io(e.to_string()))?;
 
     let rel_str = rel.to_string_lossy().into_owned();
-    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut st = state.lock_unpoisoned();
     st.part_files.remove(&part_rel);
     st.completed_keys.retain(|k| !k.starts_with(&key_prefix));
     st.created_files.push(PathBuf::from(&rel_str));

@@ -81,8 +81,11 @@ fn main() {
     }
 
     if !is_ui_child_process() {
+        dolphin_notifications::init_tracing(&resolve_log_dir(), "dolphin-tray");
         std::process::exit(run_tray_supervisor());
     }
+
+    dolphin_notifications::init_tracing(&resolve_log_dir(), "dolphin");
 
     gpui_platform::application()
         .with_assets(DolphinAssetSource)
@@ -101,7 +104,7 @@ fn launch_application(cx: &mut App) {
     let linux = match LinuxBackend::new() {
         Ok(b) => b,
         Err(err) => {
-            eprintln!("Failed to initialize LinuxBackend: {err}");
+            tracing::error!("Failed to initialize LinuxBackend: {err}");
             std::process::exit(1);
         }
     };
@@ -152,7 +155,7 @@ fn launch_application(cx: &mut App) {
     };
 
     if let Err(err) = init_after_launch_coordinator(window_deps, cx) {
-        eprintln!("Failed to open Dolphin Launcher window: {err}");
+        tracing::error!("Failed to open Dolphin Launcher window: {err}");
         cx.quit();
         return;
     }
@@ -165,12 +168,12 @@ fn launch_application(cx: &mut App) {
 fn register_embedded_fonts(cx: &mut App) {
     let fonts = collect_embedded_fonts();
     if fonts.is_empty() {
-        eprintln!("Warning: no embedded .ttf fonts found under fonts/");
+        tracing::warn!("No embedded .ttf fonts found under fonts/");
         return;
     }
 
     if let Err(err) = cx.text_system().add_fonts(fonts) {
-        eprintln!("Warning: failed to register embedded fonts: {err}");
+        tracing::warn!("Failed to register embedded fonts: {err}");
     }
 }
 

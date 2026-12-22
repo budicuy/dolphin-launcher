@@ -17,11 +17,11 @@ use dolphin_backend_api::LauncherBackend;
 use dolphin_components::tokens::{DesignTokens, ThemeExt, csd};
 use dolphin_components::{ActiveLocale, register_active_locale};
 use dolphin_domain::{ActivePopup, MainView, RunningState};
-use dolphin_game_focus::GameFocusController;
+use dolphin_ui_controllers::game_focus::GameFocusController;
 use dolphin_gamepad::{
     Direction, GamepadCommand, GamepadFocusGate, GamepadServiceEvent, InputMode,
 };
-use dolphin_gamepad_ui_ctrl::GamepadSurface;
+use dolphin_ui_controllers::gamepad_ui::GamepadSurface;
 use dolphin_i18n::AppLocale;
 use dolphin_ui_sfx::{UiSfxEngine, UiSfxKind};
 use dolphin_video_player::VideoOverlayPhase;

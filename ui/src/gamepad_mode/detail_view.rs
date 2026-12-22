@@ -8,7 +8,7 @@ use gpui::{
 use dolphin_components::LocaleExt;
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::{ButtonTone, ButtonType};
-use dolphin_gamepad_ui_ctrl::{CardMorphPhase, GamepadDetailTab};
+use dolphin_ui_controllers::gamepad_ui::{CardMorphPhase, GamepadDetailTab};
 use dolphin_home_stage::PrimaryButtonPresentation;
 
 #[derive(gpui::IntoElement)]

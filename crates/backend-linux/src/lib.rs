@@ -268,6 +268,7 @@ impl LinuxBackend {
             app_update_status: std::sync::Mutex::new(initial_app_update),
             cached_app_manifest: std::sync::Mutex::new(None),
             sync_cache_lock: std::sync::Mutex::new(()),
+            nte_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_lock: tokio::sync::Mutex::new(()),
             endfield_runtime_sources,
             xxmi_runtime: std::sync::Mutex::new(ops::xxmi_ops::XxmiRuntimeState::default()),
@@ -523,6 +524,15 @@ impl LauncherBackend for LinuxBackend {
 
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
         self.delete_prefix_impl(prefix_name)
+    }
+
+    fn relocate_game_prefix(
+        &self,
+        install_id: &str,
+        new_prefix_dir: &str,
+        mode: dolphin_domain::PrefixRelocateMode,
+    ) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        self.relocate_game_prefix_impl(install_id, new_prefix_dir, mode)
     }
 
     fn delete_game_data_in_prefix(

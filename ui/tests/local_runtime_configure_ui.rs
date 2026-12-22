@@ -354,7 +354,13 @@ async fn flush_tasks(cx: &mut gpui::AsyncApp) {
 
 #[test]
 fn configure_local_game_label_and_zero_refresh_references() {
-    let source = include_str!("../src/global_hud/local_game_settings.rs");
+    let source = concat!(
+        include_str!("../src/global_hud/local_game_settings/mod.rs"),
+        include_str!("../src/global_hud/local_game_settings/helpers.rs"),
+        include_str!("../src/global_hud/local_game_settings/proton_builds.rs"),
+        include_str!("../src/global_hud/local_game_settings/addons.rs"),
+        include_str!("../src/global_hud/local_game_settings/steamrt.rs"),
+    );
     for forbidden in [
         "refresh_local_runtime_releases",
         "next_refresh_in_secs",
@@ -491,7 +497,13 @@ fn copy_path_open_folder_tabs_and_max_eight_releases() {
                         assert_eq!(clip, expected_dir);
                     }
                 });
-                let source = include_str!("../src/global_hud/local_game_settings.rs");
+                let source = concat!(
+        include_str!("../src/global_hud/local_game_settings/mod.rs"),
+        include_str!("../src/global_hud/local_game_settings/helpers.rs"),
+        include_str!("../src/global_hud/local_game_settings/proton_builds.rs"),
+        include_str!("../src/global_hud/local_game_settings/addons.rs"),
+        include_str!("../src/global_hud/local_game_settings/steamrt.rs"),
+    );
                 assert!(
                     source.contains("cx.write_to_clipboard(ClipboardItem::new_string(path))"),
                     "Copy Path must call cx.write_to_clipboard(ClipboardItem::new_string(path))"

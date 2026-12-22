@@ -1,5 +1,6 @@
 //! Official GitHub XXMI package manager, manual updater, and isolated `<data_dir>/xxmi/` storage.
 
+use dolphin_domain::MutexExt;
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -1014,14 +1015,12 @@ impl LinuxBackendInner {
         let settings = {
             let guard = self
                 .schema
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .lock_unpoisoned();
             guard.global.xxmi.to_domain()
         };
         let rt = self
             .xxmi_runtime
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock_unpoisoned();
         let mut overview = build_xxmi_overview_with_errors(
             &self.config.dirs,
             &settings,
@@ -1048,7 +1047,7 @@ struct DeleteGuard<'a>(&'a std::sync::Mutex<XxmiRuntimeState>);
 
 impl Drop for DeleteGuard<'_> {
     fn drop(&mut self) {
-        let mut rt = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rt = self.0.lock_unpoisoned();
         rt.deleting = false;
     }
 }
@@ -1056,8 +1055,7 @@ impl Drop for DeleteGuard<'_> {
 fn acquire_xxmi_delete_guard(inner: &LinuxBackendInner) -> Result<DeleteGuard<'_>, BackendError> {
     let mut rt = inner
         .xxmi_runtime
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     if rt.checking_updates || rt.busy_package.is_some() || rt.nrmm_busy || rt.deleting {
         return Err(BackendError::Validation(
             "Wait for active XXMI operations to finish before deleting.".into(),
@@ -1080,8 +1078,7 @@ impl LinuxBackend {
             let updated_global = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 guard.global.xxmi.enabled = enabled;
                 inner.store.save_atomic(&guard)?;
                 guard.global.to_domain()
@@ -1109,8 +1106,7 @@ impl LinuxBackend {
             let updated_global = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 guard
                     .global
                     .xxmi
@@ -1133,8 +1129,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 if rt.checking_updates || rt.deleting {
                     return Ok(inner.snapshot_xxmi_overview());
                 }
@@ -1165,8 +1160,7 @@ impl LinuxBackend {
                 if let Ok((pkg_opt, res)) = joined {
                     let mut rt = inner
                         .xxmi_runtime
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        .lock_unpoisoned();
                     match (pkg_opt, res) {
                         (Some(pkg), Ok(release)) => {
                             rt.latest_versions
@@ -1198,8 +1192,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 rt.checking_updates = false;
                 rt.last_checked_at = Some(unix_now_secs());
             }
@@ -1233,8 +1226,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 if rt.deleting {
                     return Err(BackendError::Validation(
                         "Cannot download XXMI while deletion is in progress.".into(),
@@ -1265,8 +1257,7 @@ impl LinuxBackend {
                     .await?;
                     let mut rt = inner
                         .xxmi_runtime
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        .lock_unpoisoned();
                     rt.latest_versions.insert(XxmiPackageId::Libs, libs_ver);
                 }
                 let ver = download_and_install_single_package(
@@ -1278,8 +1269,7 @@ impl LinuxBackend {
                 .await?;
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 rt.latest_versions.insert(pkg, ver.clone());
                 Ok(ver)
             }
@@ -1288,8 +1278,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 rt.busy_package = None;
                 if let Err(ref err) = result {
                     rt.errors.insert(pkg, err.to_string());
@@ -1338,8 +1327,7 @@ impl LinuxBackend {
         self.bridge(move |inner| async move {
             let running_state = *inner
                 .running_state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+                .lock_unpoisoned();
             if running_state != RunningState::Idle {
                 return Err(BackendError::Validation(
                     "Close the running game before deleting XXMI.".into(),
@@ -1365,8 +1353,7 @@ impl LinuxBackend {
             let updated_global = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 guard.global.xxmi.enabled = false;
                 guard.global.xxmi.enabled_games.clear();
                 guard.global.xxmi.nrmm_auto_launch = false;
@@ -1377,8 +1364,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 rt.errors.clear();
                 rt.nrmm_error = None;
             }
@@ -1413,8 +1399,7 @@ impl LinuxBackend {
 
             let running_state = *inner
                 .running_state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+                .lock_unpoisoned();
             if running_state != RunningState::Idle {
                 return Err(BackendError::Validation(format!(
                     "Close the running game before deleting {}.",
@@ -1442,8 +1427,7 @@ impl LinuxBackend {
             let updated_global = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 if let Some(game_id) = pkg.game_id() {
                     guard
                         .global
@@ -1458,8 +1442,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 rt.errors.remove(&pkg);
             }
 
@@ -1500,18 +1483,12 @@ impl LinuxBackend {
                     mods_dir.display()
                 ))
             })?;
-            std::process::Command::new("xdg-open")
-                .arg(&mods_dir)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| {
-                    BackendError::Io(format!(
-                        "Failed to open Mods folder {}: {e}",
-                        mods_dir.display()
-                    ))
-                })?;
+            crate::ops::launch_ops::spawn_xdg_open(&mods_dir.to_string_lossy()).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to open Mods folder {}: {e}",
+                    mods_dir.display()
+                ))
+            })?;
             Ok(())
         })
     }
@@ -1523,8 +1500,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 if rt.deleting {
                     return Err(BackendError::Validation(
                         "Cannot download No Reload Mod Manager while XXMI deletion is in progress."
@@ -1546,8 +1522,7 @@ impl LinuxBackend {
             {
                 let mut rt = inner
                     .xxmi_runtime
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 rt.nrmm_busy = false;
                 match &result {
                     Ok(ver) => {
@@ -1615,8 +1590,7 @@ impl LinuxBackend {
             {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 guard.global.xxmi.nrmm_auto_launch = enabled;
                 inner.store.save_atomic(&guard)?;
             }

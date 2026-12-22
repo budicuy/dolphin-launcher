@@ -1090,8 +1090,44 @@ impl LocalRuntimeRequiredModal {
                         .into_any_element(),
                 )
             }
-            LocalRuntimeOpState::Extracting { target } => {
+            LocalRuntimeOpState::Extracting {
+                target,
+                bytes_done,
+                total_bytes,
+            } => {
                 let entity = cx.entity();
+                let (ratio, pct) =
+                    crate::global_hud::local_game_settings::extract_progress_ratio_and_pct(
+                        *bytes_done,
+                        *total_bytes,
+                    );
+                let label = if *total_bytes > 0 {
+                    format!(
+                        "{} ({pct}%)",
+                        cx.tf("local_runtime.op_extracting", &[("target", target)])
+                    )
+                } else {
+                    cx.tf("local_runtime.op_extracting", &[("target", target)])
+                        .to_string()
+                };
+                let bar_el = if *total_bytes > 0 {
+                    div()
+                        .w_full()
+                        .h(gpui::px(6.0))
+                        .rounded_full()
+                        .bg(t.colors.bg_surface_hover)
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .h_full()
+                                .w(gpui::relative(ratio))
+                                .rounded_full()
+                                .bg(t.colors.accent_primary),
+                        )
+                        .into_any_element()
+                } else {
+                    render_indeterminate_progress_bar("wizard_extract_bar_anim", t)
+                };
                 Some(
                     div()
                         .flex()
@@ -1116,9 +1152,7 @@ impl LocalRuntimeRequiredModal {
                                         .text_size(t.typography.xs())
                                         .text_color(t.colors.text_primary)
                                         .truncate()
-                                        .child(
-                                            cx.tf("local_runtime.op_extracting", &[("target", target)]),
-                                        ),
+                                        .child(label),
                                 )
                                 .child(self.wrap_focus_ring(
                                     &WizardFocusItem::CancelOp,
@@ -1134,7 +1168,7 @@ impl LocalRuntimeRequiredModal {
                                     t,
                                 )),
                         )
-                        .child(render_indeterminate_progress_bar("wizard_extract_bar_anim", t))
+                        .child(bar_el)
                         .into_any_element(),
                 )
             }

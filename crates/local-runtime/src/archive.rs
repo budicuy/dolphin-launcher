@@ -1,88 +1,35 @@
 //! Streaming HTTP download and safe atomic `.tar.gz` / `.tar.xz` extraction.
 
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use flate2::read::GzDecoder;
-use xz2::read::XzDecoder;
+use dolphin_archive::{
+    DEFAULT_BUF_READER_BYTES, DEFAULT_PROTON_SYMLINK_ALLOWLIST, SymlinkPolicy,
+    detect_archive_format, extract_archive_into as archive_extract_into,
+    validate_recorded_symlinks,
+};
+pub use dolphin_archive::validate_archive_rel_path;
 
 use crate::cache::build_no_auth_binary_request;
 
 const CHUNK_STALL_TIMEOUT_SECS: u64 = 90;
-
-/// Validates that a relative archive entry path cannot escape the extraction directory.
-pub fn validate_archive_rel_path(path: &Path) -> Result<(), String> {
-    if path.is_absolute() {
-        return Err(format!("Absolute path rejected in archive: {}", path.display()));
-    }
-    for comp in path.components() {
-        if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
-            return Err(format!("Path traversal rejected in archive: {}", path.display()));
-        }
-    }
-    Ok(())
-}
+const DOWNLOAD_BUF_WRITER_BYTES: usize = 1024 * 1024;
 
 /// Validates that a symlink target inside an archive cannot escape the extraction root.
+///
+/// Compatibility wrapper using [`SymlinkPolicy::RelativeOnly`].
 pub fn validate_archive_symlink_target(
     entry_rel_path: &Path,
     link_target: &Path,
 ) -> Result<(), String> {
-    if link_target.is_absolute() {
-        return Err(format!(
-            "Absolute symlink target rejected in archive: {}",
-            link_target.display()
-        ));
-    }
-
-    let mut stack: Vec<&std::ffi::OsStr> = Vec::new();
-    if let Some(parent) = entry_rel_path.parent() {
-        for comp in parent.components() {
-            match comp {
-                Component::Normal(seg) => stack.push(seg),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(format!(
-                        "Path traversal rejected in archive: {}",
-                        entry_rel_path.display()
-                    ));
-                }
-            }
-        }
-    }
-
-    for comp in link_target.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(seg) => stack.push(seg),
-            Component::ParentDir => {
-                if stack.pop().is_none() {
-                    return Err(format!(
-                        "Symlink path traversal rejected in archive: {}",
-                        link_target.display()
-                    ));
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(format!(
-                    "Absolute symlink target rejected in archive: {}",
-                    link_target.display()
-                ));
-            }
-        }
-    }
-
-    if stack.is_empty() {
-        return Err(format!(
-            "Symlink path traversal rejected in archive: {}",
-            link_target.display()
-        ));
-    }
-
-    Ok(())
+    dolphin_archive::validate_archive_symlink_target(
+        entry_rel_path,
+        link_target,
+        SymlinkPolicy::RelativeOnly,
+    )
 }
 
 /// Streams an unauthenticated HTTP download into `dest_part` with progress and cancellation.
@@ -113,8 +60,9 @@ pub async fn download_file_with_progress(
     }
 
     let total_bytes = resp.content_length();
-    let mut file = File::create(dest_part)
+    let raw_file = File::create(dest_part)
         .map_err(|e| format!("Failed creating download file {}: {e}", dest_part.display()))?;
+    let mut file = BufWriter::with_capacity(DOWNLOAD_BUF_WRITER_BYTES, raw_file);
 
     let mut downloaded: u64 = 0;
     on_progress(0, total_bytes);
@@ -138,7 +86,8 @@ pub async fn download_file_with_progress(
         }
         file.flush()
             .map_err(|e| format!("Failed flushing download file: {e}"))?;
-        file.sync_all()
+        file.get_ref()
+            .sync_all()
             .map_err(|e| format!("Failed syncing download file: {e}"))?;
         Ok(())
     }
@@ -198,6 +147,7 @@ pub fn extract_proton_archive_atomic(
     compat_dir: &Path,
     target_folder_name: &str,
     cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<PathBuf, String> {
     validate_target_folder_name(target_folder_name)?;
     fs::create_dir_all(compat_dir)
@@ -212,12 +162,20 @@ pub fn extract_proton_archive_atomic(
         .map_err(|e| format!("Failed creating staging directory: {e}"))?;
 
     let res = (|| -> Result<PathBuf, String> {
-        extract_archive_into(archive_path, &staging_dir, cancel)?;
+        let format = detect_archive_format(archive_path).ok_or_else(|| {
+            format!(
+                "Unsupported archive format (expected .tar.gz or .tar.xz): {}",
+                archive_path.display()
+            )
+        })?;
+        let policy = SymlinkPolicy::RelativeAndAllowlist(DEFAULT_PROTON_SYMLINK_ALLOWLIST);
+        let report =
+            archive_extract_into(archive_path, &staging_dir, format, policy, cancel, on_progress)?;
 
         let extracted_root = locate_proton_root(&staging_dir).ok_or_else(|| {
             "Proton archive does not contain a valid 'proton' binary with 'compatibilitytool.vdf' or 'version'.".to_string()
         })?;
-        validate_extracted_symlinks(&extracted_root)?;
+        validate_recorded_symlinks(&extracted_root, &staging_dir, &report.symlinks, policy)?;
 
         let target_dir = compat_dir.join(target_folder_name);
         swap_dir_with_backup(&extracted_root, &target_dir, compat_dir, target_folder_name)?;
@@ -235,6 +193,7 @@ pub fn extract_component_archive_atomic(
     archive_path: &Path,
     target_dir: &Path,
     cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<(), String> {
     let parent = target_dir
         .parent()
@@ -256,7 +215,15 @@ pub fn extract_component_archive_atomic(
         .map_err(|e| format!("Failed creating component staging dir: {e}"))?;
 
     let res = (|| -> Result<(), String> {
-        extract_archive_into(archive_path, &staging_dir, cancel)?;
+        let format = detect_archive_format(archive_path).ok_or_else(|| {
+            format!(
+                "Unsupported archive format (expected .tar.gz or .tar.xz): {}",
+                archive_path.display()
+            )
+        })?;
+        let policy = SymlinkPolicy::RelativeOnly;
+        let report =
+            archive_extract_into(archive_path, &staging_dir, format, policy, cancel, on_progress)?;
 
         let entries: Vec<PathBuf> = fs::read_dir(&staging_dir)
             .map_err(|e| format!("Failed reading extracted staging dir: {e}"))?
@@ -278,7 +245,7 @@ pub fn extract_component_archive_atomic(
         } else {
             staging_dir.clone()
         };
-        validate_extracted_symlinks(&extracted_root)?;
+        validate_recorded_symlinks(&extracted_root, &staging_dir, &report.symlinks, policy)?;
 
         swap_dir_with_backup(&extracted_root, target_dir, parent, name)
     })();
@@ -305,7 +272,8 @@ pub fn extract_umu_run_from_zipapp_tar(tar_path: &Path, dest_bin: &Path) -> Resu
 
     let file = File::open(tar_path)
         .map_err(|e| format!("Failed opening zipapp archive {}: {e}", tar_path.display()))?;
-    let mut archive = tar::Archive::new(file);
+    let reader = BufReader::with_capacity(DEFAULT_BUF_READER_BYTES, file);
+    let mut archive = tar::Archive::new(reader);
     let entries = archive
         .entries()
         .map_err(|e| format!("Failed reading zipapp tar entries: {e}"))?;
@@ -415,106 +383,6 @@ fn validate_target_folder_name(name: &str) -> Result<(), String> {
         return Err(format!("Invalid Proton target folder name: '{name}'"));
     }
     Ok(())
-}
-
-fn extract_archive_into(
-    archive_path: &Path,
-    staging_dir: &Path,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    if cancel.load(Ordering::Acquire) {
-        return Err("Extraction cancelled".to_string());
-    }
-
-    let lower = archive_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let file = File::open(archive_path)
-        .map_err(|e| format!("Failed opening archive {}: {e}", archive_path.display()))?;
-
-    if lower.ends_with(".tar.xz") || lower.ends_with(".txz") {
-        let decoder = XzDecoder::new(file);
-        unpack_tar_safely(decoder, staging_dir, cancel)
-    } else if lower.ends_with(".tar.gz") || lower.ends_with(".tgz") {
-        let decoder = GzDecoder::new(file);
-        unpack_tar_safely(decoder, staging_dir, cancel)
-    } else {
-        Err(format!(
-            "Unsupported archive format (expected .tar.gz or .tar.xz): {}",
-            archive_path.display()
-        ))
-    }
-}
-
-fn unpack_tar_safely<R: Read>(
-    reader: R,
-    staging_dir: &Path,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    let mut archive = tar::Archive::new(reader);
-    let entries = archive
-        .entries()
-        .map_err(|e| format!("Failed reading tar entries: {e}"))?;
-
-    for entry_res in entries {
-        if cancel.load(Ordering::Acquire) {
-            return Err("Extraction cancelled".to_string());
-        }
-        let mut entry = entry_res.map_err(|e| format!("Corrupt tar entry: {e}"))?;
-        let entry_type = entry.header().entry_type();
-        let rel_path = entry
-            .path()
-            .map_err(|e| format!("Invalid tar entry path: {e}"))?
-            .into_owned();
-        validate_archive_rel_path(&rel_path)?;
-
-        if let Some(link_name) = entry
-            .link_name()
-            .map_err(|e| format!("Invalid tar link target: {e}"))?
-        {
-            if entry_type.is_symlink() {
-                validate_archive_symlink_target(&rel_path, &link_name)?;
-            } else {
-                validate_archive_rel_path(&link_name)?;
-            }
-        }
-
-        entry
-            .unpack_in(staging_dir)
-            .map_err(|e| format!("Failed extracting {}: {e}", rel_path.display()))?;
-    }
-    Ok(())
-}
-
-fn validate_extracted_symlinks(root: &Path) -> Result<(), String> {
-    fn walk(root: &Path, dir: &Path) -> Result<(), String> {
-        let entries = fs::read_dir(dir)
-            .map_err(|e| format!("Failed scanning extracted directory {}: {e}", dir.display()))?;
-        for entry in entries {
-            let entry =
-                entry.map_err(|e| format!("Failed reading extracted entry in {}: {e}", dir.display()))?;
-            let path = entry.path();
-            let meta = fs::symlink_metadata(&path)
-                .map_err(|e| format!("Failed inspecting {}: {e}", path.display()))?;
-            let ft = meta.file_type();
-            if ft.is_symlink() {
-                let rel = path
-                    .strip_prefix(root)
-                    .map_err(|e| format!("Invalid extracted path {}: {e}", path.display()))?;
-                let target = fs::read_link(&path)
-                    .map_err(|e| format!("Failed reading symlink {}: {e}", path.display()))?;
-                validate_archive_symlink_target(rel, &target)?;
-            } else if ft.is_dir() {
-                walk(root, &path)?;
-            }
-        }
-        Ok(())
-    }
-
-    walk(root, root)
 }
 
 fn has_proton_markers(dir: &Path) -> bool {
@@ -641,7 +509,7 @@ mod tests {
 
         let gz = tmp.path().join("ge.tar.gz");
         write_proton_tar_gz(&gz, "GE-Proton9-25", true);
-        let out_gz = extract_proton_archive_atomic(&gz, &compat, "GE-Proton9-25", &cancel).unwrap();
+        let out_gz = extract_proton_archive_atomic(&gz, &compat, "GE-Proton9-25", &cancel, &|_, _| {}).unwrap();
         assert!(out_gz.join("proton").is_file());
         assert!(out_gz.join("version").is_file());
         assert_no_staging_leftovers(&compat);
@@ -649,7 +517,7 @@ mod tests {
         let xz = tmp.path().join("cachy.tar.xz");
         write_proton_tar_xz(&xz, "proton-cachyos-9.0", true);
         let out_xz =
-            extract_proton_archive_atomic(&xz, &compat, "Proton-CachyOS-9.0", &cancel).unwrap();
+            extract_proton_archive_atomic(&xz, &compat, "Proton-CachyOS-9.0", &cancel, &|_, _| {}).unwrap();
         assert!(out_xz.join("proton").is_file());
         assert!(out_xz.join("version").is_file());
         assert_no_staging_leftovers(&compat);
@@ -667,7 +535,7 @@ mod tests {
         let gz = tmp.path().join("ge.tar.gz");
         write_proton_tar_gz(&gz, "GE-Proton9-25", true);
         let cancel = AtomicBool::new(false);
-        let out = extract_proton_archive_atomic(&gz, &compat, "GE-Proton9-25", &cancel).unwrap();
+        let out = extract_proton_archive_atomic(&gz, &compat, "GE-Proton9-25", &cancel, &|_, _| {}).unwrap();
         assert!(out.join("proton").is_file());
         assert_no_staging_leftovers(&compat);
     }
@@ -710,7 +578,7 @@ mod tests {
                 .unwrap();
             tar.into_inner().unwrap().finish().unwrap();
         }
-        assert!(extract_proton_archive_atomic(&bad_gz, &compat, "GE-Proton9-99", &cancel).is_err());
+        assert!(extract_proton_archive_atomic(&bad_gz, &compat, "GE-Proton9-99", &cancel, &|_, _| {}).is_err());
         assert!(!compat.join("GE-Proton9-99").exists());
         assert_no_staging_leftovers(&compat);
     }
@@ -728,7 +596,7 @@ mod tests {
         write_proton_tar_xz(&bad_xz, "GE-Proton9-25", false);
         let cancel = AtomicBool::new(false);
 
-        assert!(extract_proton_archive_atomic(&bad_xz, &compat, "GE-Proton9-25", &cancel).is_err());
+        assert!(extract_proton_archive_atomic(&bad_xz, &compat, "GE-Proton9-25", &cancel, &|_, _| {}).is_err());
         assert_eq!(fs::read(existing.join("proton")).unwrap(), b"old-proton");
         assert_no_staging_leftovers(&compat);
     }
@@ -752,7 +620,7 @@ mod tests {
             tar.append_data(&mut h, "be/BEClient.so", &data[..]).unwrap();
             tar.into_inner().unwrap().finish().unwrap();
         }
-        extract_component_archive_atomic(&gz, &target, &cancel).unwrap();
+        extract_component_archive_atomic(&gz, &target, &cancel, &|_, _| {}).unwrap();
         assert!(target.join("BEClient.so").is_file());
         assert!(!target.join("be").exists());
         assert_no_staging_leftovers(tmp.path().join("components").as_path());
@@ -764,7 +632,7 @@ mod tests {
             let tar = Builder::new(enc);
             tar.into_inner().unwrap().finish().unwrap();
         }
-        assert!(extract_component_archive_atomic(&empty_gz, &tmp.path().join("components/eac"), &cancel).is_err());
+        assert!(extract_component_archive_atomic(&empty_gz, &tmp.path().join("components/eac"), &cancel, &|_, _| {}).is_err());
     }
 
     #[test]
@@ -787,7 +655,7 @@ mod tests {
             tar.into_inner().unwrap().finish().unwrap();
         }
         let target_comp = tmp.path().join("components/be");
-        assert!(extract_component_archive_atomic(&comp_gz, &target_comp, &cancel).is_err());
+        assert!(extract_component_archive_atomic(&comp_gz, &target_comp, &cancel, &|_, _| {}).is_err());
         assert!(!target_comp.exists());
         assert_no_staging_leftovers(&tmp.path().join("components"));
 
@@ -808,10 +676,79 @@ mod tests {
         }
         let compat = tmp.path().join("compat");
         assert!(
-            extract_proton_archive_atomic(&proton_gz, &compat, "GE-Proton9-99", &cancel).is_err()
+            extract_proton_archive_atomic(&proton_gz, &compat, "GE-Proton9-99", &cancel, &|_, _| {}).is_err()
         );
         assert!(!compat.join("GE-Proton9-99").exists());
         assert_no_staging_leftovers(&compat);
+    }
+
+    #[test]
+    fn extract_proton_allows_drirc_symlink_but_rejects_passwd_and_component_rejects_drirc() {
+        let tmp = tempfile::tempdir().unwrap();
+        let compat = tmp.path().join("compat");
+        let cancel = AtomicBool::new(false);
+
+        let drirc_gz = tmp.path().join("proton-drirc.tar.gz");
+        {
+            let file = File::create(&drirc_gz).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut tar = Builder::new(enc);
+            append_proton_entries(&mut tar, "Proton-Wineland", true);
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Symlink);
+            h.set_size(0);
+            h.set_cksum();
+            tar.append_link(&mut h, "Proton-Wineland/files/share/drirc", "/etc/drirc")
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let out =
+            extract_proton_archive_atomic(&drirc_gz, &compat, "Proton-Wineland", &cancel, &|_, _| {})
+                .unwrap();
+        assert_eq!(
+            fs::read_link(out.join("files/share/drirc")).unwrap(),
+            PathBuf::from("/etc/drirc")
+        );
+
+        let passwd_gz = tmp.path().join("proton-passwd.tar.gz");
+        {
+            let file = File::create(&passwd_gz).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut tar = Builder::new(enc);
+            append_proton_entries(&mut tar, "Proton-Bad", true);
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Symlink);
+            h.set_size(0);
+            h.set_cksum();
+            tar.append_link(&mut h, "Proton-Bad/files/share/passwd", "/etc/passwd")
+                .unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        assert!(
+            extract_proton_archive_atomic(&passwd_gz, &compat, "Proton-Bad", &cancel, &|_, _| {})
+                .is_err()
+        );
+
+        let comp_drirc = tmp.path().join("comp-drirc.tar.gz");
+        {
+            let file = File::create(&comp_drirc).unwrap();
+            let enc = GzEncoder::new(file, Compression::fast());
+            let mut tar = Builder::new(enc);
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Symlink);
+            h.set_size(0);
+            h.set_cksum();
+            tar.append_link(&mut h, "be/drirc", "/etc/drirc").unwrap();
+            tar.into_inner().unwrap().finish().unwrap();
+        }
+        let err = extract_component_archive_atomic(
+            &comp_drirc,
+            &tmp.path().join("components/be"),
+            &cancel,
+            &|_, _| {},
+        )
+        .unwrap_err();
+        assert_eq!(err, "Absolute symlink target rejected in archive: /etc/drirc");
     }
 
     #[tokio::test]

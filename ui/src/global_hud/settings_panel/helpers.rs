@@ -1,0 +1,797 @@
+//! Shared constants, URL/date/changelog helpers, and reusable row widgets for `settings_panel`.
+
+use super::*;
+
+/// Hardcoded SteamGridDB API key preferences URL opened in the default browser via `xdg-open`.
+pub const STEAMGRIDDB_API_PREFS_URL: &str =
+    "https://www.steamgriddb.com/profile/preferences/api";
+/// Dolphin Proton GitHub Releases page opened via `xdg-open`.
+pub const PROTON_RELEASES_URL: &str = "https://github.com/budicuy/dolphin-proton/releases";
+/// Dolphin HUD GitHub Releases page opened via `xdg-open`.
+pub const HUD_RELEASES_URL: &str = "https://github.com/budicuy/dolphin-hud/releases";
+/// Dolphin Launcher GitHub Releases page opened via `xdg-open`.
+pub const LAUNCHER_RELEASES_URL: &str = "https://github.com/budicuy/dolphin-launcher/releases";
+/// Direct GitHub Issue form URL for Bug Reports.
+pub const BUG_REPORT_ISSUE_URL: &str =
+    "https://github.com/budicuy/dolphin-launcher/issues/new?template=bug_report.yml";
+/// Direct GitHub Issue form URL for Game Requests.
+pub const GAME_REQUEST_ISSUE_URL: &str =
+    "https://github.com/budicuy/dolphin-launcher/issues/new?template=game_request.yml";
+/// Official Dolphin Launcher website URL.
+pub const ABOUT_WEBSITE_URL: &str = "https://dolphinlauncher.vercel.app/";
+/// Official Dolphin Launcher GitHub repository URL.
+pub const ABOUT_GITHUB_URL: &str = "https://github.com/budicuy/dolphin-launcher";
+/// Official Dolphin Proton GitHub repository URL.
+pub const ABOUT_PROTON_REPO_URL: &str = "https://github.com/budicuy/dolphin-proton";
+/// Official Dolphin HUD GitHub repository URL.
+pub const ABOUT_HUD_REPO_URL: &str = "https://github.com/budicuy/dolphin-hud";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum ChangelogLine {
+    Heading(String),
+    Bullet(String),
+    Text(String),
+}
+
+pub(super) fn strip_inline_markdown(raw: &str) -> String {
+    raw.replace("**", "").replace('`', "").trim().to_string()
+}
+
+pub(super) fn parse_changelog_lines(body: &str) -> Vec<ChangelogLine> {
+    let mut out = Vec::new();
+    for raw_line in body.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty()
+            || trimmed.chars().all(|c| c == '-' || c == '=' || c == '*')
+        {
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "))
+            .or_else(|| trimmed.strip_prefix("# "))
+        {
+            let clean = strip_inline_markdown(rest);
+            if !clean.is_empty() {
+                out.push(ChangelogLine::Heading(clean));
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            let clean = strip_inline_markdown(rest);
+            if !clean.is_empty() {
+                out.push(ChangelogLine::Bullet(clean));
+            }
+        } else {
+            let clean = strip_inline_markdown(trimmed);
+            if !clean.is_empty() {
+                out.push(ChangelogLine::Text(clean));
+            }
+        }
+    }
+    out
+}
+
+pub(super) fn format_release_date(published_at: &str) -> String {
+    let trimmed = published_at.trim();
+    if trimmed.len() >= 10 && trimmed.as_bytes()[4] == b'-' && trimmed.as_bytes()[7] == b'-' {
+        trimmed[..10].to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub(super) fn open_external_url(url: &str) {
+    if let Ok(safe_url) = dolphin_domain::validate_https_url(url) {
+        let _ = std::process::Command::new("xdg-open").arg(safe_url).spawn();
+    }
+}
+
+pub(super) fn open_launcher_logs_dir() {
+    let cache_dir = std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .map(|h| h.join(".cache"))
+        })
+        .map(|base| base.join("dolphin-launcher"));
+    if let Some(dir) = cache_dir {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+}
+
+pub(super) fn format_system_info_for_bug_report_localized(
+    launcher_version: &str,
+    launcher_commit: &str,
+    proton_version: Option<&str>,
+    hud_version: Option<&str>,
+    locale: AppLocale,
+) -> String {
+    let distro = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|raw| {
+            raw.lines().find_map(|line| {
+                line.strip_prefix("PRETTY_NAME=")
+                    .map(|v| v.trim_matches('"').to_string())
+            })
+        })
+        .unwrap_or_else(|| "Linux".to_string());
+    let unknown = dolphin_i18n::tr(locale, "settings.about_distro_unknown");
+    let session_type = std::env::var("XDG_SESSION_TYPE")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| unknown.to_string());
+    let launcher_line = if launcher_commit.trim().is_empty() {
+        format!("v{launcher_version}")
+    } else {
+        format!("v{launcher_version} ({launcher_commit})")
+    };
+    let not_installed = dolphin_i18n::tr(locale, "settings.about_not_installed");
+    let proton_line = proton_version.unwrap_or(not_installed);
+    let hud_line = hud_version.unwrap_or(not_installed);
+    dolphin_i18n::tf(
+        locale,
+        "settings.about_sys_info_template",
+        &[
+            ("launcher_line", &launcher_line),
+            ("proton_line", proton_line),
+            ("hud_line", hud_line),
+            ("distro", &distro),
+            ("session_type", &session_type),
+        ],
+    )
+}
+
+#[cfg(test)]
+pub(super) fn format_system_info_for_bug_report(
+    launcher_version: &str,
+    launcher_commit: &str,
+    proton_version: Option<&str>,
+    hud_version: Option<&str>,
+) -> String {
+    format_system_info_for_bug_report_localized(
+        launcher_version,
+        launcher_commit,
+        proton_version,
+        hud_version,
+        AppLocale::EnUs,
+    )
+}
+
+pub(super) fn download_size_badge_label(size_bytes: Option<u64>) -> Option<String> {
+    size_bytes.filter(|&b| b > 0).map(format_bytes_compact)
+}
+
+pub(super) fn render_download_size_badge(size_bytes: Option<u64>, t: &DesignTokens) -> Option<AnyElement> {
+    let label = download_size_badge_label(size_bytes)?;
+    Some(
+        div()
+            .px(t.scale.space_xs())
+            .py(t.scale.space_xxs())
+            .rounded(t.radius.sm)
+            .bg(t.colors.bg_surface_elevated)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .flex()
+            .items_center()
+            .gap(t.scale.space_xxs())
+            .child(
+                svg()
+                    .path("icons/download.svg")
+                    .size(t.scale.icon_sm())
+                    .text_color(t.colors.text_secondary),
+            )
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.colors.text_secondary)
+                    .child(label),
+            )
+            .into_any_element(),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChangelogScope {
+    Launcher,
+    Proton,
+    DolphinHud,
+}
+
+/// Returns the update badge counter (`0` or `1`) for a left-rail Settings category.
+pub(crate) fn settings_category_badge_count(
+    cat: SettingsCategory,
+    proton: &NativeProtonStatus,
+    hud: &DolphinHudStatus,
+    app_update: &AppUpdateStatus,
+) -> usize {
+    match cat {
+        SettingsCategory::Proton => proton_update_badge_count(proton),
+        SettingsCategory::DolphinHud => hud_update_badge_count(hud),
+        SettingsCategory::Updates => app_update_badge_count(app_update),
+        SettingsCategory::General
+        | SettingsCategory::Downloads
+        | SettingsCategory::Storage
+        | SettingsCategory::LocalGame
+        | SettingsCategory::Prefixes
+        | SettingsCategory::Xxmi
+        | SettingsCategory::About => 0,
+    }
+}
+
+/// Category tabs displayed in the sticky left rail of [`SettingsPanel`].
+impl SettingsPanel {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_interface_mode_card(
+        &self,
+        id: &'static str,
+        icon_path: &'static str,
+        title: &'static str,
+        subtitle: &'static str,
+        active: bool,
+        target_gamepad_mode: bool,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(t.scale.space_sm())
+            .p(t.scale.space_sm())
+            .rounded(t.radius.md)
+            .bg(if active {
+                t.colors.bg_surface_elevated
+            } else {
+                t.colors.bg_input
+            })
+            .border_1()
+            .border_color(if active {
+                t.colors.accent_primary
+            } else {
+                t.colors.border_subtle
+            })
+            .cursor_pointer()
+            .hover(|s| s.bg(t.colors.bg_surface_elevated))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.gamepad_mode_ui_toggle.read(cx).checked != target_gamepad_mode {
+                    this.gamepad_mode_ui_toggle.update(cx, |t, cx| {
+                        t.checked = target_gamepad_mode;
+                        cx.notify();
+                    });
+                    this.set_gamepad_mode_ui(target_gamepad_mode, cx);
+                }
+            }))
+            .child(
+                div()
+                    .p(t.scale.space_xs())
+                    .flex_shrink_0()
+                    .rounded(t.radius.sm)
+                    .bg(if active {
+                        t.colors.accent_primary
+                    } else {
+                        t.colors.bg_surface
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path(icon_path)
+                            .size(t.scale.icon_md())
+                            .text_color(if active {
+                                t.colors.text_on_accent
+                            } else {
+                                t.colors.text_secondary
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .truncate()
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .truncate()
+                            .child(subtitle),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_toggle_row(
+        &self,
+        id: impl Into<ElementId>,
+        row: SettingsRow,
+        title: &'static str,
+        subtitle: &'static str,
+        toggle: &Entity<ToggleSwitch>,
+        cx: &App,
+    ) -> AnyElement {
+        let t = cx.tokens();
+        self.row_container(id, row, cx, t)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child(subtitle),
+                    ),
+            )
+            .child(toggle.clone())
+            .into_any_element()
+    }
+
+    pub(super) fn render_path_row(
+        &self,
+        id: &'static str,
+        row: SettingsRow,
+        title: &'static str,
+        path_value: String,
+        is_install_dir: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let t = *cx.tokens();
+        self.row_container(id, row, cx, &t)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(t.scale.space_md())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .child(
+                        div()
+                            .text_size(t.typography.sm())
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(t.colors.text_primary)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .truncate()
+                            .child(path_value),
+                    ),
+            )
+            .child(
+                Button::new(cx.tr("common.browse"))
+                    .id(format!("{id}_browse"))
+                    .tone(ButtonTone::Secondary)
+                    .size(ButtonSize::Sm)
+                    .icon(
+                        svg()
+                            .path("icons/folder.svg")
+                            .size(t.scale.icon_sm())
+                            .text_color(t.colors.text_primary),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.browse_directory(is_install_dir, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn render_changelog_section(
+        &self,
+        scope: &'static str,
+        entries: &[ReleaseChangelogEntry],
+        repo_releases_url: &'static str,
+        changelog_scope: ChangelogScope,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let active_expanded = match changelog_scope {
+            ChangelogScope::Proton => self.expanded_proton_changelog.as_deref(),
+            ChangelogScope::DolphinHud => self.expanded_hud_changelog.as_deref(),
+            ChangelogScope::Launcher => self.expanded_launcher_changelog.as_deref(),
+        };
+
+        let mut card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .p(t.scale.space_md())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface)
+            .border_1()
+            .border_color(t.colors.border_subtle)
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(t.scale.space_sm())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(t.scale.space_xxs())
+                            .child(
+                                div()
+                                    .text_size(t.typography.sm())
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.colors.text_primary)
+                                    .child(cx.tr("settings.changelog_title")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(t.typography.xs())
+                                    .text_color(t.colors.text_muted)
+                                    .child(cx.tr("settings.changelog_last_5")),
+                            ),
+                    )
+                    .child(
+                        Button::new(cx.tr("settings.changelog_github_releases"))
+                            .id(format!("gp_set_changelog_repo_{scope}"))
+                            .tone(ButtonTone::Secondary)
+                            .size(ButtonSize::Sm)
+                            .icon(
+                                svg()
+                                    .path("icons/external-link.svg")
+                                    .size(t.scale.icon_sm())
+                                    .text_color(t.colors.text_primary),
+                            )
+                            .on_click(move |_, _, _| {
+                                open_external_url(repo_releases_url);
+                            }),
+                    ),
+            );
+
+        if entries.is_empty() {
+            card = card.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(cx.tr("settings.changelog_no_notes_loaded")),
+            );
+            return card.into_any_element();
+        }
+
+        for (idx, entry) in entries.iter().enumerate() {
+            let is_expanded = match active_expanded {
+                None => idx == 0,
+                Some("") => false,
+                Some(ver) => ver == entry.version,
+            };
+            let ver_for_toggle = entry.version.clone();
+            let release_url = if entry.html_url.trim().is_empty() {
+                repo_releases_url.to_string()
+            } else {
+                entry.html_url.clone()
+            };
+            let date_str = format_release_date(&entry.published_at);
+
+            let mut header_left = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(t.scale.space_xs())
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child(if is_expanded { "▾" } else { "▸" }),
+                )
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_primary)
+                        .child(entry.version.clone()),
+                );
+
+            if !date_str.is_empty() {
+                header_left = header_left.child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child(format!("· {date_str}")),
+                );
+            }
+
+            if idx == 0 {
+                header_left = header_left.child(
+                    div()
+                        .px(t.scale.space_xs())
+                        .py(t.scale.space_xxs())
+                        .rounded(t.radius.sm)
+                        .bg(t.colors.bg_surface)
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.accent_primary)
+                        .child(cx.tr("common.latest")),
+                );
+            }
+
+            let mut item_box = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .rounded(t.radius.sm)
+                .bg(t.colors.bg_surface_elevated)
+                .border_1()
+                .border_color(if is_expanded {
+                    t.colors.accent_primary
+                } else {
+                    t.colors.border_subtle
+                })
+                .child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "gp_set_changelog_hdr_{scope}_{idx}"
+                        )))
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_sm())
+                        .px(t.scale.space_sm())
+                        .py(t.scale.space_xs())
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let slot = match changelog_scope {
+                                ChangelogScope::Proton => &mut this.expanded_proton_changelog,
+                                ChangelogScope::DolphinHud => &mut this.expanded_hud_changelog,
+                                ChangelogScope::Launcher => &mut this.expanded_launcher_changelog,
+                            };
+                            if is_expanded {
+                                *slot = Some(String::new());
+                            } else {
+                                *slot = Some(ver_for_toggle.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(header_left)
+                        .child(
+                            div()
+                                .id(SharedString::from(format!(
+                                    "gp_set_changelog_link_{scope}_{idx}"
+                                )))
+                                .p(t.scale.space_xxs())
+                                .rounded(t.radius.sm)
+                                .cursor_pointer()
+                                .hover(|s| s.bg(t.colors.bg_surface))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    open_external_url(&release_url);
+                                })
+                                .child(
+                                    svg()
+                                        .path("icons/external-link.svg")
+                                        .size(t.scale.icon_sm())
+                                        .text_color(t.colors.text_secondary),
+                                ),
+                        ),
+                );
+
+            if is_expanded {
+                let parsed = parse_changelog_lines(&entry.body);
+                let mut body_box = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(t.scale.space_xxs())
+                    .px(t.scale.space_sm())
+                    .pb(t.scale.space_sm())
+                    .pt(t.scale.space_xxs())
+                    .border_t_1()
+                    .border_color(t.colors.border_subtle);
+
+                if parsed.is_empty() {
+                    body_box = body_box.child(
+                        div()
+                            .text_size(t.typography.xs())
+                            .text_color(t.colors.text_muted)
+                            .child(cx.tr("settings.changelog_no_notes_provided")),
+                    );
+                } else {
+                    for line in parsed {
+                        match line {
+                            ChangelogLine::Heading(h) => {
+                                body_box = body_box.child(
+                                    div()
+                                        .pt(t.scale.space_xxs())
+                                        .text_size(t.typography.xs())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.colors.text_primary)
+                                        .child(h),
+                                );
+                            }
+                            ChangelogLine::Bullet(b) => {
+                                body_box = body_box.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_start()
+                                        .gap(t.scale.space_xs())
+                                        .child(
+                                            div()
+                                                .text_size(t.typography.xs())
+                                                .text_color(t.colors.accent_primary)
+                                                .child("•"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_size(t.typography.xs())
+                                                .text_color(t.colors.text_secondary)
+                                                .child(b),
+                                        ),
+                                );
+                            }
+                            ChangelogLine::Text(txt) => {
+                                body_box = body_box.child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_secondary)
+                                        .child(txt),
+                                );
+                            }
+                        }
+                    }
+                }
+                item_box = item_box.child(body_box);
+            }
+
+            card = card.child(item_box);
+        }
+
+        card.into_any_element()
+    }
+
+    pub(super) fn render_progress_block(label: String, ratio: f32, t: &DesignTokens) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xxs())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_secondary)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(t.scale.space_xs())
+                    .rounded(t.radius.full)
+                    .bg(t.colors.bg_input)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(ratio))
+                            .rounded(t.radius.full)
+                            .bg(t.colors.accent_primary),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn inline_choice_wrap(focused: bool, t: &DesignTokens) -> gpui::Div {
+        let mut wrap = div()
+            .rounded(t.radius.sm)
+            .border_2()
+            .border_color(if focused {
+                t.colors.border_focus
+            } else {
+                t.colors.transparent
+            });
+        if focused {
+            wrap = wrap.shadow(focus_glow_shadow(t));
+        }
+        wrap
+    }
+
+    pub(super) fn inline_banner_shell(
+        id: impl Into<ElementId>,
+        border_accent: gpui::Hsla,
+        text_color: gpui::Hsla,
+        message: impl IntoElement,
+        actions: gpui::Div,
+        t: &DesignTokens,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .w_full()
+            .p(t.scale.space_md())
+            .rounded(t.radius.md)
+            .bg(t.colors.bg_surface_elevated)
+            .border_1()
+            .border_color(border_accent)
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_sm())
+            .child(div().text_size(t.typography.xs()).text_color(text_color).child(message))
+            .child(actions)
+            .into_any_element()
+    }
+
+    pub(in crate::global_hud) fn render_confirm_banner(
+        &self,
+        id: impl Into<ElementId>,
+        warning_msg: String,
+        confirm_label: impl Into<SharedString>,
+        border_accent: gpui::Hsla,
+        t: &DesignTokens,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let show_ring = should_show_focus_ring(cx);
+        let actions = div()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(t.scale.space_xs())
+            .child(
+                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 0, t).child(
+                    Button::new(cx.tr("common.cancel"))
+                        .id("gp_set_confirm_cancel_btn")
+                        .tone(ButtonTone::Ghost)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel_inline_confirmation(cx);
+                        })),
+                ),
+            )
+            .child(
+                Self::inline_choice_wrap(show_ring && self.inline_prompt_choice == 1, t).child(
+                    Button::new(confirm_label)
+                        .id("gp_set_confirm_exec_btn")
+                        .tone(ButtonTone::Danger)
+                        .size(ButtonSize::Sm)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.execute_inline_confirmation(cx);
+                        })),
+                ),
+            );
+        Self::inline_banner_shell(id, border_accent, border_accent, warning_msg, actions, t)
+    }
+}

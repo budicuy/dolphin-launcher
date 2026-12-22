@@ -333,6 +333,15 @@ pub struct ArtworkImageOption {
     pub label: String,
 }
 
+/// Mode for relocating an existing game's Wine/Proton prefix directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefixRelocateMode {
+    /// Point the game to the new prefix location and leave the old prefix untouched on disk.
+    CreateNew,
+    /// Move the existing prefix directory (`pfx/` and `shadercache/`) to the new location.
+    MoveExisting,
+}
+
 /// Request payload to add a new game installation or import existing folder.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CreateInstallRequest {

@@ -20,10 +20,10 @@ dolphin-game-import = { workspace = true }
 dolphin-media-cache = { workspace = true }
 dolphin-local-game = { workspace = true }
 dolphin-local-runtime = { workspace = true }
+dolphin-archive = { workspace = true }
 dolphin-wine-prefix = { workspace = true }
 dolphin-game-launcher = { workspace = true }
-dolphin-silver-palace-bridge = { workspace = true }
-dolphin-xxmi-bridge = { workspace = true }
+dolphin-win32-bridges = { workspace = true, features = ["silver-palace", "xxmi"] }
 dolphin-self-updater = { workspace = true }
 async-channel = { workspace = true }
 tokio = { workspace = true }
@@ -37,6 +37,7 @@ zip = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 libc = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

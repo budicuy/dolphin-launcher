@@ -7,7 +7,7 @@ use gpui::{
 };
 use dolphin_components::LocaleExt;
 use dolphin_components::tokens::DesignTokens;
-use dolphin_gamepad_ui_ctrl::CardMorphPhase;
+use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
 
 #[derive(gpui::IntoElement)]
 struct LocalizedText {
@@ -508,7 +508,7 @@ fn render_hero_caption(
 mod tests {
     use super::*;
     use dolphin_components::tokens::DesignTokens;
-use dolphin_gamepad_ui_ctrl::CardMorphPhase;
+use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
 
     #[test]
     fn carousel_card_rect_computes_deterministic_morph_origin() {

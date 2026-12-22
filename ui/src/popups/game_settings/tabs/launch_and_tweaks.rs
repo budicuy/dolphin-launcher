@@ -6,7 +6,7 @@ use dolphin_app_state::format_bytes;
 use dolphin_components::{Button, ButtonSize, ButtonTone, LocaleExt, RadioItem};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::DolphinHudHealth;
-use dolphin_game_settings_ctrl::resolve_active_wuwa_quality;
+use dolphin_ui_controllers::game_settings::resolve_active_wuwa_quality;
 
 use crate::popups::game_settings::SettingsFocusTarget;
 use crate::popups::{focusable_toggle, GameSettingsModal};
@@ -725,10 +725,10 @@ impl GameSettingsModal {
                                                     .size(ButtonSize::Sm)
                                                     .tone(ButtonTone::Secondary)
                                                     .on_click(cx.listener(|this, _, window, cx| {
-                                                        let mut next =
-                                                            this.active_local_runtime_settings(cx);
-                                                        next.prefix_path = None;
-                                                        this.save_local_runtime_setting(next, cx);
+                                                        this.request_prefix_relocate(
+                                                            String::new(),
+                                                            cx,
+                                                        );
                                                         this.restore_modal_focus(window, cx);
                                                     })),
                                             ))

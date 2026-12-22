@@ -27,3 +27,4 @@ sevenz-rust2 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }

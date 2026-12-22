@@ -13,24 +13,18 @@ members = [
     "crates/media-cache",
     "crates/local-game",
     "crates/local-runtime",
+    "crates/archive",
     "crates/wine-prefix",
     "crates/game-launcher",
-    "crates/endfield-bridge",
-    "crates/silver-palace-bridge",
-    "crates/xxmi-bridge",
+    "crates/win32-bridges",
     "crates/backend-linux",
     "crates/notifications",
     "crates/app-state",
-    "crates/game-focus",
-    "crates/setup-wizard",
-    "crates/launcher-settings",
+    "crates/ui-controllers",
     "crates/home-stage",
-    "crates/download-wizard",
-    "crates/game-settings-ctrl",
     "crates/system-tray",
     "crates/gamepad",
     "crates/ui-sfx",
-    "crates/gamepad-ui-ctrl",
     "crates/video-player",
     "crates/self-updater",
     "crates/i18n",
@@ -57,24 +51,18 @@ dolphin-game-import = { path = "crates/game-import" }
 dolphin-media-cache = { path = "crates/media-cache" }
 dolphin-local-game = { path = "crates/local-game" }
 dolphin-local-runtime = { path = "crates/local-runtime" }
+dolphin-archive = { path = "crates/archive" }
 dolphin-wine-prefix = { path = "crates/wine-prefix" }
 dolphin-game-launcher = { path = "crates/game-launcher" }
-dolphin-endfield-bridge = { path = "crates/endfield-bridge" }
-dolphin-silver-palace-bridge = { path = "crates/silver-palace-bridge" }
-dolphin-xxmi-bridge = { path = "crates/xxmi-bridge" }
+dolphin-win32-bridges = { path = "crates/win32-bridges" }
 dolphin-backend-linux = { path = "crates/backend-linux" }
 dolphin-notifications = { path = "crates/notifications" }
 dolphin-app-state = { path = "crates/app-state" }
-dolphin-game-focus = { path = "crates/game-focus" }
-dolphin-setup-wizard = { path = "crates/setup-wizard" }
-dolphin-launcher-settings = { path = "crates/launcher-settings" }
+dolphin-ui-controllers = { path = "crates/ui-controllers" }
 dolphin-home-stage = { path = "crates/home-stage" }
-dolphin-download-wizard = { path = "crates/download-wizard" }
-dolphin-game-settings-ctrl = { path = "crates/game-settings-ctrl" }
 dolphin-system-tray = { path = "crates/system-tray" }
 dolphin-gamepad = { path = "crates/gamepad" }
 dolphin-ui-sfx = { path = "crates/ui-sfx" }
-dolphin-gamepad-ui-ctrl = { path = "crates/gamepad-ui-ctrl" }
 dolphin-video-player = { path = "crates/video-player" }
 dolphin-self-updater = { path = "crates/self-updater" }
 dolphin-i18n = { path = "crates/i18n" }
@@ -94,6 +82,7 @@ tar = "0.4"
 flate2 = "1.0"
 zstd = "0.13"
 xz2 = { version = "0.1", features = ["static"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz"] }
 sha2 = "0.10"
 md-5 = "0.10"
 hex = "0.4"
@@ -108,7 +97,7 @@ rodio = { version = "0.20", default-features = false }
 zune-jpeg = "0.5"
 zune-core = "0.5"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
-sevenz-rust2 = { version = "0.28", features = ["compress"] }
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["bzip2", "ppmd"] }
 aes = "0.8"
 aes-gcm = "0.10"
 cbc = "0.1"
@@ -116,7 +105,9 @@ hmac = "0.12"
 p256 = { version = "0.13", features = ["ecdh", "pkcs8"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 quick-xml = "0.37"
-base64 = "0.22"
+base64 = "0.23"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 # Fast incremental workspace rebuilds while keeping file:line panic backtraces
 [profile.dev]

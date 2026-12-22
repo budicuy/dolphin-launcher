@@ -36,6 +36,7 @@ pub struct AddLocalGameModal {
     navigation: Entity<NavigationEntity>,
     session: Entity<SessionEntity>,
     exe_path_input: Entity<PathInput>,
+    prefix_dir_input: Entity<PathInput>,
     title_input: Entity<TextInput>,
     image_search_input: Entity<TextInput>,
     form_state: AddLocalGameFormState,
@@ -67,6 +68,7 @@ impl AddLocalGameModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let exe_path_input = cx.new(|cx| PathInput::new(false, cx));
+        let prefix_dir_input = cx.new(|cx| PathInput::new(true, cx));
         let title_input = cx.new(|cx| {
             TextInput::new(cx).placeholder(cx.tr("add_local.game_title_placeholder"))
         });
@@ -110,6 +112,17 @@ impl AddLocalGameModal {
         })
         .detach();
 
+        cx.observe(&prefix_dir_input, |this, input, cx| {
+            let raw = input.read(cx).path(cx).to_string();
+            if raw == this.form_state.prefix_dir {
+                return;
+            }
+            this.submit_error = None;
+            this.form_state.set_prefix_dir(&raw);
+            cx.notify();
+        })
+        .detach();
+
         cx.observe(&title_input, |this, input, cx| {
             if this.suppress_title_observer {
                 return;
@@ -129,6 +142,7 @@ impl AddLocalGameModal {
             navigation,
             session,
             exe_path_input,
+            prefix_dir_input,
             title_input,
             image_search_input,
             form_state: AddLocalGameFormState::default(),
@@ -173,6 +187,9 @@ impl AddLocalGameModal {
         self.suppress_exe_observer = true;
         self.exe_path_input.update(cx, |pi, cx| pi.set_path("", cx));
         self.suppress_exe_observer = false;
+
+        self.prefix_dir_input
+            .update(cx, |pi, cx| pi.set_path("", cx));
 
         self.suppress_title_observer = true;
         self.title_input.update(cx, |ti, cx| ti.set_text("", cx));
@@ -761,6 +778,35 @@ impl Render for AddLocalGameModal {
             );
         }
         body = body.child(exe_section);
+
+        // 1b. Optional Prefix & Shader Location
+        let mut prefix_section = div()
+            .flex()
+            .flex_col()
+            .gap(t.scale.space_xxs())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(t.colors.text_secondary)
+                    .child(cx.tr("prefix_location.label")),
+            )
+            .child(self.prefix_dir_input.clone())
+            .child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.text_muted)
+                    .child(cx.tr("prefix_location.helper")),
+            );
+        if self.form_state.prefix_error.is_some() {
+            prefix_section = prefix_section.child(
+                div()
+                    .text_size(t.typography.xs())
+                    .text_color(t.colors.danger)
+                    .child(cx.tr("prefix_location.error_relative")),
+            );
+        }
+        body = body.child(prefix_section);
 
         // 2. Game Title + Autocomplete dropdown
         let mut title_section = div()

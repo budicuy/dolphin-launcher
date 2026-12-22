@@ -1,0 +1,14 @@
+[package]
+name = "dolphin-ui-controllers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "dolphin_ui_controllers"
+path = "src/lib.rs"
+
+[dependencies]
+dolphin-domain = { workspace = true }
+dolphin-gamepad = { workspace = true }
+dolphin-ui-sfx = { workspace = true }

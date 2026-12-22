@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,7 +26,7 @@ impl SharedRateLimiter {
 
     /// Updates the global speed limit in KB/s (`0` = unlimited) for all active downloads.
     pub fn set_speed_limit_kbps(&self, speed_limit_kbps: u64) {
-        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self.inner.lock_unpoisoned();
         let next_bps = speed_limit_kbps.saturating_mul(1024);
         if guard.limit_bps != next_bps {
             guard.limit_bps = next_bps;
@@ -36,7 +37,7 @@ impl SharedRateLimiter {
 
     pub async fn throttle(&self, bytes: u64) {
         let sleep_dur = {
-            let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = self.inner.lock_unpoisoned();
             if guard.limit_bps == 0 {
                 return;
             }
@@ -69,7 +70,7 @@ pub struct WorkerPermit {
 
 impl Drop for WorkerPermit {
     fn drop(&mut self) {
-        let mut guard = self.pool.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self.pool.state.lock_unpoisoned();
         guard.in_use = guard.in_use.saturating_sub(1);
         self.pool.notify.notify_waiters();
     }
@@ -87,13 +88,13 @@ impl WorkerPool {
     }
 
     pub fn set_total_workers(&self, total_workers: u8) {
-        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self.state.lock_unpoisoned();
         guard.total_workers = total_workers.clamp(1, 8);
         self.notify.notify_waiters();
     }
 
     pub fn total_workers(&self) -> usize {
-        let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = self.state.lock_unpoisoned();
         usize::from(guard.total_workers.max(1))
     }
 
@@ -103,7 +104,7 @@ impl WorkerPool {
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                let mut guard = self.state.lock_unpoisoned();
                 let total = usize::from(guard.total_workers.max(1));
                 if guard.in_use < total {
                     guard.in_use += 1;

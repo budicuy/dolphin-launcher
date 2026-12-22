@@ -27,6 +27,7 @@ dolphin-ui = { workspace = true }
 async-channel = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 dolphin-domain = { workspace = true, features = ["test-helpers"] }

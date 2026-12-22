@@ -8,6 +8,8 @@ use dolphin_local_game::exe::{derive_title_from_exe_path, validate_local_exe_pat
 pub struct AddLocalGameFormState {
     pub exe_path: String,
     pub exe_error: Option<String>,
+    pub prefix_dir: String,
+    pub prefix_error: Option<String>,
     pub title: String,
     pub title_manually_edited: bool,
     pub icon_source: Option<ArtworkSource>,
@@ -40,6 +42,19 @@ impl AddLocalGameFormState {
             }
         }
         None
+    }
+
+    /// Updates the optional custom prefix directory and validates absolute path when non-empty.
+    pub fn set_prefix_dir(&mut self, raw: &str) {
+        let trimmed = raw.trim().to_string();
+        self.prefix_dir = trimmed.clone();
+        if trimmed.is_empty() {
+            self.prefix_error = None;
+        } else if !std::path::Path::new(&trimmed).is_absolute() {
+            self.prefix_error = Some("Prefix path must be an absolute path.".to_string());
+        } else {
+            self.prefix_error = None;
+        }
     }
 
     /// Updates the game title without clearing existing artwork selections.
@@ -97,6 +112,7 @@ impl AddLocalGameFormState {
     pub fn can_submit(&self) -> bool {
         !self.exe_path.is_empty()
             && self.exe_error.is_none()
+            && self.prefix_error.is_none()
             && validate_local_exe_path_str(&self.exe_path).is_ok()
     }
 
@@ -106,6 +122,14 @@ impl AddLocalGameFormState {
             validate_local_exe_path_str(&self.exe_path).map_err(|err| err.to_string())?;
         let exe_str = valid_exe.to_string_lossy().to_string();
 
+        if let Some(err) = &self.prefix_error {
+            return Err(err.clone());
+        }
+        let prefix_dir = self.prefix_dir.trim().to_string();
+        if !prefix_dir.is_empty() && !std::path::Path::new(&prefix_dir).is_absolute() {
+            return Err("Prefix path must be an absolute path.".to_string());
+        }
+
         let display_name = if self.title.trim().is_empty() {
             derive_title_from_exe_path(&exe_str)
         } else {
@@ -114,6 +138,7 @@ impl AddLocalGameFormState {
 
         Ok(CreateInstallRequest {
             executable_path: exe_str,
+            prefix_dir,
             is_local_game: true,
             display_name: Some(display_name),
             custom_icon_source: self.icon_source.clone(),
@@ -204,5 +229,38 @@ mod tests {
         assert!(req.is_local_game);
         assert_eq!(req.display_name.as_deref(), Some("Hollow Knight"));
         assert_eq!(req.executable_path, exe_path.to_string_lossy());
+        assert!(req.prefix_dir.is_empty());
+    }
+
+    #[test]
+    fn prefix_dir_validation_allows_blank_and_absolute_and_rejects_relative() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let exe_path = dir.path().join("Game.exe");
+        fs::write(&exe_path, b"MZ").expect("write exe");
+
+        let mut state = AddLocalGameFormState::default();
+        state.set_exe_path(&exe_path.to_string_lossy());
+
+        // Blank default is valid.
+        state.set_prefix_dir("   ");
+        assert!(state.prefix_error.is_none());
+        assert!(state.can_submit());
+        assert!(state.build_create_request().unwrap().prefix_dir.is_empty());
+
+        // Relative path rejected.
+        state.set_prefix_dir("relative/prefix");
+        assert!(state.prefix_error.is_some());
+        assert!(!state.can_submit());
+        assert!(state.build_create_request().is_err());
+
+        // Absolute path accepted and forwarded.
+        let custom = dir.path().join("my-prefix");
+        state.set_prefix_dir(&custom.to_string_lossy());
+        assert!(state.prefix_error.is_none());
+        assert!(state.can_submit());
+        assert_eq!(
+            state.build_create_request().unwrap().prefix_dir,
+            custom.to_string_lossy()
+        );
     }
 }

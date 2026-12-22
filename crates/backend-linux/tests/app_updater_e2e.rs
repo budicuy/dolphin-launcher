@@ -289,7 +289,11 @@ async fn check_and_install_app_update_emits_lifecycle_events_and_swaps_binary() 
 
     assert!(phases.contains(&AppUpdateOperationState::Checking));
     assert!(phases.contains(&AppUpdateOperationState::Verifying));
-    assert!(phases.contains(&AppUpdateOperationState::Applying));
+    assert!(
+        phases
+            .iter()
+            .any(|p| matches!(p, AppUpdateOperationState::Applying { .. }))
+    );
     assert_eq!(phases.last(), Some(&AppUpdateOperationState::ReadyToRestart));
 }
 

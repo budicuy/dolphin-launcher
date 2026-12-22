@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,7 +14,28 @@ use crate::ops::download_ops::{
 };
 use crate::*;
 
+/// Spawns `xdg-open` detached with null stdio and reaps the child in the background.
+/// Returns `BackendError::Io` when spawning fails.
+pub(crate) fn spawn_xdg_open(target: &str) -> Result<(), BackendError> {
+    let mut child = tokio::process::Command::new("xdg-open")
+        .arg(target)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|err| BackendError::Io(format!("Failed to open '{target}': {err}")))?;
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok(())
+}
+
 impl LinuxBackend {
+    #[doc(hidden)]
+    pub fn test_ensure_nte_runtime_for_launch(&self) -> BackendFuture<Result<bool, BackendError>> {
+        self.bridge(|inner| async move { ensure_nte_runtime_for_launch(&inner).await })
+    }
+
     #[doc(hidden)]
     pub fn test_ensure_endfield_runtime_for_launch(&self) -> BackendFuture<Result<bool, BackendError>> {
         self.bridge(|inner| async move { ensure_endfield_runtime_for_launch(&inner).await })
@@ -46,8 +68,7 @@ impl LinuxBackend {
                         let inst = {
                             let guard = inner
                                 .schema
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner());
+                                .lock_unpoisoned();
                             guard
                                 .installs
                                 .iter()
@@ -98,8 +119,7 @@ impl LinuxBackend {
                 }
                 let active_session = inner
                     .active_launch_handles
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .lock_unpoisoned()
                     .remove(&install_id);
                 let had_session = if let Some(mut session) = active_session {
                     let kill_wineserver = match session.wineprefix() {
@@ -146,8 +166,7 @@ impl LinuxBackend {
                 let mut inst = {
                     let guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     guard
                         .installs
                         .iter()
@@ -172,8 +191,7 @@ impl LinuxBackend {
                     inst.installed_version = detected_ver.clone();
                     let mut guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     if let Some(target) = guard.installs.iter_mut().find(|i| i.id == install_id) {
                         target.installed_version = detected_ver;
                         let _ = inner.store.save_atomic(&guard);
@@ -193,15 +211,13 @@ impl LinuxBackend {
                 {
                     let mut lv = inner
                         .latest_versions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     lv.insert(inst.game_id.clone(), live_ver.clone());
                 }
                 let (cards, selected_details, target_details_opt) = {
                     let guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     let (cards, selected_details) = inner.sync_cards_and_selected_details(&guard);
                     let is_selected = guard.selected_install_id.as_deref() == Some(install_id.as_str());
                     let target_details = if is_selected {
@@ -240,8 +256,7 @@ impl LinuxBackend {
             let (installs_snapshot, aggregate) = {
                 let mut installs = inner
                     .running_installs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let current = installs
                     .get(&install_id)
                     .copied()
@@ -255,14 +270,12 @@ impl LinuxBackend {
                 let aggregate = crate::state::aggregate_running_state(&installs);
                 *inner
                     .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = aggregate;
+                    .lock_unpoisoned() = aggregate;
                 (installs.clone(), aggregate)
             };
             let initial_connectivity = *inner
                 .connectivity
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .lock_unpoisoned();
             inner.emit(BackendEvent::InstallSessionsChanged(installs_snapshot));
             inner.emit(BackendEvent::SessionChanged {
                 connectivity: initial_connectivity,
@@ -290,8 +303,7 @@ impl LinuxBackend {
             let (inst, all_installs, after_launch, allow_downloads_while_playing, default_prefix_dir, xxmi_settings) = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let inst = guard
                     .installs
                     .iter()
@@ -342,8 +354,7 @@ impl LinuxBackend {
             let cached_newer = {
                 let lv = inner
                     .latest_versions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 lv.get(&inst.game_id).is_some_and(|cached_ver| {
                     dolphin_domain::is_update_available(&inst.installed_version, cached_ver)
                 })
@@ -352,8 +363,7 @@ impl LinuxBackend {
                 let (cards, selected_details) = {
                     let guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     inner.sync_cards_and_selected_details(&guard)
                 };
                 inner.emit(BackendEvent::LibrarySynced(cards));
@@ -464,6 +474,9 @@ impl LinuxBackend {
             let mut nte_drive_mapping: Option<(PathBuf, PathBuf, PathBuf)> = None;
             let (executable, working_dir, args, tracked_child_exe) =
                 if inst.game_id.eq_ignore_ascii_case("nte") {
+                    if is_htgame_main_exe(&raw_executable) {
+                        ensure_nte_runtime_for_launch(&inner).await?;
+                    }
                     let nte_launcher_dir = inner.config.dirs.nte_launcher_dir();
                     if let Some(bridge) = prepare_nte_launcher_bridge(
                         &nte_launcher_dir,
@@ -547,7 +560,12 @@ impl LinuxBackend {
                     (raw_executable, working_dir, args, None)
                 };
 
-            let game_prefix_dir = dolphin_wine_prefix::game_prefix_path(&prefixes_base, &inst.id);
+            let game_prefix_dir = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                &prefixes_base,
+                &inst.id,
+                false,
+                inst.settings.local_runtime.prefix_path.as_deref(),
+            )?;
             let expected_ver = native_proton_status.version.as_deref();
             if dolphin_wine_prefix::prefix_needs_bootstrap(&game_prefix_dir, expected_ver) {
                 inner.emit(BackendEvent::info_toast("Preparing Wine prefix..."));
@@ -555,8 +573,7 @@ impl LinuxBackend {
                 let prefixes = {
                     let guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        .lock_unpoisoned();
                     list_prefixes_for_schema(&inner.config.dirs, &guard)
                 };
                 inner.emit(BackendEvent::PrefixesUpdated(prefixes));
@@ -576,9 +593,9 @@ impl LinuxBackend {
                 if let Err(err) =
                     dolphin_wine_prefix::ensure_game_drive_symlink(&pfx, &prep_game_dir)
                 {
-                    eprintln!(
-                        "[launch_ops] failed to map dosdevices/g: for {}: {err}",
-                        prep_game_dir.display()
+                    tracing::warn!(
+                        game_dir = %prep_game_dir.display(),
+                        "Failed to map dosdevices/g: {err}"
                     );
                 }
                 if let Some((runtime_root, nte_launcher_dir, runtime_dir)) = nte_drive_mapping {
@@ -588,9 +605,9 @@ impl LinuxBackend {
                         &runtime_root,
                         &stale_targets,
                     ) {
-                        eprintln!(
-                            "[launch_ops] failed to map NTE runtime drive for {}: {err}",
-                            runtime_root.display()
+                        tracing::warn!(
+                            runtime_root = %runtime_root.display(),
+                            "Failed to map NTE runtime drive: {err}"
                         );
                     }
                 }
@@ -649,10 +666,7 @@ impl LinuxBackend {
                 executable,
                 working_dir,
                 wineprefix: game_wineprefix,
-                shader_cache_path: Some(dolphin_wine_prefix::game_shader_cache_path(
-                    &prefixes_base,
-                    &inst.id,
-                )),
+                shader_cache_path: Some(game_prefix_dir.join("shadercache")),
                 proton_path,
                 args,
                 env_pairs,
@@ -678,8 +692,7 @@ impl LinuxBackend {
 
             let connectivity = *inner
                 .connectivity
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .lock_unpoisoned();
 
             struct SessionCallbackState {
                 token: Option<String>,
@@ -714,13 +727,11 @@ impl LinuxBackend {
                     {
                         *inner_for_events
                             .connectivity
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = connectivity;
+                            .lock_unpoisoned() = connectivity;
                         if running == RunningState::Idle {
                             let token_opt = {
                                 let mut st = cb_state_for_events
-                                    .lock()
-                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                    .lock_unpoisoned();
                                 st.exited = true;
                                 st.token.clone()
                             };
@@ -752,14 +763,12 @@ impl LinuxBackend {
 
             {
                 let mut st = cb_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 st.token = handle.session_token().map(str::to_string);
                 if !st.exited {
                     inner
                         .active_launch_handles
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .lock_unpoisoned()
                         .insert(inst.id.clone(), handle);
                 }
             }
@@ -771,8 +780,7 @@ impl LinuxBackend {
             let cards = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 if let Some(entry) = guard.installs.iter_mut().find(|entry| entry.id == install_id)
                 {
                     entry.last_played_at = Some(now_ms);
@@ -798,13 +806,7 @@ impl LinuxBackend {
                 ExternalTarget::Support => {
                     "https://github.com/Open-Wine-Components".to_string()
                 }
-                ExternalTarget::Url(u) => {
-                    let trimmed = u.trim();
-                    if trimmed.is_empty() {
-                        return Err(BackendError::Validation("URL cannot be empty".to_string()));
-                    }
-                    trimmed.to_string()
-                }
+                ExternalTarget::Url(u) => dolphin_domain::validate_https_url(u)?.to_string(),
                 ExternalTarget::OpenDir(d) => {
                     let trimmed = d.trim();
                     if trimmed.is_empty() {
@@ -822,19 +824,7 @@ impl LinuxBackend {
                 }
             };
 
-            if let Ok(mut child) = tokio::process::Command::new("xdg-open")
-                .arg(&target_str)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
-                tokio::spawn(async move {
-                    let _ = child.wait().await;
-                });
-            }
-
-            Ok(())
+            spawn_xdg_open(&target_str)
         })
     }
 }
@@ -918,19 +908,21 @@ pub(crate) fn prepare_xxmi_wrapper_launch(
     game_args: &[String],
 ) -> Result<(PathBuf, Vec<String>), BackendError> {
     let bin_dir = crate::ops::xxmi_ops::xxmi_bin_dir(dirs);
-    let (wrapper_exe, _) = dolphin_xxmi_bridge::materialize_bridge_exe(&bin_dir)?;
+    let (wrapper_exe, _) = dolphin_win32_bridges::xxmi::materialize_bridge_exe(&bin_dir)?;
     let libs_dir = crate::ops::xxmi_ops::xxmi_libs_dir(dirs);
     let pkg_dir = crate::ops::xxmi_ops::xxmi_package_dir(dirs, pkg);
 
     let loader_dll = libs_dir.join("3dmloader.dll");
     let injection_mode = match pkg {
-        dolphin_domain::XxmiPackageId::Efmi => dolphin_xxmi_bridge::XxmiInjectionMode::RemoteInject,
-        _ => dolphin_xxmi_bridge::XxmiInjectionMode::CbtHook,
+        dolphin_domain::XxmiPackageId::Efmi => {
+            dolphin_win32_bridges::xxmi::XxmiInjectionMode::RemoteInject
+        }
+        _ => dolphin_win32_bridges::xxmi::XxmiInjectionMode::CbtHook,
     };
 
     let dll_name = match injection_mode {
-        dolphin_xxmi_bridge::XxmiInjectionMode::CbtHook => "d3d11.dll",
-        dolphin_xxmi_bridge::XxmiInjectionMode::RemoteInject => "3dmigoto.dll",
+        dolphin_win32_bridges::xxmi::XxmiInjectionMode::CbtHook => "d3d11.dll",
+        dolphin_win32_bridges::xxmi::XxmiInjectionMode::RemoteInject => "3dmigoto.dll",
     };
     let pkg_dll = pkg_dir.join(dll_name);
     if !pkg_dll.is_file() {
@@ -951,7 +943,8 @@ pub(crate) fn prepare_xxmi_wrapper_launch(
     })?;
 
     let wrapper_args =
-        dolphin_xxmi_bridge::build_wrapper_args(&dolphin_xxmi_bridge::XxmiWrapperParams {
+        dolphin_win32_bridges::xxmi::build_wrapper_args(
+            &dolphin_win32_bridges::xxmi::XxmiWrapperParams {
             wine_pkg_dir: unix_path_to_wine_z_drive(&dolphin_storage::normalize_path(&pkg_dir))?,
             wine_loader_dll: unix_path_to_wine_z_drive(&dolphin_storage::normalize_path(
                 &loader_dll,
@@ -1287,6 +1280,155 @@ pub(crate) fn prepare_endfield_launcher_bridge(
     }))
 }
 
+pub(crate) fn is_htgame_main_exe(executable_path: &Path) -> bool {
+    executable_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("htgame.exe"))
+}
+
+/// Checks whether the official NTE login runtime matches the latest `Version.ini`
+/// before launching `NTEGlobalGame.exe`. When outdated, syncs automatically so
+/// NTE's built-in updater popup cannot abort `/autoplay`.
+///
+/// Offline/timeout behavior: if a local runtime already exists, fails soft (logs
+/// to stderr and lets launch proceed). If the runtime core is missing, returns `Err`.
+pub(crate) async fn ensure_nte_runtime_for_launch(
+    inner: &Arc<LinuxBackendInner>,
+) -> Result<bool, BackendError> {
+    const VERSION_CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let nte_dir = inner.config.dirs.nte_launcher_dir();
+    let dir_fast = nte_dir.clone();
+    let (has_core, installed_ver) = tokio::task::spawn_blocking(move || {
+        (
+            crate::game_cdn::perfectworld_launcher::is_nte_runtime_core_present(&dir_fast),
+            crate::game_cdn::perfectworld_launcher::read_installed_nte_launcher_version(&dir_fast),
+        )
+    })
+    .await
+    .map_err(|e| BackendError::Runtime(format!("NTE runtime check failed: {e}")))?;
+
+    let version_urls = match inner.manifest_registry.get("nte") {
+        Some(spec) => crate::game_cdn::perfectworld_launcher::derive_launcher_version_urls(spec),
+        None => {
+            if let Ok(override_url) = std::env::var("DOLPHIN_NTE_LAUNCHER_VERSION_URL")
+                && !override_url.trim().is_empty()
+            {
+                vec![override_url.trim().to_string()]
+            } else {
+                crate::game_cdn::perfectworld_launcher::DEFAULT_NTE_LAUNCHER_VERSION_URLS
+                    .iter()
+                    .map(|s| (*s).to_string())
+                    .collect()
+            }
+        }
+    };
+
+    let latest_res = tokio::time::timeout(
+        VERSION_CHECK_TIMEOUT,
+        crate::game_cdn::perfectworld_launcher::fetch_latest_nte_launcher_version(
+            &inner.http,
+            &version_urls,
+        ),
+    )
+    .await;
+
+    let latest_ver = match latest_res {
+        Ok(Ok((ver, _))) => ver,
+        Ok(Err(err)) => {
+            if has_core {
+                tracing::warn!("NTE runtime version check failed, proceeding with local runtime: {err}");
+                return Ok(false);
+            }
+            return Err(err);
+        }
+        Err(_) => {
+            if has_core {
+                tracing::warn!("NTE runtime version check timed out, proceeding with local runtime");
+                return Ok(false);
+            }
+            return Err(BackendError::Network(
+                "Timed out checking NTE login runtime version".to_string(),
+            ));
+        }
+    };
+
+    if has_core && installed_ver.as_deref() == Some(latest_ver.as_str()) {
+        return Ok(false);
+    }
+
+    let _guard = inner.nte_runtime_lock.lock().await;
+    let dir_double = nte_dir.clone();
+    let (has_core_double, installed_double) = tokio::task::spawn_blocking(move || {
+        (
+            crate::game_cdn::perfectworld_launcher::is_nte_runtime_core_present(&dir_double),
+            crate::game_cdn::perfectworld_launcher::read_installed_nte_launcher_version(&dir_double),
+        )
+    })
+    .await
+    .map_err(|e| BackendError::Runtime(format!("NTE runtime check failed: {e}")))?;
+
+    if has_core_double && installed_double.as_deref() == Some(latest_ver.as_str()) {
+        return Ok(false);
+    }
+
+    let toast_msg = if has_core_double {
+        format!("Updating Neverness to Everness login runtime ({latest_ver})...")
+    } else {
+        format!("Preparing Neverness to Everness login runtime ({latest_ver})...")
+    };
+    inner.emit(BackendEvent::info_toast(toast_msg));
+
+    let manifest = match crate::game_cdn::perfectworld_launcher::resolve_nte_launcher_manifest(
+        &inner.http,
+        &version_urls,
+    )
+    .await
+    {
+        Ok(m) => m,
+        Err(err) => {
+            if has_core_double {
+                tracing::warn!("Failed to resolve NTE runtime manifest, proceeding with local runtime: {err}");
+                return Ok(false);
+            }
+            return Err(err);
+        }
+    };
+
+    match crate::game_cdn::perfectworld_launcher::sync_nte_launcher_runtime(
+        &inner.http,
+        &manifest,
+        &nte_dir,
+        4,
+        || false,
+        |_, _| {},
+    )
+    .await
+    {
+        Ok(crate::game_cdn::perfectworld_launcher::NteLauncherSyncOutcome::Completed(report)) => {
+            Ok(report.downloaded_files > 0)
+        }
+        Ok(crate::game_cdn::perfectworld_launcher::NteLauncherSyncOutcome::Interrupted) => {
+            if has_core_double {
+                Ok(false)
+            } else {
+                Err(BackendError::Runtime(
+                    "NTE login runtime preparation was interrupted".to_string(),
+                ))
+            }
+        }
+        Err(err) => {
+            if has_core_double {
+                tracing::warn!("Failed to update NTE runtime, proceeding with local runtime: {err}");
+                Ok(false)
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 pub(crate) async fn ensure_endfield_runtime_for_launch(
     inner: &Arc<LinuxBackendInner>,
 ) -> Result<bool, BackendError> {
@@ -1363,9 +1505,9 @@ pub(crate) fn prepare_silver_palace_bridge(
         return Ok(None);
     }
 
-    let (bridge_exe, _) = dolphin_silver_palace_bridge::materialize_bridge_exe(bridge_dir)?;
-    let device_udid = dolphin_silver_palace_bridge::ensure_device_udid(bridge_dir)?;
-    let mac_address = dolphin_silver_palace_bridge::detect_host_mac_address(&device_udid);
+    let (bridge_exe, _) = dolphin_win32_bridges::silver_palace::materialize_bridge_exe(bridge_dir)?;
+    let device_udid = dolphin_win32_bridges::silver_palace::ensure_device_udid(bridge_dir)?;
+    let mac_address = dolphin_win32_bridges::silver_palace::detect_host_mac_address(&device_udid);
 
     let shipping_candidate =
         install_root.join("SilverPalace/Binaries/Win64/SilverPalaceClient-Win64-Shipping.exe");
@@ -1397,8 +1539,8 @@ pub(crate) fn prepare_silver_palace_bridge(
     let norm_shipping = dolphin_storage::normalize_path(&abs_shipping);
     let wine_shipping_exe = unix_path_to_wine_z_drive(&norm_shipping)?;
 
-    let args = dolphin_silver_palace_bridge::build_bridge_args(
-        &dolphin_silver_palace_bridge::SilverPalaceLaunchParams {
+    let args = dolphin_win32_bridges::silver_palace::build_bridge_args(
+        &dolphin_win32_bridges::silver_palace::SilverPalaceLaunchParams {
             device_udid,
             mac_address,
             wine_game_root,
@@ -1856,7 +1998,7 @@ mod tests {
 
         assert_eq!(
             target.executable,
-            bridge_dir.join(dolphin_silver_palace_bridge::BRIDGE_EXE_NAME)
+            bridge_dir.join(dolphin_win32_bridges::silver_palace::BRIDGE_EXE_NAME)
         );
         assert!(target.executable.is_file());
         assert_eq!(target.working_dir, win64_dir);
@@ -1870,7 +2012,8 @@ mod tests {
         assert!(game_arg.ends_with(r"\SilverPalace\Binaries\Win64\SilverPalaceClient-Win64-Shipping.exe"));
 
         let payload_b64 = get_flag("--payload");
-        let payload_plain = dolphin_silver_palace_bridge::decrypt_transport_b64(&payload_b64)
+        let payload_plain =
+            dolphin_win32_bridges::silver_palace::decrypt_transport_b64(&payload_b64)
             .expect("decrypt payload");
         let payload_json: serde_json::Value =
             serde_json::from_slice(&payload_plain).expect("parse payload json");

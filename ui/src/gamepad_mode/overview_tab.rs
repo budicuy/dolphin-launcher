@@ -61,21 +61,10 @@ impl RenderOnce for LocalizedLinkLabel {
     }
 }
 
-/// Strictly validates an official external link URL before spawning `xdg-open`.
+/// Strictly validates an official external link URL before opening externally.
 /// Only accepts `https://` URLs with non-empty host/path and no whitespace or control characters.
 pub fn validate_official_link_url(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with("https://") {
-        return None;
-    }
-    let after_scheme = &trimmed["https://".len()..];
-    if after_scheme.is_empty() {
-        return None;
-    }
-    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return None;
-    }
-    Some(trimmed)
+    dolphin_domain::validate_https_url(raw).ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

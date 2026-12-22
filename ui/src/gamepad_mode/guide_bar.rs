@@ -6,7 +6,7 @@ use dolphin_components::{AppLocale, LocaleExt};
 use dolphin_components::tokens::{DesignTokens, csd};
 use gpui::prelude::FluentBuilder;
 use dolphin_gamepad::InputMode;
-use dolphin_gamepad_ui_ctrl::GamepadSurface;
+use dolphin_ui_controllers::gamepad_ui::GamepadSurface;
 
 /// Strongly-typed input icon identifier for the bottom controller/keyboard guide bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

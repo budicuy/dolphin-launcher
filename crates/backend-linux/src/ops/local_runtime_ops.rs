@@ -5,6 +5,7 @@
 //! and `<prefixes_base>/local/<install_id>/` (or a validated custom prefix). Never touches
 //! `~/.local/share/umu`, `~/.local/share/Steam`, Flatpak Steam, `~/Faugus`, or `prefixes/shared/`.
 
+use dolphin_domain::MutexExt;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -131,7 +132,7 @@ impl<'a> AtomicFlagGuard<'a> {
             .ok()
             .map(|_| {
                 let cancel = Arc::new(AtomicBool::new(false));
-                *cancel_slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&cancel));
+                *cancel_slot.lock_unpoisoned() = Some(Arc::clone(&cancel));
                 Self {
                     flag,
                     cancel_slot,
@@ -147,7 +148,7 @@ impl<'a> AtomicFlagGuard<'a> {
 
 impl Drop for AtomicFlagGuard<'_> {
     fn drop(&mut self) {
-        *self.cancel_slot.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.cancel_slot.lock_unpoisoned() = None;
         self.flag.store(false, Ordering::Release);
     }
 }
@@ -176,8 +177,7 @@ fn acquire_op_guard(inner: &LinuxBackendInner) -> Result<(AtomicFlagGuard<'_>, u
     let my_gen = {
         let mut st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         st.op_gen = st.op_gen.wrapping_add(1);
         st.op_gen
     };
@@ -238,7 +238,7 @@ pub(crate) fn resolve_recovered_local_runtime(
     install_id: &str,
     session_proton_path: &Path,
 ) -> Option<ActiveLocalRuntime> {
-    let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+    let guard = inner.schema.lock_unpoisoned();
     let inst = guard.installs.iter().find(|i| i.id == install_id)?;
     if !inst.is_local_game {
         return None;
@@ -293,12 +293,10 @@ fn validate_safe_folder_name(name: &str) -> Result<String, BackendError> {
 fn is_proton_in_use(inner: &LinuxBackendInner, folder_name: &str) -> bool {
     let running = inner
         .running_installs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     let active = inner
         .active_local_runtimes
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     active.iter().any(|(install_id, rt)| {
         rt.proton_folder == folder_name
             && running.get(install_id).copied().unwrap_or(RunningState::Idle) != RunningState::Idle
@@ -308,12 +306,10 @@ fn is_proton_in_use(inner: &LinuxBackendInner, folder_name: &str) -> bool {
 fn is_any_local_game_running(inner: &LinuxBackendInner) -> bool {
     let running = inner
         .running_installs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     let active = inner
         .active_local_runtimes
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     active.keys().any(|install_id| {
         running.get(install_id).copied().unwrap_or(RunningState::Idle) != RunningState::Idle
     })
@@ -322,12 +318,10 @@ fn is_any_local_game_running(inner: &LinuxBackendInner) -> bool {
 fn is_steamrt_in_use(inner: &LinuxBackendInner, variant: SteamRtVariant) -> bool {
     let running = inner
         .running_installs
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     let active = inner
         .active_local_runtimes
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     active.iter().any(|(install_id, rt)| {
         rt.steamrt == variant
             && running.get(install_id).copied().unwrap_or(RunningState::Idle) != RunningState::Idle
@@ -350,8 +344,7 @@ pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntime
     ) = {
         let st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         (
             st.cached_status.clone(),
             st.op_state.clone(),
@@ -383,8 +376,7 @@ pub(crate) fn build_overview_snapshot(inner: &LinuxBackendInner) -> LocalRuntime
     status.steamrt3_download_size_bytes = steamrt3_download_size_bytes;
     let settings = inner
         .schema
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .global
         .local_runtime
         .to_domain();
@@ -419,8 +411,7 @@ async fn refresh_cached_status_blocking(inner: &LinuxBackendInner) -> LocalRunti
     {
         let mut st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         st.cached_status = Some(status.clone());
     }
     status
@@ -436,8 +427,7 @@ fn set_op_state_and_emit(inner: &LinuxBackendInner, op_state: LocalRuntimeOpStat
     {
         let mut st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         st.op_state = op_state;
     }
     let _ = emit_local_runtime_overview(inner);
@@ -455,8 +445,7 @@ fn set_op_state_if_active(
     let updated = {
         let mut st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         if st.op_gen != my_gen || cancel.load(Ordering::Acquire) {
             false
         } else {
@@ -491,8 +480,7 @@ pub(crate) fn init_local_runtime_on_startup(inner: &Arc<LinuxBackendInner>) {
     {
         let mut st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         st.cached_status = Some(initial_status);
         st.releases = cached_releases;
         st.steamrt4_download_size_bytes = rt4_cached_sz;
@@ -590,8 +578,7 @@ pub(crate) async fn fetch_all_release_metadata(
     {
         let mut st = inner
             .local_runtime_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         st.umu_latest_version = umu_state.tag.clone();
         let umu_asset = select_preferred_umu_asset(&umu_state.assets);
         st.umu_latest_url = umu_asset.map(|(_, url, _, _)| url.to_string());
@@ -674,6 +661,30 @@ fn make_progress_cb(
                 downloaded_bytes: downloaded,
                 total_bytes: total,
                 message: message.clone(),
+            },
+        );
+    })
+}
+
+fn make_extract_progress_cb(
+    inner: &Arc<LinuxBackendInner>,
+    my_gen: u64,
+    cancel: Arc<AtomicBool>,
+    target: String,
+) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
+    let inner_cb = Arc::clone(inner);
+    Arc::new(move |bytes_done, total_bytes| {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = set_op_state_if_active(
+            &inner_cb,
+            my_gen,
+            cancel.as_ref(),
+            LocalRuntimeOpState::Extracting {
+                target: target.clone(),
+                bytes_done,
+                total_bytes,
             },
         );
     })
@@ -776,8 +787,7 @@ pub(crate) async fn launch_local_game(
     };
     let global_lr = inner
         .schema
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .global
         .local_runtime
         .to_domain();
@@ -876,8 +886,7 @@ pub(crate) async fn launch_local_game(
 
     let connectivity = *inner
         .connectivity
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     inner.set_install_running_state(&inst.id, RunningState::Launching);
 
     let nanos = SystemTime::now()
@@ -935,8 +944,7 @@ pub(crate) async fn launch_local_game(
     {
         let mut active = inner
             .active_local_runtimes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         active.insert(
             inst.id.clone(),
             ActiveLocalRuntime {
@@ -949,8 +957,7 @@ pub(crate) async fn launch_local_game(
     let mut child = cmd.spawn().map_err(|e| {
         inner
             .active_local_runtimes
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
+            .lock_unpoisoned()
             .remove(&inst.id);
         inner.emit(BackendEvent::error_toast(
             "Failed to spawn local game process",
@@ -993,14 +1000,12 @@ pub(crate) async fn launch_local_game(
             {
                 *inner_for_attach
                     .connectivity
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner()) = connectivity;
+                    .lock_unpoisoned() = connectivity;
                 if running == RunningState::Idle {
                     let removed = {
                         let mut handles = inner_for_attach
                             .active_launch_handles
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
+                            .lock_unpoisoned();
                         let matches = handles
                             .get(&attach_install_id)
                             .and_then(|s| s.session_token())
@@ -1025,8 +1030,7 @@ pub(crate) async fn launch_local_game(
     );
     inner
         .active_launch_handles
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .insert(inst.id.clone(), session);
 
     if exit_after_launch {
@@ -1062,8 +1066,7 @@ pub(crate) async fn launch_local_game(
             let (removed_handle, was_attach_exit) = {
                 let mut handles = inner_reap
                     .active_launch_handles
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 let matches = handles
                     .get(&reap_install_id)
                     .and_then(|s| s.session_token())
@@ -1120,7 +1123,7 @@ pub(crate) async fn launch_local_game(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let cards = {
-        let mut guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = inner.schema.lock_unpoisoned();
         if let Some(entry) = guard.installs.iter_mut().find(|entry| entry.id == inst.id) {
             entry.last_played_at = Some(now_ms);
             let _ = inner.store.save_atomic(&guard);
@@ -1222,6 +1225,8 @@ impl LinuxBackend {
                         cancel.as_ref(),
                         LocalRuntimeOpState::Extracting {
                             target: "umu-run".to_string(),
+                            bytes_done: 0,
+                            total_bytes: 0,
                         },
                     );
 
@@ -1280,8 +1285,7 @@ impl LinuxBackend {
             {
                 let mut st = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 st.umu_latest_version = Some(tag.clone());
                 st.umu_latest_url = Some(url);
                 st.umu_latest_size_bytes = (asset_size > 0).then_some(asset_size);
@@ -1339,8 +1343,7 @@ impl LinuxBackend {
             let known_total_bytes = {
                 let st = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 match variant {
                     SteamRtVariant::SteamRt4 => st.steamrt4_download_size_bytes,
                     SteamRtVariant::SteamRt3 => st.steamrt3_download_size_bytes,
@@ -1358,8 +1361,7 @@ impl LinuxBackend {
                     if let Some(n) = fetched {
                         let mut st = inner
                             .local_runtime_state
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
+                            .lock_unpoisoned();
                         match variant {
                             SteamRtVariant::SteamRt4 => st.steamrt4_download_size_bytes = Some(n),
                             SteamRtVariant::SteamRt3 => st.steamrt3_download_size_bytes = Some(n),
@@ -1464,8 +1466,7 @@ impl LinuxBackend {
             {
                 let mut st = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 st.op_state = LocalRuntimeOpState::Idle;
             }
             drop(guard);
@@ -1519,8 +1520,7 @@ impl LinuxBackend {
             let catalog = {
                 let existing = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .lock_unpoisoned()
                     .releases
                     .get(&variant)
                     .cloned();
@@ -1536,8 +1536,7 @@ impl LinuxBackend {
                         .await;
                         inner
                             .local_runtime_state
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
+                            .lock_unpoisoned()
                             .releases
                             .insert(variant, fetched.clone());
                         fetched
@@ -1619,6 +1618,8 @@ impl LinuxBackend {
                 cancel.as_ref(),
                 LocalRuntimeOpState::Extracting {
                     target: entry.display_name.clone(),
+                    bytes_done: 0,
+                    total_bytes: 0,
                 },
             );
 
@@ -1626,12 +1627,19 @@ impl LinuxBackend {
             let folder_name = entry.display_name.clone();
             let archive_for_extract = archive_path.clone();
             let cancel_for_extract = Arc::clone(&cancel);
+            let extract_cb = make_extract_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                entry.display_name.clone(),
+            );
             let extract_res = tokio::task::spawn_blocking(move || {
                 extract_proton_archive_atomic(
                     &archive_for_extract,
                     &compat_dir,
                     &folder_name,
                     cancel_for_extract.as_ref(),
+                    extract_cb.as_ref(),
                 )
             })
             .await
@@ -1652,8 +1660,7 @@ impl LinuxBackend {
             {
                 let mut st = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 st.op_state = LocalRuntimeOpState::Idle;
             }
             drop(guard);
@@ -1695,7 +1702,7 @@ impl LinuxBackend {
 
             // If the removed build matched global default_proton_name, clear it to None & save.
             let cleared_default = {
-                let mut guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+                let mut guard = inner.schema.lock_unpoisoned();
                 if guard.global.local_runtime.default_proton_name.as_deref()
                     == Some(safe_name.as_str())
                 {
@@ -1776,6 +1783,8 @@ impl LinuxBackend {
                 cancel.as_ref(),
                 LocalRuntimeOpState::Extracting {
                     target: "BattlEye".to_string(),
+                    bytes_done: 0,
+                    total_bytes: 0,
                 },
             );
             let be_backup = match backup_sibling_path(&paths.be_dir, "be") {
@@ -1788,8 +1797,19 @@ impl LinuxBackend {
             let be_tmp_ext = be_tmp.clone();
             let be_dir_ext = paths.be_dir.clone();
             let be_cancel_ext = Arc::clone(&cancel);
+            let be_ext_cb = make_extract_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                "BattlEye".to_string(),
+            );
             let be_ext_res = tokio::task::spawn_blocking(move || {
-                extract_component_archive_atomic(&be_tmp_ext, &be_dir_ext, be_cancel_ext.as_ref())
+                extract_component_archive_atomic(
+                    &be_tmp_ext,
+                    &be_dir_ext,
+                    be_cancel_ext.as_ref(),
+                    be_ext_cb.as_ref(),
+                )
             })
             .await
             .map_err(|e| format!("Extraction task failed: {e}"))
@@ -1838,16 +1858,25 @@ impl LinuxBackend {
                 cancel.as_ref(),
                 LocalRuntimeOpState::Extracting {
                     target: "Easy Anti-Cheat".to_string(),
+                    bytes_done: 0,
+                    total_bytes: 0,
                 },
             );
             let eac_tmp_ext = eac_tmp.clone();
             let eac_dir_ext = paths.eac_dir.clone();
             let eac_cancel_ext = Arc::clone(&cancel);
+            let eac_ext_cb = make_extract_progress_cb(
+                &inner,
+                my_gen,
+                Arc::clone(&cancel),
+                "Easy Anti-Cheat".to_string(),
+            );
             let eac_ext_res = tokio::task::spawn_blocking(move || {
                 extract_component_archive_atomic(
                     &eac_tmp_ext,
                     &eac_dir_ext,
                     eac_cancel_ext.as_ref(),
+                    eac_ext_cb.as_ref(),
                 )
             })
             .await
@@ -1874,8 +1903,7 @@ impl LinuxBackend {
             {
                 let mut st = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 st.components_latest_version = comp_state.tag.clone();
                 st.components_refresh_in_secs = comp_state.next_refresh_in_secs;
                 st.op_state = LocalRuntimeOpState::Idle;
@@ -2011,8 +2039,7 @@ impl LinuxBackend {
             {
                 let mut st = inner
                     .local_runtime_state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 st.op_state = LocalRuntimeOpState::Idle;
             }
             drop(guard);
@@ -2048,8 +2075,7 @@ impl LinuxBackend {
         self.bridge(|inner| async move {
             let slot = inner
                 .local_runtime_cancel
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .clone();
             if let Some(flag) = slot {
                 flag.store(true, Ordering::Release);
@@ -2064,21 +2090,12 @@ impl LinuxBackend {
             paths
                 .ensure_base_dirs()
                 .map_err(|e| BackendError::Io(format!("Failed creating runtime dirs: {e}")))?;
-            let mut child = tokio::process::Command::new("xdg-open")
-                .arg(&paths.root)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| {
-                    BackendError::Io(format!(
-                        "Failed to open local runtime directory {}: {e}",
-                        paths.root.display()
-                    ))
-                })?;
-            tokio::spawn(async move {
-                let _ = child.wait().await;
-            });
+            crate::ops::launch_ops::spawn_xdg_open(&paths.root.to_string_lossy()).map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to open local runtime directory {}: {e}",
+                    paths.root.display()
+                ))
+            })?;
             Ok(())
         })
     }
@@ -2089,7 +2106,7 @@ impl LinuxBackend {
     ) -> BackendFuture<Result<LocalRuntimeOverview, BackendError>> {
         self.bridge(move |inner| async move {
             let domain_global = {
-                let mut guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+                let mut guard = inner.schema.lock_unpoisoned();
                 guard.global.local_runtime = (&settings).into();
                 inner.store.save_atomic(&guard)?;
                 guard.global.to_domain()
@@ -2403,6 +2420,8 @@ mod tests {
             cancel1.as_ref(),
             LocalRuntimeOpState::Extracting {
                 target: "steamrt4".into(),
+                bytes_done: 0,
+                total_bytes: 0,
             },
         ));
         let _ = finish_op_err(inner, cancel1.as_ref(), "boom".into(), "Cancelled op");

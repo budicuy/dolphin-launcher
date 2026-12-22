@@ -333,7 +333,7 @@ fn poster_cache_returns_none_for_missing_or_corrupt_image_and_resizes_valid_png(
 #[test]
 fn game_focus_controller_transitions() {
     use dolphin_domain::RunningState;
-    use dolphin_game_focus::{
+    use dolphin_ui_controllers::game_focus::{
         GameFocusController, is_game_focus_active, should_pause_clock_ticks,
         should_pause_queue_downloads,
     };
@@ -525,7 +525,7 @@ fn gamepad_shell_preserves_detail_behind_settings_drawer_and_clears_on_install_r
     use gpui::WindowOptions;
     use dolphin_backend_api::LauncherBackend;
     use dolphin_gamepad::GamepadCommand;
-    use dolphin_gamepad_ui_ctrl::GamepadSurface;
+    use dolphin_ui_controllers::gamepad_ui::GamepadSurface;
     use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
     use dolphin_ui::gamepad_mode::GamepadShell;
     use dolphin_ui_sfx::UiSfxEngine;

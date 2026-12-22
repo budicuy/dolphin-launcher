@@ -132,31 +132,67 @@ impl fmt::Debug for SessionFileLogger {
 }
 
 impl SessionFileLogger {
-    /// Initializes a logger targeting `dir` using production limits (`5 MiB`, `7` daily files).
+    /// Initializes a logger targeting `dir` using production limits (`5 MiB`, `7` daily files)
+    /// and the default `"dolphin"` file prefix.
     pub fn init(dir: PathBuf, backend_label: impl Into<String>) -> Self {
-        Self::init_with_limits(dir, backend_label, MAX_LOG_FILE_BYTES, MAX_LOG_FILES)
+        Self::init_with_prefix_and_limits(dir, "dolphin", backend_label, MAX_LOG_FILE_BYTES, MAX_LOG_FILES)
     }
 
-    /// Initializes a logger with custom rotation byte threshold and daily file limit.
+    /// Initializes a logger targeting `dir` with a custom daily file prefix (`<prefix>-YYYY-MM-DD.log`).
+    pub fn init_with_prefix(
+        dir: PathBuf,
+        file_prefix: impl Into<String>,
+        backend_label: impl Into<String>,
+    ) -> Self {
+        Self::init_with_prefix_and_limits(
+            dir,
+            file_prefix,
+            backend_label,
+            MAX_LOG_FILE_BYTES,
+            MAX_LOG_FILES,
+        )
+    }
+
+    /// Initializes a logger with custom rotation byte threshold and daily file limit
+    /// using the default `"dolphin"` file prefix.
     pub fn init_with_limits(
         dir: PathBuf,
         backend_label: impl Into<String>,
         max_file_bytes: u64,
         max_files: usize,
     ) -> Self {
+        Self::init_with_prefix_and_limits(dir, "dolphin", backend_label, max_file_bytes, max_files)
+    }
+
+    /// Initializes a logger with custom file prefix, rotation byte threshold, and daily file limit.
+    pub fn init_with_prefix_and_limits(
+        dir: PathBuf,
+        file_prefix: impl Into<String>,
+        backend_label: impl Into<String>,
+        max_file_bytes: u64,
+        max_files: usize,
+    ) -> Self {
+        let raw_prefix = file_prefix.into();
+        let prefix = if raw_prefix.trim().is_empty() {
+            "dolphin".to_string()
+        } else {
+            raw_prefix.trim().to_string()
+        };
         let date_str = Utc::now().format("%Y-%m-%d").to_string();
-        let current_file = dir.join(format!("dolphin-{date_str}.log"));
+        let current_file = dir.join(format!("{prefix}-{date_str}.log"));
         let (tx, rx) = mpsc::channel();
         let backend_label = backend_label.into();
 
         let dir_w = dir.clone();
         let file_w = current_file.clone();
+        let prefix_w = prefix.clone();
         let worker = thread::Builder::new()
             .name("dolphin-session-logger".to_string())
             .spawn(move || {
                 run_writer_loop(
                     dir_w,
                     file_w,
+                    prefix_w,
                     backend_label,
                     max_file_bytes.max(1),
                     max_files.max(1),
@@ -213,6 +249,7 @@ impl SessionFileLogger {
 struct WriterContext {
     dir: PathBuf,
     current_file: PathBuf,
+    file_prefix: String,
     backend_label: String,
     max_file_bytes: u64,
     max_files: usize,
@@ -286,7 +323,7 @@ impl WriterContext {
                 }
             }
             self.header_written = true;
-            prune_old_daily_logs(&self.dir, &self.current_file, self.max_files);
+            prune_old_daily_logs(&self.dir, &self.current_file, &self.file_prefix, self.max_files);
         }
 
         Some(file)
@@ -319,7 +356,33 @@ impl WriterContext {
     }
 }
 
-fn prune_old_daily_logs(dir: &Path, current_file: &Path, max_files: usize) {
+/// Returns true when `file_name` strictly matches `<prefix>-YYYY-MM-DD.log`.
+/// This ensures `"dolphin-tray-YYYY-MM-DD.log"` does not match prefix `"dolphin"`.
+pub(crate) fn is_daily_log_for_prefix(file_name: &str, file_prefix: &str) -> bool {
+    let Some(rest) = file_name
+        .strip_prefix(file_prefix)
+        .and_then(|s| s.strip_prefix('-'))
+    else {
+        return false;
+    };
+    let Some(date) = rest.strip_suffix(".log") else {
+        return false;
+    };
+    let bytes = date.as_bytes();
+    bytes.len() == 10
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
+pub(crate) fn prune_old_daily_logs(
+    dir: &Path,
+    current_file: &Path,
+    file_prefix: &str,
+    max_files: usize,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -329,11 +392,7 @@ fn prune_old_daily_logs(dir: &Path, current_file: &Path, max_files: usize) {
         .filter(|path| {
             path.file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|name| {
-                    name.starts_with("dolphin-")
-                        && name.ends_with(".log")
-                        && !name.ends_with(".prev.log")
-                })
+                .is_some_and(|name| is_daily_log_for_prefix(name, file_prefix))
         })
         .collect();
 
@@ -361,6 +420,7 @@ fn prune_old_daily_logs(dir: &Path, current_file: &Path, max_files: usize) {
 fn run_writer_loop(
     dir: PathBuf,
     current_file: PathBuf,
+    file_prefix: String,
     backend_label: String,
     max_file_bytes: u64,
     max_files: usize,
@@ -369,6 +429,7 @@ fn run_writer_loop(
     let mut ctx = WriterContext {
         dir,
         current_file,
+        file_prefix,
         backend_label,
         max_file_bytes,
         max_files,
@@ -543,5 +604,44 @@ mod tests {
         let dir = resolve_log_dir();
         assert!(!dir.as_os_str().is_empty());
         assert!(dir.ends_with("logs") || std::env::var_os("DOLPHIN_LOG_DIR").is_some());
+    }
+
+    #[test]
+    fn prune_old_daily_logs_is_scoped_strictly_by_prefix() {
+        let tmp = TempDir::new().expect("create temp dir");
+        let dir = tmp.path();
+
+        // Seed 10 dolphin-tray logs and 2 dolphin logs.
+        for day in 1..=10 {
+            let name = format!("dolphin-tray-2026-01-{day:02}.log");
+            fs::write(dir.join(name), "tray log\n").expect("write tray log");
+        }
+        fs::write(dir.join("dolphin-2026-01-01.log"), "ui log 1\n").expect("write ui log 1");
+        fs::write(dir.join("dolphin-2026-01-02.log"), "ui log 2\n").expect("write ui log 2");
+
+        // Prune dolphin-tray prefix -> keeps 7 tray logs, leaves both dolphin logs untouched.
+        let current_tray = dir.join("dolphin-tray-2026-01-10.log");
+        prune_old_daily_logs(dir, &current_tray, "dolphin-tray", 7);
+
+        let tray_count = fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| is_daily_log_for_prefix(&e.file_name().to_string_lossy(), "dolphin-tray"))
+            .count();
+        assert_eq!(tray_count, 7);
+        assert!(dir.join("dolphin-2026-01-01.log").exists());
+        assert!(dir.join("dolphin-2026-01-02.log").exists());
+
+        // Prune dolphin prefix -> must not delete any dolphin-tray logs.
+        let current_ui = dir.join("dolphin-2026-01-02.log");
+        prune_old_daily_logs(dir, &current_ui, "dolphin", 1);
+        assert!(!dir.join("dolphin-2026-01-01.log").exists());
+        assert!(dir.join("dolphin-2026-01-02.log").exists());
+        let tray_count_after = fs::read_dir(dir)
+            .expect("read dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| is_daily_log_for_prefix(&e.file_name().to_string_lossy(), "dolphin-tray"))
+            .count();
+        assert_eq!(tray_count_after, 7);
     }
 }

@@ -1,10 +1,13 @@
 //! Shared Notifications & History panel for the Global HUD top-right Notifications drawer.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
+use dolphin_backend_api::LauncherBackend;
 use dolphin_components::{
     ActiveLocale, Button, ButtonSize, ButtonTone, DesignTokens, LocaleExt, ThemeExt,
 };
+use dolphin_domain::ExternalTarget;
 use dolphin_gamepad::GamepadCommand;
 use dolphin_notifications::{ToastNotification, format_copyable_log, format_utc_iso};
 use gpui::{
@@ -45,6 +48,7 @@ fn build_focus_rows(history_ids_newest_first: &[u64]) -> Vec<Vec<NotificationsFo
 
 /// Shared notification history and log actions panel.
 pub struct NotificationsPanel {
+    backend: Arc<dyn LauncherBackend>,
     session: Entity<SessionEntity>,
     focused_target: Option<NotificationsFocusTarget>,
     focus_bounds: FocusBoundsMap<NotificationsFocusTarget>,
@@ -56,13 +60,18 @@ pub struct NotificationsPanel {
 
 impl NotificationsPanel {
     /// Creates a new `NotificationsPanel` observing `session` and `DesignTokens`.
-    pub fn new(session: Entity<SessionEntity>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        backend: Arc<dyn LauncherBackend>,
+        session: Entity<SessionEntity>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<DesignTokens>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<ActiveLocale>(|_, cx| cx.notify())
             .detach();
         Self {
+            backend,
             session,
             focused_target: None,
             focus_bounds: new_focus_bounds_map(),
@@ -216,18 +225,26 @@ impl NotificationsPanel {
 
     fn open_log_dir(&mut self, cx: &mut Context<Self>) {
         let log_dir = self.session.read(cx).log_dir_path().to_path_buf();
-        if let Err(err) = std::process::Command::new("xdg-open").arg(&log_dir).spawn() {
-            let failed_title = cx.tr("drawers.notifications_open_log_failed");
-            self.session.update(cx, |sess, cx| {
-                sess.push_notification(
-                    failed_title,
-                    true,
-                    Some(err.to_string()),
-                    "ui::log_dir",
-                );
-                cx.notify();
-            });
-        }
+        let backend = Arc::clone(&self.backend);
+        let session = self.session.clone();
+        let failed_title = cx.tr("drawers.notifications_open_log_failed");
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = backend
+                .open_external(ExternalTarget::OpenDir(log_dir.to_string_lossy().into_owned()))
+                .await
+            {
+                session.update(cx, |sess, cx| {
+                    sess.push_notification(
+                        failed_title,
+                        true,
+                        Some(err.to_string()),
+                        "ui::log_dir",
+                    );
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     fn active_focus_target(&self, cx: &App) -> Option<NotificationsFocusTarget> {

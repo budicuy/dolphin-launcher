@@ -172,33 +172,14 @@ impl LinuxDirs {
 
     /// Returns a traversal-safe default prefix path for a local game under `<prefixes_base>/local/<sanitized_id>`.
     pub fn local_game_prefix_path(prefixes_base: &Path, install_id: &str) -> PathBuf {
-        let sanitized = sanitize_session_filename(install_id);
-        prefixes_base.join("local").join(sanitized)
+        dolphin_domain::default_local_prefix_path(prefixes_base, install_id)
     }
 }
 
 /// Sanitizes an install ID into a safe single filename component (`[a-zA-Z0-9_-]`).
 /// Empty strings, `.`, and `..` fall back to `"session"`.
 pub fn sanitize_session_filename(install_id: &str) -> String {
-    let trimmed = install_id.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
-        return "session".to_string();
-    }
-    let sanitized: String = trimmed
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if sanitized.is_empty() || sanitized == "." || sanitized == ".." {
-        "session".to_string()
-    } else {
-        sanitized
-    }
+    dolphin_domain::sanitize_install_id(install_id)
 }
 
 /// Linux backend runtime configuration including directory layout.

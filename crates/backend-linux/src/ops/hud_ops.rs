@@ -1,9 +1,11 @@
 //! Managed `Dolphin HUD` runtime discovery, atomic GitHub Releases installer/updater/repair,
 //! Vulkan implicit layer manifest sync, and 15-minute background update check.
 
+use dolphin_domain::MutexExt;
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -359,66 +361,6 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_archive_rel_path(path: &Path) -> Result<(), String> {
-    for comp in path.components() {
-        match comp {
-            Component::Normal(_) | Component::CurDir => {}
-            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                return Err(format!(
-                    "Unsafe path traversal entry rejected in archive: {}",
-                    path.display()
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-fn validate_archive_symlink_target(entry_rel_path: &Path, link_target: &Path) -> Result<(), String> {
-    if link_target.is_absolute() {
-        return Err(format!(
-            "Absolute symlink target rejected in archive: {}",
-            link_target.display()
-        ));
-    }
-    let mut depth: isize = 0;
-    if let Some(parent) = entry_rel_path.parent() {
-        for comp in parent.components() {
-            if let Component::Normal(_) = comp {
-                depth += 1;
-            }
-        }
-    }
-    for comp in link_target.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(format!(
-                        "Symlink escape rejected in archive: {}",
-                        link_target.display()
-                    ));
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(format!(
-                    "Absolute symlink target rejected in archive: {}",
-                    link_target.display()
-                ));
-            }
-        }
-    }
-    if depth <= 0 {
-        return Err(format!(
-            "Symlink target resolves to or outside archive root: {}",
-            link_target.display()
-        ));
-    }
-    Ok(())
-}
-
 fn validate_safe_version_dir_name(version: &str) -> Result<(), String> {
     let trimmed = version.trim();
     if trimmed.is_empty()
@@ -581,6 +523,7 @@ fn extract_and_install_atomic(
     archive_path: &Path,
     install_base: &Path,
     version: &str,
+    on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<PathBuf, String> {
     validate_safe_version_dir_name(version)?;
     fs::create_dir_all(install_base)
@@ -595,38 +538,15 @@ fn extract_and_install_atomic(
         .map_err(|e| format!("Failed to create staging directory: {e}"))?;
 
     let extract_res = (|| -> Result<PathBuf, String> {
-        let file = File::open(archive_path)
-            .map_err(|e| format!("Failed to open downloaded tarball: {e}"))?;
-        let decoder = flate2::read::GzDecoder::new(file);
-        let mut archive = tar::Archive::new(decoder);
-
-        let entries = archive
-            .entries()
-            .map_err(|e| format!("Failed to read tar entries: {e}"))?;
-        for entry_res in entries {
-            let mut entry = entry_res.map_err(|e| format!("Corrupt tar entry: {e}"))?;
-            let rel_path = entry
-                .path()
-                .map_err(|e| format!("Invalid tar entry path: {e}"))?
-                .into_owned();
-            validate_archive_rel_path(&rel_path)?;
-
-            let entry_type = entry.header().entry_type();
-            if let Some(link_name) = entry
-                .link_name()
-                .map_err(|e| format!("Invalid tar link: {e}"))?
-            {
-                if entry_type.is_symlink() {
-                    validate_archive_symlink_target(&rel_path, &link_name)?;
-                } else if entry_type.is_hard_link() {
-                    validate_archive_rel_path(&link_name)?;
-                }
-            }
-
-            entry
-                .unpack_in(&staging_dir)
-                .map_err(|e| format!("Failed to extract {}: {e}", rel_path.display()))?;
-        }
+        let cancel = AtomicBool::new(false);
+        dolphin_archive::extract_archive_into(
+            archive_path,
+            &staging_dir,
+            dolphin_archive::ArchiveFormat::TarGz,
+            dolphin_archive::SymlinkPolicy::RelativeOnly,
+            &cancel,
+            on_progress,
+        )?;
 
         // Support either flat archive root or single top-level subfolder containing libdolphin_hud.so
         let extracted_root = if staging_dir.join(HUD_LIB_FILENAME).is_file() {
@@ -744,8 +664,7 @@ fn extract_and_install_atomic(
 fn emit_hud_status(inner: &LinuxBackendInner, status: DolphinHudStatus) {
     *inner
         .hud_status
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = status.clone();
+        .lock_unpoisoned() = status.clone();
     inner.emit(BackendEvent::DolphinHudUpdated(status));
 }
 
@@ -844,8 +763,7 @@ pub(crate) async fn run_hud_install(
 ) -> Result<DolphinHudStatus, BackendError> {
     let running = *inner
         .running_state
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     if running != RunningState::Idle {
         return Err(BackendError::Validation(
             "Cannot install, update, or repair Dolphin HUD while a game is running.".to_string(),
@@ -1050,15 +968,34 @@ pub(crate) async fn run_hud_install(
     {
         let mut extracting = previous.clone();
         extracting.changelog_history = bundle.changelog.clone();
-        extracting.operation = DolphinHudOperationState::Extracting;
+        extracting.operation = DolphinHudOperationState::Extracting {
+            bytes_done: 0,
+            total_bytes: 0,
+        };
         emit_hud_status(&inner, extracting);
     }
 
     let part_for_extract = part_path.clone();
     let base_for_extract = install_base.clone();
     let ver_for_extract = release.version.clone();
+    let inner_for_extract = Arc::clone(&inner);
+    let prev_for_extract = previous.clone();
+    let changelog_for_extract = bundle.changelog.clone();
     let extract_res = tokio::task::spawn_blocking(move || {
-        extract_and_install_atomic(&part_for_extract, &base_for_extract, &ver_for_extract)
+        extract_and_install_atomic(
+            &part_for_extract,
+            &base_for_extract,
+            &ver_for_extract,
+            &|bytes_done, total_bytes| {
+                let mut extracting = prev_for_extract.clone();
+                extracting.changelog_history = changelog_for_extract.clone();
+                extracting.operation = DolphinHudOperationState::Extracting {
+                    bytes_done,
+                    total_bytes,
+                };
+                emit_hud_status(&inner_for_extract, extracting);
+            },
+        )
     })
     .await
     .map_err(|e| BackendError::Runtime(format!("Extract task failed: {e}")))?;
@@ -1114,8 +1051,7 @@ pub(crate) async fn run_startup_hud_sync(inner: Arc<LinuxBackendInner>) {
     }
     let setup_completed = inner
         .schema
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .global
         .setup_completed;
     if !setup_completed {
@@ -1156,8 +1092,7 @@ pub(crate) async fn run_periodic_hud_update_check(inner: Arc<LinuxBackendInner>)
     }
     let setup_completed = inner
         .schema
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .global
         .setup_completed;
     if !setup_completed {
@@ -1253,8 +1188,7 @@ pub(crate) async fn run_hud_delete(
 ) -> Result<DolphinHudStatus, BackendError> {
     let running_state = *inner
         .running_state
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+        .lock_unpoisoned();
     if running_state != RunningState::Idle {
         return Err(BackendError::Validation(
             "Close the running game before deleting Dolphin HUD.".to_string(),
@@ -1272,8 +1206,7 @@ pub(crate) async fn run_hud_delete(
     let updated_installs = {
         let mut guard = inner
             .schema
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         let mut changed = Vec::new();
         for inst in &mut guard.installs {
             if inst.settings.dolphin_hud {
@@ -1298,8 +1231,7 @@ pub(crate) async fn run_hud_delete(
 
     let prev = inner
         .hud_status
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .clone();
     let cache_path = hud_changelog_cache_path(&inner.config.dirs.cache_dir);
     let changelog_history = if prev.changelog_history.is_empty() {
@@ -1367,8 +1299,7 @@ impl LinuxBackend {
         *self
             .inner
             .running_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = state;
+            .lock_unpoisoned() = state;
     }
 }
 
@@ -1379,11 +1310,21 @@ mod tests {
     #[test]
     fn rejects_root_resolving_symlink_and_unsafe_version_tag() {
         assert!(
-            validate_archive_symlink_target(Path::new("sub/up"), Path::new("..")).is_err(),
+            dolphin_archive::validate_archive_symlink_target(
+                Path::new("sub/up"),
+                Path::new(".."),
+                dolphin_archive::SymlinkPolicy::RelativeOnly,
+            )
+            .is_err(),
             "symlink resolving to staging root (depth == 0) must be rejected"
         );
         assert!(
-            validate_archive_symlink_target(Path::new("sub/a"), Path::new("b")).is_ok(),
+            dolphin_archive::validate_archive_symlink_target(
+                Path::new("sub/a"),
+                Path::new("b"),
+                dolphin_archive::SymlinkPolicy::RelativeOnly,
+            )
+            .is_ok(),
             "in-directory relative symlink remains valid"
         );
         assert!(

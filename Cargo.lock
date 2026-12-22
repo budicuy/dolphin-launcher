@@ -140,20 +140,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
 dependencies = [
  "cfg-if",
- "cipher 0.4.4",
+ "cipher",
  "cpufeatures 0.2.17",
  "zeroize",
-]
-
-[[package]]
-name = "aes"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
-dependencies = [
- "cipher 0.5.2",
- "cpubits",
- "cpufeatures 0.3.1",
 ]
 
 [[package]]
@@ -163,8 +152,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
 dependencies = [
  "aead",
- "aes 0.8.4",
- "cipher 0.4.4",
+ "aes",
+ "cipher",
  "ctr",
  "ghash",
  "subtle",
@@ -789,15 +778,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-padding"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "block2"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -933,16 +913,7 @@ version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "26b52a9543ae338f279b96b0b9fed9c8093744685043739079ce85cd58f289a6"
 dependencies = [
- "cipher 0.4.4",
-]
-
-[[package]]
-name = "cbc"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
-dependencies = [
- "cipher 0.5.2",
+ "cipher",
 ]
 
 [[package]]
@@ -1016,18 +987,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
 dependencies = [
  "crypto-common 0.1.7",
- "inout 0.1.4",
+ "inout",
  "zeroize",
-]
-
-[[package]]
-name = "cipher"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
-dependencies = [
- "crypto-common 0.2.2",
- "inout 0.2.6",
 ]
 
 [[package]]
@@ -1372,12 +1333,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cpubits"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
-
-[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1492,7 +1447,7 @@ version = "0.9.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
 dependencies = [
- "cipher 0.4.4",
+ "cipher",
 ]
 
 [[package]]
@@ -1694,6 +1649,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolphin-archive"
+version = "0.17.0"
+dependencies = [
+ "flate2",
+ "lzma-rust2",
+ "tar",
+ "tempfile",
+ "xz2",
+ "zstd",
+]
+
+[[package]]
 name = "dolphin-backend-api"
 version = "0.17.0"
 dependencies = [
@@ -1706,6 +1673,7 @@ name = "dolphin-backend-linux"
 version = "0.17.0"
 dependencies = [
  "async-channel",
+ "dolphin-archive",
  "dolphin-backend-api",
  "dolphin-domain",
  "dolphin-game-cdn",
@@ -1718,10 +1686,9 @@ dependencies = [
  "dolphin-media-cache",
  "dolphin-queue-engine",
  "dolphin-self-updater",
- "dolphin-silver-palace-bridge",
  "dolphin-storage",
+ "dolphin-win32-bridges",
  "dolphin-wine-prefix",
- "dolphin-xxmi-bridge",
  "flate2",
  "hex",
  "libc",
@@ -1733,6 +1700,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tracing",
  "zip",
  "zstd",
 ]
@@ -1755,35 +1723,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "dolphin-download-wizard"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
-]
-
-[[package]]
-name = "dolphin-endfield-bridge"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
- "dolphin-storage",
- "hex",
- "sha2 0.10.9",
- "tempfile",
-]
-
-[[package]]
 name = "dolphin-game-cdn"
 version = "0.17.0"
 dependencies = [
- "aes 0.8.4",
+ "aes",
  "aes-gcm",
- "base64 0.22.1",
- "cbc 0.1.2",
+ "base64 0.23.1",
+ "cbc",
  "dolphin-domain",
- "dolphin-endfield-bridge",
  "dolphin-game-manifest",
  "dolphin-storage",
+ "dolphin-win32-bridges",
  "flate2",
  "hex",
  "hmac",
@@ -1824,13 +1774,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dolphin-game-focus"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
-]
-
-[[package]]
 name = "dolphin-game-import"
 version = "0.17.0"
 dependencies = [
@@ -1864,27 +1807,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "dolphin-game-settings-ctrl"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
-]
-
-[[package]]
 name = "dolphin-gamepad"
 version = "0.17.0"
 dependencies = [
  "async-channel",
  "gilrs",
-]
-
-[[package]]
-name = "dolphin-gamepad-ui-ctrl"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
- "dolphin-gamepad",
- "dolphin-ui-sfx",
+ "tracing",
 ]
 
 [[package]]
@@ -1932,13 +1860,7 @@ dependencies = [
  "gpui-ce",
  "gpui_ce_platform",
  "tempfile",
-]
-
-[[package]]
-name = "dolphin-launcher-settings"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
+ "tracing",
 ]
 
 [[package]]
@@ -1961,8 +1883,10 @@ dependencies = [
 name = "dolphin-local-runtime"
 version = "0.17.0"
 dependencies = [
+ "dolphin-archive",
  "dolphin-domain",
  "dolphin-storage",
+ "dolphin-wine-prefix",
  "flate2",
  "hex",
  "libc",
@@ -1999,6 +1923,8 @@ dependencies = [
  "chrono",
  "dolphin-domain",
  "tempfile",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
@@ -2014,6 +1940,7 @@ name = "dolphin-self-updater"
 version = "0.17.0"
 dependencies = [
  "chrono",
+ "dolphin-archive",
  "dolphin-domain",
  "flate2",
  "hex",
@@ -2027,30 +1954,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dolphin-setup-wizard"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
-]
-
-[[package]]
-name = "dolphin-silver-palace-bridge"
-version = "0.17.0"
-dependencies = [
- "aes 0.8.4",
- "base64 0.22.1",
- "cbc 0.1.2",
- "chrono",
- "dolphin-domain",
- "dolphin-storage",
- "hex",
- "rand_core 0.6.4",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
-]
-
-[[package]]
 name = "dolphin-storage"
 version = "0.17.0"
 dependencies = [
@@ -2058,7 +1961,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "tar",
  "tempfile",
  "walkdir",
 ]
@@ -2073,6 +1975,7 @@ dependencies = [
  "dolphin-storage",
  "ksni",
  "libc",
+ "tracing",
 ]
 
 [[package]]
@@ -2085,17 +1988,12 @@ dependencies = [
  "dolphin-backend-api",
  "dolphin-components",
  "dolphin-domain",
- "dolphin-download-wizard",
- "dolphin-game-focus",
- "dolphin-game-settings-ctrl",
  "dolphin-gamepad",
- "dolphin-gamepad-ui-ctrl",
  "dolphin-home-stage",
  "dolphin-i18n",
- "dolphin-launcher-settings",
  "dolphin-local-game",
  "dolphin-notifications",
- "dolphin-setup-wizard",
+ "dolphin-ui-controllers",
  "dolphin-ui-sfx",
  "dolphin-video-player",
  "dolphin-wine-prefix",
@@ -2104,6 +2002,15 @@ dependencies = [
  "image",
  "rust-embed",
  "tempfile",
+]
+
+[[package]]
+name = "dolphin-ui-controllers"
+version = "0.17.0"
+dependencies = [
+ "dolphin-domain",
+ "dolphin-gamepad",
+ "dolphin-ui-sfx",
 ]
 
 [[package]]
@@ -2125,22 +2032,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "dolphin-win32-bridges"
+version = "0.17.0"
+dependencies = [
+ "aes",
+ "base64 0.23.1",
+ "cbc",
+ "chrono",
+ "dolphin-domain",
+ "dolphin-storage",
+ "hex",
+ "rand_core 0.6.4",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "dolphin-wine-prefix"
 version = "0.17.0"
 dependencies = [
  "dolphin-domain",
  "dolphin-storage",
- "tempfile",
-]
-
-[[package]]
-name = "dolphin-xxmi-bridge"
-version = "0.17.0"
-dependencies = [
- "dolphin-domain",
- "dolphin-storage",
- "hex",
- "sha2 0.10.9",
  "tempfile",
 ]
 
@@ -3936,18 +3849,8 @@ version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
 dependencies = [
- "block-padding 0.3.3",
+ "block-padding",
  "generic-array",
-]
-
-[[package]]
-name = "inout"
-version = "0.2.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
-dependencies = [
- "block-padding 0.4.2",
- "hybrid-array",
 ]
 
 [[package]]
@@ -4360,6 +4263,9 @@ name = "lzma-rust2"
 version = "0.26.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77b1ef24c57b441d91c7f70c72848ba55b1cf17838843d0a4ea75a9115284221"
+dependencies = [
+ "sha2 0.11.1",
+]
 
 [[package]]
 name = "lzma-sys"
@@ -4408,6 +4314,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62bb907fe88d54d8d9ce32a3cceab4218ed2f6b7d35617cafe9adf84e43919cb"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "matchers"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
+dependencies = [
+ "regex-automata",
 ]
 
 [[package]]
@@ -4741,6 +4656,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
 dependencies = [
  "winapi",
+]
+
+[[package]]
+name = "nu-ansi-term"
+version = "0.50.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5348,14 +5272,14 @@ version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78f2bfed90f1618b4b48dcad9307f25e14ae894e2949642c87c351601d62cebd"
 dependencies = [
- "aes 0.8.4",
+ "aes",
  "ashpd",
  "async-fs",
  "async-io",
  "async-lock",
  "blocking",
- "cbc 0.1.2",
- "cipher 0.4.4",
+ "cbc",
+ "cipher",
  "digest 0.10.7",
  "endi",
  "futures-lite",
@@ -6685,15 +6609,11 @@ version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ab5b2612d7dfdab380507d98c3264f332cd4a4a125de4d853f258c455acdbd0"
 dependencies = [
- "aes 0.9.4",
  "bzip2",
- "cbc 0.2.1",
  "crc32fast",
- "getrandom 0.4.3",
  "js-sys",
  "lzma-rust2",
  "ppmd-rust",
- "sha2 0.11.1",
  "wasm-bindgen",
 ]
 
@@ -6723,6 +6643,15 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
 ]
 
 [[package]]
@@ -7287,6 +7216,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "tiff"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7553,6 +7491,36 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+ "valuable",
+]
+
+[[package]]
+name = "tracing-log"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
+dependencies = [
+ "log",
+ "once_cell",
+ "tracing-core",
+]
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "matchers",
+ "nu-ansi-term",
+ "once_cell",
+ "regex-automata",
+ "sharded-slab",
+ "smallvec",
+ "thread_local",
+ "tracing",
+ "tracing-core",
+ "tracing-log",
 ]
 
 [[package]]
@@ -7743,6 +7711,12 @@ dependencies = [
  "num-traits",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "valuable"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "value-bag"

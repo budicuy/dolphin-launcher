@@ -487,36 +487,61 @@ impl GameSettingsModal {
                                     ),
                             )
                             .child(
-                                div().flex_shrink_0().child(self.gamepad_focus_ring(
-                                    SettingsFocusTarget::OpenPrefixDir,
-                                    t,
-                                    cx,
-                                    focusable_button(
-                                        "gs_open_prefix_dir_btn",
-                                        &self.open_prefix_dir_focus,
-                                        Button::secondary(cx.tr("common.open_folder"))
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(t.scale.space_xs())
+                                    .flex_shrink_0()
+                                    .child(
+                                        Button::secondary(cx.tr("prefix_location.browse"))
+                                            .id("gs_catalog_prefix_browse_btn")
                                             .size(ButtonSize::Sm)
-                                            .tone(ButtonTone::Primary),
-                                        window,
+                                            .tone(ButtonTone::Secondary)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.browse_catalog_prefix_dir(cx);
+                                                this.restore_modal_focus(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::secondary(cx.tr("prefix_location.reset"))
+                                            .id("gs_catalog_prefix_reset_btn")
+                                            .size(ButtonSize::Sm)
+                                            .tone(ButtonTone::Secondary)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.request_prefix_relocate(String::new(), cx);
+                                                this.restore_modal_focus(window, cx);
+                                            })),
+                                    )
+                                    .child(self.gamepad_focus_ring(
+                                        SettingsFocusTarget::OpenPrefixDir,
+                                        t,
                                         cx,
-                                        move |_window, cx| {
-                                            let dir = prefix_dir.clone();
-                                            entity_prefix_dir.update(cx, |this, cx| {
-                                                if !std::path::Path::new(&dir).exists() {
-                                                    this.session.update(cx, |sess, cx| {
-                                                        sess.push_toast(
-                                                            cx.tr("game_settings.prefix_not_created_yet"),
-                                                            false,
-                                                        );
-                                                        cx.notify();
-                                                    });
-                                                } else {
-                                                    this.open_directory(dir, cx);
-                                                }
-                                            });
-                                        },
-                                    ),
-                                )),
+                                        focusable_button(
+                                            "gs_open_prefix_dir_btn",
+                                            &self.open_prefix_dir_focus,
+                                            Button::secondary(cx.tr("common.open_folder"))
+                                                .size(ButtonSize::Sm)
+                                                .tone(ButtonTone::Primary),
+                                            window,
+                                            cx,
+                                            move |_window, cx| {
+                                                let dir = prefix_dir.clone();
+                                                entity_prefix_dir.update(cx, |this, cx| {
+                                                    if !std::path::Path::new(&dir).exists() {
+                                                        this.session.update(cx, |sess, cx| {
+                                                            sess.push_toast(
+                                                                cx.tr("game_settings.prefix_not_created_yet"),
+                                                                false,
+                                                            );
+                                                            cx.notify();
+                                                        });
+                                                    } else {
+                                                        this.open_directory(dir, cx);
+                                                    }
+                                                });
+                                            },
+                                        ),
+                                    )),
                             ),
                     )
     }

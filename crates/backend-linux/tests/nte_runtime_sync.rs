@@ -515,3 +515,153 @@ fn non_nte_games_and_pack_modes_skip_nte_runtime_sync() {
         GameDownloadMode::VerifyCoreOnly
     ));
 }
+
+#[tokio::test]
+async fn ensure_nte_runtime_for_launch_updates_outdated_skips_current_and_fails_soft_offline() {
+    let tmp = tempdir().expect("tempdir");
+    let request_log = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let game_res_requests = Arc::new(AtomicUsize::new(0));
+
+    let launcher_exe = b"MZ-new-nte-bridge-1010".to_vec();
+    let sdk_dll = b"MZ-new-wpgame-sdk-1010".to_vec();
+    let launcher_exe_md5 = md5_hex(&launcher_exe);
+    let sdk_dll_md5 = md5_hex(&sdk_dll);
+    let launcher_exe_zip = build_single_entry_zip("NTEGlobalGame.exe", &launcher_exe);
+    let sdk_dll_zip = build_single_entry_zip("WPGameClientSDK_64.dll", &sdk_dll);
+    let launcher_exe_zip_md5 = md5_hex(&launcher_exe_zip);
+    let sdk_dll_zip_md5 = md5_hex(&sdk_dll_zip);
+
+    let (base_url, _server) = start_mock_server(
+        Arc::clone(&request_log),
+        Arc::clone(&game_res_requests),
+        move |base_url| {
+            let mut routes = HashMap::new();
+            routes.insert(
+                "/hd/publish_PC/launcher/Version.ini".to_string(),
+                MockResponse::Ok {
+                    content_type: "text/plain",
+                    body: format!(
+                        "Version=1.0.10\nFileListURL={base_url}/hd/publish_PC/launcher/AllFiles.xml\n"
+                    )
+                    .into_bytes(),
+                },
+            );
+            routes.insert(
+                "/hd/publish_PC/launcher/AllFiles.xml".to_string(),
+                MockResponse::Ok {
+                    content_type: "application/xml",
+                    body: format!(
+                        r#"<AllFiles>
+                            <ProductVersion Version="1.0.10"/>
+                            <Url BaseUrl="{base_url}/hd/publish_PC/launcher"/>
+                            <File Path="/NTEGlobalGame.exe" Size="{}" Checksum="{launcher_exe_md5}" ZipSize="{}" ZipChecksum="{launcher_exe_zip_md5}"/>
+                            <File Path="/WPGameClientSDK_64.dll" Size="{}" Checksum="{sdk_dll_md5}" ZipSize="{}" ZipChecksum="{sdk_dll_zip_md5}"/>
+                        </AllFiles>"#,
+                        launcher_exe.len(),
+                        launcher_exe_zip.len(),
+                        sdk_dll.len(),
+                        sdk_dll_zip.len(),
+                    )
+                    .into_bytes(),
+                },
+            );
+            routes.insert(
+                "/hd/publish_PC/launcher/1.0.10/NTEGlobalGame.exe.zip".to_string(),
+                MockResponse::Ok {
+                    content_type: "application/zip",
+                    body: launcher_exe_zip,
+                },
+            );
+            routes.insert(
+                "/hd/publish_PC/launcher/1.0.10/WPGameClientSDK_64.dll.zip".to_string(),
+                MockResponse::Ok {
+                    content_type: "application/zip",
+                    body: sdk_dll_zip,
+                },
+            );
+            routes
+        },
+    )
+    .await;
+
+    let config = test_config(&tmp);
+    let nte_dir = config.dirs.nte_launcher_dir();
+    let nte_global = nte_dir.join("NTEGlobal");
+    std::fs::create_dir_all(&nte_global).expect("create NTEGlobal");
+    std::fs::write(nte_global.join("NTEGlobalGame.exe"), b"old-bridge").expect("old exe");
+    std::fs::write(nte_global.join("WPGameClientSDK_64.dll"), b"old-sdk").expect("old sdk");
+    std::fs::write(
+        nte_dir.join(".nte-launcher-version.json"),
+        r#"{"version":"1.0.8.1102","product_version":"1.0.8.1102_4","total_files":2,"total_bytes":10}"#,
+    )
+    .expect("old stamp");
+
+    let backend = LinuxBackend::with_config_and_registry(
+        config.clone(),
+        nte_registry_with_endpoint(&base_url),
+    )
+    .expect("init backend");
+
+    // 1. Outdated runtime auto-updates to 1.0.10
+    let updated = backend
+        .test_ensure_nte_runtime_for_launch()
+        .await
+        .expect("outdated runtime should auto-update");
+    assert!(updated);
+    assert_eq!(
+        std::fs::read(nte_global.join("NTEGlobalGame.exe")).expect("read updated exe"),
+        b"MZ-new-nte-bridge-1010"
+    );
+    assert_eq!(
+        dolphin_backend_linux::game_cdn::perfectworld_launcher::read_installed_nte_launcher_version(
+            &nte_dir
+        )
+        .as_deref(),
+        Some("1.0.10")
+    );
+
+    // 2. Up-to-date runtime skips AllFiles.xml
+    request_log.lock().unwrap().clear();
+    let updated_again = backend
+        .test_ensure_nte_runtime_for_launch()
+        .await
+        .expect("current runtime check should succeed");
+    assert!(!updated_again);
+    let logged = request_log.lock().unwrap().clone();
+    assert!(
+        !logged.iter().any(|p| p.contains("AllFiles.xml")),
+        "up-to-date launch check must not fetch AllFiles.xml: {logged:?}"
+    );
+
+    // 3. Offline/500 with local core fails soft (Ok(false)); missing core returns Err
+    let (fail_url, _fail_server) = start_mock_server(
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        Arc::new(AtomicUsize::new(0)),
+        |_base| {
+            let mut routes = HashMap::new();
+            routes.insert(
+                "/hd/publish_PC/launcher/Version.ini".to_string(),
+                MockResponse::Error500,
+            );
+            routes
+        },
+    )
+    .await;
+    let offline_backend = LinuxBackend::with_config_and_registry(
+        config.clone(),
+        nte_registry_with_endpoint(&fail_url),
+    )
+    .expect("init offline backend");
+    let offline_ok = offline_backend
+        .test_ensure_nte_runtime_for_launch()
+        .await
+        .expect("offline check with local core must fail soft");
+    assert!(!offline_ok);
+
+    std::fs::remove_file(nte_global.join("NTEGlobalGame.exe")).expect("remove exe");
+    let offline_err = offline_backend
+        .test_ensure_nte_runtime_for_launch()
+        .await
+        .expect_err("offline check without local core must error");
+    assert!(matches!(offline_err, dolphin_domain::BackendError::Network(_)));
+}

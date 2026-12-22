@@ -49,6 +49,7 @@ pub enum GlobalDrawer {
 /// RootShell-owned shared HUD component rendering the top scrim, top-right floating badges,
 /// and the single shared instance of `DownloadsPanel`, `SettingsPanel`, and `NotificationsPanel`.
 pub struct GlobalHud {
+    backend: Arc<dyn LauncherBackend>,
     session: Entity<SessionEntity>,
     queue: Entity<QueueUiEntity>,
     downloads_panel: Entity<DownloadsPanel>,
@@ -91,8 +92,9 @@ impl GlobalHud {
         });
 
         let notifications_panel = cx.new({
+            let backend = Arc::clone(&backend);
             let session = session.clone();
-            move |cx| NotificationsPanel::new(session, cx)
+            move |cx| NotificationsPanel::new(backend, session, cx)
         });
 
         cx.observe(&queue, |_, _, cx| cx.notify()).detach();
@@ -120,6 +122,7 @@ impl GlobalHud {
         let is_gamepad_mode = session.read(cx).global_settings.gamepad_mode_ui;
 
         Self {
+            backend,
             session,
             queue,
             downloads_panel,
@@ -602,9 +605,15 @@ impl Render for GlobalHud {
                         return;
                     }
                     crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg(OFFICIAL_WEBSITE_URL)
-                        .spawn();
+                    let backend = Arc::clone(&blocked.backend);
+                    cx.spawn(async move |_| {
+                        let _ = backend
+                            .open_external(dolphin_domain::ExternalTarget::Url(
+                                OFFICIAL_WEBSITE_URL.to_string(),
+                            ))
+                            .await;
+                    })
+                    .detach();
                 },
                 move |_, cx| {
                     let blocked = hud_github.read(cx);
@@ -615,9 +624,15 @@ impl Render for GlobalHud {
                         return;
                     }
                     crate::play_ui_sfx(cx, UiSfxKind::Confirm);
-                    let _ = std::process::Command::new("xdg-open")
-                        .arg(GITHUB_REPO_URL)
-                        .spawn();
+                    let backend = Arc::clone(&blocked.backend);
+                    cx.spawn(async move |_| {
+                        let _ = backend
+                            .open_external(dolphin_domain::ExternalTarget::Url(
+                                GITHUB_REPO_URL.to_string(),
+                            ))
+                            .await;
+                    })
+                    .detach();
                 },
                 window_controls_el,
                 &t,

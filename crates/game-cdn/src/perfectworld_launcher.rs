@@ -57,12 +57,27 @@ pub enum NteLauncherSyncOutcome {
     Interrupted,
 }
 
-#[derive(Debug, Serialize)]
-struct LauncherVersionStamp<'a> {
-    version: &'a str,
-    product_version: &'a str,
+#[derive(Debug, Serialize, Deserialize)]
+struct LauncherVersionStamp {
+    version: String,
+    product_version: String,
     total_files: usize,
     total_bytes: u64,
+}
+
+/// Returns `true` when the required NTE bridge binary and SDK DLL exist locally.
+pub fn is_nte_runtime_core_present(runtime_root: &Path) -> bool {
+    let nte_global = runtime_root.join("NTEGlobal");
+    nte_global.join("NTEGlobalGame.exe").is_file()
+        && nte_global.join("WPGameClientSDK_64.dll").is_file()
+}
+
+/// Reads the installed NTE launcher version from `.nte-launcher-version.json`, if present.
+pub fn read_installed_nte_launcher_version(runtime_root: &Path) -> Option<String> {
+    let bytes = fs::read(runtime_root.join(VERSION_STAMP_FILE)).ok()?;
+    let stamp: LauncherVersionStamp = serde_json::from_slice(&bytes).ok()?;
+    let trimmed = stamp.version.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 fn prioritize_mirrors(urls: Vec<String>) -> Vec<String> {
@@ -362,10 +377,11 @@ fn derive_fallback_base_from_file_list_url(file_list_url: &str) -> Option<String
     }
 }
 
-pub async fn resolve_nte_launcher_manifest(
+/// Fetches only `Version.ini` (with mirror fallback) and returns `(version, file_list_url)`.
+pub async fn fetch_latest_nte_launcher_version(
     http: &reqwest::Client,
     version_urls: &[String],
-) -> Result<NteLauncherManifest, BackendError> {
+) -> Result<(String, String), BackendError> {
     let raw_candidates: Vec<String> = if version_urls.is_empty() {
         DEFAULT_NTE_LAUNCHER_VERSION_URLS
             .iter()
@@ -381,25 +397,29 @@ pub async fn resolve_nte_launcher_manifest(
     let headers = [(REFERER_HEADER, REFERER_VALUE)];
 
     let mut last_err = None;
-    let mut ini_parsed = None;
     for url in &candidates {
         match fetch_bytes_with_retry(http, url, &headers).await {
             Ok(bytes) => {
                 let text = std::str::from_utf8(&bytes).map_err(|e| {
                     BackendError::Validation(format!("Invalid UTF-8 in Version.ini from {url}: {e}"))
                 })?;
-                ini_parsed = Some(parse_version_ini(text)?);
-                break;
+                return parse_version_ini(text);
             }
             Err(err) => last_err = Some(err),
         }
     }
 
-    let (version, file_list_url) = ini_parsed.ok_or_else(|| {
-        last_err.unwrap_or_else(|| {
-            BackendError::Network("No NTE launcher Version.ini endpoints available".to_string())
-        })
-    })?;
+    Err(last_err.unwrap_or_else(|| {
+        BackendError::Network("No NTE launcher Version.ini endpoints available".to_string())
+    }))
+}
+
+pub async fn resolve_nte_launcher_manifest(
+    http: &reqwest::Client,
+    version_urls: &[String],
+) -> Result<NteLauncherManifest, BackendError> {
+    let headers = [(REFERER_HEADER, REFERER_VALUE)];
+    let (version, file_list_url) = fetch_latest_nte_launcher_version(http, version_urls).await?;
 
     let xml_candidates = build_mirror_urls(&file_list_url);
     let mut xml_bytes = None;
@@ -712,8 +732,8 @@ where
     }
 
     let stamp = LauncherVersionStamp {
-        version: &manifest.version,
-        product_version: &manifest.product_version,
+        version: manifest.version.clone(),
+        product_version: manifest.product_version.clone(),
         total_files,
         total_bytes,
     };

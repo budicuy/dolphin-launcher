@@ -597,7 +597,7 @@ fn wait_in_tray_until_restore(sessions_dir: &Path, legacy_file: &Path) -> TraySt
     let tray_handle = match tray.spawn() {
         Ok(handle) => Some(handle),
         Err(err) => {
-            eprintln!("Warning: failed to initialize system tray icon: {err}");
+            tracing::warn!("Failed to initialize system tray icon: {err}");
             None
         }
     };
@@ -664,7 +664,7 @@ pub fn run_tray_supervisor() -> i32 {
     let exe = match std::env::current_exe() {
         Ok(path) => sanitize_executable_path(&path),
         Err(err) => {
-            eprintln!("Failed to resolve launcher executable path: {err}");
+            tracing::error!("Failed to resolve launcher executable path: {err}");
             return 1;
         }
     };
@@ -683,7 +683,7 @@ pub fn run_tray_supervisor() -> i32 {
         ) {
             Ok(child) => child,
             Err(err) => {
-                eprintln!("Failed to spawn Dolphin UI child process: {err}");
+                tracing::error!("Failed to spawn Dolphin UI child process: {err}");
                 return 1;
             }
         };
@@ -691,7 +691,7 @@ pub fn run_tray_supervisor() -> i32 {
         let status = match child.wait() {
             Ok(status) => status,
             Err(err) => {
-                eprintln!("Failed waiting on Dolphin UI child process: {err}");
+                tracing::error!("Failed waiting on Dolphin UI child process: {err}");
                 return 1;
             }
         };
@@ -712,9 +712,9 @@ pub fn run_tray_supervisor() -> i32 {
             {
                 use std::os::unix::process::CommandExt;
                 let err = build_restart_exec_command(&exe, &orig_args).exec();
-                eprintln!(
-                    "Failed to exec updated launcher executable '{}': {err}",
-                    exe.display()
+                tracing::error!(
+                    exe = %exe.display(),
+                    "Failed to exec updated launcher executable: {err}"
                 );
                 return 1;
             }
@@ -722,9 +722,9 @@ pub fn run_tray_supervisor() -> i32 {
             {
                 let mut cmd = build_restart_exec_command(&exe, &orig_args);
                 if let Err(err) = cmd.spawn() {
-                    eprintln!(
-                        "Failed to spawn updated launcher executable '{}': {err}",
-                        exe.display()
+                    tracing::error!(
+                        exe = %exe.display(),
+                        "Failed to spawn updated launcher executable: {err}"
                     );
                     return 1;
                 }

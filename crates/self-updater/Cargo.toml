@@ -10,13 +10,16 @@ path = "src/lib.rs"
 
 [dependencies]
 dolphin-domain = { workspace = true }
+dolphin-archive = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
-tar = { workspace = true }
-flate2 = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
 chrono = { workspace = true }
+
+[dev-dependencies]
+tar = { workspace = true }
+flate2 = { workspace = true }

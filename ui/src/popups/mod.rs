@@ -23,8 +23,8 @@ pub use dialog_overlay::DialogOverlay;
 pub use download_wizard::DownloadGameModal;
 pub use game_settings::GameSettingsModal;
 pub use local_runtime_required::{LocalRuntimeRequiredModal, open_add_local_game_or_gate};
-pub use dolphin_download_wizard::build_download_request;
-pub use dolphin_game_settings_ctrl::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
+pub use dolphin_ui_controllers::download_wizard::build_download_request;
+pub use dolphin_ui_controllers::game_settings::{GAME_SETTING_TABS, can_confirm_uninstall, next_focus_index};
 
 /// Helper to cycle focus across an ordered slice of [`FocusHandle`]s in a modal.
 pub fn cycle_modal_focus(

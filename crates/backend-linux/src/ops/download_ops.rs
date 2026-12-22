@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -37,8 +38,7 @@ impl LinuxBackend {
             if !info.latest_version.trim().is_empty() {
                 let mut lv = inner
                     .latest_versions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 if lv.get(&spec.game_id).map(String::as_str) != Some(info.latest_version.as_str()) {
                     lv.insert(spec.game_id.clone(), info.latest_version.clone());
                     changed = true;
@@ -47,8 +47,7 @@ impl LinuxBackend {
             if info.download_size_bytes > 0 {
                 let mut ps = inner
                     .preflight_sizes
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 if ps.get(&spec.game_id).copied() != Some(info.download_size_bytes) {
                     ps.insert(spec.game_id.clone(), info.download_size_bytes);
                     changed = true;
@@ -56,7 +55,7 @@ impl LinuxBackend {
             }
             if changed {
                 let cards = {
-                    let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+                    let guard = inner.schema.lock_unpoisoned();
                     inner.sync_cards_and_selected_details(&guard).0
                 };
                 let catalog = inner.build_catalog(&cards);
@@ -76,8 +75,7 @@ impl LinuxBackend {
             let inst = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 guard
                     .installs
                     .iter()
@@ -148,8 +146,7 @@ impl LinuxBackend {
             let inst = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 guard
                     .installs
                     .iter()
@@ -282,8 +279,7 @@ impl LinuxBackend {
                     let (updated_details, is_selected, updated_settings) = {
                         let mut guard = inner
                             .schema
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
+                            .lock_unpoisoned();
                         let inst = guard
                             .installs
                             .iter_mut()
@@ -314,8 +310,7 @@ impl LinuxBackend {
                         inner.store.save_atomic(&guard)?;
                         let latest = inner
                             .latest_versions
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
+                            .lock_unpoisoned()
                             .get(&inst_clone.game_id)
                             .cloned();
                         let mut details = inst_clone.to_details(latest);
@@ -524,7 +519,7 @@ pub(crate) fn spawn_refresh_install_size_task(inner: Arc<LinuxBackendInner>, ins
     let handle = inner.handle.clone();
     handle.spawn(async move {
         let install_path = {
-            let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+            let guard = inner.schema.lock_unpoisoned();
             guard
                 .installs
                 .iter()
@@ -541,7 +536,7 @@ pub(crate) fn spawn_refresh_install_size_task(inner: Arc<LinuxBackendInner>, ins
             return;
         }
         let (cards, selected_details) = {
-            let mut guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+            let mut guard = inner.schema.lock_unpoisoned();
             if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
                 if inst.installed_size_bytes == size {
                     return;
@@ -647,8 +642,7 @@ fn cleanup_cancelled_install(
     let removed = {
         let mut guard = inner
             .schema
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         let should_remove = guard
             .installs
             .iter()
@@ -795,8 +789,7 @@ fn spawn_game_download_task_with_control(
             let (install_dir, stored_version) = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
+                    .lock_unpoisoned();
                 guard
                     .installs
                     .iter()
@@ -1014,15 +1007,13 @@ fn spawn_game_download_task_with_control(
                 {
                     let mut lv = inner
                         .latest_versions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     lv.insert(spec.game_id.clone(), version.clone());
                 }
                 let (cards, modified_details, is_selected, updated_settings) = {
                     let mut guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
+                        .lock_unpoisoned();
                     let mut updated_settings = None;
                     let mut modified_inst = None;
                     if let Some(inst) = guard.installs.iter_mut().find(|i| i.id == install_id) {
@@ -1060,8 +1051,7 @@ fn spawn_game_download_task_with_control(
                     let modified_details = modified_inst.map(|inst| {
                         let latest = inner
                             .latest_versions
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
+                            .lock_unpoisoned()
                             .get(&inst.game_id)
                             .cloned()
                             .or_else(|| Some(inst.installed_version.clone()));

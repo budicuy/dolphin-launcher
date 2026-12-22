@@ -347,7 +347,10 @@ pub enum AppUpdateOperationState {
         speed_bps: u64,
     },
     Verifying,
-    Applying,
+    Applying {
+        bytes_done: u64,
+        total_bytes: u64,
+    },
     ReadyToRestart,
     Failed(String),
 }
@@ -645,7 +648,10 @@ pub enum ProtonOperationState {
         speed_bps: u64,
     },
     Verifying,
-    Extracting,
+    Extracting {
+        bytes_done: u64,
+        total_bytes: u64,
+    },
     Failed(String),
 }
 
@@ -687,7 +693,10 @@ pub enum DolphinHudOperationState {
         speed_bps: u64,
     },
     Verifying,
-    Extracting,
+    Extracting {
+        bytes_done: u64,
+        total_bytes: u64,
+    },
     Failed(String),
 }
 

@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -349,7 +350,7 @@ pub(super) async fn run_split_zip_job(
         .map_err(|e| BackendError::Io(e.to_string()))?;
 
     {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         if !st.temp_dirs.contains(&staging_dir) {
             st.temp_dirs.push(staging_dir.clone());
         }

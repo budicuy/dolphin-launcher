@@ -233,6 +233,28 @@ impl Render for DownloadGameModal {
             }
         }
 
+        // 4b. Prefix & Shader Location (optional custom combined directory)
+        body = body.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(t.scale.space_xxs())
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.colors.text_secondary)
+                        .child(cx.tr("prefix_location.label")),
+                )
+                .child(self.prefix_dir_input.clone())
+                .child(
+                    div()
+                        .text_size(t.typography.xs())
+                        .text_color(t.colors.text_muted)
+                        .child(cx.tr("prefix_location.helper")),
+                ),
+        );
+
         // 5. Preflight status & Optional Packs (Audio / Quality)
         let is_catalog_game = !self.game_id.is_empty()
             && self

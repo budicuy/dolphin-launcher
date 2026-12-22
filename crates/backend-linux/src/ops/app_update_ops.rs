@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -35,16 +36,14 @@ impl Drop for AtomicFlagGuard<'_> {
 pub(crate) fn emit_app_update_status(inner: &LinuxBackendInner, status: AppUpdateStatus) {
     *inner
         .app_update_status
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = status.clone();
+        .lock_unpoisoned() = status.clone();
     inner.emit(BackendEvent::AppUpdateUpdated(status));
 }
 
 fn current_update_channel(inner: &LinuxBackendInner) -> UpdateChannel {
     inner
         .schema
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .global
         .to_domain()
         .update_channel
@@ -57,15 +56,14 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
 
     let current_status = inner
         .app_update_status
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .clone();
     if current_status.operation != AppUpdateOperationState::Idle {
         return;
     }
 
     let (channel, auto_check_updates) = {
-        let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = inner.schema.lock_unpoisoned();
         let domain = guard.global.to_domain();
         (domain.update_channel, domain.auto_check_updates)
     };
@@ -132,8 +130,7 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
 
     let mut status = inner
         .app_update_status
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .clone();
     if status.operation != AppUpdateOperationState::Idle {
         return;
@@ -144,8 +141,7 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
             let eval = evaluate_update(&build, channel, &manifest);
             *inner
                 .cached_app_manifest
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some(manifest.clone());
+                .lock_unpoisoned() = Some(manifest.clone());
 
             let latest_version = Some(manifest.version.clone());
             let latest_commit = (!manifest.commit_sha.trim().is_empty())
@@ -207,7 +203,7 @@ pub(crate) async fn run_background_app_update_sync(inner: Arc<LinuxBackendInner>
             emit_app_update_status(&inner, status);
         }
         Err(err) => {
-            eprintln!("[app_update_ops] background app update check failed: {err}");
+            tracing::warn!("Background app update check failed: {err}");
         }
     }
 }
@@ -227,8 +223,7 @@ impl LinuxBackend {
             let channel = current_update_channel(&inner);
             let mut status = inner
                 .app_update_status
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .clone();
             if status.operation == AppUpdateOperationState::ReadyToRestart {
                 return Ok(status);
@@ -256,8 +251,7 @@ impl LinuxBackend {
                     let eval = evaluate_update(&build, channel, &manifest);
                     *inner
                         .cached_app_manifest
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) = Some(manifest.clone());
+                        .lock_unpoisoned() = Some(manifest.clone());
 
                     let latest_version = Some(manifest.version.clone());
                     let latest_commit = (!manifest.commit_sha.trim().is_empty())
@@ -335,8 +329,7 @@ impl LinuxBackend {
 
             let mut status = inner
                 .app_update_status
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .clone();
 
             if !status.managed_install {
@@ -352,8 +345,7 @@ impl LinuxBackend {
 
             let cached = inner
                 .cached_app_manifest
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .clone()
                 .filter(|m| UpdateChannel::from_str_lossy(&m.channel) == Some(channel));
 
@@ -366,8 +358,7 @@ impl LinuxBackend {
                         Ok(m) => {
                             *inner
                                 .cached_app_manifest
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner()) = Some(m.clone());
+                                .lock_unpoisoned() = Some(m.clone());
                             m
                         }
                         Err(err) => {
@@ -424,8 +415,7 @@ impl LinuxBackend {
 
             let mut status = inner
                 .app_update_status
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .clone();
 
             if !status.managed_install {
@@ -449,8 +439,7 @@ impl LinuxBackend {
                 Ok(m) => {
                     *inner
                         .cached_app_manifest
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()) = Some(m.clone());
+                        .lock_unpoisoned() = Some(m.clone());
                     m
                 }
                 Err(err) => {
@@ -496,8 +485,7 @@ impl LinuxBackend {
         self.bridge(move |inner| async move {
             let running = *inner
                 .running_state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
+                .lock_unpoisoned();
             if running != RunningState::Idle {
                 return Err(BackendError::Validation(
                     "Cannot restart while a game is running".to_string(),
@@ -513,8 +501,7 @@ impl LinuxBackend {
 
             let op = inner
                 .app_update_status
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .operation
                 .clone();
             if op != AppUpdateOperationState::ReadyToRestart {

@@ -12,8 +12,8 @@ use dolphin_domain::{
     BackendError, BackendEvent, BootstrapSnapshot, CreateInstallRequest, DolphinHudStatus,
     ExternalTarget, GameAction, GamePreflightInfo, GlobalSettingsPatch, InstallDetails, InstallId,
     InstallSettingPatch, LocalRuntimeOverview, LocalRuntimeSettings, NativeProtonStatus,
-    OptionalPackAction, ProtonVariant, QueueCommand, ShaderCacheInfo, SteamRtVariant,
-    UninstallOptions, VerifyScope, XxmiDeleteMode, XxmiOverview, XxmiPackageId,
+    OptionalPackAction, PrefixRelocateMode, ProtonVariant, QueueCommand, ShaderCacheInfo,
+    SteamRtVariant, UninstallOptions, VerifyScope, XxmiDeleteMode, XxmiOverview, XxmiPackageId,
 };
 
 /// Runtime-agnostic boxed future returned by all asynchronous [`LauncherBackend`] methods.
@@ -71,6 +71,16 @@ pub trait LauncherBackend: Send + Sync {
 
     // Prefixes, Repos, Global Settings, & Utility
     fn delete_prefix(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>>;
+    fn relocate_game_prefix(
+        &self,
+        _install_id: &str,
+        _new_prefix_dir: &str,
+        _mode: PrefixRelocateMode,
+    ) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        Box::pin(std::future::ready(Err(BackendError::Runtime(
+            "relocate_game_prefix is not implemented".to_string(),
+        ))))
+    }
     fn delete_game_data_in_prefix(
         &self,
         prefix_name: &str,

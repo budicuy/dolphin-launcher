@@ -544,6 +544,17 @@ async fn test_e2e_phase_1_unsupported_methods_return_validation_errors() {
         .open_external(ExternalTarget::OpenDir("/nonexistent/directory/xyz".into()))
         .await;
     assert!(matches!(err_open_dir, Err(BackendError::NotFound(_))));
+
+    // open_external rejects non-https URLs and control chars
+    let err_http = backend
+        .open_external(ExternalTarget::Url("http://example.com".into()))
+        .await;
+    assert!(matches!(err_http, Err(BackendError::Validation(_))));
+
+    let err_ctrl = backend
+        .open_external(ExternalTarget::Url("https://example.com\nheader".into()))
+        .await;
+    assert!(matches!(err_ctrl, Err(BackendError::Validation(_))));
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
+use dolphin_domain::MutexExt;
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -97,8 +98,7 @@ fn is_auto_download_disabled() -> bool {
 pub(crate) fn current_default_prefix_dir(inner: &LinuxBackendInner) -> String {
     inner
         .schema
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .global
         .default_prefix_dir
         .clone()
@@ -107,8 +107,7 @@ pub(crate) fn current_default_prefix_dir(inner: &LinuxBackendInner) -> String {
 pub(crate) fn emit_proton_status(inner: &LinuxBackendInner, status: NativeProtonStatus) {
     *inner
         .proton_status
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = status.clone();
+        .lock_unpoisoned() = status.clone();
     inner.emit(BackendEvent::NativeProtonUpdated(status));
 }
 
@@ -227,80 +226,11 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_archive_rel_path(path: &Path) -> Result<(), String> {
-    if path.is_absolute() {
-        return Err(format!("Absolute path rejected in archive: {}", path.display()));
-    }
-    for comp in path.components() {
-        if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
-            return Err(format!(
-                "Path traversal rejected in archive: {}",
-                path.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_archive_symlink_target(entry_rel_path: &Path, link_target: &Path) -> Result<(), String> {
-    if link_target.is_absolute() {
-        return Err(format!(
-            "Absolute symlink target rejected in archive: {}",
-            link_target.display()
-        ));
-    }
-
-    let mut stack: Vec<&std::ffi::OsStr> = Vec::new();
-    if let Some(parent) = entry_rel_path.parent() {
-        for comp in parent.components() {
-            match comp {
-                Component::Normal(seg) => stack.push(seg),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(format!(
-                        "Path traversal rejected in archive: {}",
-                        entry_rel_path.display()
-                    ));
-                }
-            }
-        }
-    }
-
-    for comp in link_target.components() {
-        match comp {
-            Component::CurDir => {}
-            Component::Normal(seg) => stack.push(seg),
-            Component::ParentDir => {
-                if stack.pop().is_none() {
-                    return Err(format!(
-                        "Symlink path traversal rejected in archive: {}",
-                        link_target.display()
-                    ));
-                }
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err(format!(
-                    "Absolute symlink target rejected in archive: {}",
-                    link_target.display()
-                ));
-            }
-        }
-    }
-
-    if stack.is_empty() {
-        return Err(format!(
-            "Symlink path traversal rejected in archive: {}",
-            link_target.display()
-        ));
-    }
-
-    Ok(())
-}
-
 fn extract_and_install_atomic(
     part_path: &Path,
     install_base: &Path,
     version: &str,
+    on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<(), String> {
     std::fs::create_dir_all(install_base).map_err(|e| classify_io_error(&e))?;
     let ts = SystemTime::now()
@@ -314,36 +244,15 @@ fn extract_and_install_atomic(
     std::fs::create_dir_all(&staging_dir).map_err(|e| classify_io_error(&e))?;
 
     let extract_res = (|| -> Result<(), String> {
-        let file = File::open(part_path).map_err(|e| classify_io_error(&e))?;
-        let decoder = zstd::stream::read::Decoder::new(file)
-            .map_err(|e| format!("Invalid zstd archive: {e}"))?;
-        let mut archive = tar::Archive::new(decoder);
-
-        let entries = archive
-            .entries()
-            .map_err(|e| format!("Failed to read tar entry: {e}"))?;
-        for entry_res in entries {
-            let mut entry = entry_res.map_err(|e| format!("Corrupt tar entry: {e}"))?;
-            let entry_type = entry.header().entry_type();
-            let rel_path = entry
-                .path()
-                .map_err(|e| format!("Invalid tar entry path: {e}"))?
-                .into_owned();
-            validate_archive_rel_path(&rel_path)?;
-            if let Some(link_name) = entry
-                .link_name()
-                .map_err(|e| format!("Invalid tar link: {e}"))?
-            {
-                if entry_type.is_symlink() {
-                    validate_archive_symlink_target(&rel_path, &link_name)?;
-                } else {
-                    validate_archive_rel_path(&link_name)?;
-                }
-            }
-            entry
-                .unpack_in(&staging_dir)
-                .map_err(|e| format!("Failed to extract {}: {e}", rel_path.display()))?;
-        }
+        let cancel = AtomicBool::new(false);
+        dolphin_archive::extract_archive_into(
+            part_path,
+            &staging_dir,
+            dolphin_archive::ArchiveFormat::TarZst,
+            dolphin_archive::SymlinkPolicy::RelativeOnly,
+            &cancel,
+            on_progress,
+        )?;
 
         // Locate extracted root (either staging_dir directly or single top-level directory)
         let extracted_root = if staging_dir.join("dolphin-native.json").is_file() {
@@ -548,8 +457,7 @@ async fn download_with_resume(
 pub(crate) fn is_backend_idle(inner: &LinuxBackendInner) -> bool {
     *inner
         .running_state
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         == RunningState::Idle
 }
 
@@ -636,8 +544,7 @@ pub(crate) async fn run_proton_install(
     {
         let running = *inner
             .running_state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
+            .lock_unpoisoned();
         if running != RunningState::Idle {
             return Err(BackendError::Validation(
                 "Cannot modify Dolphin Proton while a game is running.".to_string(),
@@ -731,14 +638,31 @@ pub(crate) async fn run_proton_install(
     }
 
     let mut extracting = base_with_latest.clone();
-    extracting.operation = ProtonOperationState::Extracting;
+    extracting.operation = ProtonOperationState::Extracting {
+        bytes_done: 0,
+        total_bytes: 0,
+    };
     emit_proton_status(&inner, extracting);
 
     let part_extract = part_path.clone();
     let base_extract = install_base.clone();
     let version_extract = manifest.version.clone();
+    let inner_extract = Arc::clone(&inner);
+    let base_status_extract = base_with_latest.clone();
     let extract_res = tokio::task::spawn_blocking(move || {
-        extract_and_install_atomic(&part_extract, &base_extract, &version_extract)
+        extract_and_install_atomic(
+            &part_extract,
+            &base_extract,
+            &version_extract,
+            &|bytes_done, total_bytes| {
+                let mut st = base_status_extract.clone();
+                st.operation = ProtonOperationState::Extracting {
+                    bytes_done,
+                    total_bytes,
+                };
+                emit_proton_status(&inner_extract, st);
+            },
+        )
     })
     .await
     .map_err(|e| BackendError::Runtime(e.to_string()))?;
@@ -789,7 +713,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
     }
 
     let (setup_completed, default_prefix_dir) = {
-        let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = inner.schema.lock_unpoisoned();
         (
             guard.global.setup_completed,
             guard.global.default_prefix_dir.clone(),
@@ -872,10 +796,10 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
                         }
                     });
                     if should_log {
-                        eprintln!(
-                            "[proton_ops] Dolphin Proton update available: {} -> {}",
-                            local.version.as_deref().unwrap_or("-"),
-                            manifest.version
+                        tracing::info!(
+                            current = local.version.as_deref().unwrap_or("-"),
+                            latest = %manifest.version,
+                            "Dolphin Proton update available"
                         );
                     }
 
@@ -943,7 +867,7 @@ pub(crate) async fn run_startup_proton_sync(inner: Arc<LinuxBackendInner>) {
 
 pub(crate) async fn run_periodic_proton_update_check(inner: Arc<LinuxBackendInner>) {
     let (setup_completed, default_prefix_dir) = {
-        let guard = inner.schema.lock().unwrap_or_else(|p| p.into_inner());
+        let guard = inner.schema.lock_unpoisoned();
         (
             guard.global.setup_completed,
             guard.global.default_prefix_dir.clone(),

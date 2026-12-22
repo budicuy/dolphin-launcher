@@ -17,6 +17,7 @@
 //!   to `full_base_path` after the main pipeline. `OutOfSpace` and disk I/O errors NEVER fall back.
 //! - Phase 4: Deduplicated protected `deleteFiles` cleanup + staging root removal.
 
+use dolphin_domain::MutexExt;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -259,7 +260,7 @@ fn ensure_staging_registered(
 ) -> Result<(), BackendError> {
     let staging = PathBuf::from(KURO_PATCH_STAGING_DIR_NAME);
     let snapshot = {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         if !st.temp_dirs.contains(&staging) {
             st.temp_dirs.push(staging);
         }
@@ -269,7 +270,7 @@ fn ensure_staging_registered(
 }
 
 fn flush_state(state_dir: &Path, state: &Arc<Mutex<PersistedDownloadState>>) {
-    let snapshot = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    let snapshot = state.lock_unpoisoned().clone();
     let _ = save_state(state_dir, &snapshot);
 }
 
@@ -283,7 +284,7 @@ fn record_verified_file_from_disk(
     if let Some((size, mtime_secs, mtime_nanos)) = read_file_mtime_and_size(path)
         && size == expected_size
     {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         st.verified_files.insert(
             key.to_string(),
             VerifiedFileFingerprint {
@@ -302,7 +303,7 @@ fn mark_group_completed(
     group_id: &str,
 ) {
     let snapshot = {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         st.completed_keys.insert(group_id.to_string());
         st.clone()
     };
@@ -471,7 +472,7 @@ async fn run_direct_download_items(
         if fb.remaining_missing == 0 {
             managed.append(&mut fb.managed_keys);
             mark_group_completed(state_dir, state, &fb.group_id);
-            let mut refs = src_ref_count.lock().unwrap_or_else(|p| p.into_inner());
+            let mut refs = src_ref_count.lock_unpoisoned();
             delete_eligible_obsolete_src_files(
                 install_dir,
                 install_canonical,
@@ -568,7 +569,7 @@ async fn run_direct_download_items(
                     if fb.remaining_missing == 0 {
                         managed.append(&mut fb.managed_keys);
                         mark_group_completed(state_dir, state, &fb.group_id);
-                        let mut refs = src_ref_count.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut refs = src_ref_count.lock_unpoisoned();
                         delete_eligible_obsolete_src_files(
                             install_dir,
                             install_canonical,
@@ -631,7 +632,7 @@ fn store_fatal_error(
     err: BackendError,
 ) {
     fatal_abort.store(true, Ordering::Release);
-    let mut guard = fatal_err.lock().unwrap_or_else(|p| p.into_inner());
+    let mut guard = fatal_err.lock_unpoisoned();
     if guard.is_none() {
         *guard = Some(err);
     }
@@ -795,8 +796,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
 
     // Snapshot persisted fingerprint cache for lock-free Phase 1 lookups.
     let mut verified_cache: HashMap<String, VerifiedFileFingerprint> = state
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
+        .lock_unpoisoned()
         .verified_files
         .clone();
 
@@ -996,7 +996,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
             if matched && let Some(fp) = maybe_fp {
                 verified_cache.insert(dedup_key.0.clone(), fp.clone());
                 {
-                    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut st = state.lock_unpoisoned();
                     st.verified_files.insert(dedup_key.0.clone(), fp);
                 }
                 dirty_fingerprints = true;
@@ -1133,7 +1133,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                     fingerprint_if_unchanged(before_meta, after_meta, &sf.md5)
                             {
                                 {
-                                    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+                                    let mut st = state.lock_unpoisoned();
                                     st.verified_files.insert(key.clone(), fp.clone());
                                 }
                                 verified_cache.insert(key, fp);
@@ -1223,7 +1223,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
         let src_keys = unique_src_keys(g);
         let dst_keys = group_dst_key_set(g)?;
         {
-            let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = state.lock_unpoisoned();
             st.completed_keys.insert(g.group_id.clone());
         }
         delete_eligible_obsolete_src_files(
@@ -1331,7 +1331,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                     && let Some(after) = read_file_mtime_and_size(&g.krp_path)
                     && let Some(fp) = fingerprint_if_unchanged(before, after, &g.diff_md5)
                 {
-                    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut st = state.lock_unpoisoned();
                     st.verified_files.insert(cache_key, fp);
                 }
             } else {
@@ -1616,7 +1616,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                         drop(ready._permit);
                                         deferred.push(ready.group_idx);
                                         let mut d =
-                                            drain_acct_p.lock().unwrap_or_else(|p| p.into_inner());
+                                            drain_acct_p.lock_unpoisoned();
                                         d.pending_dst_bytes =
                                             d.pending_dst_bytes.saturating_sub(g.dst_total);
                                         d.current_group_written = 0;
@@ -1638,7 +1638,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                         drop(ready._permit);
                                         deferred.push(ready.group_idx);
                                         let mut d =
-                                            drain_acct_p.lock().unwrap_or_else(|p| p.into_inner());
+                                            drain_acct_p.lock_unpoisoned();
                                         d.pending_dst_bytes =
                                             d.pending_dst_bytes.saturating_sub(g.dst_total);
                                         d.current_group_written = 0;
@@ -1681,8 +1681,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                     let on_progress = |delta: u64| {
                                         let in_drain = {
                                             let mut d = drain_prog
-                                                .lock()
-                                                .unwrap_or_else(|p| p.into_inner());
+                                                .lock_unpoisoned();
                                             d.current_group_written =
                                                 d.current_group_written.saturating_add(delta);
                                             d.in_final_drain
@@ -1763,7 +1762,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                         drop(ready._permit);
                                         deferred.push(ready.group_idx);
                                         let mut d =
-                                            drain_acct_p.lock().unwrap_or_else(|p| p.into_inner());
+                                            drain_acct_p.lock_unpoisoned();
                                         d.pending_dst_bytes =
                                             d.pending_dst_bytes.saturating_sub(g.dst_total);
                                         d.current_group_written = 0;
@@ -1809,7 +1808,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                     drop(ready._permit);
                                     deferred.push(ready.group_idx);
                                     let mut d =
-                                        drain_acct_p.lock().unwrap_or_else(|p| p.into_inner());
+                                        drain_acct_p.lock_unpoisoned();
                                     d.pending_dst_bytes =
                                         d.pending_dst_bytes.saturating_sub(g.dst_total);
                                     d.current_group_written = 0;
@@ -1866,7 +1865,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
 
                                 {
                                     let mut refs =
-                                        src_refs_p.lock().unwrap_or_else(|p| p.into_inner());
+                                        src_refs_p.lock_unpoisoned();
                                     delete_eligible_obsolete_src_files(
                                         &install_dir_p,
                                         &install_canonical_p,
@@ -1880,7 +1879,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                                 }
 
                                 let mut d =
-                                    drain_acct_p.lock().unwrap_or_else(|p| p.into_inner());
+                                    drain_acct_p.lock_unpoisoned();
                                 d.pending_dst_bytes =
                                     d.pending_dst_bytes.saturating_sub(g.dst_total);
                                 d.current_group_written = 0;
@@ -1941,7 +1940,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                 tracker.add_resumed_offset(g.diff_size);
                 tracker.maybe_emit(false);
                 {
-                    let mut d = drain_acct.lock().unwrap_or_else(|p| p.into_inner());
+                    let mut d = drain_acct.lock_unpoisoned();
                     d.pending_dst_bytes = d.pending_dst_bytes.saturating_add(g.dst_total);
                 }
                 if tx
@@ -2091,7 +2090,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
                         &g.diff_md5,
                     );
                     {
-                        let mut d = drain_acct_c.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut d = drain_acct_c.lock_unpoisoned();
                         d.pending_dst_bytes = d.pending_dst_bytes.saturating_add(g.dst_total);
                     }
                     let _ = tx_c
@@ -2138,7 +2137,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
             // Hold `drain_acct` across `reset_phase_with_label` + `add_resumed_offset` +
             // `in_final_drain = true` so concurrent `on_progress` deltas cannot be wiped.
             let transitioned = {
-                let mut d = drain_acct.lock().unwrap_or_else(|p| p.into_inner());
+                let mut d = drain_acct.lock_unpoisoned();
                 if d.pending_dst_bytes > 0 {
                     let drain_total = d.pending_dst_bytes;
                     let already_written = d.current_group_written.min(drain_total);
@@ -2162,8 +2161,7 @@ pub(crate) async fn run_kuro_patch_job_with_options(
         if fatal_abort.load(Ordering::Acquire) {
             flush_state(state_dir, state);
             let err = fatal_err
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
+                .lock_unpoisoned()
                 .take()
                 .unwrap_or_else(|| BackendError::Io("Patch pipeline aborted due to I/O error".into()));
             return Err(err);

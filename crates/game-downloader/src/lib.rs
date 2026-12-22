@@ -1,6 +1,7 @@
 //! Streaming game downloader with `.hxpart` atomic staging, MD5 verification,
 //! `.dolphin-manifest.json` managed-file tracking, delta diff updates, and crash-safe resume.
 
+use dolphin_domain::MutexExt;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -364,7 +365,7 @@ impl ProgressTracker {
         now: Instant,
         force: bool,
     ) -> Option<(u64, u64, u64, u64)> {
-        let mut meter = self.meter.lock().unwrap_or_else(|p| p.into_inner());
+        let mut meter = self.meter.lock_unpoisoned();
         if !force && now.duration_since(meter.last_emit) < Self::THROTTLE {
             return None;
         }
@@ -406,12 +407,12 @@ impl ProgressTracker {
 
     /// Updates the current human-readable phase label attached to emitted progress samples.
     pub(crate) fn set_phase(&self, phase: Option<&str>) {
-        let mut guard = self.phase.lock().unwrap_or_else(|p| p.into_inner());
+        let mut guard = self.phase.lock_unpoisoned();
         *guard = phase.map(str::to_string);
     }
 
     fn current_phase(&self) -> Option<String> {
-        self.phase.lock().unwrap_or_else(|p| p.into_inner()).clone()
+        self.phase.lock_unpoisoned().clone()
     }
 
     /// Resets progress counters and updates the phase total and phase label when transitioning
@@ -427,7 +428,7 @@ impl ProgressTracker {
     pub(crate) fn reset_phase(&self, new_total_bytes: u64) {
         let now = Instant::now();
         {
-            let mut meter = self.meter.lock().unwrap_or_else(|p| p.into_inner());
+            let mut meter = self.meter.lock_unpoisoned();
             self.total_done.store(0, Ordering::Relaxed);
             self.cum_done_active.store(0, Ordering::Relaxed);
             self.total_bytes.store(new_total_bytes, Ordering::Relaxed);
@@ -897,13 +898,13 @@ pub async fn run_game_download_job_with_shared(
     }
 
     if ctrl.is_cancelled() && !ctrl.is_shutting_down() {
-        let snapshot = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let snapshot = state.lock_unpoisoned().clone();
         cleanup_on_cancel(state_dir, install_dir, &snapshot);
         return Ok(DownloadJobOutcome::Cancelled);
     }
 
     if ctrl.is_paused() || ctrl.is_shutting_down() {
-        let snapshot = state.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        let snapshot = state.lock_unpoisoned().clone();
         save_state(state_dir, &snapshot)?;
         return Ok(DownloadJobOutcome::Paused);
     }

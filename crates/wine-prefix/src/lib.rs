@@ -10,8 +10,9 @@ use std::path::{Component, Path, PathBuf};
 
 use dolphin_domain::{BackendError, PrefixEntryInfo};
 use dolphin_storage::{
-    atomic_write_bytes, calculate_dir_size_bytes, normalize_path, sanitize_session_filename,
-    ConfigFileSchema, LinuxDirs,
+    atomic_write_bytes, calculate_dir_size_bytes, copy_dir_recursive,
+    is_safe_user_subdir_for_removal, normalize_path, sanitize_session_filename, ConfigFileSchema,
+    LinuxDirs,
 };
 
 pub use arial_font::ensure_unity_arial_font;
@@ -155,6 +156,428 @@ fn ensure_symlink(link_path: &Path, target: &Path) -> Result<(), BackendError> {
             target.display()
         ))
     })
+}
+
+fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let mut missing = Vec::new();
+    let mut cursor = path;
+    while let Some(name) = cursor.file_name() {
+        missing.push(name.to_os_string());
+        cursor = cursor.parent()?;
+        if let Ok(canon_parent) = fs::canonicalize(cursor) {
+            let mut full = canon_parent;
+            for seg in missing.into_iter().rev() {
+                full.push(seg);
+            }
+            return Some(normalize_path(&full));
+        }
+    }
+    None
+}
+
+fn paths_eq_ascii_case(a: &Path, b: &Path) -> bool {
+    let mut ia = a.components();
+    let mut ib = b.components();
+    loop {
+        match (ia.next(), ib.next()) {
+            (Some(ca), Some(cb)) => {
+                if !ca.as_os_str().eq_ignore_ascii_case(cb.as_os_str()) {
+                    return false;
+                }
+            }
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn is_inside_or_equal_ascii_case(path: &Path, base: &Path) -> bool {
+    let mut ip = path.components();
+    for bc in base.components() {
+        match ip.next() {
+            Some(pc) if pc.as_os_str().eq_ignore_ascii_case(bc.as_os_str()) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn ends_with_prefixes_shared(path: &Path) -> bool {
+    let comps: Vec<_> = path.components().collect();
+    comps.windows(2).any(|w| {
+        w[0].as_os_str().eq_ignore_ascii_case("prefixes")
+            && w[1].as_os_str().eq_ignore_ascii_case("shared")
+    })
+}
+
+fn ends_with_prefixes_overlays(path: &Path) -> bool {
+    let comps: Vec<_> = path.components().collect();
+    comps.windows(2).any(|w| {
+        w[0].as_os_str().eq_ignore_ascii_case("prefixes")
+            && w[1].as_os_str().eq_ignore_ascii_case("overlays")
+    })
+}
+
+fn tail_eq_prefixes_local(path: &Path) -> bool {
+    let comps: Vec<_> = path.components().collect();
+    comps.len() >= 2
+        && comps[comps.len() - 2]
+            .as_os_str()
+            .eq_ignore_ascii_case("prefixes")
+        && comps[comps.len() - 1]
+            .as_os_str()
+            .eq_ignore_ascii_case("local")
+}
+
+fn is_forbidden_custom_prefix(candidate: &Path, prefixes_base: &Path) -> bool {
+    if !is_safe_user_subdir_for_removal(candidate) {
+        return true;
+    }
+
+    // Refuse `prefixes_base` itself or any ancestor of it.
+    if candidate == prefixes_base || prefixes_base.starts_with(candidate) {
+        return true;
+    }
+
+    let shared_dir = prefixes_base.join("shared");
+    let overlays_dir = prefixes_base.join("overlays");
+    let local_dir = prefixes_base.join("local");
+
+    is_inside_or_equal_ascii_case(candidate, &shared_dir)
+        || is_inside_or_equal_ascii_case(candidate, &overlays_dir)
+        || paths_eq_ascii_case(candidate, &local_dir)
+        || ends_with_prefixes_shared(candidate)
+        || ends_with_prefixes_overlays(candidate)
+        || tail_eq_prefixes_local(candidate)
+}
+
+/// Validates a custom per-game prefix directory against system roots, `$HOME`,
+/// `prefixes_base` (and ancestors), `SHARED`, `overlays`, and `local` root (including via symlinks).
+pub fn validate_custom_game_prefix_path(
+    prefixes_base: &Path,
+    candidate: &Path,
+) -> Result<PathBuf, BackendError> {
+    if !candidate.is_absolute() {
+        return Err(BackendError::Validation(format!(
+            "Custom prefix path must be absolute: '{}'",
+            candidate.display()
+        )));
+    }
+
+    let norm_candidate = normalize_path(candidate);
+    let norm_prefixes_base = normalize_path(prefixes_base);
+
+    if is_forbidden_custom_prefix(&norm_candidate, &norm_prefixes_base) {
+        return Err(BackendError::Validation(format!(
+            "Unsafe or reserved prefix path: '{}'",
+            norm_candidate.display()
+        )));
+    }
+
+    if let Some(canon_candidate) = canonicalize_with_missing_tail(&norm_candidate) {
+        let canon_prefixes_base =
+            fs::canonicalize(&norm_prefixes_base).unwrap_or(norm_prefixes_base);
+        if is_forbidden_custom_prefix(&canon_candidate, &canon_prefixes_base) {
+            return Err(BackendError::Validation(format!(
+                "Prefix path resolves or symlinks into an unsafe or reserved location: '{}'",
+                candidate.display()
+            )));
+        }
+    }
+
+    Ok(norm_candidate)
+}
+
+/// Resolves the effective isolated prefix directory for a catalog or local game.
+///
+/// When `custom_prefix` is `None` or blank, returns the default isolated path:
+/// - Local games: `<prefixes_base>/local/<sanitized_install_id>`
+/// - Catalog games: `<prefixes_base>/<sanitized_install_id>`
+pub fn resolve_effective_game_prefix_dir(
+    prefixes_base: &Path,
+    install_id: &str,
+    is_local_game: bool,
+    custom_prefix: Option<&str>,
+) -> Result<PathBuf, BackendError> {
+    let default_prefix = if is_local_game {
+        LinuxDirs::local_game_prefix_path(prefixes_base, install_id)
+    } else {
+        game_prefix_path(prefixes_base, install_id)
+    };
+
+    let Some(raw) = custom_prefix.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(default_prefix);
+    };
+
+    validate_custom_game_prefix_path(prefixes_base, Path::new(raw))
+}
+
+fn dir_is_non_empty(path: &Path) -> Result<bool, BackendError> {
+    match fs::read_dir(path) {
+        Ok(mut iter) => Ok(iter.next().is_some()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(true),
+        Err(e) => Err(BackendError::Io(format!(
+            "Failed to inspect directory '{}': {e}",
+            path.display()
+        ))),
+    }
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+/// Rejects `prefix_dir` if it equals, lies inside, or is a parent of any game's
+/// `install_path` or `executable_path`.
+pub fn validate_prefix_no_game_overlap(
+    prefix_dir: &Path,
+    game_paths: &[(&Path, &Path)],
+) -> Result<(), BackendError> {
+    let norm_prefix = normalize_path(prefix_dir);
+    let canon_prefix = canonicalize_with_missing_tail(&norm_prefix);
+
+    for (install_path, exe_path) in game_paths {
+        for raw_game_path in [*install_path, *exe_path] {
+            if raw_game_path.as_os_str().is_empty() {
+                continue;
+            }
+            let norm_game = normalize_path(raw_game_path);
+            let canon_game = canonicalize_with_missing_tail(&norm_game);
+
+            let overlaps_norm = paths_overlap(&norm_prefix, &norm_game);
+            let overlaps_canon = match (&canon_prefix, &canon_game) {
+                (Some(cp), Some(cg)) => paths_overlap(cp, cg),
+                _ => false,
+            };
+
+            if overlaps_norm || overlaps_canon {
+                return Err(BackendError::Validation(format!(
+                    "Prefix path '{}' cannot overlap game path '{}'",
+                    norm_prefix.display(),
+                    norm_game.display()
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Validates a user-selected custom prefix directory and derives a clean child directory
+/// (`<chosen>/<sanitized_install_id>`, with `-2`, `-3`, ... suffix on collision) when the
+/// chosen folder already exists and is non-empty.
+pub fn resolve_clean_custom_prefix_target(
+    prefixes_base: &Path,
+    chosen_dir: &Path,
+    install_id: &str,
+    game_paths: &[(&Path, &Path)],
+) -> Result<PathBuf, BackendError> {
+    let validated_base = validate_custom_game_prefix_path(prefixes_base, chosen_dir)?;
+    let target = if dir_is_non_empty(&validated_base)? {
+        let slug = sanitize_session_filename(install_id);
+        let mut candidate = validated_base.join(&slug);
+        let mut suffix = 2u32;
+        while dir_is_non_empty(&candidate)? {
+            candidate = validated_base.join(format!("{slug}-{suffix}"));
+            suffix = suffix.saturating_add(1);
+        }
+        validate_custom_game_prefix_path(prefixes_base, &candidate)?
+    } else {
+        validated_base
+    };
+
+    validate_prefix_no_game_overlap(&target, game_paths)?;
+    Ok(target)
+}
+
+fn count_regular_files_and_bytes(root: &Path) -> Result<(u64, u64), BackendError> {
+    let mut count = 0u64;
+    let mut bytes = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = fs::read_dir(&dir).map_err(|e| {
+            BackendError::Io(format!("Failed to read directory '{}': {e}", dir.display()))
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|e| {
+                BackendError::Io(format!(
+                    "Failed to read directory entry in '{}': {e}",
+                    dir.display()
+                ))
+            })?;
+            let path = entry.path();
+            let meta = fs::symlink_metadata(&path).map_err(|e| {
+                BackendError::Io(format!("Failed to stat '{}': {e}", path.display()))
+            })?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.file_type().is_dir() {
+                stack.push(path);
+            } else if meta.file_type().is_file() {
+                count = count.saturating_add(1);
+                bytes = bytes.saturating_add(meta.len());
+            }
+        }
+    }
+    Ok((count, bytes))
+}
+
+fn is_cross_device_error(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::CrossesDevices || err.raw_os_error() == Some(18)
+}
+
+fn move_prefix_dir_with_strategy(
+    old_dir: &Path,
+    new_dir: &Path,
+    force_copy: bool,
+) -> Result<(), BackendError> {
+    let norm_old = normalize_path(old_dir);
+    let norm_new = normalize_path(new_dir);
+
+    if norm_old == norm_new {
+        return Ok(());
+    }
+    if !norm_old.exists() {
+        return Err(BackendError::Validation(format!(
+            "Source prefix directory does not exist: '{}'",
+            norm_old.display()
+        )));
+    }
+    if paths_overlap(&norm_old, &norm_new) {
+        return Err(BackendError::Validation(format!(
+            "Cannot move prefix between overlapping paths: '{}' -> '{}'",
+            norm_old.display(),
+            norm_new.display()
+        )));
+    }
+    if let (Some(canon_old), Some(canon_new)) = (
+        canonicalize_with_missing_tail(&norm_old),
+        canonicalize_with_missing_tail(&norm_new),
+    ) && paths_overlap(&canon_old, &canon_new)
+    {
+        return Err(BackendError::Validation(format!(
+            "Cannot move prefix between overlapping paths: '{}' -> '{}'",
+            norm_old.display(),
+            norm_new.display()
+        )));
+    }
+    if dir_is_non_empty(&norm_new)? {
+        return Err(BackendError::Validation(format!(
+            "Destination prefix directory is not empty: '{}'",
+            norm_new.display()
+        )));
+    }
+
+    let parent = norm_new.parent().ok_or_else(|| {
+        BackendError::Validation(format!(
+            "Invalid destination prefix path: '{}'",
+            norm_new.display()
+        ))
+    })?;
+    fs::create_dir_all(parent).map_err(|e| {
+        BackendError::Io(format!(
+            "Failed to create parent directory '{}': {e}",
+            parent.display()
+        ))
+    })?;
+
+    if !force_copy {
+        if norm_new.exists() {
+            let _ = fs::remove_dir(&norm_new);
+        }
+        match fs::rename(&norm_old, &norm_new) {
+            Ok(()) => return Ok(()),
+            Err(e) if is_cross_device_error(&e) => {}
+            Err(e) => {
+                return Err(BackendError::Io(format!(
+                    "Failed to move prefix '{}' to '{}': {e}",
+                    norm_old.display(),
+                    norm_new.display()
+                )));
+            }
+        }
+    }
+
+    let staging_name = format!(
+        ".dolphin-prefix-move-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let staging_dir = parent.join(staging_name);
+    let cleanup_staging = |dir: &Path| {
+        if dir.exists() {
+            let _ = remove_real_dir_symlink_safe(dir);
+        }
+    };
+
+    if let Err(e) = copy_dir_recursive(&norm_old, &staging_dir) {
+        cleanup_staging(&staging_dir);
+        return Err(BackendError::Io(format!(
+            "Failed to copy prefix '{}' to staging '{}': {e}",
+            norm_old.display(),
+            staging_dir.display()
+        )));
+    }
+
+    let src_stats = match count_regular_files_and_bytes(&norm_old) {
+        Ok(s) => s,
+        Err(e) => {
+            cleanup_staging(&staging_dir);
+            return Err(e);
+        }
+    };
+    let dst_stats = match count_regular_files_and_bytes(&staging_dir) {
+        Ok(s) => s,
+        Err(e) => {
+            cleanup_staging(&staging_dir);
+            return Err(e);
+        }
+    };
+    if src_stats != dst_stats {
+        cleanup_staging(&staging_dir);
+        return Err(BackendError::Io(format!(
+            "Prefix copy verification failed (expected {} files / {} bytes, got {} files / {} bytes)",
+            src_stats.0, src_stats.1, dst_stats.0, dst_stats.1
+        )));
+    }
+
+    if norm_new.exists()
+        && let Err(e) = fs::remove_dir(&norm_new)
+    {
+        cleanup_staging(&staging_dir);
+        return Err(BackendError::Io(format!(
+            "Failed to replace empty destination '{}': {e}",
+            norm_new.display()
+        )));
+    }
+
+    if let Err(e) = fs::rename(&staging_dir, &norm_new) {
+        cleanup_staging(&staging_dir);
+        return Err(BackendError::Io(format!(
+            "Failed to finalize moved prefix at '{}': {e}",
+            norm_new.display()
+        )));
+    }
+
+    remove_real_dir_symlink_safe(&norm_old)?;
+    Ok(())
+}
+
+/// Safely moves a prefix directory (`pfx/` and `shadercache/`) from `old_dir` to `new_dir`.
+///
+/// Uses atomic `rename` when possible; on cross-device (`EXDEV`) errors, falls back to a
+/// symlink-preserving copy into a sibling staging directory, verifies regular file count and
+/// total bytes, renames into place, and removes `old_dir` without following symlinks.
+pub fn move_prefix_dir_safely(old_dir: &Path, new_dir: &Path) -> Result<(), BackendError> {
+    move_prefix_dir_with_strategy(old_dir, new_dir, false)
 }
 
 /// Maps `dosdevices/g:` inside an overlay prefix to `game_dir` so Wine resolves
@@ -424,11 +847,26 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
         PathBuf::from(custom_root)
     };
 
+    let norm_root = normalize_path(&root);
     let catalog_by_dir: std::collections::HashMap<String, &str> = schema
         .installs
         .iter()
         .filter(|inst| !inst.is_local_game)
-        .map(|inst| (sanitize_session_filename(&inst.id), inst.id.as_str()))
+        .filter_map(|inst| {
+            let effective = resolve_effective_game_prefix_dir(
+                &norm_root,
+                &inst.id,
+                false,
+                inst.settings.local_runtime.prefix_path.as_deref(),
+            )
+            .ok()?;
+            if effective.parent() == Some(norm_root.as_path()) {
+                let dir_name = effective.file_name()?.to_str()?.to_string();
+                Some((dir_name, inst.id.as_str()))
+            } else {
+                None
+            }
+        })
         .collect();
 
     let overlays_root = overlays_root_path(&root);
@@ -863,5 +1301,155 @@ mod tests {
         assert!(names.contains(&"custom-pfx"));
         assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("overlays")));
         assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("local")));
+    }
+
+    #[test]
+    fn validate_and_resolve_custom_prefix_guards_unsafe_and_symlink_targets() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prefixes_base = tmp.path().join("data").join("prefixes");
+        let shared = prefixes_base.join("SHARED");
+        let valid_empty = tmp.path().join("custom-prefixes").join("mygame");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::create_dir_all(&valid_empty).unwrap();
+
+        // Blank custom prefix resolves to default path.
+        let default_catalog = super::resolve_effective_game_prefix_dir(
+            &prefixes_base,
+            "genshin",
+            false,
+            Some("   "),
+        )
+        .unwrap();
+        assert_eq!(default_catalog, prefixes_base.join("genshin"));
+
+        let default_local =
+            super::resolve_effective_game_prefix_dir(&prefixes_base, "local_1", true, None)
+                .unwrap();
+        assert_eq!(
+            default_local,
+            dolphin_storage::LinuxDirs::local_game_prefix_path(&prefixes_base, "local_1")
+        );
+
+        // Valid empty directory passes.
+        assert_eq!(
+            super::validate_custom_game_prefix_path(&prefixes_base, &valid_empty).unwrap(),
+            valid_empty
+        );
+
+        // Relative, root, $HOME, prefixes_base, and SHARED rejected.
+        assert!(super::validate_custom_game_prefix_path(&prefixes_base, std::path::Path::new("rel/pfx")).is_err());
+        assert!(super::validate_custom_game_prefix_path(&prefixes_base, std::path::Path::new("/")).is_err());
+        if let Ok(home) = std::env::var("HOME") {
+            assert!(super::validate_custom_game_prefix_path(&prefixes_base, std::path::Path::new(&home)).is_err());
+        }
+        assert!(super::validate_custom_game_prefix_path(&prefixes_base, &prefixes_base).is_err());
+        assert!(super::validate_custom_game_prefix_path(&prefixes_base, &shared).is_err());
+        assert!(super::validate_custom_game_prefix_path(&prefixes_base, &shared.join("sub")).is_err());
+
+        // Symlink pointing into SHARED must be rejected even when leaf does not exist yet.
+        let link_to_shared = tmp.path().join("data").join("link-to-shared");
+        std::os::unix::fs::symlink(&shared, &link_to_shared).unwrap();
+        assert!(super::validate_custom_game_prefix_path(&prefixes_base, &link_to_shared.join("mygame")).is_err());
+    }
+
+    #[test]
+    fn resolve_clean_custom_prefix_target_derives_child_and_checks_game_overlap() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prefixes_base = tmp.path().join("data").join("prefixes");
+        let chosen = tmp.path().join("hdd").join("prefixes");
+        std::fs::create_dir_all(chosen.join("genshin")).unwrap();
+        std::fs::write(chosen.join("genshin").join("keep.txt"), b"existing").unwrap();
+
+        // Both `chosen` and `chosen/genshin` are non-empty -> derives `chosen/genshin-2`.
+        let derived = super::resolve_clean_custom_prefix_target(
+            &prefixes_base,
+            &chosen,
+            "genshin",
+            &[],
+        )
+        .unwrap();
+        assert_eq!(derived, chosen.join("genshin-2"));
+
+        // Overlap with install_path or executable_path is rejected.
+        let game_dir = tmp.path().join("games").join("wuwa");
+        let game_exe = game_dir.join("Client.exe");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        let game_paths = [(game_dir.as_path(), game_exe.as_path())];
+
+        assert!(super::resolve_clean_custom_prefix_target(&prefixes_base, &game_dir, "wuwa", &game_paths).is_err());
+        assert!(super::resolve_clean_custom_prefix_target(&prefixes_base, &game_dir.join("pfx"), "wuwa", &game_paths).is_err());
+        assert!(super::resolve_clean_custom_prefix_target(&prefixes_base, &tmp.path().join("games"), "wuwa", &game_paths).is_err());
+    }
+
+    #[test]
+    fn move_prefix_dir_safely_preserves_symlinks_and_guards_overlap_and_nonempty() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let old_dir = tmp.path().join("old-pfx");
+        let external_file = tmp.path().join("external.txt");
+        std::fs::create_dir_all(old_dir.join("pfx")).unwrap();
+        std::fs::create_dir_all(old_dir.join("shadercache")).unwrap();
+        std::fs::write(old_dir.join("pfx").join("system.reg"), b"reg").unwrap();
+        std::fs::write(&external_file, b"keep-me").unwrap();
+        std::os::unix::fs::symlink(&external_file, old_dir.join("pfx").join("link.txt")).unwrap();
+
+        // Nested destination rejected.
+        assert!(super::move_prefix_dir_safely(&old_dir, &old_dir.join("sub")).is_err());
+
+        // Non-empty destination rejected.
+        let non_empty_dst = tmp.path().join("non-empty");
+        std::fs::create_dir_all(&non_empty_dst).unwrap();
+        std::fs::write(non_empty_dst.join("a.txt"), b"x").unwrap();
+        assert!(super::move_prefix_dir_safely(&old_dir, &non_empty_dst).is_err());
+
+        // Force cross-device copy path: preserves symlink, removes old_dir safely without deleting external target.
+        let new_dir = tmp.path().join("moved-pfx");
+        super::move_prefix_dir_with_strategy(&old_dir, &new_dir, true).unwrap();
+        assert!(!old_dir.exists());
+        assert!(new_dir.join("pfx").join("system.reg").is_file());
+        assert!(new_dir.join("shadercache").is_dir());
+        let link_meta = std::fs::symlink_metadata(new_dir.join("pfx").join("link.txt")).unwrap();
+        assert!(link_meta.file_type().is_symlink());
+        assert!(external_file.exists());
+    }
+
+    #[test]
+    fn list_prefixes_marks_relocated_default_catalog_folder_as_legacy() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dirs = dolphin_storage::LinuxDirs {
+            config_dir: tmp.path().join("cfg"),
+            data_dir: tmp.path().join("data"),
+            cache_dir: tmp.path().join("cache"),
+        };
+        let root = dirs.prefixes_dir();
+        let default_genshin = root.join("genshin");
+        let custom_genshin = tmp.path().join("external").join("genshin");
+        std::fs::create_dir_all(&default_genshin).unwrap();
+        std::fs::create_dir_all(&custom_genshin).unwrap();
+
+        let mut schema = dolphin_storage::ConfigFileSchema::default();
+        let mut settings = dolphin_storage::PersistedInstallSettings::default();
+        settings.local_runtime.prefix_path = Some(custom_genshin.to_string_lossy().to_string());
+        let inst = dolphin_storage::PersistedInstall {
+            id: "genshin".to_string(),
+            game_id: "genshin".to_string(),
+            display_name: "Genshin Impact".to_string(),
+            icon_path: None,
+            installed_version: "5.0.0".to_string(),
+            sort_order: 0,
+            install_path: tmp.path().join("game").to_string_lossy().to_string(),
+            executable_path: tmp.path().join("game/GenshinImpact.exe").to_string_lossy().to_string(),
+            installed_size_bytes: 0,
+            selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            background_image_path: None,
+            last_played_at: None,
+            settings,
+        };
+        schema.installs.push(inst);
+
+        let listed = super::list_prefixes_for_schema(&dirs, &schema);
+        let entry = listed.iter().find(|p| p.name == "genshin").expect("default folder listed");
+        assert!(entry.is_legacy);
+        assert!(entry.used_by_install_ids.is_empty());
     }
 }

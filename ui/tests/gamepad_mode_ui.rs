@@ -8,7 +8,7 @@ use dolphin_backend_api::LauncherBackend;
 use dolphin_components::tokens::DesignTokens;
 use dolphin_domain::RunningState;
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
-use dolphin_gamepad_ui_ctrl::{GamepadDetailTab, GamepadSurface};
+use dolphin_ui_controllers::gamepad_ui::{GamepadDetailTab, GamepadSurface};
 use dolphin_ui::entities::{LibraryEntity, NavigationEntity, QueueUiEntity, SessionEntity};
 use dolphin_ui::gamepad_mode::detail_view::DetailFocusZone;
 use dolphin_ui::gamepad_mode::guide_bar::{GuideIcon, GuidePrompt, guide_prompts};
@@ -1965,7 +1965,7 @@ fn gamepad_shell_detail_action_bar_navigates_primary_check_update_and_secondary(
 #[test]
 fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_update() {
     use dolphin_domain::InstallCard;
-    use dolphin_gamepad_ui_ctrl::GamepadDetailTab;
+    use dolphin_ui_controllers::gamepad_ui::GamepadDetailTab;
     use dolphin_ui::gamepad_mode::overview_tab::OverviewViewModel;
 
     assert_eq!(GamepadDetailTab::ALL.len(), 7);
@@ -2076,7 +2076,7 @@ fn test_gamepad_carousel_displays_local_game_with_custom_artwork_and_hides_cdn_u
 #[test]
 fn gamepad_library_overlay_confirm_card_opens_detail_without_double_lease_and_skips_remorph_on_same_game()
 {
-    use dolphin_gamepad_ui_ctrl::CardMorphPhase;
+    use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
 
     let backend: Arc<dyn LauncherBackend> = Arc::new(StubBackend::new());
 

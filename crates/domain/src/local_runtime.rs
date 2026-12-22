@@ -285,6 +285,8 @@ pub enum LocalRuntimeOpState {
     },
     Extracting {
         target: String,
+        bytes_done: u64,
+        total_bytes: u64,
     },
     SettingUpSteamRt {
         variant: SteamRtVariant,

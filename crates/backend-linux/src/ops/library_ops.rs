@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -43,8 +44,7 @@ fn spawn_background_version_checks(
                     let changed = {
                         let mut lv = inner_ver
                             .latest_versions
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner());
+                            .lock_unpoisoned();
                         let prev = lv.get(&game_id).cloned();
                         lv.insert(game_id.clone(), live_ver.clone());
                         prev.as_deref() != Some(live_ver.as_str())
@@ -55,8 +55,7 @@ fn spawn_background_version_checks(
                         let (cards, selected_details, non_selected_updates) = {
                             let guard = inner_ver
                                 .schema
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner());
+                                .lock_unpoisoned();
                             let (cards, selected_details) =
                                 inner_ver.sync_cards_and_selected_details(&guard);
                             let selected_id = guard.selected_install_id.as_deref();
@@ -85,7 +84,7 @@ fn spawn_background_version_checks(
                     }
                 }
                 Err(err) => {
-                    eprintln!("[dolphin-backend] background version check failed for {game_id}: {err}");
+                    tracing::warn!(game_id = %game_id, "Background version check failed: {err}");
                 }
             }
         });
@@ -109,8 +108,7 @@ impl LinuxBackend {
             ) = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
 
                 let before_len = guard.installs.len();
                 guard.installs.retain(|inst| {
@@ -132,8 +130,7 @@ impl LinuxBackend {
                 let mut details_map = HashMap::with_capacity(guard.installs.len());
                 let cached_latest = inner
                     .latest_versions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .lock_unpoisoned()
                     .clone();
 
                 for inst in &guard.installs {
@@ -220,8 +217,7 @@ impl LinuxBackend {
             );
             *inner
                 .proton_status
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = native_proton.clone();
+                .lock_unpoisoned() = native_proton.clone();
             let mut dolphin_hud = crate::ops::hud_ops::probe_dolphin_hud_for_settings(
                 &inner.config.dirs,
                 crate::ops::proton_ops::current_exe_dir().as_deref(),
@@ -233,29 +229,24 @@ impl LinuxBackend {
             );
             *inner
                 .hud_status
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner()) = dolphin_hud.clone();
+                .lock_unpoisoned() = dolphin_hud.clone();
             let connectivity = *inner
                 .connectivity
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                .lock_unpoisoned();
             let (running_state, running_installs) = {
                 let installs_map = inner
                     .running_installs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .lock_unpoisoned()
                     .clone();
                 let agg = *inner
                     .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 (agg, installs_map)
             };
 
             let app_update = inner
                 .app_update_status
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .lock_unpoisoned()
                 .clone();
 
             let snapshot = BootstrapSnapshot {
@@ -318,8 +309,7 @@ impl LinuxBackend {
                 let (installs_to_check, _selected_id) = {
                     let guard = inner_bg
                         .schema
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        .lock_unpoisoned();
                     (guard.installs.clone(), guard.selected_install_id.clone())
                 };
 
@@ -335,8 +325,7 @@ impl LinuxBackend {
                         if size != inst.installed_size_bytes {
                             let mut guard = inner_bg
                                 .schema
-                                .lock()
-                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                .lock_unpoisoned();
                             if let Some(target) = guard.installs.iter_mut().find(|i| i.id == inst.id) {
                                 target.installed_size_bytes = size;
                                 size_changed = true;
@@ -349,8 +338,7 @@ impl LinuxBackend {
                     let (cards, selected_details) = {
                         let guard = inner_bg
                             .schema
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            .lock_unpoisoned();
                         let _ = inner_bg.store.save_atomic(&guard);
                         inner_bg.sync_cards_and_selected_details(&guard)
                     };
@@ -431,8 +419,7 @@ impl LinuxBackend {
                         interval.tick().await;
                         let is_idle = *inner_periodic
                             .running_state
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
+                            .lock_unpoisoned()
                             == dolphin_domain::RunningState::Idle;
                         if !is_idle {
                             continue;
@@ -440,8 +427,7 @@ impl LinuxBackend {
                         let installs = {
                             let guard = inner_periodic
                                 .schema
-                                .lock()
-                                .unwrap_or_else(|p| p.into_inner());
+                                .lock_unpoisoned();
                             guard.installs.clone()
                         };
                         spawn_background_version_checks(Arc::clone(&inner_periodic), installs);
@@ -483,8 +469,7 @@ impl LinuxBackend {
             let details = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let inst = guard
                     .installs
                     .iter()
@@ -496,8 +481,7 @@ impl LinuxBackend {
 
                 let latest = inner
                     .latest_versions
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
+                    .lock_unpoisoned()
                     .get(&inst.game_id)
                     .cloned()
                     .or_else(|| Some(inst.installed_version.clone()));
@@ -510,8 +494,7 @@ impl LinuxBackend {
             {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let _ = inner.store.save_atomic(&guard);
             }
             Ok(details)
@@ -547,8 +530,7 @@ impl LinuxBackend {
                     game_downloader::load_incomplete_download_states(&downloads_state_dir);
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let has_active_or_paused = guard.installs.iter().any(|inst| {
                     let job_id = format!("game:{}", inst.id);
                     !inst.is_local_game
@@ -627,8 +609,7 @@ impl LinuxBackend {
             let (install_id, cards, details, is_selected, install_settings, prefixes) = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
 
                 let mut reused_orphan_id: Option<String> = None;
                 if !req.existing_install {
@@ -670,6 +651,57 @@ impl LinuxBackend {
                     idx += 1;
                 }
 
+                let default_pfx_base = if guard.global.default_prefix_dir.trim().is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(guard.global.default_prefix_dir.trim())
+                };
+                let custom_prefix_override = if !req.prefix_dir.trim().is_empty() {
+                    let game_paths = [(install_dir_path.as_path(), exe_path.as_path())];
+                    let resolved_custom =
+                        dolphin_wine_prefix::resolve_clean_custom_prefix_target(
+                            &default_pfx_base,
+                            Path::new(req.prefix_dir.trim()),
+                            &id,
+                            &game_paths,
+                        )?;
+                    let default_for_id =
+                        dolphin_wine_prefix::game_prefix_path(&default_pfx_base, &id);
+                    if same_prefix_path(&resolved_custom, &default_for_id) {
+                        None
+                    } else {
+                        ensure_prefix_not_claimed_by_other(
+                            &guard.installs,
+                            &default_pfx_base,
+                            &id,
+                            &resolved_custom,
+                        )?;
+                        std::fs::create_dir_all(&resolved_custom).map_err(|e| {
+                            BackendError::Io(format!(
+                                "Failed to create custom prefix directory {}: {e}",
+                                resolved_custom.display()
+                            ))
+                        })?;
+                        Some(resolved_custom.to_string_lossy().to_string())
+                    }
+                } else {
+                    None
+                };
+
+                let mut settings = PersistedInstallSettings {
+                    env_vars: String::new(),
+                    launch_args: String::new(),
+                    wuwa_quality: if game_id.eq_ignore_ascii_case("wuwa") {
+                        crate::ops::download_ops::highest_wuwa_quality_in(
+                            &selected_optional_packages,
+                        )
+                    } else {
+                        String::new()
+                    },
+                    ..Default::default()
+                };
+                settings.local_runtime.prefix_path = custom_prefix_override;
+
                 let install = PersistedInstall {
                     id: id.clone(),
                     game_id: game_id.clone(),
@@ -684,18 +716,7 @@ impl LinuxBackend {
                     is_local_game: false,
                     background_image_path: None,
                     last_played_at: None,
-                    settings: PersistedInstallSettings {
-                        env_vars: String::new(),
-                        launch_args: String::new(),
-                        wuwa_quality: if game_id.eq_ignore_ascii_case("wuwa") {
-                            crate::ops::download_ops::highest_wuwa_quality_in(
-                                &selected_optional_packages,
-                            )
-                        } else {
-                            String::new()
-                        },
-                        ..Default::default()
-                    },
+                    settings,
                 };
 
                 guard.installs.push(install.clone());
@@ -777,8 +798,7 @@ impl LinuxBackend {
             let cards = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
 
                 for inst in &mut guard.installs {
                     if let Some(pos) = ordered_ids.iter().position(|id| id == &inst.id) {
@@ -810,8 +830,7 @@ impl LinuxBackend {
             {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 if !guard.installs.iter().any(|i| i.id == id) {
                     return Err(BackendError::NotFound(format!("Install '{id}' not found")));
                 }
@@ -849,8 +868,15 @@ impl LinuxBackend {
             let (updated_settings, cards, is_selected, details_to_emit) = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
+                let (default_pfx_base_opt, other_installs_snapshot) = {
+                    let base = if guard.global.default_prefix_dir.trim().is_empty() {
+                        inner.config.dirs.prefixes_dir()
+                    } else {
+                        PathBuf::from(guard.global.default_prefix_dir.trim())
+                    };
+                    (base, guard.installs.clone())
+                };
                 let inst = guard
                     .installs
                     .iter_mut()
@@ -917,6 +943,40 @@ impl LinuxBackend {
                         dolphin_domain::normalize_shader_cache_size_gb(gb);
                 }
                 if let Some(local_runtime) = patch.local_runtime {
+                    if let Some(ref raw_custom) = local_runtime.prefix_path
+                        && !raw_custom.trim().is_empty()
+                    {
+                        let default_pfx_base = &default_pfx_base_opt;
+                        let validated = dolphin_wine_prefix::validate_custom_game_prefix_path(
+                            default_pfx_base,
+                            Path::new(raw_custom.trim()),
+                        )?;
+                        let game_paths = [(
+                            Path::new(inst.install_path.as_str()),
+                            Path::new(inst.executable_path.as_str()),
+                        )];
+                        dolphin_wine_prefix::validate_prefix_no_game_overlap(
+                            &validated,
+                            &game_paths,
+                        )?;
+                        let inst_id_snapshot = inst.id.clone();
+                        let other_claimed = other_installs_snapshot.iter().any(|other| {
+                            other.id != inst_id_snapshot
+                                && dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                                    default_pfx_base,
+                                    &other.id,
+                                    other.is_local_game,
+                                    other.settings.local_runtime.prefix_path.as_deref(),
+                                )
+                                .is_ok_and(|p| prefixes_overlap(&validated, &p))
+                        });
+                        if other_claimed {
+                            return Err(BackendError::Validation(format!(
+                                "Prefix path '{}' is already used by another game",
+                                validated.display()
+                            )));
+                        }
+                    }
                     let prev_explicit_wayland = inst.settings.enable_wayland;
                     inst.settings.local_runtime = (&local_runtime).into();
                     if let Some(explicit) = prev_explicit_wayland {
@@ -944,8 +1004,7 @@ impl LinuxBackend {
                 } else {
                     let latest = inner
                         .latest_versions
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
+                        .lock_unpoisoned()
                         .get(&inst_snapshot.game_id)
                         .cloned()
                         .or(Some(latest_fallback));
@@ -992,8 +1051,7 @@ impl LinuxBackend {
             let is_target_running = {
                 let running = inner
                     .running_installs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 running
                     .get(&id)
                     .is_some_and(|st| *st != dolphin_domain::RunningState::Idle)
@@ -1002,8 +1060,7 @@ impl LinuxBackend {
             let (removed_display_name, cards, next_details) = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
 
                 let pos = guard
                     .installs
@@ -1041,12 +1098,41 @@ impl LinuxBackend {
                     );
 
                     // Handle isolated per-game prefix removal (removes `pfx/` + `shadercache/`).
-                    if effective_opts.delete_prefix_data && !is_target_running {
-                        let game_prefix =
-                            dolphin_wine_prefix::game_prefix_path(&default_prefix_dir, &target.id);
-                        if game_prefix.exists() && is_safe_user_subdir_for_removal(&game_prefix) {
-                            let _ = std::fs::remove_dir_all(&game_prefix);
-                        }
+                    if effective_opts.delete_prefix_data
+                        && !is_target_running
+                        && let Ok(game_prefix) =
+                            dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                                &default_prefix_dir,
+                                &target.id,
+                                false,
+                                target.settings.local_runtime.prefix_path.as_deref(),
+                            )
+                        && game_prefix.exists()
+                        && !guard.installs.iter().any(|other| {
+                            dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                                &default_prefix_dir,
+                                &other.id,
+                                other.is_local_game,
+                                other.settings.local_runtime.prefix_path.as_deref(),
+                            )
+                            .is_ok_and(|other_prefix| same_prefix_path(&game_prefix, &other_prefix))
+                        })
+                        && is_safe_user_subdir_for_removal(&game_prefix)
+                        && (target
+                            .settings
+                            .local_runtime
+                            .prefix_path
+                            .as_deref()
+                            .is_none_or(|p| p.trim().is_empty())
+                            || is_safe_custom_prefix_to_delete(
+                                &game_prefix,
+                                &default_prefix_dir,
+                                &shared_prefix,
+                                Path::new(&target.install_path),
+                                Path::new(&target.executable_path),
+                            ))
+                    {
+                        let _ = std::fs::remove_dir_all(&game_prefix);
                     }
                 } else if effective_opts.delete_prefix_data
                     && !is_target_running
@@ -1058,13 +1144,13 @@ impl LinuxBackend {
                         )
                     && local_prefix.exists()
                     && !guard.installs.iter().any(|other| {
-                        other.is_local_game
-                            && dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
-                                &default_prefix_dir,
-                                &other.id,
-                                other.settings.local_runtime.prefix_path.as_deref(),
-                            )
-                            .is_ok_and(|other_prefix| same_prefix_path(&local_prefix, &other_prefix))
+                        dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                            &default_prefix_dir,
+                            &other.id,
+                            other.is_local_game,
+                            other.settings.local_runtime.prefix_path.as_deref(),
+                        )
+                        .is_ok_and(|other_prefix| prefixes_overlap(&local_prefix, &other_prefix))
                     })
                     && is_safe_local_prefix_to_delete(
                         &local_prefix,
@@ -1148,11 +1234,10 @@ async fn add_local_install(
         .map(str::to_string)
         .unwrap_or_else(|| dolphin_local_game::derive_title_from_exe_path(&req.executable_path));
 
-    let (id, default_pfx_dir) = {
+    let (id, default_pfx_dir, existing_installs) = {
         let guard = inner
             .schema
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock_unpoisoned();
         let existing_ids: Vec<String> = guard.installs.iter().map(|i| i.id.clone()).collect();
         let id = dolphin_local_game::build_local_game_id(&display_name, &existing_ids);
         let pfx_dir = if guard.global.default_prefix_dir.trim().is_empty() {
@@ -1160,10 +1245,36 @@ async fn add_local_install(
         } else {
             PathBuf::from(guard.global.default_prefix_dir.trim())
         };
-        (id, pfx_dir)
+        (id, pfx_dir, guard.installs.clone())
     };
 
-    let prefix_path = LinuxDirs::local_game_prefix_path(&default_pfx_dir, &id);
+    let (prefix_path, custom_prefix_override) = if !req.prefix_dir.trim().is_empty() {
+        let game_paths = [(install_dir_path.as_path(), exe_path.as_path())];
+        let resolved_custom = dolphin_wine_prefix::resolve_clean_custom_prefix_target(
+            &default_pfx_dir,
+            Path::new(req.prefix_dir.trim()),
+            &id,
+            &game_paths,
+        )?;
+        let default_for_id = LinuxDirs::local_game_prefix_path(&default_pfx_dir, &id);
+        if same_prefix_path(&resolved_custom, &default_for_id) {
+            (default_for_id, None)
+        } else {
+            ensure_prefix_not_claimed_by_other(
+                &existing_installs,
+                &default_pfx_dir,
+                &id,
+                &resolved_custom,
+            )?;
+            let s = resolved_custom.to_string_lossy().to_string();
+            (resolved_custom, Some(s))
+        }
+    } else {
+        (
+            LinuxDirs::local_game_prefix_path(&default_pfx_dir, &id),
+            None,
+        )
+    };
     let artwork_store =
         dolphin_local_game::LocalArtworkStore::new(inner.config.dirs.media_cache_dir());
     let icon_path = if let Some(ref src) = req.custom_icon_source {
@@ -1201,12 +1312,12 @@ async fn add_local_install(
     let (cards, details, install_settings, prefixes) = {
         let mut guard = inner
             .schema
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock_unpoisoned();
         let mut settings = PersistedInstallSettings::default();
         settings.local_runtime.enable_anticheat =
             guard.global.local_runtime.default_anticheat_enabled;
         settings.local_runtime.enable_voices = guard.global.local_runtime.default_voices_enabled;
+        settings.local_runtime.prefix_path = custom_prefix_override;
         let install = PersistedInstall {
             id: id.clone(),
             game_id: id.clone(),
@@ -1273,6 +1384,319 @@ fn same_prefix_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(&na), std::fs::canonicalize(&nb)) {
         (Ok(ca), Ok(cb)) => ca == cb,
         _ => false,
+    }
+}
+
+fn prefixes_overlap(a: &Path, b: &Path) -> bool {
+    let na = dolphin_storage::normalize_path(a);
+    let nb = dolphin_storage::normalize_path(b);
+    if na == nb || na.starts_with(&nb) || nb.starts_with(&na) {
+        return true;
+    }
+    match (std::fs::canonicalize(&na), std::fs::canonicalize(&nb)) {
+        (Ok(ca), Ok(cb)) => ca == cb || ca.starts_with(&cb) || cb.starts_with(&ca),
+        _ => false,
+    }
+}
+
+fn ensure_prefix_not_claimed_by_other(
+    installs: &[PersistedInstall],
+    default_prefix_dir: &Path,
+    self_install_id: &str,
+    candidate_prefix: &Path,
+) -> Result<(), BackendError> {
+    let claimed = installs.iter().any(|other| {
+        other.id != self_install_id
+            && dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                default_prefix_dir,
+                &other.id,
+                other.is_local_game,
+                other.settings.local_runtime.prefix_path.as_deref(),
+            )
+            .is_ok_and(|other_prefix| prefixes_overlap(candidate_prefix, &other_prefix))
+    });
+    if claimed {
+        return Err(BackendError::Validation(format!(
+            "Prefix path '{}' overlaps or is already used by another game",
+            candidate_prefix.display()
+        )));
+    }
+    Ok(())
+}
+
+fn is_safe_custom_prefix_to_delete(
+    target: &Path,
+    default_prefix_dir: &Path,
+    shared_prefix: &Path,
+    install_path: &Path,
+    game_exe_path: &Path,
+) -> bool {
+    // Hard boundary checks (non-empty, absolute, not /, $HOME, system roots,
+    // prefixes_base, local root, SHARED, overlays, symlink) are ALWAYS mandatory.
+    if dolphin_wine_prefix::validate_custom_game_prefix_path(default_prefix_dir, target).is_err()
+    {
+        return false;
+    }
+    if std::fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink()) {
+        return false;
+    }
+    if dolphin_wine_prefix::validate_prefix_no_game_overlap(
+        target,
+        &[(install_path, game_exe_path)],
+    )
+    .is_err()
+    {
+        return false;
+    }
+    if is_safe_local_prefix_to_delete(target, default_prefix_dir, shared_prefix, game_exe_path) {
+        return true;
+    }
+    // Outside default/local: only permit deleting an empty newly-created dir.
+    std::fs::read_dir(target)
+        .ok()
+        .is_some_and(|mut it| it.next().is_none())
+}
+
+impl LinuxBackend {
+    pub(crate) fn relocate_game_prefix_impl(
+        &self,
+        install_id: &str,
+        new_prefix_dir: &str,
+        mode: dolphin_domain::PrefixRelocateMode,
+    ) -> BackendFuture<Result<InstallDetails, BackendError>> {
+        let install_id = install_id.trim().to_string();
+        let raw_new_dir = new_prefix_dir.trim().to_string();
+        self.bridge(move |inner| async move {
+            // 1. Running guard.
+            let is_running = inner
+                .running_installs
+                .lock_unpoisoned()
+                .get(&install_id)
+                .is_some_and(|state| *state != dolphin_domain::RunningState::Idle);
+            if is_running {
+                return Err(BackendError::Validation(
+                    "Cannot change prefix location while this game is running".to_string(),
+                ));
+            }
+
+            // 2. Snapshot current state and resolve target path.
+            let (
+                old_dir,
+                target_dir,
+                persisted_override,
+                moved_on_disk,
+            ) = {
+                let guard = inner
+                    .schema
+                    .lock_unpoisoned();
+                let inst = guard
+                    .installs
+                    .iter()
+                    .find(|i| i.id == install_id)
+                    .ok_or_else(|| {
+                        BackendError::NotFound(format!("Install '{install_id}' not found"))
+                    })?;
+
+                let default_prefix_base = if guard.global.default_prefix_dir.trim().is_empty() {
+                    inner.config.dirs.prefixes_dir()
+                } else {
+                    PathBuf::from(guard.global.default_prefix_dir.trim())
+                };
+                let old_dir = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                    &default_prefix_base,
+                    &inst.id,
+                    inst.is_local_game,
+                    inst.settings.local_runtime.prefix_path.as_deref(),
+                )?;
+                let default_for_id = if inst.is_local_game {
+                    LinuxDirs::local_game_prefix_path(&default_prefix_base, &inst.id)
+                } else {
+                    dolphin_wine_prefix::game_prefix_path(&default_prefix_base, &inst.id)
+                };
+
+                let (target_dir, persisted_override) = if raw_new_dir.is_empty() {
+                    (default_for_id, None)
+                } else {
+                    let game_paths = [(
+                        Path::new(inst.install_path.as_str()),
+                        Path::new(inst.executable_path.as_str()),
+                    )];
+                    let resolved = dolphin_wine_prefix::resolve_clean_custom_prefix_target(
+                        &default_prefix_base,
+                        Path::new(&raw_new_dir),
+                        &inst.id,
+                        &game_paths,
+                    )?;
+                    let persisted = if same_prefix_path(&resolved, &default_for_id) {
+                        None
+                    } else {
+                        Some(resolved.to_string_lossy().to_string())
+                    };
+                    (resolved, persisted)
+                };
+
+                ensure_prefix_not_claimed_by_other(
+                    &guard.installs,
+                    &default_prefix_base,
+                    &inst.id,
+                    &target_dir,
+                )?;
+
+                let moved_on_disk = !same_prefix_path(&old_dir, &target_dir);
+                (old_dir, target_dir, persisted_override, moved_on_disk)
+            };
+
+            // 3. No-op when resolved effective path did not change.
+            if !moved_on_disk {
+                let (details, settings, prefixes, is_selected) = {
+                    let guard = inner
+                        .schema
+                        .lock_unpoisoned();
+                    let inst = guard
+                        .installs
+                        .iter()
+                        .find(|i| i.id == install_id)
+                        .ok_or_else(|| {
+                            BackendError::NotFound(format!("Install '{install_id}' not found"))
+                        })?;
+                    let latest = inner
+                        .latest_versions
+                        .lock_unpoisoned()
+                        .get(&inst.game_id)
+                        .cloned()
+                        .or_else(|| Some(inst.installed_version.clone()));
+                    let mut d = inst.to_details(latest);
+                    apply_cached_media_to_details(&mut d, &inner.media_cache);
+                    let settings = inst.settings.to_domain_for_game(
+                        &inst.id,
+                        &inst.game_id,
+                        &inst.executable_path,
+                    );
+                    let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
+                    let is_selected = guard.selected_install_id.as_deref() == Some(&install_id);
+                    (d, settings, prefixes, is_selected)
+                };
+                if is_selected {
+                    inner.emit(BackendEvent::InstallSelected(details.clone()));
+                } else {
+                    inner.emit(BackendEvent::InstallDetailsUpdated(details.clone()));
+                }
+                inner.emit(BackendEvent::InstallSettingsUpdated {
+                    install_id,
+                    settings,
+                });
+                inner.emit(BackendEvent::PrefixesUpdated(prefixes));
+                return Ok(details);
+            }
+
+            // 4. Perform filesystem operation before persisting config.
+            let did_move = match mode {
+                dolphin_domain::PrefixRelocateMode::CreateNew => {
+                    std::fs::create_dir_all(&target_dir).map_err(|e| {
+                        BackendError::Io(format!(
+                            "Failed to create new prefix directory '{}': {e}",
+                            target_dir.display()
+                        ))
+                    })?;
+                    false
+                }
+                dolphin_domain::PrefixRelocateMode::MoveExisting => {
+                    if old_dir.exists() {
+                        let old_clone = old_dir.clone();
+                        let new_clone = target_dir.clone();
+                        tokio::task::spawn_blocking(move || {
+                            dolphin_wine_prefix::move_prefix_dir_safely(&old_clone, &new_clone)
+                        })
+                        .await
+                        .map_err(|e| {
+                            BackendError::Io(format!("Prefix move task failed: {e}"))
+                        })??;
+                        true
+                    } else {
+                        std::fs::create_dir_all(&target_dir).map_err(|e| {
+                            BackendError::Io(format!(
+                                "Failed to create prefix directory '{}': {e}",
+                                target_dir.display()
+                            ))
+                        })?;
+                        false
+                    }
+                }
+            };
+
+            // 5. Persist updated `local_runtime.prefix_path`; roll back move if save fails.
+            let persist_res = {
+                let mut guard = inner
+                    .schema
+                    .lock_unpoisoned();
+                let Some(pos) = guard.installs.iter().position(|i| i.id == install_id) else {
+                    return Err(BackendError::NotFound(format!(
+                        "Install '{install_id}' not found"
+                    )));
+                };
+                let prev_override = guard.installs[pos].settings.local_runtime.prefix_path.clone();
+                guard.installs[pos].settings.local_runtime.prefix_path = persisted_override;
+                if let Err(err) = inner.store.save_atomic(&guard) {
+                    guard.installs[pos].settings.local_runtime.prefix_path = prev_override;
+                    Err(BackendError::from(err))
+                } else {
+                    let inst = &guard.installs[pos];
+                    let latest = inner
+                        .latest_versions
+                        .lock_unpoisoned()
+                        .get(&inst.game_id)
+                        .cloned()
+                        .or_else(|| Some(inst.installed_version.clone()));
+                    let mut d = inst.to_details(latest);
+                    apply_cached_media_to_details(&mut d, &inner.media_cache);
+                    let settings = inst.settings.to_domain_for_game(
+                        &inst.id,
+                        &inst.game_id,
+                        &inst.executable_path,
+                    );
+                    let prefixes = list_prefixes_for_schema(&inner.config.dirs, &guard);
+                    let is_selected = guard.selected_install_id.as_deref() == Some(&install_id);
+                    Ok((d, settings, prefixes, is_selected))
+                }
+            };
+
+            let (details, settings, prefixes, is_selected) = match persist_res {
+                Ok(ok) => ok,
+                Err(err) => {
+                    if did_move {
+                        let rollback_new = target_dir.clone();
+                        let rollback_old = old_dir.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            dolphin_wine_prefix::move_prefix_dir_safely(&rollback_new, &rollback_old)
+                        })
+                        .await;
+                    }
+                    return Err(err);
+                }
+            };
+
+            // 6. Emit reactive UI events.
+            if is_selected {
+                inner.emit(BackendEvent::InstallSelected(details.clone()));
+            } else {
+                inner.emit(BackendEvent::InstallDetailsUpdated(details.clone()));
+            }
+            inner.emit(BackendEvent::InstallSettingsUpdated {
+                install_id,
+                settings,
+            });
+            inner.emit(BackendEvent::PrefixesUpdated(prefixes));
+            let toast = match mode {
+                dolphin_domain::PrefixRelocateMode::CreateNew => {
+                    format!("Prefix location updated to {}", target_dir.display())
+                }
+                dolphin_domain::PrefixRelocateMode::MoveExisting => {
+                    format!("Moved prefix to {}", target_dir.display())
+                }
+            };
+            inner.emit(BackendEvent::info_toast(toast));
+            Ok(details)
+        })
     }
 }
 

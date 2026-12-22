@@ -1,5 +1,6 @@
 //! Pure-Rust `.7z` archive download, MD5 verification, and streaming extraction worker.
 
+use dolphin_domain::MutexExt;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -500,7 +501,7 @@ pub(super) async fn run_archive_7z_job(
         .map_err(|e| BackendError::Io(e.to_string()))?;
 
     {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         if !st.temp_dirs.contains(&staging_dir) {
             st.temp_dirs.push(staging_dir.clone());
         }

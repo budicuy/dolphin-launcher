@@ -1,0 +1,2579 @@
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use gpui::{AppContext, WindowOptions};
+    use dolphin_backend_api::BackendFuture;
+    use dolphin_domain::{
+        AppUpdateOperationState, AppUpdateStatus, BackendError, BackendEvent, BootstrapSnapshot,
+        CreateInstallRequest, ExternalTarget, GameAction, GamePreflightInfo, InstallCard,
+        InstallDetails, InstallId, InstallSettingPatch, OptionalPackAction, PrefixEntryInfo,
+        QueueCommand, ShaderCacheInfo, UninstallOptions, UpdateChannel, VerifyScope,
+    };
+
+    use crate::assets::DolphinAssets;
+
+    #[test]
+    fn settings_category_badge_count_marks_only_proton_hud_and_updates_categories() {
+        let proton = NativeProtonStatus {
+            update_available: true,
+            ..NativeProtonStatus::default()
+        };
+        let hud = DolphinHudStatus {
+            installed: true,
+            update_available: true,
+            ..DolphinHudStatus::default()
+        };
+        let app_update = AppUpdateStatus {
+            update_available: true,
+            ..AppUpdateStatus::default()
+        };
+        let app_ready = AppUpdateStatus {
+            update_available: false,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..AppUpdateStatus::default()
+        };
+
+        for cat in SettingsCategory::ALL {
+            let expected = match cat {
+                SettingsCategory::Proton
+                | SettingsCategory::DolphinHud
+                | SettingsCategory::Updates => 1,
+                SettingsCategory::General
+                | SettingsCategory::Downloads
+                | SettingsCategory::Storage
+                | SettingsCategory::LocalGame
+                | SettingsCategory::Prefixes
+                | SettingsCategory::Xxmi
+                | SettingsCategory::About => 0,
+            };
+            assert_eq!(
+                settings_category_badge_count(cat, &proton, &hud, &app_update),
+                expected
+            );
+            assert_eq!(
+                settings_category_badge_count(cat, &proton, &hud, &app_ready),
+                expected
+            );
+            assert_eq!(
+                settings_category_badge_count(
+                    cat,
+                    &NativeProtonStatus::default(),
+                    &DolphinHudStatus::default(),
+                    &AppUpdateStatus::default()
+                ),
+                0
+            );
+        }
+    }
+
+    pub(super) struct MockSettingsBackend {
+        patches: Mutex<Vec<GlobalSettingsPatch>>,
+        check_app_update_calls: Mutex<usize>,
+        install_app_update_calls: Mutex<usize>,
+        request_restart_calls: Mutex<usize>,
+        check_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
+        install_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
+        request_restart_result: Mutex<Result<(), BackendError>>,
+        delete_dolphin_hud_calls: Mutex<usize>,
+        delete_xxmi_calls: Mutex<Vec<dolphin_domain::XxmiDeleteMode>>,
+        delete_xxmi_package_calls: Mutex<Vec<(dolphin_domain::XxmiPackageId, dolphin_domain::XxmiDeleteMode)>>,
+        xxmi_download_options_calls: Mutex<Vec<(dolphin_domain::XxmiPackageId, bool)>>,
+        repair_app_update_calls: Mutex<usize>,
+        repair_app_update_result: Mutex<Result<AppUpdateStatus, BackendError>>,
+        open_external_calls: Mutex<Vec<ExternalTarget>>,
+    }
+
+    impl MockSettingsBackend {
+        pub(super) fn new() -> Self {
+            Self {
+                patches: Mutex::new(Vec::new()),
+                check_app_update_calls: Mutex::new(0),
+                install_app_update_calls: Mutex::new(0),
+                request_restart_calls: Mutex::new(0),
+                check_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
+                install_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
+                request_restart_result: Mutex::new(Ok(())),
+                delete_dolphin_hud_calls: Mutex::new(0),
+                delete_xxmi_calls: Mutex::new(Vec::new()),
+                delete_xxmi_package_calls: Mutex::new(Vec::new()),
+                xxmi_download_options_calls: Mutex::new(Vec::new()),
+                repair_app_update_calls: Mutex::new(0),
+                repair_app_update_result: Mutex::new(Ok(AppUpdateStatus::default())),
+                open_external_calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn repair_app_update_count(&self) -> usize {
+            *self
+                .repair_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn recorded_open_external(&self) -> Vec<ExternalTarget> {
+            self.open_external_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn recorded_delete_xxmi_packages(
+            &self,
+        ) -> Vec<(dolphin_domain::XxmiPackageId, dolphin_domain::XxmiDeleteMode)> {
+            self.delete_xxmi_package_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn delete_dolphin_hud_count(&self) -> usize {
+            *self
+                .delete_dolphin_hud_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn recorded_delete_xxmi(&self) -> Vec<dolphin_domain::XxmiDeleteMode> {
+            self.delete_xxmi_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn recorded_xxmi_downloads(&self) -> Vec<(dolphin_domain::XxmiPackageId, bool)> {
+            self.xxmi_download_options_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn recorded_patches(&self) -> Vec<GlobalSettingsPatch> {
+            self.patches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
+        fn check_app_update_count(&self) -> usize {
+            *self
+                .check_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn install_app_update_count(&self) -> usize {
+            *self
+                .install_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+
+        fn request_restart_count(&self) -> usize {
+            *self
+                .request_restart_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+        }
+    }
+
+    fn ready<T: Send + 'static>(value: T) -> BackendFuture<T> {
+        Box::pin(async move { value })
+    }
+
+    impl LauncherBackend for MockSettingsBackend {
+        fn bootstrap(&self) -> BackendFuture<Result<BootstrapSnapshot, BackendError>> {
+            ready(Err(BackendError::Validation("unused".into())))
+        }
+        fn select_install(&self, _id: &str) -> BackendFuture<Result<InstallDetails, BackendError>> {
+            ready(Err(BackendError::Validation("unused".into())))
+        }
+        fn add_install(
+            &self,
+            _req: CreateInstallRequest,
+        ) -> BackendFuture<Result<InstallId, BackendError>> {
+            ready(Err(BackendError::Validation("unused".into())))
+        }
+        fn reorder_installs(
+            &self,
+            _ordered_ids: Vec<InstallId>,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn update_install_setting(
+            &self,
+            _id: &str,
+            _patch: InstallSettingPatch,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn remove_install(
+            &self,
+            _id: &str,
+            _opts: UninstallOptions,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn resolve_game_preflight(
+            &self,
+            _game_id: &str,
+            _install_dir: &str,
+        ) -> BackendFuture<Result<GamePreflightInfo, BackendError>> {
+            ready(Err(BackendError::Validation("unused".into())))
+        }
+        fn verify_install(
+            &self,
+            _install_id: &str,
+            _scope: VerifyScope,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn manage_optional_package(
+            &self,
+            _install_id: &str,
+            _package_id: &str,
+            _action: OptionalPackAction,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn trigger_game_action(
+            &self,
+            _install_id: &str,
+            _action: GameAction,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn queue_command(&self, _cmd: QueueCommand) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn delete_prefix(&self, _prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn delete_game_data_in_prefix(
+            &self,
+            _prefix_name: &str,
+            _install_id: &str,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn update_global_settings(
+            &self,
+            patch: GlobalSettingsPatch,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            self.patches
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(patch);
+            ready(Ok(()))
+        }
+        fn open_external(
+            &self,
+            target: ExternalTarget,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            self.open_external_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(target);
+            ready(Ok(()))
+        }
+        fn get_shader_cache_info(
+            &self,
+            _install_id: &str,
+        ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+            ready(Ok(ShaderCacheInfo::default()))
+        }
+        fn open_shader_cache_dir(
+            &self,
+            _install_id: &str,
+        ) -> BackendFuture<Result<(), BackendError>> {
+            ready(Ok(()))
+        }
+        fn clear_shader_cache(
+            &self,
+            _install_id: &str,
+        ) -> BackendFuture<Result<ShaderCacheInfo, BackendError>> {
+            ready(Ok(ShaderCacheInfo::default()))
+        }
+        fn check_proton_update(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+            ready(Ok(NativeProtonStatus::default()))
+        }
+        fn install_or_update_proton(
+            &self,
+        ) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+            ready(Ok(NativeProtonStatus::default()))
+        }
+        fn repair_proton(&self) -> BackendFuture<Result<NativeProtonStatus, BackendError>> {
+            ready(Ok(NativeProtonStatus::default()))
+        }
+        fn check_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+            *self
+                .check_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .check_app_update_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
+        fn install_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+            *self
+                .install_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .install_app_update_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
+        fn request_restart_for_update(&self) -> BackendFuture<Result<(), BackendError>> {
+            *self
+                .request_restart_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .request_restart_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
+        fn repair_app_update(&self) -> BackendFuture<Result<AppUpdateStatus, BackendError>> {
+            *self
+                .repair_app_update_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            let res = self
+                .repair_app_update_result
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            ready(res)
+        }
+        fn delete_dolphin_hud(&self) -> BackendFuture<Result<DolphinHudStatus, BackendError>> {
+            *self
+                .delete_dolphin_hud_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            ready(Ok(DolphinHudStatus::default()))
+        }
+        fn delete_xxmi(
+            &self,
+            mode: dolphin_domain::XxmiDeleteMode,
+        ) -> BackendFuture<Result<dolphin_domain::XxmiOverview, BackendError>> {
+            self.delete_xxmi_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(mode);
+            ready(Ok(dolphin_domain::XxmiOverview::default()))
+        }
+        fn delete_xxmi_package(
+            &self,
+            pkg: dolphin_domain::XxmiPackageId,
+            mode: dolphin_domain::XxmiDeleteMode,
+        ) -> BackendFuture<Result<dolphin_domain::XxmiOverview, BackendError>> {
+            self.delete_xxmi_package_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((pkg, mode));
+            ready(Ok(dolphin_domain::XxmiOverview::default()))
+        }
+        fn download_or_update_xxmi_package_with_options(
+            &self,
+            pkg: dolphin_domain::XxmiPackageId,
+            clean_existing_user_data: bool,
+        ) -> BackendFuture<Result<dolphin_domain::XxmiOverview, BackendError>> {
+            self.xxmi_download_options_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push((pkg, clean_existing_user_data));
+            ready(Ok(dolphin_domain::XxmiOverview::default()))
+        }
+        fn subscribe_events(&self) -> async_channel::Receiver<BackendEvent> {
+            async_channel::unbounded().1
+        }
+    }
+
+    fn open_test_panel(
+        cx: &mut App,
+        backend: Arc<dyn LauncherBackend>,
+        prefixes: Vec<PrefixEntryInfo>,
+        installs: Vec<InstallCard>,
+    ) -> (gpui::WindowHandle<SettingsPanel>, Entity<SessionEntity>) {
+        cx.set_global(DesignTokens::default());
+        let library = cx.new(|_| {
+            LibraryEntity(dolphin_app_state::LibraryState {
+                installs,
+                details: HashMap::new(),
+                ..Default::default()
+            })
+        });
+        let session = cx.new(|_| {
+            SessionEntity(dolphin_app_state::SessionState {
+                prefixes,
+                ..Default::default()
+            })
+        });
+        let lib_c = library.clone();
+        let sess_c = session.clone();
+        let win = cx
+            .open_window(WindowOptions::default(), move |_window, cx| {
+                cx.new(|cx| SettingsPanel::new(backend, lib_c, sess_c, cx))
+            })
+            .expect("headless SettingsPanel window opens");
+        (win, session)
+    }
+
+    #[test]
+    fn rail_navigation_switches_categories_and_blocks_entering_empty_prefix_content() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, _) = open_test_panel(cx, backend, Vec::new(), Vec::new());
+                    win.update(cx, |panel, window, cx| {
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                        assert!(!panel.is_capturing_back(cx));
+
+                        for expected in [
+                            SettingsCategory::Downloads,
+                            SettingsCategory::Storage,
+                            SettingsCategory::Proton,
+                            SettingsCategory::LocalGame,
+                            SettingsCategory::DolphinHud,
+                            SettingsCategory::Prefixes,
+                            SettingsCategory::Xxmi,
+                            SettingsCategory::Updates,
+                            SettingsCategory::About,
+                        ] {
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ));
+                            assert_eq!(panel.active_category(), expected);
+                        }
+
+                        // Clamp at bottom of rail
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_category(), SettingsCategory::About);
+
+                        // Step back up to Prefixes (About -> Updates -> Xxmi -> Prefixes)
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_category(), SettingsCategory::Updates);
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_category(), SettingsCategory::Xxmi);
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+
+                        // Empty Prefixes category must stay in Rail when Right or Confirm is pressed
+                        assert!(panel.focus_rows(cx).is_empty());
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                    })
+                    .expect("panel update succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn content_back_returns_to_rail_and_inline_confirm_traps_navigation() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: "/prefixes/genshin".into(),
+            size_bytes: 1_024_000,
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec!["genshin".into()],
+            per_game_sizes: std::collections::HashMap::new(),
+        };
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, _) = open_test_panel(
+                        cx,
+                        backend,
+                        vec![game_pfx],
+                        vec![InstallCard {
+                            id: "genshin".into(),
+                            game_id: "genshin".into(),
+                            display_name: "Genshin Impact".into(),
+                            icon_path: None,
+                            background_image_path: None,
+                            installed_version: "1.0.0".into(),
+                            latest_version: "1.0.0".into(),
+                            sort_order: 0,
+                            is_local_game: false,
+                            has_custom_background: false,
+                            last_played_at: None,
+                        }],
+                    );
+                    win.update(cx, |panel, window, cx| {
+                        // Move to Downloads, enter Content, then Back returns to Rail
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert!(panel.is_capturing_back(cx));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                        assert!(!panel.is_capturing_back(cx));
+
+                        // Navigate to Prefixes, enter Content, trigger inline confirmation
+                        for _ in 0..5 {
+                            panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx,
+                            );
+                        }
+                        assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        // Step from OpenGamePrefix -> DeleteGamePrefix
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert!(panel.has_inline_confirmation());
+                        assert!(panel.is_capturing_back(cx));
+
+                        // Up/Down must be trapped and not leave confirmation or change zone
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Up),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.has_inline_confirmation());
+
+                        // Right switches from Cancel to Confirm, Left switches back to Cancel
+                        assert_eq!(panel.inline_prompt_choice, 0);
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.inline_prompt_choice, 1);
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.inline_prompt_choice, 0);
+
+                        // Back cancels inline confirmation without leaving Content
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert!(!panel.has_inline_confirmation());
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                    })
+                    .expect("panel update succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn prefixes_tab_partitions_game_prefixes_and_legacy_shared_prefix() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: "/prefixes/genshin".into(),
+            size_bytes: 2_048_000,
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec!["genshin".into()],
+            per_game_sizes: std::collections::HashMap::new(),
+        };
+        let legacy_shared = PrefixEntryInfo {
+            name: "SHARED".into(),
+            path: "/prefixes/SHARED".into(),
+            size_bytes: 512_000,
+            is_shared: true,
+            is_legacy: true,
+            used_by_install_ids: vec![],
+            per_game_sizes: std::collections::HashMap::new(),
+        };
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, _) =
+                        open_test_panel(cx, backend, vec![game_pfx, legacy_shared], Vec::new());
+                    win.update(cx, |panel, window, cx| {
+                        for _ in 0..6 {
+                            panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx,
+                            );
+                        }
+                        assert_eq!(panel.active_category(), SettingsCategory::Prefixes);
+                        let rows = panel.focus_rows(cx);
+                        assert_eq!(
+                            rows,
+                            vec![
+                                SettingsRow::OpenGamePrefix("genshin".into()),
+                                SettingsRow::DeleteGamePrefix("genshin".into()),
+                                SettingsRow::OpenLegacyPrefix("SHARED".into()),
+                                SettingsRow::DeleteLegacyPrefix("SHARED".into()),
+                            ]
+                        );
+                    })
+                    .expect("panel update succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn horizontal_controls_step_workers_and_speed_limit_and_persist() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        // Move to Downloads and enter Content
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
+                        let initial_workers = session.read(cx).global_settings.download_workers;
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        let stepped_workers = session.read(cx).global_settings.download_workers;
+                        assert_eq!(
+                            stepped_workers,
+                            step_download_workers(initial_workers, 1)
+                        );
+
+                        // Move down to SpeedLimit and step right (0 -> 5120)
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        assert_eq!(
+                            session.read(cx).global_settings.max_download_speed_kbps,
+                            5_120
+                        );
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches.iter().any(|p| p.download_workers.is_some()),
+                    "expected download_workers patch to be persisted"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.max_download_speed_kbps == Some(5_120)),
+                    "expected speed limit patch 5120 KB/s to be persisted"
+                );
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn all_settings_svg_icons_exist_and_have_no_text_tags() {
+        let mut required_icons = vec![
+            "icons/minus.svg",
+            "icons/plus.svg",
+            "icons/chevron-left.svg",
+            "icons/chevron-right.svg",
+            "icons/refresh.svg",
+            "icons/trash.svg",
+            "icons/folder.svg",
+            "icons/download.svg",
+            "icons/sliders.svg",
+            "icons/cpu.svg",
+            "icons/layers.svg",
+        ];
+        for cat in SettingsCategory::ALL {
+            required_icons.push(cat.icon_path());
+        }
+
+        for path in required_icons {
+            let asset = DolphinAssets::get(path)
+                .unwrap_or_else(|| panic!("missing embedded SVG asset: {path}"));
+            let content = std::str::from_utf8(&asset.data)
+                .unwrap_or_else(|_| panic!("invalid UTF-8 in SVG asset: {path}"));
+            assert!(
+                content.contains("<svg"),
+                "asset {path} must contain <svg element"
+            );
+            assert!(
+                !content.contains("<text") && !content.contains("<tspan"),
+                "asset {path} must be pure vector without <text> or <tspan> tags"
+            );
+        }
+    }
+
+    #[test]
+    fn on_drawer_opened_clears_inline_confirmation_and_resets_to_rail() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: "/prefixes/genshin".into(),
+            size_bytes: 1_024_000,
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec!["genshin".into()],
+            per_game_sizes: std::collections::HashMap::new(),
+        };
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, _) = open_test_panel(cx, backend, vec![game_pfx], Vec::new());
+                    win.update(cx, |panel, window, cx| {
+                        for _ in 0..6 {
+                            panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx,
+                            );
+                        }
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        assert!(panel.has_inline_confirmation());
+                        assert_eq!(panel.inline_prompt_choice, 1);
+
+                        // Simulate closing via mouse/backdrop and reopening the drawer
+                        panel.on_drawer_opened(cx);
+                        assert!(!panel.has_inline_confirmation());
+                        assert_eq!(panel.inline_prompt_choice, 0);
+                        assert!(!panel.is_capturing_back(cx));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                    })
+                    .expect("panel update succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn startup_video_row_in_general_category_toggles_and_persists() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        let rows = panel.focus_rows(cx);
+                        assert_eq!(
+                            rows,
+                            vec![
+                                SettingsRow::GamepadModeUi,
+                                SettingsRow::Language,
+                                SettingsRow::UiScale,
+                                SettingsRow::FontSize,
+                                SettingsRow::UiSoundEffects,
+                                SettingsRow::StartupVideo,
+                                SettingsRow::NavigationGuide,
+                                SettingsRow::BrandLogo,
+                                SettingsRow::AfterLaunch,
+                                SettingsRow::SteamGridDbApiKey,
+                                SettingsRow::SteamGridDbApiHelpLink,
+                            ]
+                        );
+                        assert!(panel.startup_video_toggle.read(cx).checked);
+
+                        // Enter Content -> navigate down to StartupVideo
+                        let startup_idx = rows
+                            .iter()
+                            .position(|r| matches!(r, SettingsRow::StartupVideo))
+                            .expect("StartupVideo row present");
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        for _ in 0..startup_idx {
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ));
+                        }
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::StartupVideo)
+                        );
+
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Confirm,
+                            window,
+                            cx
+                        ));
+                        assert!(!panel.startup_video_toggle.read(cx).checked);
+                        assert!(!session.read(cx).global_settings.startup_video_enabled);
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.startup_video_enabled == Some(false)),
+                    "expected startup_video_enabled: Some(false) patch, got {patches:?}"
+                );
+
+                // Sync back from SessionEntity
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        sess.global_settings.startup_video_enabled = true;
+                        cx.notify();
+                    });
+                });
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(10))
+                    .await;
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        assert!(panel.startup_video_toggle.read(cx).checked);
+                    })
+                    .expect("panel read succeeds");
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn gamepad_settings_launcher_updates_rows_and_action_labels() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        *backend.install_app_update_result.lock().unwrap() = Ok(AppUpdateStatus {
+            managed_install: true,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..Default::default()
+        });
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) =
+                    cx.update(|cx| open_test_panel(cx, backend_c, Vec::new(), Vec::new()));
+                cx.update(|cx| {
+                    session.update(cx, |sess, cx| {
+                        sess.app_update = AppUpdateStatus {
+                            current_version: "1.0.0".into(),
+                            current_commit: "abc1234".into(),
+                            current_channel: "stable".into(),
+                            channel: UpdateChannel::Stable,
+                            latest_version: Some("1.1.0".into()),
+                            update_available: true,
+                            is_channel_switch: false,
+                            managed_install: true,
+                            operation: AppUpdateOperationState::Idle,
+                            ..Default::default()
+                        };
+                        cx.notify();
+                    });
+                });
+
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        // Navigate rail down to Updates (8 steps from General)
+                        for _ in 0..8 {
+                            panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx,
+                            );
+                        }
+                        assert_eq!(panel.active_category(), SettingsCategory::Updates);
+
+                        let rows = panel.focus_rows(cx);
+                        assert_eq!(
+                            rows,
+                            vec![
+                                SettingsRow::UpdateChannel,
+                                SettingsRow::AutoCheckUpdates,
+                                SettingsRow::CheckForUpdates,
+                                SettingsRow::InstallOrRestart,
+                                SettingsRow::RepairLauncher,
+                            ]
+                        );
+
+                        // Verify action labels across states
+                        assert_eq!(
+                            SettingsPanel::app_update_install_label(
+                                &session.read(cx).app_update
+                            ),
+                            "Update & Restart"
+                        );
+                        assert_eq!(
+                            SettingsPanel::app_update_install_label(&AppUpdateStatus {
+                                channel: UpdateChannel::Beta,
+                                update_available: true,
+                                is_channel_switch: true,
+                                managed_install: true,
+                                ..Default::default()
+                            }),
+                            "Switch to Beta & Restart"
+                        );
+                        assert_eq!(
+                            SettingsPanel::app_update_install_label(&AppUpdateStatus {
+                                channel: UpdateChannel::Stable,
+                                update_available: true,
+                                is_channel_switch: true,
+                                managed_install: true,
+                                ..Default::default()
+                            }),
+                            "Switch to Stable & Restart"
+                        );
+                        assert_eq!(
+                            SettingsPanel::app_update_install_label(&AppUpdateStatus {
+                                managed_install: true,
+                                operation: AppUpdateOperationState::ReadyToRestart,
+                                ..Default::default()
+                            }),
+                            "Restart Now"
+                        );
+                        assert!(!SettingsPanel::app_update_install_enabled(
+                            &AppUpdateStatus {
+                                managed_install: false,
+                                update_available: true,
+                                ..Default::default()
+                            }
+                        ));
+
+                        // Enter Content -> UpdateChannel -> Right does NOT switch to disabled Stable (Coming Soon)
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::UpdateChannel)
+                        );
+                        let _ = panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        );
+                        assert_eq!(
+                            session.read(cx).global_settings.update_channel,
+                            UpdateChannel::Beta
+                        );
+
+                        // Down -> AutoCheckUpdates -> Confirm toggles OFF
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::AutoCheckUpdates)
+                        );
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(!session.read(cx).global_settings.auto_check_updates);
+
+                        // Down -> CheckForUpdates -> Confirm triggers check_app_update
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::CheckForUpdates)
+                        );
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+
+                        // Down -> InstallOrRestart -> Confirm triggers install + restart
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::InstallOrRestart)
+                        );
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    !patches
+                        .iter()
+                        .any(|p| p.update_channel == Some(UpdateChannel::Stable)),
+                    "Stable channel is Coming Soon and must not be patched, got {patches:?}"
+                );
+                assert!(
+                    patches.iter().any(|p| p.auto_check_updates == Some(false)),
+                    "expected auto_check_updates: Some(false), got {patches:?}"
+                );
+                assert_eq!(backend.check_app_update_count(), 1);
+                assert_eq!(backend.install_app_update_count(), 1);
+                assert_eq!(backend.request_restart_count(), 1);
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn steamgriddb_api_key_two_stage_edit_save_and_clear_work() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert!(!panel.is_editing_text());
+                        assert_eq!(panel.text_input_focus_handles(cx).len(), 1);
+
+                        // Navigate to SteamGridDbApiKey in General
+                        let key_idx = panel
+                            .focus_rows(cx)
+                            .iter()
+                            .position(|r| matches!(r, SettingsRow::SteamGridDbApiKey))
+                            .expect("SteamGridDbApiKey row present");
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        for _ in 0..key_idx {
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ));
+                        }
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::SteamGridDbApiKey)
+                        );
+
+                        // Confirm enters two-stage text edit mode
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+                        assert!(panel.is_capturing_back(cx));
+
+                        // Back exits text edit mode without leaving Content zone
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert!(!panel.is_editing_text());
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
+                        // Set text with whitespace, save trims and persists
+                        panel.steamgriddb_api_key_input.update(cx, |ti, cx| {
+                            ti.set_text("  sgdb-secret-key  ", cx);
+                        });
+                        panel.save_steamgriddb_api_key(false, cx);
+                        assert_eq!(
+                            session.read(cx).global_settings.steamgriddb_api_key,
+                            "sgdb-secret-key"
+                        );
+
+                        // Clear resets input and persists empty string
+                        panel.save_steamgriddb_api_key(true, cx);
+                        assert_eq!(panel.steamgriddb_api_key_input.read(cx).text(), "");
+                        assert_eq!(session.read(cx).global_settings.steamgriddb_api_key, "");
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.steamgriddb_api_key.as_deref() == Some("sgdb-secret-key")),
+                    "expected saved steamgriddb_api_key patch, got {patches:?}"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.steamgriddb_api_key.as_deref() == Some("")),
+                    "expected cleared steamgriddb_api_key patch, got {patches:?}"
+                );
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn steamgriddb_text_edit_resets_on_category_switch_and_save_clear_exit() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let (win, _session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        // Enter SteamGridDbApiKey two-stage edit mode
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+
+                        // Switching category via select_category resets text_edit immediately
+                        panel.select_category(SettingsCategory::Downloads, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert!(!panel.is_editing_text());
+
+                        // Return to General, re-enter text edit, then step_category resets it too
+                        panel.select_category(SettingsCategory::General, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+
+                        panel.step_category(1, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert!(!panel.is_editing_text());
+
+                        // Return to General, enter text edit, save + exit_text_edit exits cleanly
+                        panel.select_category(SettingsCategory::General, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiKey);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+
+                        panel.steamgriddb_api_key_input.update(cx, |ti, cx| {
+                            ti.set_text("key-123", cx);
+                        });
+                        panel.save_steamgriddb_api_key(false, cx);
+                        assert!(panel.exit_text_edit(window, cx));
+                        assert!(!panel.is_editing_text());
+
+                        // Re-enter text edit, clear + exit_text_edit exits cleanly
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.is_editing_text());
+                        panel.save_steamgriddb_api_key(true, cx);
+                        assert!(panel.exit_text_edit(window, cx));
+                        assert!(!panel.is_editing_text());
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn steamgriddb_help_link_hides_when_key_saved_and_focus_helper_targets_key_row() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx| {
+            cx.spawn(async move |cx| {
+                let (win, _session) =
+                    cx.update(|cx| open_test_panel(cx, backend_c, Vec::new(), Vec::new()));
+                cx.update(|cx| {
+                    win.update(cx, |panel, _window, cx| {
+                        // (a) When API key is empty, focus_rows() includes SteamGridDbApiHelpLink
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert!(
+                            panel
+                                .focus_rows(cx)
+                                .contains(&SettingsRow::SteamGridDbApiHelpLink),
+                            "help link row must be focusable when API key is empty"
+                        );
+
+                        // Focus the help link row, then save a non-empty API key
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::SteamGridDbApiHelpLink);
+                        panel.steamgriddb_api_key_input.update(cx, |ti, cx| {
+                            ti.set_text("sgdb-valid-key", cx);
+                        });
+                        panel.save_steamgriddb_api_key(false, cx);
+
+                        // (b) Help link disappears and focused_row stays valid (not stuck on help link)
+                        let rows_after_save = panel.focus_rows(cx);
+                        assert!(
+                            !rows_after_save.contains(&SettingsRow::SteamGridDbApiHelpLink),
+                            "help link row must hide immediately when API key is saved"
+                        );
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::SteamGridDbApiKey),
+                            "focused_row must fall back safely to SteamGridDbApiKey"
+                        );
+
+                        // (c) Clearing the key restores SteamGridDbApiHelpLink
+                        panel.save_steamgriddb_api_key(true, cx);
+                        assert!(
+                            panel
+                                .focus_rows(cx)
+                                .contains(&SettingsRow::SteamGridDbApiHelpLink),
+                            "help link row must reappear when API key is cleared"
+                        );
+
+                        // (d) focus_steamgriddb_api_key() jumps from another category/rail directly to key row
+                        panel.select_category(SettingsCategory::Downloads, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Downloads);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+
+                        panel.focus_steamgriddb_api_key(cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::General);
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::SteamGridDbApiKey)
+                        );
+                        assert!(panel.pending_scroll_to_focus);
+                    })
+                    .expect("panel update succeeds");
+                });
+
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn parse_changelog_lines_formats_headings_bullets_and_strips_markdown_noise() {
+        let body = "### Added\n- **Aniimo (Global)** support with `7z` extraction\n---\n* Fixed `G:` drive mapping\nPlain note line\n";
+        let lines = parse_changelog_lines(body);
+        assert_eq!(
+            lines,
+            vec![
+                ChangelogLine::Heading("Added".to_string()),
+                ChangelogLine::Bullet("Aniimo (Global) support with 7z extraction".to_string()),
+                ChangelogLine::Bullet("Fixed G: drive mapping".to_string()),
+                ChangelogLine::Text("Plain note line".to_string()),
+            ]
+        );
+        assert_eq!(format_release_date("2026-12-14T08:53:39Z"), "2026-12-14");
+    }
+
+    #[test]
+    fn xxmi_category_rows_gate_enable_and_update_until_downloaded_and_outdated() {
+        assert_eq!(SettingsCategory::ALL.len(), 10);
+        assert!(SettingsCategory::ALL.contains(&SettingsCategory::LocalGame));
+        assert!(SettingsCategory::ALL.contains(&SettingsCategory::DolphinHud));
+        assert!(SettingsCategory::ALL.contains(&SettingsCategory::Xxmi));
+
+        let backend = Arc::new(MockSettingsBackend::new());
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, session) = open_test_panel(cx, backend, Vec::new(), Vec::new());
+
+                    // 1. No packages installed: master toggle OFF, Update disabled, per-game Enable absent (Download shown).
+                    session.update(cx, |s, _| {
+                        s.xxmi = dolphin_domain::XxmiOverview {
+                            enabled: false,
+                            nrmm: dolphin_domain::NrmmState::default(),
+                            checking_updates: false,
+                            last_checked_at: None,
+                            packages: dolphin_domain::XxmiPackageId::ALL
+                                .into_iter()
+                                .map(|id| dolphin_domain::XxmiPackageState {
+                                    id,
+                                    game_id: id.game_id().map(str::to_string),
+                                    display_name: id.display_name().to_string(),
+                                    short_code: id.short_code().to_string(),
+                                    repo: id.repo().to_string(),
+                                    installed: false,
+                                    installed_version: None,
+                                    latest_version: None,
+                                    update_available: false,
+                                    enabled: false,
+                                    busy: false,
+                                    error: None,
+                                    has_existing_user_data: false,
+                                })
+                                .collect(),
+                        };
+                    });
+
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::Xxmi, cx);
+                        assert_eq!(panel.active_category(), SettingsCategory::Xxmi);
+                        let rows = panel.focus_rows(cx);
+                        assert!(rows.contains(&SettingsRow::XxmiMasterToggle));
+                        assert!(rows.contains(&SettingsRow::XxmiCheckUpdates));
+                        assert!(
+                            !rows.contains(&SettingsRow::XxmiUpdatePackage(
+                                dolphin_domain::XxmiPackageId::Libs
+                            )),
+                            "Update Libs must be disabled when update_available == false"
+                        );
+                        assert!(rows.contains(&SettingsRow::XxmiDownloadPackage(
+                            dolphin_domain::XxmiPackageId::Wwmi
+                        )));
+                        assert!(
+                            !rows.contains(&SettingsRow::XxmiGameToggle(
+                                dolphin_domain::XxmiPackageId::Wwmi
+                            )),
+                            "Per-game Enable must not be focusable before download"
+                        );
+
+                        // Navigate right into Content and step down through rows
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        ));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx,
+                        ));
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            window,
+                            cx,
+                        ));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Rail);
+                    })
+                    .expect("panel update 1");
+
+                    // 2. Installed with update_available == false vs true
+                    session.update(cx, |s, _| {
+                        for pkg in &mut s.xxmi.packages {
+                            if pkg.id == dolphin_domain::XxmiPackageId::Libs {
+                                pkg.installed = true;
+                                pkg.installed_version = Some("1.4.6".into());
+                            }
+                            if pkg.id == dolphin_domain::XxmiPackageId::Wwmi {
+                                pkg.installed = true;
+                                pkg.installed_version = Some("1.2.2".into());
+                                pkg.update_available = false;
+                            }
+                        }
+                    });
+                    win.update(cx, |panel, _window, cx| {
+                        let rows = panel.focus_rows(cx);
+                        assert!(rows.contains(&SettingsRow::XxmiGameToggle(
+                            dolphin_domain::XxmiPackageId::Wwmi
+                        )));
+                        assert!(rows.contains(&SettingsRow::XxmiOpenModsDir(
+                            dolphin_domain::XxmiPackageId::Wwmi
+                        )));
+                        assert!(
+                            !rows.contains(&SettingsRow::XxmiUpdatePackage(
+                                dolphin_domain::XxmiPackageId::Wwmi
+                            )),
+                            "Update must stay disabled when update_available == false"
+                        );
+                    })
+                    .expect("panel update 2");
+
+                    session.update(cx, |s, _| {
+                        if let Some(wwmi) = s
+                            .xxmi
+                            .packages
+                            .iter_mut()
+                            .find(|p| p.id == dolphin_domain::XxmiPackageId::Wwmi)
+                        {
+                            wwmi.latest_version = Some("1.3.0".into());
+                            wwmi.update_available = true;
+                        }
+                    });
+                    win.update(cx, |panel, _window, cx| {
+                        let rows = panel.focus_rows(cx);
+                        assert!(
+                            rows.contains(&SettingsRow::XxmiUpdatePackage(
+                                dolphin_domain::XxmiPackageId::Wwmi
+                            )),
+                            "Update must become enabled/focusable when update_available == true"
+                        );
+                    })
+                    .expect("panel update 3");
+
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn hud_category_exposes_delete_row_when_installed_or_corrupted_and_confirms_delete() {
+        let mock = Arc::new(MockSettingsBackend::new());
+        let mock_check = mock.clone();
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
+
+                    // NotInstalled -> no HudDelete
+                    win.update(cx, |panel, _window, cx| {
+                        panel.select_category(SettingsCategory::DolphinHud, cx);
+                        assert!(!panel.focus_rows(cx).contains(&SettingsRow::HudDelete));
+                    })
+                    .unwrap();
+
+                    // Corrupted -> HudDelete visible
+                    session.update(cx, |s, _| {
+                        s.dolphin_hud.installed = false;
+                        s.dolphin_hud.health = DolphinHudHealth::Corrupted;
+                    });
+                    win.update(cx, |panel, _window, cx| {
+                        assert!(panel.focus_rows(cx).contains(&SettingsRow::HudDelete));
+                    })
+                    .unwrap();
+
+                    // Running -> HudDelete hidden
+                    session.update(cx, |s, _| {
+                        s.running_state = RunningState::Running;
+                    });
+                    win.update(cx, |panel, _window, cx| {
+                        assert!(!panel.focus_rows(cx).contains(&SettingsRow::HudDelete));
+                    })
+                    .unwrap();
+
+                    // Healthy + Idle -> activate HudDelete -> Right -> Confirm -> backend called
+                    session.update(cx, |s, _| {
+                        s.running_state = RunningState::Idle;
+                        s.dolphin_hud.installed = true;
+                        s.dolphin_hud.health = DolphinHudHealth::Healthy;
+                    });
+                    win.update(cx, |panel, window, cx| {
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::HudDelete);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert!(panel.state.confirm_delete_hud());
+                        assert_eq!(panel.inline_prompt_choice, 0);
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        assert_eq!(panel.inline_prompt_choice, 1);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert!(!panel.state.confirm_delete_hud());
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(mock_check.delete_dolphin_hud_count(), 1);
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn xxmi_category_two_step_delete_flow_and_preserved_only_mode() {
+        let mock = Arc::new(MockSettingsBackend::new());
+        let mock_check = mock.clone();
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
+
+                    // 1. Runtime installed -> 3 choices in ChooseMode
+                    session.update(cx, |s, _| {
+                        s.xxmi = dolphin_domain::XxmiOverview {
+                            enabled: true,
+                            nrmm: dolphin_domain::NrmmState::default(),
+                            checking_updates: false,
+                            last_checked_at: None,
+                            packages: dolphin_domain::XxmiPackageId::ALL
+                                .into_iter()
+                                .map(|id| dolphin_domain::XxmiPackageState {
+                                    id,
+                                    game_id: id.game_id().map(str::to_string),
+                                    display_name: id.display_name().to_string(),
+                                    short_code: id.short_code().to_string(),
+                                    repo: id.repo().to_string(),
+                                    installed: id == dolphin_domain::XxmiPackageId::Libs
+                                        || id == dolphin_domain::XxmiPackageId::Gimi,
+                                    installed_version: Some("1.0.0".into()),
+                                    latest_version: None,
+                                    update_available: false,
+                                    enabled: false,
+                                    busy: false,
+                                    error: None,
+                                    has_existing_user_data: id
+                                        == dolphin_domain::XxmiPackageId::Gimi,
+                                })
+                                .collect(),
+                        };
+                    });
+
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::Xxmi, cx);
+                        assert!(panel.focus_rows(cx).contains(&SettingsRow::XxmiDelete));
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::XxmiDelete);
+
+                        // Open Step 1 (ChooseMode)
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(
+                            panel.state.xxmi_delete_prompt(),
+                            Some(dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::ChooseMode)
+                        );
+                        assert_eq!(panel.inline_prompt_choice, 0);
+
+                        // Right -> choice 1 (Delete XXMI Only) -> Confirm -> Step 2 Confirm(RuntimeOnly)
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(
+                            panel.state.xxmi_delete_prompt(),
+                            Some(dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::Confirm(
+                                dolphin_domain::XxmiDeleteMode::RuntimeOnly
+                            ))
+                        );
+
+                        // Back -> returns to Step 1 (ChooseMode)
+                        panel.handle_gamepad_command(GamepadCommand::Back, window, cx);
+                        assert_eq!(
+                            panel.state.xxmi_delete_prompt(),
+                            Some(dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::ChooseMode)
+                        );
+
+                        // Right x2 -> choice 2 (Clean Remove) -> Confirm -> Step 2 Confirm(CleanRemove)
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(
+                            panel.state.xxmi_delete_prompt(),
+                            Some(dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::Confirm(
+                                dolphin_domain::XxmiDeleteMode::CleanRemove
+                            ))
+                        );
+
+                        // Right -> Confirm -> triggers delete_xxmi(CleanRemove)
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(panel.state.xxmi_delete_prompt(), None);
+                    })
+                    .unwrap();
+
+                    // 2. Preserved-only mode (no runtime installed, GIMI has existing user data)
+                    session.update(cx, |s, _| {
+                        for pkg in &mut s.xxmi.packages {
+                            pkg.installed = false;
+                            pkg.has_existing_user_data =
+                                pkg.id == dolphin_domain::XxmiPackageId::Gimi;
+                        }
+                        s.xxmi.nrmm.installed = false;
+                    });
+                    win.update(cx, |panel, window, cx| {
+                        assert!(panel.focus_rows(cx).contains(&SettingsRow::XxmiDelete));
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::XxmiDelete);
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        // Only 2 choices (Cancel=0, Clean Remove=1)
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(
+                            panel.state.xxmi_delete_prompt(),
+                            Some(dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::Confirm(
+                                dolphin_domain::XxmiDeleteMode::CleanRemove
+                            ))
+                        );
+                        // Step category clears active prompt
+                        panel.step_category(-1, cx);
+                        assert!(!panel.has_inline_confirmation());
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(
+                        mock_check.recorded_delete_xxmi(),
+                        vec![dolphin_domain::XxmiDeleteMode::CleanRemove]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn xxmi_download_with_existing_user_data_prompts_keep_or_clean() {
+        let mock = Arc::new(MockSettingsBackend::new());
+        let mock_check = mock.clone();
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
+                    session.update(cx, |s, _| {
+                        s.xxmi = dolphin_domain::XxmiOverview {
+                            enabled: false,
+                            nrmm: dolphin_domain::NrmmState::default(),
+                            checking_updates: false,
+                            last_checked_at: None,
+                            packages: dolphin_domain::XxmiPackageId::ALL
+                                .into_iter()
+                                .map(|id| dolphin_domain::XxmiPackageState {
+                                    id,
+                                    game_id: id.game_id().map(str::to_string),
+                                    display_name: id.display_name().to_string(),
+                                    short_code: id.short_code().to_string(),
+                                    repo: id.repo().to_string(),
+                                    installed: false,
+                                    installed_version: None,
+                                    latest_version: None,
+                                    update_available: false,
+                                    enabled: false,
+                                    busy: false,
+                                    error: None,
+                                    has_existing_user_data: id
+                                        == dolphin_domain::XxmiPackageId::Gimi,
+                                })
+                                .collect(),
+                        };
+                    });
+
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::Xxmi, cx);
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::XxmiDownloadPackage(
+                            dolphin_domain::XxmiPackageId::Gimi,
+                        ));
+
+                        // Activate Download -> opens reinstall prompt, does NOT download yet
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(
+                            panel.state.xxmi_reinstall_prompt(),
+                            Some(dolphin_domain::XxmiPackageId::Gimi)
+                        );
+                        assert_eq!(panel.inline_prompt_choice, 0);
+
+                        // Choice 1 -> Use Existing Data (clean = false)
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        assert_eq!(panel.state.xxmi_reinstall_prompt(), None);
+
+                        // Re-open -> Choice 2 -> Clean Install (clean = true)
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx,
+                        );
+                        panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx);
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(
+                        mock_check.recorded_xxmi_downloads(),
+                        vec![
+                            (dolphin_domain::XxmiPackageId::Gimi, false),
+                            (dolphin_domain::XxmiPackageId::Gimi, true),
+                        ]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn size_badge_renders_only_when_download_size_known() {
+        let t = DesignTokens::default();
+        assert!(render_download_size_badge(None, &t).is_none());
+        assert!(render_download_size_badge(Some(0), &t).is_none());
+        assert!(render_download_size_badge(Some(1_150_000), &t).is_some());
+
+        assert_eq!(download_size_badge_label(None), None);
+        assert_eq!(download_size_badge_label(Some(0)), None);
+        assert_eq!(
+            download_size_badge_label(Some(1_150_000)).as_deref(),
+            Some("1.1 MB")
+        );
+        assert_eq!(
+            download_size_badge_label(Some(412 * 1024 * 1024)).as_deref(),
+            Some("412.0 MB")
+        );
+
+        let backend = Arc::new(MockSettingsBackend::new());
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, session) = open_test_panel(cx, backend, Vec::new(), Vec::new());
+                    session.update(cx, |s, _| {
+                        s.native_proton.latest_download_size_bytes = Some(412 * 1024 * 1024);
+                        s.dolphin_hud.latest_download_size_bytes = Some(1_150_000);
+                        s.app_update.latest_download_size_bytes = Some(0);
+                    });
+                    win.update(cx, |panel, _window, cx| {
+                        let t = *cx.tokens();
+                        let _proton_items = panel.render_proton_category(&t, cx);
+                        let _hud_items = panel.render_dolphin_hud_category(&t, cx);
+                        let _update_items = panel.render_updates_category(&t, cx);
+                    })
+                    .unwrap();
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn updates_tab_exposes_repair_launcher_row_when_managed_and_triggers_backend() {
+        assert!(!SettingsPanel::app_update_show_repair(&AppUpdateStatus {
+            managed_install: false,
+            operation: AppUpdateOperationState::Idle,
+            ..Default::default()
+        }));
+        assert!(SettingsPanel::app_update_show_repair(&AppUpdateStatus {
+            managed_install: true,
+            update_available: false,
+            operation: AppUpdateOperationState::Idle,
+            ..Default::default()
+        }));
+        assert!(SettingsPanel::app_update_show_repair(&AppUpdateStatus {
+            managed_install: true,
+            operation: AppUpdateOperationState::Failed("checksum mismatch".into()),
+            ..Default::default()
+        }));
+        assert!(!SettingsPanel::app_update_show_repair(&AppUpdateStatus {
+            managed_install: true,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..Default::default()
+        }));
+        assert!(!SettingsPanel::app_update_show_repair(&AppUpdateStatus {
+            managed_install: true,
+            operation: AppUpdateOperationState::Downloading {
+                bytes_downloaded: 10,
+                total_bytes: 100,
+                speed_bps: 10,
+            },
+            ..Default::default()
+        }));
+
+        let backend = Arc::new(MockSettingsBackend::new());
+        *backend.repair_app_update_result.lock().unwrap() = Ok(AppUpdateStatus {
+            managed_install: true,
+            update_available: false,
+            operation: AppUpdateOperationState::ReadyToRestart,
+            ..Default::default()
+        });
+        let backend_c = Arc::clone(&backend);
+
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) =
+                    cx.update(|cx| open_test_panel(cx, backend_c, Vec::new(), Vec::new()));
+                cx.update(|cx| {
+                    session.update(cx, |sess, _| {
+                        sess.app_update = AppUpdateStatus {
+                            managed_install: true,
+                            update_available: false,
+                            operation: AppUpdateOperationState::Idle,
+                            ..Default::default()
+                        };
+                    });
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::Updates, cx);
+                        assert!(panel.focus_rows(cx).contains(&SettingsRow::RepairLauncher));
+
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::RepairLauncher);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                cx.update(|cx| {
+                    assert_eq!(backend.repair_app_update_count(), 1);
+                    assert_eq!(
+                        session.read(cx).app_update.operation,
+                        AppUpdateOperationState::ReadyToRestart
+                    );
+                    win.update(cx, |panel, _window, cx| {
+                        assert!(!panel.focus_rows(cx).contains(&SettingsRow::RepairLauncher));
+                    })
+                    .unwrap();
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn prefixes_tab_exposes_open_folder_rows_and_opens_resolved_dirs() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "dolphin-settings-prefix-open-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let game_dir = tmp_dir.join("genshin");
+        let legacy_dir = tmp_dir.join("SHARED");
+        std::fs::create_dir_all(&game_dir).unwrap();
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+
+        let game_path = game_dir.to_string_lossy().to_string();
+        let legacy_path = legacy_dir.to_string_lossy().to_string();
+
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: game_path.clone(),
+            size_bytes: 2_048_000,
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec!["genshin".into()],
+            per_game_sizes: std::collections::HashMap::new(),
+        };
+        let legacy = PrefixEntryInfo {
+            name: "SHARED".into(),
+            path: legacy_path.clone(),
+            size_bytes: 512_000,
+            is_shared: true,
+            is_legacy: true,
+            used_by_install_ids: vec![],
+            per_game_sizes: std::collections::HashMap::new(),
+        };
+
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, _) = cx.update(|cx| {
+                    open_test_panel(
+                        cx,
+                        backend_c,
+                        vec![game_pfx, legacy],
+                        vec![InstallCard {
+                            id: "genshin".into(),
+                            game_id: "genshin".into(),
+                            display_name: "Genshin Impact".into(),
+                            icon_path: None,
+                            background_image_path: None,
+                            installed_version: "1.0.0".into(),
+                            latest_version: "1.0.0".into(),
+                            sort_order: 0,
+                            is_local_game: false,
+                            has_custom_background: false,
+                            last_played_at: None,
+                        }],
+                    )
+                });
+                cx.update(|cx| {
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::Prefixes, cx);
+                        assert_eq!(
+                            panel.focus_rows(cx),
+                            vec![
+                                SettingsRow::OpenGamePrefix("genshin".into()),
+                                SettingsRow::DeleteGamePrefix("genshin".into()),
+                                SettingsRow::OpenLegacyPrefix("SHARED".into()),
+                                SettingsRow::DeleteLegacyPrefix("SHARED".into()),
+                            ]
+                        );
+
+                        panel.active_zone = SettingsFocusZone::Content;
+                        for row in [
+                            SettingsRow::OpenGamePrefix("genshin".into()),
+                            SettingsRow::OpenLegacyPrefix("SHARED".into()),
+                        ] {
+                            panel.focused_row = Some(row);
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Confirm,
+                                window,
+                                cx
+                            ));
+                        }
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let opened = backend.recorded_open_external();
+                assert_eq!(
+                    opened,
+                    vec![
+                        ExternalTarget::OpenDir(game_path),
+                        ExternalTarget::OpenDir(legacy_path),
+                    ]
+                );
+
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn xxmi_per_game_delete_two_step_prompt_invokes_delete_xxmi_package() {
+        let mock = Arc::new(MockSettingsBackend::new());
+        let mock_check = mock.clone();
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, session) = open_test_panel(cx, mock, Vec::new(), Vec::new());
+                    session.update(cx, |s, _| {
+                        s.xxmi = dolphin_domain::XxmiOverview {
+                            enabled: true,
+                            nrmm: dolphin_domain::NrmmState::default(),
+                            checking_updates: false,
+                            last_checked_at: None,
+                            packages: dolphin_domain::XxmiPackageId::ALL
+                                .into_iter()
+                                .map(|id| dolphin_domain::XxmiPackageState {
+                                    id,
+                                    game_id: id.game_id().map(str::to_string),
+                                    display_name: id.display_name().to_string(),
+                                    short_code: id.short_code().to_string(),
+                                    repo: id.repo().to_string(),
+                                    installed: id == dolphin_domain::XxmiPackageId::Libs
+                                        || id == dolphin_domain::XxmiPackageId::Gimi,
+                                    installed_version: (id == dolphin_domain::XxmiPackageId::Libs
+                                        || id == dolphin_domain::XxmiPackageId::Gimi)
+                                        .then(|| "1.0.0".into()),
+                                    latest_version: None,
+                                    update_available: false,
+                                    enabled: false,
+                                    busy: false,
+                                    error: None,
+                                    has_existing_user_data: id
+                                        == dolphin_domain::XxmiPackageId::Gimi
+                                        || id == dolphin_domain::XxmiPackageId::Srmi,
+                                })
+                                .collect(),
+                        };
+                    });
+
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::Xxmi, cx);
+                        let rows = panel.focus_rows(cx);
+                        assert!(rows.contains(&SettingsRow::XxmiDeletePackage(
+                            dolphin_domain::XxmiPackageId::Gimi
+                        )));
+                        assert!(rows.contains(&SettingsRow::XxmiDeletePackage(
+                            dolphin_domain::XxmiPackageId::Srmi
+                        )));
+                        assert!(!rows.contains(&SettingsRow::XxmiDeletePackage(
+                            dolphin_domain::XxmiPackageId::Zzmi
+                        )));
+
+                        // 1. Installed package (GIMI) -> ChooseMode -> Confirm(RuntimeOnly) -> Back -> CleanRemove -> execute
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::XxmiDeletePackage(
+                            dolphin_domain::XxmiPackageId::Gimi,
+                        ));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(
+                            panel.state.xxmi_package_delete_prompt(),
+                            Some((
+                                dolphin_domain::XxmiPackageId::Gimi,
+                                dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::ChooseMode
+                            ))
+                        );
+                        assert_eq!(panel.inline_prompt_choice, 0);
+
+                        // Right -> Delete GIMI Only (choice 1) -> Confirm
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(
+                            panel.state.xxmi_package_delete_prompt(),
+                            Some((
+                                dolphin_domain::XxmiPackageId::Gimi,
+                                dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::Confirm(
+                                    dolphin_domain::XxmiDeleteMode::RuntimeOnly
+                                )
+                            ))
+                        );
+                        assert_eq!(panel.inline_prompt_choice, 0);
+
+                        // Back -> returns to ChooseMode
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert_eq!(
+                            panel.state.xxmi_package_delete_prompt(),
+                            Some((
+                                dolphin_domain::XxmiPackageId::Gimi,
+                                dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::ChooseMode
+                            ))
+                        );
+
+                        // Right x2 -> Clean Remove GIMI -> Confirm -> Right -> Confirm
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(panel.state.xxmi_package_delete_prompt(), None);
+
+                        // 2. Uninstalled package with old data (SRMI) -> direct Confirm(CleanRemove)
+                        panel.focused_row = Some(SettingsRow::XxmiDeletePackage(
+                            dolphin_domain::XxmiPackageId::Srmi,
+                        ));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(
+                            panel.state.xxmi_package_delete_prompt(),
+                            Some((
+                                dolphin_domain::XxmiPackageId::Srmi,
+                                dolphin_ui_controllers::launcher_settings::XxmiDeletePrompt::Confirm(
+                                    dolphin_domain::XxmiDeleteMode::CleanRemove
+                                )
+                            ))
+                        );
+                        assert_eq!(panel.inline_prompt_choice, 0);
+
+                        // Back closes prompt directly (not ChooseMode) because SRMI is not installed
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Back, window, cx));
+                        assert_eq!(panel.state.xxmi_package_delete_prompt(), None);
+
+                        // Re-open -> Right -> Confirm executes CleanRemove for SRMI
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert_eq!(panel.state.xxmi_package_delete_prompt(), None);
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(
+                        mock_check.recorded_delete_xxmi_packages(),
+                        vec![
+                            (
+                                dolphin_domain::XxmiPackageId::Gimi,
+                                dolphin_domain::XxmiDeleteMode::CleanRemove
+                            ),
+                            (
+                                dolphin_domain::XxmiPackageId::Srmi,
+                                dolphin_domain::XxmiDeleteMode::CleanRemove
+                            ),
+                        ]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn about_tab_includes_dolphin_hud_link_and_system_info() {
+        let report_with_hud = format_system_info_for_bug_report(
+            "0.14.0",
+            "abc1234",
+            Some("10.0-1"),
+            Some("0.9.2"),
+        );
+        assert!(report_with_hud.contains("Dolphin Launcher: v0.14.0 (abc1234)"));
+        assert!(report_with_hud.contains("Dolphin Proton: 10.0-1"));
+        assert!(report_with_hud.contains("Dolphin HUD: 0.9.2"));
+
+        let report_without_hud =
+            format_system_info_for_bug_report("0.14.0", "", None, None);
+        assert!(report_without_hud.contains("Dolphin HUD: Not installed"));
+
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                cx.update(|cx| {
+                    let (win, _) = open_test_panel(cx, backend_c, Vec::new(), Vec::new());
+                    win.update(cx, |panel, window, cx| {
+                        panel.select_category(SettingsCategory::About, cx);
+                        let rows = panel.focus_rows(cx);
+                        let proton_idx = rows
+                            .iter()
+                            .position(|r| *r == SettingsRow::AboutDolphinProton)
+                            .expect("AboutDolphinProton present");
+                        let hud_idx = rows
+                            .iter()
+                            .position(|r| *r == SettingsRow::AboutDolphinHud)
+                            .expect("AboutDolphinHud present");
+                        assert_eq!(hud_idx, proton_idx + 1);
+
+                        panel.active_zone = SettingsFocusZone::Content;
+                        panel.focused_row = Some(SettingsRow::AboutDolphinHud);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                    })
+                    .unwrap();
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+                cx.update(|cx| {
+                    assert_eq!(
+                        backend.recorded_open_external(),
+                        vec![ExternalTarget::Url(ABOUT_HUD_REPO_URL.to_string())]
+                    );
+                    cx.quit();
+                });
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn language_dropdown_captures_back_and_blocks_rail_escape_when_open() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    let dd_entity = win
+                        .update(cx, |panel, window, cx| {
+                            let lang_idx = panel
+                                .focus_rows(cx)
+                                .iter()
+                                .position(|r| matches!(r, SettingsRow::Language))
+                                .expect("Language row present");
+
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        for _ in 0..lang_idx {
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ));
+                        }
+                        assert_eq!(
+                            panel.focused_row.as_ref(),
+                            Some(&SettingsRow::Language)
+                        );
+
+                        // Confirm opens Language dropdown and captures Back
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.language_dropdown().read(cx).is_open());
+                        assert!(panel.is_capturing_back(cx));
+
+                        // Left/Right are absorbed while dropdown is open (never escape to Rail)
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Left),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.language_dropdown().read(cx).is_open());
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Right),
+                            window,
+                            cx
+                        ));
+                        assert!(panel.language_dropdown().read(cx).is_open());
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
+                        // Down highlights Bahasa Indonesia (index 1); Confirm applies & closes
+                        assert!(panel.handle_gamepad_command(
+                            GamepadCommand::Navigate(Direction::Down),
+                            window,
+                            cx
+                        ));
+                        assert_eq!(panel.language_dropdown().read(cx).highlighted_index, 1);
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(!panel.language_dropdown().read(cx).is_open());
+                        assert_eq!(session.read(cx).global_settings.locale, "id_ID");
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
+                        // Re-open, then dismiss_back_capture closes dropdown without jumping to Rail
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.language_dropdown().read(cx).is_open());
+                        assert!(panel.dismiss_back_capture(cx));
+                        assert!(!panel.language_dropdown().read(cx).is_open());
+                        assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
+
+                        // Re-open, then switching category closes dropdown cleanly
+                        assert!(panel.handle_gamepad_command(GamepadCommand::Confirm, window, cx));
+                        assert!(panel.language_dropdown().read(cx).is_open());
+                        panel.select_category(SettingsCategory::Downloads, cx);
+                        assert!(!panel.language_dropdown().read(cx).is_open());
+                        panel.select_category(SettingsCategory::General, cx);
+                        panel.language_dropdown().clone()
+                    })
+                    .expect("panel update succeeds");
+
+                    // Direct SelectDropdown on_select (mouse click / Enter) outside panel
+                    // update must update locale without re-entrant SelectDropdown panic.
+                    cx.update_window(win.into(), |_, window, cx| {
+                        dd_entity.update(cx, |dd, cx| {
+                            dd.open_menu(cx);
+                            dd.highlighted_index = 0; // English
+                            assert_eq!(
+                                dd.confirm_highlighted(window, cx),
+                                Some(AppLocale::EnUs)
+                            );
+                        });
+                    })
+                    .expect("window update succeeds");
+                    assert!(!dd_entity.read(cx).is_open());
+                    assert_eq!(session.read(cx).global_settings.locale, "en_US");
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.locale.as_deref() == Some("id_ID")),
+                    "expected locale: Some(\"id_ID\") patch, got {patches:?}"
+                );
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }
+
+    #[test]
+    fn ui_scale_and_font_size_rows_step_horizontally_and_emit_patches() {
+        let backend = Arc::new(MockSettingsBackend::new());
+        let backend_c = Arc::clone(&backend);
+        gpui_platform::headless().run(move |cx: &mut App| {
+            cx.spawn(async move |cx| {
+                let (win, session) = cx.update(|cx| {
+                    open_test_panel(cx, backend_c, Vec::new(), Vec::new())
+                });
+                cx.update(|cx| {
+                    let (ui_slider, font_slider) = win
+                        .update(cx, |panel, window, cx| {
+                            let scale_idx = panel
+                                .focus_rows(cx)
+                                .iter()
+                                .position(|r| matches!(r, SettingsRow::UiScale))
+                                .expect("UiScale row present");
+
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Right),
+                                window,
+                                cx
+                            ));
+                            for _ in 0..scale_idx {
+                                assert!(panel.handle_gamepad_command(
+                                    GamepadCommand::Navigate(Direction::Down),
+                                    window,
+                                    cx
+                                ));
+                            }
+                            assert_eq!(panel.focused_row.as_ref(), Some(&SettingsRow::UiScale));
+                            assert_eq!(session.read(cx).global_settings.ui_scale, UiScale::DEFAULT);
+
+                            // Step Right: 100% -> 105%
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Right),
+                                window,
+                                cx
+                            ));
+                            assert_eq!(
+                                session.read(cx).global_settings.ui_scale,
+                                UiScale::from_percent(105)
+                            );
+                            assert_eq!(panel.ui_scale_slider.read(cx).value(), 105);
+
+                            // Step Left twice: 105% -> 100% -> 95%
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Left),
+                                window,
+                                cx
+                            ));
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Left),
+                                window,
+                                cx
+                            ));
+                            assert_eq!(
+                                session.read(cx).global_settings.ui_scale,
+                                UiScale::from_percent(95)
+                            );
+
+                            // Confirm resets UI Scale to 100%
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Confirm,
+                                window,
+                                cx
+                            ));
+                            assert_eq!(session.read(cx).global_settings.ui_scale, UiScale::DEFAULT);
+
+                            // Move down to FontSize and step Right: 100% -> 105%, then Left -> 100%
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Down),
+                                window,
+                                cx
+                            ));
+                            assert_eq!(panel.focused_row.as_ref(), Some(&SettingsRow::FontSize));
+                            assert_eq!(
+                                session.read(cx).global_settings.font_size,
+                                FontSize::DEFAULT
+                            );
+
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Right),
+                                window,
+                                cx
+                            ));
+                            assert_eq!(
+                                session.read(cx).global_settings.font_size,
+                                FontSize::from_percent(105)
+                            );
+
+                            assert!(panel.handle_gamepad_command(
+                                GamepadCommand::Navigate(Direction::Left),
+                                window,
+                                cx
+                            ));
+                            assert_eq!(
+                                session.read(cx).global_settings.font_size,
+                                FontSize::DEFAULT
+                            );
+                            (panel.ui_scale_slider.clone(), panel.font_size_slider.clone())
+                        })
+                        .expect("panel update succeeds");
+
+                    // Direct slider mouse step_by must update session without re-entrant panic
+                    ui_slider.update(cx, |s, cx| s.step_by(4, cx)); // 100% -> 120%
+                    assert_eq!(
+                        session.read(cx).global_settings.ui_scale,
+                        UiScale::from_percent(120)
+                    );
+                    font_slider.update(cx, |s, cx| s.step_by(-2, cx)); // 100% -> 90%
+                    assert_eq!(
+                        session.read(cx).global_settings.font_size,
+                        FontSize::from_percent(90)
+                    );
+                });
+
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(20))
+                    .await;
+
+                let patches = backend.recorded_patches();
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.ui_scale == Some(UiScale::from_percent(105))),
+                    "expected ui_scale: 105% patch, got {patches:?}"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.ui_scale == Some(UiScale::from_percent(95))),
+                    "expected ui_scale: 95% patch, got {patches:?}"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.ui_scale == Some(UiScale::from_percent(120))),
+                    "expected ui_scale: 120% patch, got {patches:?}"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.font_size == Some(FontSize::from_percent(105))),
+                    "expected font_size: 105% patch, got {patches:?}"
+                );
+                assert!(
+                    patches
+                        .iter()
+                        .any(|p| p.font_size == Some(FontSize::from_percent(90))),
+                    "expected font_size: 90% patch, got {patches:?}"
+                );
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        });
+    }

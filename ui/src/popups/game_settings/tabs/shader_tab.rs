@@ -4,7 +4,7 @@ use dolphin_components::button::{Button, ButtonSize, ButtonTone};
 use dolphin_components::tokens::DesignTokens;
 use dolphin_components::LocaleExt;
 use dolphin_domain::RunningState;
-use dolphin_game_settings_ctrl::format_shader_cache_size_mb;
+use dolphin_ui_controllers::game_settings::format_shader_cache_size_mb;
 
 use super::super::super::focusable_button;
 use super::super::{GameSettingsModal, SettingsFocusTarget};

@@ -11,6 +11,8 @@ path = "src/lib.rs"
 [dependencies]
 dolphin-domain = { workspace = true }
 chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

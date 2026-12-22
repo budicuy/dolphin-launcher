@@ -10,12 +10,12 @@ use dolphin_components::toggle_switch::ToggleSwitch;
 use dolphin_components::tokens::{DesignTokens, ThemeExt};
 use dolphin_components::{ActiveLocale, LocaleExt};
 use dolphin_domain::{DiskSpaceEstimate, GamePreflightInfo};
-pub use dolphin_download_wizard::import_rules;
-use dolphin_download_wizard::{
+pub use dolphin_ui_controllers::download_wizard::import_rules;
+use dolphin_ui_controllers::download_wizard::{
     compute_disk_estimate_from_preflight, default_disk_estimate, default_install_path,
     effective_download_bytes, effective_required_bytes,
     import_rules::{ImportFormState, build_modal_submit_request, should_reveal_exe_override_on_error},
-    resolve_default_prefix_path, toggle_optional_package_in_set,
+    toggle_optional_package_in_set,
 };
 use dolphin_gamepad::{Direction, GamepadCommand};
 use dolphin_ui_sfx::UiSfxKind;
@@ -239,7 +239,7 @@ impl DownloadGameModal {
         &mut self,
         game_id: String,
         default_install_dir: &str,
-        default_prefix_dir: &str,
+        _default_prefix_dir: &str,
         cx: &mut Context<Self>,
     ) {
         self.game_id = game_id.clone();
@@ -251,14 +251,14 @@ impl DownloadGameModal {
         let install_path = default_install_path(&game_id, default_install_dir);
         self.auto_default_install_dir = install_path.clone();
 
-        let prefix_path = resolve_default_prefix_path(default_prefix_dir);
-
         self.install_dir_input.update(cx, |pi, cx| {
             pi.set_path(install_path, cx);
         });
 
         self.prefix_dir_input.update(cx, |pi, cx| {
-            pi.set_path(prefix_path, cx);
+            // Keep blank by default so backend uses the isolated per-game default prefix
+            // instead of submitting the legacy `SHARED` path.
+            pi.set_path("", cx);
         });
 
         self.executable_path_input.update(cx, |pi, cx| {

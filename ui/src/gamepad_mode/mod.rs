@@ -29,7 +29,7 @@ use dolphin_domain::{
     QueueCommand, RunningState,
 };
 use dolphin_gamepad::{Direction, GamepadCommand, InputMode};
-use dolphin_gamepad_ui_ctrl::{
+use dolphin_ui_controllers::gamepad_ui::{
     CardMorphPhase, GamepadDetailTab, GamepadSurface, GamepadUiController, GamepadUiEffect,
 };
 use dolphin_home_stage::{
@@ -1707,9 +1707,14 @@ impl GamepadShell {
                             && let Some(safe_url) = validate_official_link_url(raw_url)
                         {
                             self.play_sfx(Some(UiSfxKind::Confirm));
-                            let _ = std::process::Command::new("xdg-open")
-                                .arg(safe_url)
-                                .spawn();
+                            let backend = Arc::clone(&self.backend);
+                            let url = safe_url.to_string();
+                            cx.spawn(async move |_, _| {
+                                let _ = backend
+                                    .open_external(dolphin_domain::ExternalTarget::Url(url))
+                                    .await;
+                            })
+                            .detach();
                         }
                     }
                     _ => {}

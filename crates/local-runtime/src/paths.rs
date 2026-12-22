@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use dolphin_domain::{BackendError, SteamRtVariant};
-use dolphin_storage::{LinuxDirs, normalize_path};
+use dolphin_storage::LinuxDirs;
 
 /// Complete set of Dolphin-owned paths for the isolated local game runtime.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,144 +113,18 @@ impl LocalRuntimePaths {
         install_id: &str,
         custom_prefix: Option<&str>,
     ) -> Result<PathBuf, BackendError> {
-        let default_prefix = LinuxDirs::local_game_prefix_path(prefixes_base, install_id);
-        let Some(raw) = custom_prefix.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(default_prefix);
-        };
-
-        let candidate = Path::new(raw);
-        if !candidate.is_absolute() {
-            return Err(BackendError::Validation(format!(
-                "Local game prefix path must be absolute: '{raw}'"
-            )));
-        }
-
-        let norm_candidate = normalize_path(candidate);
-        let norm_prefixes_base = normalize_path(prefixes_base);
-
-        if is_forbidden_local_prefix(&norm_candidate, &norm_prefixes_base) {
-            return Err(BackendError::Validation(format!(
-                "Local games cannot use unsafe or reserved prefix path: '{}'",
-                norm_candidate.display()
-            )));
-        }
-
-        // Also check symlink targets (walking up to the deepest existing ancestor so
-        // paths like `<symlink-to-SHARED>/pfx` are caught even before `pfx` exists).
-        if let Some(canon_candidate) = canonicalize_with_missing_tail(&norm_candidate) {
-            let canon_prefixes_base =
-                fs::canonicalize(&norm_prefixes_base).unwrap_or(norm_prefixes_base);
-            if is_forbidden_local_prefix(&canon_candidate, &canon_prefixes_base) {
-                return Err(BackendError::Validation(format!(
-                    "Local games cannot use or symlink into an unsafe or reserved prefix path: '{}'",
-                    candidate.display()
-                )));
-            }
-        }
-
-        Ok(norm_candidate)
+        dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+            prefixes_base,
+            install_id,
+            true,
+            custom_prefix,
+        )
     }
 
     /// Resolves the isolated shader cache directory inside a local game's prefix.
     pub fn resolve_local_shader_cache_dir(prefix_dir: &Path) -> PathBuf {
         prefix_dir.join("shadercache")
     }
-}
-
-fn is_forbidden_local_prefix(candidate: &Path, prefixes_base: &Path) -> bool {
-    if !dolphin_storage::is_safe_user_subdir_for_removal(candidate) {
-        return true;
-    }
-
-    // Refuse `prefixes_base` itself or any ancestor of it.
-    if candidate == prefixes_base || prefixes_base.starts_with(candidate) {
-        return true;
-    }
-
-    let shared_dir = prefixes_base.join("shared");
-    let overlays_dir = prefixes_base.join("overlays");
-    let local_dir = prefixes_base.join("local");
-
-    is_inside_or_equal_ascii_case(candidate, &shared_dir)
-        || is_inside_or_equal_ascii_case(candidate, &overlays_dir)
-        || paths_eq_ascii_case(candidate, &local_dir)
-        || ends_with_prefixes_shared(candidate)
-        || ends_with_prefixes_overlays(candidate)
-        || tail_eq_prefixes_local(candidate)
-}
-
-fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
-    if let Ok(canon) = fs::canonicalize(path) {
-        return Some(canon);
-    }
-    let mut missing = Vec::new();
-    let mut cursor = path;
-    while let Some(name) = cursor.file_name() {
-        missing.push(name.to_os_string());
-        cursor = cursor.parent()?;
-        if let Ok(canon_parent) = fs::canonicalize(cursor) {
-            let mut full = canon_parent;
-            for seg in missing.into_iter().rev() {
-                full.push(seg);
-            }
-            return Some(normalize_path(&full));
-        }
-    }
-    None
-}
-
-fn paths_eq_ascii_case(a: &Path, b: &Path) -> bool {
-    let mut ia = a.components();
-    let mut ib = b.components();
-    loop {
-        match (ia.next(), ib.next()) {
-            (Some(ca), Some(cb)) => {
-                if !ca.as_os_str().eq_ignore_ascii_case(cb.as_os_str()) {
-                    return false;
-                }
-            }
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
-}
-
-fn is_inside_or_equal_ascii_case(path: &Path, base: &Path) -> bool {
-    let mut ip = path.components();
-    for bc in base.components() {
-        match ip.next() {
-            Some(pc) if pc.as_os_str().eq_ignore_ascii_case(bc.as_os_str()) => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
-fn ends_with_prefixes_shared(path: &Path) -> bool {
-    let comps: Vec<_> = path.components().collect();
-    comps.windows(2).any(|w| {
-        w[0].as_os_str().eq_ignore_ascii_case("prefixes")
-            && w[1].as_os_str().eq_ignore_ascii_case("shared")
-    })
-}
-
-fn ends_with_prefixes_overlays(path: &Path) -> bool {
-    let comps: Vec<_> = path.components().collect();
-    comps.windows(2).any(|w| {
-        w[0].as_os_str().eq_ignore_ascii_case("prefixes")
-            && w[1].as_os_str().eq_ignore_ascii_case("overlays")
-    })
-}
-
-fn tail_eq_prefixes_local(path: &Path) -> bool {
-    let comps: Vec<_> = path.components().collect();
-    comps.len() >= 2
-        && comps[comps.len() - 2]
-            .as_os_str()
-            .eq_ignore_ascii_case("prefixes")
-        && comps[comps.len() - 1]
-            .as_os_str()
-            .eq_ignore_ascii_case("local")
 }
 
 #[cfg(test)]

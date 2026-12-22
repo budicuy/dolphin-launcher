@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::path::PathBuf;
 
 use dolphin_backend_api::BackendFuture;
@@ -10,8 +11,7 @@ use crate::*;
 fn is_install_running(inner: &crate::state::LinuxBackendInner, install_id: &str) -> bool {
     inner
         .running_installs
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .lock_unpoisoned()
         .get(install_id)
         .is_some_and(|state| *state != RunningState::Idle)
 }
@@ -23,8 +23,7 @@ fn is_prefix_in_use(
 ) -> bool {
     let running_ids: Vec<String> = inner
         .running_installs
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .lock_unpoisoned()
         .iter()
         .filter(|(_, state)| **state != RunningState::Idle)
         .map(|(id, _)| id.clone())
@@ -37,8 +36,7 @@ fn is_prefix_in_use(
         let overlays_dir = dolphin_wine_prefix::overlays_root_path(prefixes_root);
         let handles = inner
             .active_launch_handles
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock_unpoisoned();
         return handles.values().any(|session| {
             session.wineprefix().is_some_and(|pfx| {
                 let p = Path::new(pfx);
@@ -46,9 +44,23 @@ fn is_prefix_in_use(
             })
         });
     }
-    running_ids
-        .iter()
-        .any(|id| dolphin_storage::sanitize_session_filename(id) == prefix_name || id == prefix_name)
+    let target_dir = dolphin_storage::normalize_path(&prefixes_root.join(prefix_name));
+    let guard = inner
+        .schema
+        .lock_unpoisoned();
+    running_ids.iter().any(|id| {
+        if let Some(inst) = guard.installs.iter().find(|i| &i.id == id) {
+            if let Ok(effective) = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+                prefixes_root,
+                &inst.id,
+                inst.is_local_game,
+                inst.settings.local_runtime.prefix_path.as_deref(),
+            ) {
+                return dolphin_storage::normalize_path(&effective) == target_dir;
+            }
+        }
+        dolphin_storage::sanitize_session_filename(id) == prefix_name || id == prefix_name
+    })
 }
 
 // LEGACY MIGRATION (remove after 2027-03-23):
@@ -63,7 +75,14 @@ pub(crate) fn try_migrate_legacy_shader_cache(
     if inst.is_local_game {
         return false;
     }
-    let target = dolphin_wine_prefix::game_shader_cache_path(prefixes_base, &inst.id);
+    let target = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+        prefixes_base,
+        &inst.id,
+        false,
+        inst.settings.local_runtime.prefix_path.as_deref(),
+    )
+    .map(|p| p.join("shadercache"))
+    .unwrap_or_else(|_| dolphin_wine_prefix::game_shader_cache_path(prefixes_base, &inst.id));
     if target.exists() {
         let is_empty_dir = target.is_dir()
             && std::fs::read_dir(&target)
@@ -95,9 +114,9 @@ pub(crate) fn try_migrate_legacy_shader_cache(
     if let Some(parent) = target.parent()
         && let Err(err) = std::fs::create_dir_all(parent)
     {
-        eprintln!(
-            "[runner_prefix_ops] failed to create parent dir for legacy shader migration {}: {err}",
-            parent.display()
+        tracing::warn!(
+            parent = %parent.display(),
+            "Failed to create parent dir for legacy shader migration: {err}"
         );
         return false;
     }
@@ -107,10 +126,10 @@ pub(crate) fn try_migrate_legacy_shader_cache(
     match std::fs::rename(&source, &target) {
         Ok(()) => true,
         Err(err) => {
-            eprintln!(
-                "[runner_prefix_ops] failed to migrate legacy shader cache {} -> {}: {err}",
-                source.display(),
-                target.display()
+            tracing::warn!(
+                source = %source.display(),
+                target = %target.display(),
+                "Failed to migrate legacy shader cache: {err}"
             );
             false
         }
@@ -124,8 +143,7 @@ impl LinuxBackend {
             let prefixes_root = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let custom = guard.global.default_prefix_dir.trim();
                 if custom.is_empty() {
                     inner.config.dirs.prefixes_dir()
@@ -175,8 +193,7 @@ impl LinuxBackend {
             let prefixes = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 list_prefixes_for_schema(&inner.config.dirs, &guard)
             };
             inner.emit(BackendEvent::PrefixesUpdated(prefixes));
@@ -212,8 +229,7 @@ impl LinuxBackend {
             let (prefixes_root, game_id, display_name) = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let custom = guard.global.default_prefix_dir.trim();
                 let root = if custom.is_empty() {
                     inner.config.dirs.prefixes_dir()
@@ -259,8 +275,7 @@ impl LinuxBackend {
                 let prefixes = {
                     let guard = inner
                         .schema
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        .lock_unpoisoned();
                     list_prefixes_for_schema(&inner.config.dirs, &guard)
                 };
                 inner.emit(BackendEvent::PrefixesUpdated(prefixes));
@@ -282,8 +297,7 @@ impl LinuxBackend {
             let (prefixes, unshared_shader_dir) = {
                 let guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let target_slug =
                     dolphin_domain::shader_cache_slug(&display_name, &game_id, &install_id);
                 let slug_shared = guard.installs.iter().any(|other| {
@@ -373,8 +387,7 @@ impl LinuxBackend {
             ) = {
                 let mut guard = inner
                     .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .lock_unpoisoned();
                 let prev_prefix_dir = guard.global.default_prefix_dir.clone();
                 let prev_setup_completed = guard.global.setup_completed;
                 let prev_update_channel = guard.global.to_domain().update_channel;
@@ -472,8 +485,7 @@ impl LinuxBackend {
             if channel_changed {
                 *inner
                     .cached_app_manifest
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                    .lock_unpoisoned() = None;
 
                 let layout = dolphin_self_updater::InstallLayout::resolve_from_env();
                 if let Some(mut meta) = dolphin_self_updater::read_install_meta(&layout.meta_file) {
@@ -483,8 +495,7 @@ impl LinuxBackend {
 
                 let mut status = inner
                     .app_update_status
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .lock_unpoisoned()
                     .clone();
                 status.channel = domain_global.update_channel;
                 status.update_available = false;
@@ -541,7 +552,14 @@ pub(crate) fn resolve_install_shader_cache_dir(
             &local_prefix,
         );
     }
-    dolphin_wine_prefix::game_shader_cache_path(&base, &inst.id)
+    let game_prefix = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+        &base,
+        &inst.id,
+        false,
+        inst.settings.local_runtime.prefix_path.as_deref(),
+    )
+    .unwrap_or_else(|_| dolphin_wine_prefix::game_prefix_path(&base, &inst.id));
+    game_prefix.join("shadercache")
 }
 
 pub(crate) fn is_safe_shader_subdir(shader_root: &Path, target: &Path) -> bool {
@@ -564,8 +582,7 @@ impl LinuxBackend {
     ) -> Result<(PathBuf, PathBuf, String), BackendError> {
         let guard = inner
             .schema
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .lock_unpoisoned();
         let inst = guard
             .installs
             .iter()
@@ -587,8 +604,13 @@ impl LinuxBackend {
             );
             return Ok((local_prefix, shader_dir, inst.display_name.clone()));
         }
-        let game_prefix = dolphin_wine_prefix::game_prefix_path(&base, &inst.id);
-        let shader_dir = dolphin_wine_prefix::game_shader_cache_path(&base, &inst.id);
+        let game_prefix = dolphin_wine_prefix::resolve_effective_game_prefix_dir(
+            &base,
+            &inst.id,
+            false,
+            inst.settings.local_runtime.prefix_path.as_deref(),
+        )?;
+        let shader_dir = game_prefix.join("shadercache");
         Ok((game_prefix, shader_dir, inst.display_name.clone()))
     }
 
@@ -639,9 +661,7 @@ impl LinuxBackend {
                     shader_dir.display()
                 ))
             })?;
-            std::process::Command::new("xdg-open")
-                .arg(&shader_dir)
-                .spawn()
+            crate::ops::launch_ops::spawn_xdg_open(&shader_dir.to_string_lossy())
                 .map_err(|e| BackendError::Io(format!("Failed to open shader cache folder: {e}")))?;
             Ok(())
         })
@@ -656,8 +676,7 @@ impl LinuxBackend {
             {
                 let state = inner
                     .running_installs
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .lock_unpoisoned()
                     .get(&install_id)
                     .copied()
                     .unwrap_or(RunningState::Idle);

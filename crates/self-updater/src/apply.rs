@@ -1,11 +1,12 @@
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
-use flate2::read::GzDecoder;
+use dolphin_archive::{ArchiveFormat, SymlinkPolicy, extract_archive_into};
 use dolphin_domain::{AppUpdateOperationState, BackendError, UpdateChannel};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -283,12 +284,32 @@ where
         )));
     }
 
-    on_progress(AppUpdateOperationState::Applying);
+    on_progress(AppUpdateOperationState::Applying {
+        bytes_done: 0,
+        total_bytes: 0,
+    });
     let extract_root = staging_dir.path().join("extracted");
     fs::create_dir_all(&extract_root)
         .map_err(|e| BackendError::Io(format!("Failed to create extract dir: {e}")))?;
 
-    extract_tar_gz_safely(&archive_path, &extract_root)?;
+    let progress_slot = std::sync::Mutex::new(&mut on_progress);
+    let cancel = AtomicBool::new(false);
+    extract_archive_into(
+        &archive_path,
+        &extract_root,
+        ArchiveFormat::TarGz,
+        SymlinkPolicy::ForbidLinks,
+        &cancel,
+        &|bytes_done, total_bytes| {
+            if let Ok(mut cb) = progress_slot.lock() {
+                cb(AppUpdateOperationState::Applying {
+                    bytes_done,
+                    total_bytes,
+                });
+            }
+        },
+    )
+    .map_err(BackendError::Validation)?;
 
     let bundle_root = extract_root.join("dolphin-launcher");
     let staging_bin = bundle_root.join("bin/dolphin-launcher");
@@ -344,75 +365,6 @@ where
     staging_dir
         .close()
         .map_err(|e| BackendError::Io(format!("Failed to clean staging dir: {e}")))?;
-
-    Ok(())
-}
-
-fn extract_tar_gz_safely(archive_path: &Path, extract_root: &Path) -> Result<(), BackendError> {
-    let file = File::open(archive_path)
-        .map_err(|e| BackendError::Io(format!("Failed to open staged archive: {e}")))?;
-    let gz = GzDecoder::new(file);
-    let mut archive = tar::Archive::new(gz);
-
-    let entries = archive
-        .entries()
-        .map_err(|e| BackendError::Validation(format!("Invalid tar archive: {e}")))?;
-
-    for entry_res in entries {
-        let mut entry = entry_res
-            .map_err(|e| BackendError::Validation(format!("Corrupt tar entry: {e}")))?;
-
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
-            return Err(BackendError::Validation(
-                "Archive contains forbidden symlink or hardlink entry".to_string(),
-            ));
-        }
-        if !entry_type.is_file() && !entry_type.is_dir() {
-            return Err(BackendError::Validation(format!(
-                "Archive contains unsupported entry type: {entry_type:?}"
-            )));
-        }
-
-        let rel_path = entry
-            .path()
-            .map_err(|e| BackendError::Validation(format!("Invalid tar entry path: {e}")))?
-            .into_owned();
-
-        let mut clean_rel = PathBuf::new();
-        for comp in rel_path.components() {
-            match comp {
-                Component::Normal(part) => clean_rel.push(part),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(BackendError::Validation(format!(
-                        "Archive entry escapes staging root: {}",
-                        rel_path.display()
-                    )));
-                }
-            }
-        }
-
-        if clean_rel.as_os_str().is_empty() {
-            continue;
-        }
-
-        let dest = extract_root.join(&clean_rel);
-        if entry_type.is_dir() {
-            fs::create_dir_all(&dest).map_err(|e| {
-                BackendError::Io(format!("Failed to create extracted dir: {e}"))
-            })?;
-        } else {
-            if let Some(parent) = dest.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    BackendError::Io(format!("Failed to create extracted parent dir: {e}"))
-                })?;
-            }
-            entry.unpack(&dest).map_err(|e| {
-                BackendError::Io(format!("Failed to unpack {}: {e}", clean_rel.display()))
-            })?;
-        }
-    }
 
     Ok(())
 }

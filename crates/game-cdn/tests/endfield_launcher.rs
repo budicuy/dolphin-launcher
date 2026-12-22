@@ -491,8 +491,8 @@ async fn sync_falls_back_to_full_zip_when_server_ignores_range_and_preserves_leg
         hgshim_version: "1.0.0".to_string(),
         games_exe_sha256: sha256_hex(&payload),
         games_exe_size: payload.len() as u64,
-        bridge_exe_sha256: dolphin_endfield_bridge::bridge_exe_sha256().to_string(),
-        bridge_exe_size: dolphin_endfield_bridge::bridge_exe_size(),
+        bridge_exe_sha256: dolphin_win32_bridges::endfield::bridge_exe_sha256().to_string(),
+        bridge_exe_size: dolphin_win32_bridges::endfield::bridge_exe_size(),
     };
     std::fs::write(
         runtime_dir.join(ENDFIELD_STAMP_FILENAME),

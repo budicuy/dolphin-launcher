@@ -13,7 +13,7 @@ use dolphin_components::{
     TooltipWrapper,
 };
 use dolphin_gamepad::{Direction, GamepadCommand};
-use dolphin_setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
+use dolphin_ui_controllers::setup_wizard::{SetupSubmitInput, validate_and_build_setup_patch};
 
 use crate::entities::SessionEntity;
 use crate::gamepad::{

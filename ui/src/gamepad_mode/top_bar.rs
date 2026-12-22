@@ -3,7 +3,7 @@ use gpui::{
     Styled, StyledImage, div, ease_out_quint, img,
 };
 use dolphin_components::tokens::DesignTokens;
-use dolphin_gamepad_ui_ctrl::CardMorphPhase;
+use dolphin_ui_controllers::gamepad_ui::CardMorphPhase;
 
 pub use crate::global_hud::top_bar::{
     app_update_badge_count, format_clock_12h, hud_update_badge_count, proton_update_badge_count,

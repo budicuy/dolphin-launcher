@@ -1,3 +1,4 @@
+use dolphin_domain::MutexExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -48,7 +49,7 @@ pub(super) async fn process_direct_file(
     let part_rel = format!("{}.hxpart", rel.to_string_lossy());
     let part_path = install_dir.join(&part_rel);
     {
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         st.part_files.insert(part_rel.clone());
     }
 
@@ -77,7 +78,7 @@ pub(super) async fn process_direct_file(
                 .await
                 .map_err(|e| BackendError::Io(e.to_string()))?;
             let rel_str = rel.to_string_lossy().into_owned();
-            let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut st = state.lock_unpoisoned();
             st.completed_keys.insert(file_plan.dest.clone());
             st.created_files.push(PathBuf::from(&rel_str));
             return Ok(Some(rel_str));
@@ -101,7 +102,7 @@ pub(super) async fn process_direct_file(
             .await
             .map_err(|e| BackendError::Io(e.to_string()))?;
         let rel_str = rel.to_string_lossy().into_owned();
-        let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut st = state.lock_unpoisoned();
         st.completed_keys.insert(file_plan.dest.clone());
         st.created_files.push(PathBuf::from(&rel_str));
         return Ok(Some(rel_str));
@@ -262,7 +263,7 @@ pub(super) async fn process_direct_file(
         .map_err(|e| BackendError::Io(e.to_string()))?;
 
     let rel_str = rel.to_string_lossy().into_owned();
-    let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
+    let mut st = state.lock_unpoisoned();
     st.completed_keys.insert(file_plan.dest.clone());
     st.created_files.push(PathBuf::from(&rel_str));
     Ok(Some(rel_str))
