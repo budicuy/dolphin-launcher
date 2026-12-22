@@ -243,18 +243,6 @@ impl LinuxBackend {
                         .cloned()
                         .collect();
 
-                    let release_paths = |rel: crate::game_cdn::UnifiedResolvedRelease| -> Vec<String> {
-                        match rel {
-                            crate::game_cdn::UnifiedResolvedRelease::Sophon(r) => {
-                                r.assets.into_iter().map(|a| a.relative_path).collect()
-                            }
-                            crate::game_cdn::UnifiedResolvedRelease::DirectFiles(r) => {
-                                r.files.into_iter().map(|f| f.dest).collect()
-                            }
-                            crate::game_cdn::UnifiedResolvedRelease::SplitZip(_)
-                            | crate::game_cdn::UnifiedResolvedRelease::Archive7z(_) => Vec::new(),
-                        }
-                    };
                     let pack_plan =
                         crate::game_cdn::resolve_pack_only(&inner.http, &spec, &pkg).await?;
                     let protected_plan =
@@ -804,7 +792,7 @@ fn spawn_game_download_task_with_control(
                 continue;
             }
 
-            let install_dir = {
+            let (install_dir, stored_version) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -813,8 +801,13 @@ fn spawn_game_download_task_with_control(
                     .installs
                     .iter()
                     .find(|i| i.id == install_id)
-                    .map(|i| PathBuf::from(&i.install_path))
-                    .unwrap_or_else(|| inner.config.dirs.games_dir().join(&spec.game_id))
+                    .map(|i| (PathBuf::from(&i.install_path), i.installed_version.clone()))
+                    .unwrap_or_else(|| {
+                        (
+                            inner.config.dirs.games_dir().join(&spec.game_id),
+                            String::new(),
+                        )
+                    })
             };
 
             let plan_res = tokio::select! {
@@ -839,6 +832,21 @@ fn spawn_game_download_task_with_control(
                             crate::game_cdn::resolve_release(&inner.http, &spec, &[])
                                 .await
                                 .map(game_downloader::DownloadPlan::from_unified)
+                        }
+                        game_downloader::GameDownloadMode::Update => {
+                            let from_ver = resolve_update_from_version(
+                                &spec,
+                                &install_dir,
+                                &stored_version,
+                            );
+                            crate::game_cdn::resolve_release_for_update(
+                                &inner.http,
+                                &spec,
+                                &selected_components,
+                                from_ver.as_deref(),
+                            )
+                            .await
+                            .map(game_downloader::DownloadPlan::from_unified)
                         }
                         _ => crate::game_cdn::resolve_release(&inner.http, &spec, &selected_components)
                             .await
@@ -1153,6 +1161,49 @@ pub(crate) async fn resolve_live_version_with_timeout(
     tokio::time::timeout(timeout, resolve_latest_version_for_spec(http, spec))
         .await
         .map_err(|_| BackendError::Network("Live version check timed out".to_string()))?
+}
+
+/// Collects target relative file paths from a resolved release (used when protecting
+/// remaining packs during optional pack removal).
+pub fn release_paths(rel: crate::game_cdn::UnifiedResolvedRelease) -> Vec<String> {
+    match rel {
+        crate::game_cdn::UnifiedResolvedRelease::Sophon(r) => {
+            r.assets.into_iter().map(|a| a.relative_path).collect()
+        }
+        crate::game_cdn::UnifiedResolvedRelease::DirectFiles(r) => {
+            r.files.into_iter().map(|f| f.dest).collect()
+        }
+        crate::game_cdn::UnifiedResolvedRelease::KuroPatch(r) => {
+            let mut out = Vec::new();
+            for pack in r.packs {
+                for g in pack.groups {
+                    out.extend(g.dst_files.into_iter().map(|f| f.dest));
+                }
+                out.extend(pack.direct_files.into_iter().map(|f| f.dest));
+            }
+            out.extend(r.fallback_files.into_iter().map(|f| f.dest));
+            out
+        }
+        crate::game_cdn::UnifiedResolvedRelease::SplitZip(_)
+        | crate::game_cdn::UnifiedResolvedRelease::Archive7z(_) => Vec::new(),
+    }
+}
+
+/// Resolves `from_version` for update delta matching:
+/// `.dolphin-manifest.json` -> `launcherDownloadConfig.json` -> `stored_version`
+/// (ignoring empty strings and `"0.0.0"`).
+pub fn resolve_update_from_version(
+    spec: &dolphin_domain::GameManifestSpec,
+    install_dir: &Path,
+    stored_version: &str,
+) -> Option<String> {
+    crate::game_cdn::detect_local_version(Some(spec), install_dir)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty() && v != "0.0.0")
+        .or_else(|| {
+            let s = stored_version.trim();
+            (!s.is_empty() && s != "0.0.0").then(|| s.to_string())
+        })
 }
 
 /// Returns whether the official NTE login runtime should be synced before a game job.
