@@ -7,22 +7,120 @@ use dolphin_domain::{
 
 use crate::*;
 
+fn is_install_running(inner: &crate::state::LinuxBackendInner, install_id: &str) -> bool {
+    inner
+        .running_installs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(install_id)
+        .is_some_and(|state| *state != RunningState::Idle)
+}
+
+fn is_prefix_in_use(
+    inner: &crate::state::LinuxBackendInner,
+    prefixes_root: &Path,
+    prefix_name: &str,
+) -> bool {
+    let running_ids: Vec<String> = inner
+        .running_installs
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .iter()
+        .filter(|(_, state)| **state != RunningState::Idle)
+        .map(|(id, _)| id.clone())
+        .collect();
+    if running_ids.is_empty() {
+        return false;
+    }
+    if prefix_name.eq_ignore_ascii_case("shared") {
+        let shared_dir = dolphin_wine_prefix::shared_prefix_path(prefixes_root);
+        let overlays_dir = dolphin_wine_prefix::overlays_root_path(prefixes_root);
+        let handles = inner
+            .active_launch_handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        return handles.values().any(|session| {
+            session.wineprefix().is_some_and(|pfx| {
+                let p = Path::new(pfx);
+                p.starts_with(&shared_dir) || p.starts_with(&overlays_dir)
+            })
+        });
+    }
+    running_ids
+        .iter()
+        .any(|id| dolphin_storage::sanitize_session_filename(id) == prefix_name || id == prefix_name)
+}
+
+// LEGACY MIGRATION (remove after 2027-03-23):
+// One-time best-effort move of catalog shader caches from the retired
+// `<prefixes>/SHARED/shadercache/<slug>/` layout into the new isolated
+// `<prefixes>/<install_id>/shadercache/` layout. Safe to delete after 3 months.
+pub(crate) fn try_migrate_legacy_shader_cache(
+    prefixes_base: &Path,
+    inst: &dolphin_storage::PersistedInstall,
+    all_installs: &[dolphin_storage::PersistedInstall],
+) -> bool {
+    if inst.is_local_game {
+        return false;
+    }
+    let target = dolphin_wine_prefix::game_shader_cache_path(prefixes_base, &inst.id);
+    if target.exists() {
+        let is_empty_dir = target.is_dir()
+            && std::fs::read_dir(&target)
+                .map(|mut it| it.next().is_none())
+                .unwrap_or(false);
+        if !is_empty_dir {
+            return false;
+        }
+    }
+    let slug = dolphin_domain::shader_cache_slug(&inst.display_name, &inst.game_id, &inst.id);
+    let slug_shared = all_installs.iter().any(|other| {
+        other.id != inst.id
+            && !other.is_local_game
+            && dolphin_domain::shader_cache_slug(&other.display_name, &other.game_id, &other.id)
+                == slug
+    });
+    if slug_shared {
+        return false;
+    }
+    let legacy_root = dolphin_wine_prefix::shared_prefix_path(prefixes_base).join("shadercache");
+    let source = legacy_root.join(&slug);
+    let Ok(meta) = std::fs::symlink_metadata(&source) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() || !is_safe_shader_subdir(&legacy_root, &source)
+    {
+        return false;
+    }
+    if let Some(parent) = target.parent()
+        && let Err(err) = std::fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "[runner_prefix_ops] failed to create parent dir for legacy shader migration {}: {err}",
+            parent.display()
+        );
+        return false;
+    }
+    if target.is_dir() {
+        let _ = std::fs::remove_dir(&target);
+    }
+    match std::fs::rename(&source, &target) {
+        Ok(()) => true,
+        Err(err) => {
+            eprintln!(
+                "[runner_prefix_ops] failed to migrate legacy shader cache {} -> {}: {err}",
+                source.display(),
+                target.display()
+            );
+            false
+        }
+    }
+}
+
 impl LinuxBackend {
     pub(crate) fn delete_prefix_impl(&self, prefix_name: &str) -> BackendFuture<Result<(), BackendError>> {
         let prefix_name = prefix_name.trim().to_string();
         self.bridge(move |inner| async move {
-            {
-                let state = inner
-                    .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if *state != RunningState::Idle {
-                    return Err(BackendError::Validation(
-                        "Cannot delete prefix while a game is running".to_string(),
-                    ));
-                }
-            }
-
             let prefixes_root = {
                 let guard = inner
                     .schema
@@ -35,6 +133,12 @@ impl LinuxBackend {
                     PathBuf::from(custom)
                 }
             };
+
+            if is_prefix_in_use(&inner, &prefixes_root, &prefix_name) {
+                return Err(BackendError::Validation(format!(
+                    "Cannot delete prefix '{prefix_name}' while its game is running"
+                )));
+            }
 
             let target = prefixes_root.join(&prefix_name);
             if prefix_name.is_empty()
@@ -91,16 +195,10 @@ impl LinuxBackend {
         let prefix_name = prefix_name.trim().to_string();
         let install_id = install_id.trim().to_string();
         self.bridge(move |inner| async move {
-            {
-                let state = inner
-                    .running_state
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if *state != RunningState::Idle {
-                    return Err(BackendError::Validation(
-                        "Cannot delete game prefix data while a game is running".to_string(),
-                    ));
-                }
+            if is_install_running(&inner, &install_id) {
+                return Err(BackendError::Validation(
+                    "Cannot delete game prefix data while this game is running".to_string(),
+                ));
             }
 
             if prefix_name.eq_ignore_ascii_case(dolphin_wine_prefix::OVERLAYS_DIR_NAME)
@@ -148,6 +246,28 @@ impl LinuxBackend {
                 return Err(BackendError::NotFound(format!(
                     "Prefix '{prefix_name}' not found"
                 )));
+            }
+
+            let sanitized_id = dolphin_storage::sanitize_session_filename(&install_id);
+            if prefix_name == sanitized_id {
+                std::fs::remove_dir_all(&target_prefix).map_err(|e| {
+                    BackendError::Io(format!(
+                        "Failed to delete isolated prefix {}: {e}",
+                        target_prefix.display()
+                    ))
+                })?;
+                let prefixes = {
+                    let guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    list_prefixes_for_schema(&inner.config.dirs, &guard)
+                };
+                inner.emit(BackendEvent::PrefixesUpdated(prefixes));
+                inner.emit(BackendEvent::info_toast(format!(
+                    "Deleted {display_name} prefix '{prefix_name}'"
+                )));
+                return Ok(());
             }
 
             let mut removed_any =
@@ -400,26 +520,17 @@ impl LinuxBackend {
     }
 }
 
-pub(crate) fn resolve_shader_cache_root(dirs: &LinuxDirs, default_prefix_dir: &str) -> PathBuf {
-    let base = if default_prefix_dir.trim().is_empty() {
-        dirs.prefixes_dir()
-    } else {
-        PathBuf::from(default_prefix_dir.trim())
-    };
-    dolphin_wine_prefix::shared_prefix_path(&base).join("shadercache")
-}
-
 pub(crate) fn resolve_install_shader_cache_dir(
     dirs: &LinuxDirs,
     default_prefix_dir: &str,
     inst: &dolphin_storage::PersistedInstall,
 ) -> PathBuf {
+    let base = if default_prefix_dir.trim().is_empty() {
+        dirs.prefixes_dir()
+    } else {
+        PathBuf::from(default_prefix_dir.trim())
+    };
     if inst.is_local_game {
-        let base = if default_prefix_dir.trim().is_empty() {
-            dirs.prefixes_dir()
-        } else {
-            PathBuf::from(default_prefix_dir.trim())
-        };
         let local_prefix = dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
             &base,
             &inst.id,
@@ -430,9 +541,7 @@ pub(crate) fn resolve_install_shader_cache_dir(
             &local_prefix,
         );
     }
-    let root = resolve_shader_cache_root(dirs, default_prefix_dir);
-    let slug = dolphin_domain::shader_cache_slug(&inst.display_name, &inst.game_id, &inst.id);
-    root.join(slug)
+    dolphin_wine_prefix::game_shader_cache_path(&base, &inst.id)
 }
 
 pub(crate) fn is_safe_shader_subdir(shader_root: &Path, target: &Path) -> bool {
@@ -462,12 +571,12 @@ impl LinuxBackend {
             .iter()
             .find(|i| i.id == install_id)
             .ok_or_else(|| BackendError::NotFound(format!("Install '{install_id}' not found")))?;
+        let base = if guard.global.default_prefix_dir.trim().is_empty() {
+            inner.config.dirs.prefixes_dir()
+        } else {
+            PathBuf::from(guard.global.default_prefix_dir.trim())
+        };
         if inst.is_local_game {
-            let base = if guard.global.default_prefix_dir.trim().is_empty() {
-                inner.config.dirs.prefixes_dir()
-            } else {
-                PathBuf::from(guard.global.default_prefix_dir.trim())
-            };
             let local_prefix = dolphin_local_runtime::LocalRuntimePaths::resolve_local_game_prefix(
                 &base,
                 &inst.id,
@@ -478,14 +587,9 @@ impl LinuxBackend {
             );
             return Ok((local_prefix, shader_dir, inst.display_name.clone()));
         }
-        let shader_root =
-            resolve_shader_cache_root(&inner.config.dirs, &guard.global.default_prefix_dir);
-        let shader_dir = resolve_install_shader_cache_dir(
-            &inner.config.dirs,
-            &guard.global.default_prefix_dir,
-            inst,
-        );
-        Ok((shader_root, shader_dir, inst.display_name.clone()))
+        let game_prefix = dolphin_wine_prefix::game_prefix_path(&base, &inst.id);
+        let shader_dir = dolphin_wine_prefix::game_shader_cache_path(&base, &inst.id);
+        Ok((game_prefix, shader_dir, inst.display_name.clone()))
     }
 
     pub(crate) fn get_shader_cache_info_impl(
@@ -551,9 +655,12 @@ impl LinuxBackend {
         self.bridge(move |inner| async move {
             {
                 let state = inner
-                    .running_state
+                    .running_installs
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&install_id)
+                    .copied()
+                    .unwrap_or(RunningState::Idle);
                 ensure_idle_for_shader_cache_clear(&state)?;
             }
 
@@ -670,18 +777,14 @@ mod tests {
             }))
             .expect("add_install");
 
-        let overlay_a = dolphin_wine_prefix::ensure_game_overlay_prefix(
-            &prefixes_root,
-            &shared_dir,
-            &install_id,
-        )
-        .expect("ensure overlay a");
-        let overlay_b = dolphin_wine_prefix::ensure_game_overlay_prefix(
-            &prefixes_root,
-            &shared_dir,
-            "other-install",
-        )
-        .expect("ensure overlay b");
+        let overlay_a = dolphin_wine_prefix::game_overlay_prefix_path(&prefixes_root, &install_id);
+        let overlay_b = dolphin_wine_prefix::game_overlay_prefix_path(&prefixes_root, "other-install");
+        std::fs::create_dir_all(overlay_a.join("pfx")).expect("create legacy overlay a");
+        std::fs::create_dir_all(overlay_b.join("pfx")).expect("create legacy overlay b");
+        std::os::unix::fs::symlink(shared_pfx.join("drive_c"), overlay_a.join("pfx/drive_c"))
+            .expect("symlink overlay a drive_c");
+        std::os::unix::fs::symlink(shared_pfx.join("drive_c"), overlay_b.join("pfx/drive_c"))
+            .expect("symlink overlay b drive_c");
         assert!(overlay_a.exists());
         assert!(overlay_b.exists());
 
@@ -819,5 +922,128 @@ mod tests {
             shared_shader.join("keep.bin").is_file(),
             "catalog SHARED/shadercache must remain intact"
         );
+    }
+
+    #[test]
+    fn try_migrate_legacy_shader_cache_moves_single_owner_and_skips_shared_or_nonempty() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prefixes_base = tmp.path().join("prefixes");
+        let legacy_root = dolphin_wine_prefix::shared_prefix_path(&prefixes_base).join("shadercache");
+
+        let mk_inst = |id: &str, game_id: &str, name: &str| dolphin_storage::PersistedInstall {
+            id: id.to_string(),
+            game_id: game_id.to_string(),
+            display_name: name.to_string(),
+            icon_path: None,
+            installed_version: "1.0.0".to_string(),
+            sort_order: 0,
+            install_path: String::new(),
+            executable_path: String::new(),
+            installed_size_bytes: 0,
+            selected_optional_packages: Vec::new(),
+            is_local_game: false,
+            background_image_path: None,
+            last_played_at: None,
+            settings: Default::default(),
+        };
+
+        // 1. Single owner -> migrated cleanly
+        let hsr = mk_inst("hsr", "hsr", "Honkai: Star Rail");
+        let hsr_slug = dolphin_domain::shader_cache_slug(&hsr.display_name, &hsr.game_id, &hsr.id);
+        let hsr_src = legacy_root.join(&hsr_slug);
+        std::fs::create_dir_all(hsr_src.join("dxvk")).unwrap();
+        std::fs::write(hsr_src.join("dxvk/a.bin"), b"hsr-cache").unwrap();
+        assert!(try_migrate_legacy_shader_cache(&prefixes_base, &hsr, std::slice::from_ref(&hsr)));
+        let hsr_dst = dolphin_wine_prefix::game_shader_cache_path(&prefixes_base, "hsr");
+        assert!(!hsr_src.exists());
+        assert_eq!(std::fs::read(hsr_dst.join("dxvk/a.bin")).unwrap(), b"hsr-cache");
+
+        // 2. Non-empty target -> skipped
+        let genshin = mk_inst("genshin", "genshin", "Genshin Impact");
+        let g_slug = dolphin_domain::shader_cache_slug(&genshin.display_name, &genshin.game_id, &genshin.id);
+        let g_src = legacy_root.join(&g_slug);
+        let g_dst = dolphin_wine_prefix::game_shader_cache_path(&prefixes_base, "genshin");
+        std::fs::create_dir_all(&g_src).unwrap();
+        std::fs::write(g_src.join("old.bin"), b"old").unwrap();
+        std::fs::create_dir_all(&g_dst).unwrap();
+        std::fs::write(g_dst.join("new.bin"), b"new").unwrap();
+        assert!(!try_migrate_legacy_shader_cache(&prefixes_base, &genshin, std::slice::from_ref(&genshin)));
+        assert!(g_src.join("old.bin").is_file());
+        assert!(g_dst.join("new.bin").is_file());
+
+        // 3. Shared slug -> skipped
+        let wuwa1 = mk_inst("wuwa1", "wuwa", "Wuthering Waves");
+        let wuwa2 = mk_inst("wuwa2", "wuwa", "Wuthering Waves");
+        let w_slug = dolphin_domain::shader_cache_slug(&wuwa1.display_name, &wuwa1.game_id, &wuwa1.id);
+        let w_src = legacy_root.join(&w_slug);
+        std::fs::create_dir_all(&w_src).unwrap();
+        std::fs::write(w_src.join("shared.bin"), b"shared").unwrap();
+        assert!(!try_migrate_legacy_shader_cache(&prefixes_base, &wuwa1, &[wuwa1.clone(), wuwa2]));
+        assert!(w_src.join("shared.bin").is_file());
+    }
+
+    #[test]
+    fn per_install_running_guard_allows_idle_sibling_clear_and_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let dirs = dolphin_storage::LinuxDirs {
+            config_dir: dir.path().join("config"),
+            data_dir: dir.path().join("data"),
+            cache_dir: dir.path().join("cache"),
+        };
+        let game_a = dir.path().join("GameA");
+        let game_b = dir.path().join("GameB");
+        std::fs::create_dir_all(&game_a).unwrap();
+        std::fs::create_dir_all(&game_b).unwrap();
+        std::fs::write(game_a.join("StarRail.exe"), b"MZ").unwrap();
+        std::fs::write(game_b.join("WutheringWaves.exe"), b"MZ").unwrap();
+
+        let backend = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs.clone())).unwrap();
+        let hsr_id = rt.block_on(backend.add_install(dolphin_domain::CreateInstallRequest {
+            game_id: "hsr".into(),
+            install_dir: game_a.to_string_lossy().into(),
+            executable_path: "StarRail.exe".into(),
+            existing_install: true,
+            skip_hash: true,
+            ..Default::default()
+        })).unwrap();
+        let wuwa_id = rt.block_on(backend.add_install(dolphin_domain::CreateInstallRequest {
+            game_id: "wuwa".into(),
+            install_dir: game_b.to_string_lossy().into(),
+            executable_path: "WutheringWaves.exe".into(),
+            existing_install: true,
+            skip_hash: true,
+            ..Default::default()
+        })).unwrap();
+
+        let prefixes_root = dirs.prefixes_dir();
+        let hsr_pfx = dolphin_wine_prefix::game_prefix_path(&prefixes_root, &hsr_id);
+        let wuwa_pfx = dolphin_wine_prefix::game_prefix_path(&prefixes_root, &wuwa_id);
+        std::fs::create_dir_all(hsr_pfx.join("shadercache")).unwrap();
+        std::fs::create_dir_all(wuwa_pfx.join("shadercache")).unwrap();
+        std::fs::write(hsr_pfx.join("shadercache/a.bin"), b"a").unwrap();
+        std::fs::write(wuwa_pfx.join("shadercache/b.bin"), b"b").unwrap();
+
+        backend.inner.set_install_running_state(&hsr_id, RunningState::Running);
+
+        // Running game rejected
+        assert!(matches!(
+            rt.block_on(backend.clear_shader_cache(&hsr_id)),
+            Err(BackendError::Validation(_))
+        ));
+        assert!(matches!(
+            rt.block_on(backend.delete_prefix(&hsr_id)),
+            Err(BackendError::Validation(_))
+        ));
+
+        // Idle sibling succeeds
+        rt.block_on(backend.clear_shader_cache(&wuwa_id)).expect("idle clear succeeds");
+        assert!(!wuwa_pfx.join("shadercache").exists());
+        rt.block_on(backend.delete_prefix(&wuwa_id)).expect("idle delete succeeds");
+        assert!(!wuwa_pfx.exists());
+        assert!(hsr_pfx.join("shadercache/a.bin").is_file());
     }
 }

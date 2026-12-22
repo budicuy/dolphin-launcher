@@ -194,15 +194,16 @@ async fn test_e2e_add_install_import_existing_and_persistence() {
     assert_eq!(details.latest_version.as_deref(), Some("Imported"));
     assert_eq!(details.installed_size_bytes, 3072);
 
-    // Verify prefix directory on disk is SHARED
+    // Verify prefix is NOT eagerly created on import (lazy creation on first launch)
     let prefixes_dir = config.dirs.prefixes_dir();
-    let prefix_entries: Vec<_> = fs::read_dir(&prefixes_dir)
-        .expect("read prefixes dir")
-        .filter_map(|e| e.ok())
-        .collect();
-    assert_eq!(prefix_entries.len(), 1);
-    let pfx_name = prefix_entries[0].file_name().to_string_lossy().to_string();
-    assert_eq!(pfx_name, "SHARED", "Prefix name should be SHARED: {pfx_name}");
+    assert!(
+        !prefixes_dir.join("SHARED").exists(),
+        "add_install must not create legacy SHARED prefix"
+    );
+    assert!(
+        !prefixes_dir.join("genshin").exists(),
+        "isolated game prefix must be created lazily on first launch"
+    );
 
     // Reconstruct backend to verify persistence from config.json
     let backend2 = LinuxBackend::with_config(config.clone()).expect("reconstruct backend");
@@ -260,14 +261,14 @@ async fn test_e2e_launch_game_with_native_dolphin_proton() {
         fs::write(&p, b"mock-runtime").unwrap();
     }
 
-    // Pre-seed SHARED/pfx matching mock proton version so bootstrap is skipped and mock proton runs once.
-    let shared_pfx = config.dirs.prefixes_dir().join("SHARED").join("pfx");
-    fs::create_dir_all(shared_pfx.join("drive_c")).unwrap();
-    fs::write(shared_pfx.join("system.reg"), b"WINE REGISTRY Version 2\n").unwrap();
-    fs::write(shared_pfx.join("user.reg"), b"WINE REGISTRY Version 2\n").unwrap();
-    fs::write(shared_pfx.join("userdef.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    // Pre-seed isolated genshin/pfx matching mock proton version so bootstrap is skipped and mock proton runs once.
+    let genshin_pfx = config.dirs.prefixes_dir().join("genshin").join("pfx");
+    fs::create_dir_all(genshin_pfx.join("drive_c")).unwrap();
+    fs::write(genshin_pfx.join("system.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(genshin_pfx.join("user.reg"), b"WINE REGISTRY Version 2\n").unwrap();
+    fs::write(genshin_pfx.join("userdef.reg"), b"WINE REGISTRY Version 2\n").unwrap();
     fs::write(
-        shared_pfx.join(".dolphin-proton-version"),
+        genshin_pfx.join(".dolphin-proton-version"),
         "dolphin-proton-11.0-test",
     )
     .unwrap();
@@ -364,35 +365,28 @@ async fn test_e2e_launch_game_with_native_dolphin_proton() {
         1,
         "mock proton should be invoked exactly once for the game launch"
     );
-    let expected_overlay_pfx = config
-        .dirs
-        .prefixes_dir()
-        .join("overlays")
-        .join(&install_id)
-        .join("pfx");
+    let expected_game_dir = dolphin_wine_prefix::game_prefix_path(&config.dirs.prefixes_dir(), &install_id);
+    let expected_game_pfx = expected_game_dir.join("pfx");
     let recorded_wineprefix = record_content
         .lines()
         .find_map(|line| line.strip_prefix("WINEPREFIX_VAL="))
         .expect("WINEPREFIX_VAL should be recorded");
     assert_eq!(
         recorded_wineprefix,
-        expected_overlay_pfx.to_string_lossy(),
-        "WINEPREFIX must point to prefixes/overlays/<id>/pfx"
+        expected_game_pfx.to_string_lossy(),
+        "WINEPREFIX must point to prefixes/<id>/pfx"
     );
 
-    let shared_shader_root = config
-        .dirs
-        .prefixes_dir()
-        .join("SHARED")
-        .join("shadercache");
+    let expected_shader_dir =
+        dolphin_wine_prefix::game_shader_cache_path(&config.dirs.prefixes_dir(), &install_id);
     let recorded_shader_path = record_content
         .lines()
         .find_map(|line| line.strip_prefix("SHADER_PATH_VAL="))
         .expect("SHADER_PATH_VAL should be recorded");
-    assert!(
-        recorded_shader_path == shared_shader_root.to_string_lossy()
-            || recorded_shader_path.starts_with(&format!("{}/", shared_shader_root.display())),
-        "STEAM_COMPAT_SHADER_PATH must point under prefixes/SHARED/shadercache/, got: {recorded_shader_path}"
+    assert_eq!(
+        recorded_shader_path,
+        expected_shader_dir.to_string_lossy(),
+        "STEAM_COMPAT_SHADER_PATH must point to prefixes/<id>/shadercache"
     );
     assert!(
         !recorded_shader_path.contains("/overlays/"),
@@ -449,11 +443,11 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
         .await
         .expect("add hsr");
 
-    // Verify SHARED directory exists and populate per-game AppData
-    let shared_pfx = config.dirs.prefixes_dir().join("SHARED");
-    assert!(shared_pfx.exists(), "SHARED prefix directory must exist");
-    let genshin_appdata = shared_pfx.join("pfx/drive_c/users/steamuser/AppData/LocalLow/miHoYo/Genshin Impact");
-    let hsr_appdata = shared_pfx.join("pfx/drive_c/users/steamuser/AppData/LocalLow/Cognosphere/Star Rail");
+    // Seed isolated prefixes for both games
+    let genshin_pfx = dolphin_wine_prefix::game_prefix_path(&config.dirs.prefixes_dir(), &id1);
+    let hsr_pfx = dolphin_wine_prefix::game_prefix_path(&config.dirs.prefixes_dir(), &id2);
+    let genshin_appdata = genshin_pfx.join("pfx/drive_c/users/steamuser/AppData/LocalLow/miHoYo/Genshin Impact");
+    let hsr_appdata = hsr_pfx.join("pfx/drive_c/users/steamuser/AppData/LocalLow/Cognosphere/Star Rail");
     fs::create_dir_all(&genshin_appdata).unwrap();
     fs::create_dir_all(&hsr_appdata).unwrap();
 
@@ -465,10 +459,9 @@ async fn test_e2e_review_focus_3_shared_prefix_uninstall_protection() {
     };
     backend.remove_install(&id1, opts).await.expect("remove install 1");
 
-    // 3. HARD GUARD: SHARED directory MUST still exist, genshin AppData MUST be gone, hsr AppData MUST remain!
-    assert!(shared_pfx.exists(), "SHARED prefix directory must remain intact on disk!");
-    assert!(!genshin_appdata.exists(), "genshin AppData must be deleted");
-    assert!(hsr_appdata.exists(), "hsr AppData must remain intact");
+    // 3. Isolated genshin prefix is removed; sibling hsr prefix remains intact
+    assert!(!genshin_pfx.exists(), "isolated genshin prefix must be deleted");
+    assert!(hsr_appdata.exists(), "hsr isolated prefix must remain intact");
 
     // Verify hsr is still in library
     let snap = backend.bootstrap().await.expect("bootstrap");
@@ -601,12 +594,14 @@ async fn test_e2e_native_proton_prelaunch_validation_and_delete_prefix() {
         .expect_err("path traversal must be rejected");
     assert!(matches!(trav_err, BackendError::Validation(_)));
 
-    // 3. delete_prefix removes existing shared/custom prefix cleanly
+    // 3. delete_prefix removes existing isolated/legacy prefix cleanly
+    let seeded_pfx = config.dirs.prefixes_dir().join("legacy-demo");
+    fs::create_dir_all(seeded_pfx.join("pfx")).unwrap();
     let snap = backend.bootstrap().await.expect("bootstrap");
     let pfx_name = snap
         .prefixes
         .first()
-        .expect("imported game should create a prefix")
+        .expect("seeded prefix should be listed")
         .name
         .clone();
     backend.delete_prefix(&pfx_name).await.expect("delete prefix");
@@ -675,15 +670,14 @@ async fn test_e2e_delete_game_data_in_shared_prefix_preserves_other_games() {
         .prefixes
         .iter()
         .find(|p| p.name.eq_ignore_ascii_case("shared"))
-        .expect("shared prefix entry");
+        .expect("legacy shared prefix entry");
+    assert!(shared_entry.is_legacy, "SHARED must be marked legacy");
+    assert!(shared_entry.is_shared, "SHARED must be marked is_shared");
     assert!(
-        !shared_entry.used_by_install_ids.contains(&zzz_id),
-        "Deleted ZZZ game data must disappear from shared prefix list"
+        shared_entry.used_by_install_ids.is_empty(),
+        "legacy SHARED must have empty used_by_install_ids"
     );
-    assert!(
-        shared_entry.used_by_install_ids.contains(&hsr_id),
-        "HSR must remain in shared prefix list"
-    );
+    let _ = hsr_id;
 }
 
 #[tokio::test]

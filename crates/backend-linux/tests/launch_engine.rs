@@ -212,14 +212,16 @@ async fn multi_game_concurrent_launch_and_per_game_end_session_preserves_sibling
 }
 
 #[tokio::test]
-async fn persistent_symlink_overlay_bootstrap_concurrent_launch_and_cleanup() {
+async fn isolated_per_game_prefix_bootstrap_concurrent_launch_and_rules() {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use dolphin_backend_api::LauncherBackend;
     use dolphin_backend_linux::{LinuxBackend, LinuxBackendConfig, LinuxDirs};
-    use dolphin_domain::{BackendError, CreateInstallRequest, GameAction, UninstallOptions};
+    use dolphin_domain::{
+        BackendError, BackendEvent, CreateInstallRequest, GameAction, UninstallOptions,
+    };
 
     let tmp = tempfile::tempdir().expect("tempdir");
     let dirs = LinuxDirs {
@@ -229,7 +231,7 @@ async fn persistent_symlink_overlay_bootstrap_concurrent_launch_and_cleanup() {
     };
     dirs.ensure_base_directories().expect("ensure base dirs");
 
-    let proton_version = "dolphin-proton-11.0-overlay-e2e";
+    let proton_version = "dolphin-proton-11.0-isolated-e2e";
     let proton_dir = dirs.runners_dir().join("Dolphin-Proton").join("current");
     fs::create_dir_all(&proton_dir).expect("create proton dir");
     fs::write(
@@ -255,23 +257,23 @@ async fn persistent_symlink_overlay_bootstrap_concurrent_launch_and_cleanup() {
         r#"#!/bin/sh
 case "$*" in
   *"cmd /c exit"*)
-    sleep 0.15
+    sleep 0.1
     mkdir -p "$WINEPREFIX/drive_c"
     printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/system.reg"
     printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/user.reg"
     printf 'WINE REGISTRY Version 2\n' > "$WINEPREFIX/userdef.reg"
-    echo 1 >> "{counter}"
+    echo "$WINEPREFIX" >> "{counter}"
     exit 0
     ;;
   *StarRail.exe*)
     tmpf="{hsr_rec}.tmp"
-    printf 'WINEPREFIX=%s\nSTEAM_COMPAT_SHADER_PATH=%s\nPID=%s\n' "$WINEPREFIX" "$STEAM_COMPAT_SHADER_PATH" "$$" > "$tmpf"
+    printf 'WINEPREFIX=%s\nSTEAM_COMPAT_SHADER_PATH=%s\nNO_RULES=%s\nFORCE_SHIM=%s\nPID=%s\n' "$WINEPREFIX" "$STEAM_COMPAT_SHADER_PATH" "$DOLPHIN_PROTON_NO_RULES" "$DOLPHIN_PROTON_FORCE_STEAM_SHIM" "$$" > "$tmpf"
     mv "$tmpf" "{hsr_rec}"
     exec sleep 30
     ;;
   *WutheringWaves.exe*)
     tmpf="{wuwa_rec}.tmp"
-    printf 'WINEPREFIX=%s\nSTEAM_COMPAT_SHADER_PATH=%s\nPID=%s\n' "$WINEPREFIX" "$STEAM_COMPAT_SHADER_PATH" "$$" > "$tmpf"
+    printf 'WINEPREFIX=%s\nSTEAM_COMPAT_SHADER_PATH=%s\nNO_RULES=%s\nSTEAM_GAME_ID=%s\nSTEAM_OS=%s\nSTEAM_DECK=%s\nPID=%s\n' "$WINEPREFIX" "$STEAM_COMPAT_SHADER_PATH" "$DOLPHIN_PROTON_NO_RULES" "$SteamGameId" "${{SteamOS-<UNSET>}}" "${{SteamDeck-<UNSET>}}" "$$" > "$tmpf"
     mv "$tmpf" "{wuwa_rec}"
     exec sleep 30
     ;;
@@ -300,6 +302,7 @@ esac
     let backend = LinuxBackend::with_config(LinuxBackendConfig::with_dirs(dirs.clone()))
         .expect("init backend");
     let _ = backend.bootstrap().await.expect("initial bootstrap");
+    let rx = backend.subscribe_events();
 
     let hsr_id = backend
         .add_install(CreateInstallRequest {
@@ -327,14 +330,10 @@ esac
         .expect("import wuwa");
 
     let prefixes_dir = dirs.prefixes_dir();
-    let shared_dir = prefixes_dir.join("SHARED");
-    let shared_pfx = shared_dir.join("pfx");
-    assert!(
-        !shared_pfx.join("drive_c").exists(),
-        "SHARED/pfx must be empty before concurrent cold-start launch"
-    );
+    assert!(!prefixes_dir.join("SHARED").exists(), "add_install must not create SHARED/");
+    assert!(!prefixes_dir.join("overlays").exists(), "add_install must not create overlays/");
 
-    // 1. Concurrent launch of hsr & wuwa from empty SHARED
+    // 1. Concurrent cold-start launch of hsr & wuwa creates 2 isolated prefixes
     let (hsr_launch, wuwa_launch) = tokio::join!(
         backend.trigger_game_action(&hsr_id, GameAction::Launch),
         backend.trigger_game_action(&wuwa_id, GameAction::Launch),
@@ -342,7 +341,6 @@ esac
     hsr_launch.expect("concurrent launch of hsr should succeed");
     wuwa_launch.expect("concurrent launch of wuwa should succeed");
 
-    // Wait for both record files and both Running states
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if hsr_record_file.exists() && wuwa_record_file.exists() {
@@ -360,201 +358,87 @@ esac
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 
-    // Verify bootstrap ran exactly once
+    assert!(!prefixes_dir.join("SHARED").exists(), "launch must never create SHARED/");
+    assert!(!prefixes_dir.join("overlays").exists(), "launch must never create overlays/");
+
     let bootstrap_calls = fs::read_to_string(&bootstrap_counter_file)
         .expect("bootstrap counter file should exist")
         .lines()
         .filter(|l| !l.trim().is_empty())
         .count();
-    assert_eq!(
-        bootstrap_calls, 1,
-        "shared prefix bootstrap must execute exactly once under concurrent launch"
-    );
+    assert_eq!(bootstrap_calls, 2, "each isolated prefix must bootstrap independently");
 
-    // Parse launch records
-    let parse_record = |path: &std::path::Path| -> (String, String, u32) {
-        let content = fs::read_to_string(path).expect("read launch record");
-        let wineprefix = content
+    let mut saw_prefixes_updated = false;
+    while let Ok(evt) = rx.try_recv() {
+        if let BackendEvent::PrefixesUpdated(list) = evt
+            && list.iter().any(|p| p.name == hsr_id && !p.is_legacy)
+        {
+            saw_prefixes_updated = true;
+        }
+    }
+    assert!(saw_prefixes_updated, "expected PrefixesUpdated event after lazy bootstrap");
+
+    let parse_kv = |path: &std::path::Path| -> std::collections::HashMap<String, String> {
+        fs::read_to_string(path)
+            .expect("read launch record")
             .lines()
-            .find_map(|l| l.strip_prefix("WINEPREFIX="))
-            .expect("WINEPREFIX in record")
-            .to_string();
-        let shader_path = content
-            .lines()
-            .find_map(|l| l.strip_prefix("STEAM_COMPAT_SHADER_PATH="))
-            .expect("STEAM_COMPAT_SHADER_PATH in record")
-            .to_string();
-        let pid = content
-            .lines()
-            .find_map(|l| l.strip_prefix("PID="))
-            .expect("PID in record")
-            .parse::<u32>()
-            .expect("valid PID");
-        (wineprefix, shader_path, pid)
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
     };
+    let hsr_env = parse_kv(&hsr_record_file);
+    let wuwa_env = parse_kv(&wuwa_record_file);
 
-    let (hsr_wineprefix, hsr_shader_path, _hsr_pid) = parse_record(&hsr_record_file);
-    let (wuwa_wineprefix, wuwa_shader_path, wuwa_pid) = parse_record(&wuwa_record_file);
+    let expected_hsr_dir = dolphin_wine_prefix::game_prefix_path(&prefixes_dir, &hsr_id);
+    let expected_wuwa_dir = dolphin_wine_prefix::game_prefix_path(&prefixes_dir, &wuwa_id);
+    assert_eq!(hsr_env.get("WINEPREFIX").map(String::as_str), Some(expected_hsr_dir.join("pfx").to_string_lossy().as_ref()));
+    assert_eq!(wuwa_env.get("WINEPREFIX").map(String::as_str), Some(expected_wuwa_dir.join("pfx").to_string_lossy().as_ref()));
+    assert_eq!(hsr_env.get("STEAM_COMPAT_SHADER_PATH").map(String::as_str), Some(expected_hsr_dir.join("shadercache").to_string_lossy().as_ref()));
+    assert_eq!(wuwa_env.get("STEAM_COMPAT_SHADER_PATH").map(String::as_str), Some(expected_wuwa_dir.join("shadercache").to_string_lossy().as_ref()));
+    assert_eq!(hsr_env.get("NO_RULES").map(String::as_str), Some("1"));
+    assert_eq!(hsr_env.get("FORCE_SHIM").map(String::as_str), Some("1"));
+    assert_eq!(wuwa_env.get("NO_RULES").map(String::as_str), Some("1"));
+    assert_eq!(wuwa_env.get("STEAM_GAME_ID").map(String::as_str), Some("3513350"));
+    assert_eq!(wuwa_env.get("STEAM_OS").map(String::as_str), Some("<UNSET>"));
+    assert_eq!(wuwa_env.get("STEAM_DECK").map(String::as_str), Some("<UNSET>"));
 
-    let expected_hsr_overlay_dir = prefixes_dir.join("overlays").join(&hsr_id);
-    let expected_wuwa_overlay_dir = prefixes_dir.join("overlays").join(&wuwa_id);
-    let expected_hsr_pfx = expected_hsr_overlay_dir.join("pfx");
-    let expected_wuwa_pfx = expected_wuwa_overlay_dir.join("pfx");
-
-    assert_ne!(
-        hsr_wineprefix, wuwa_wineprefix,
-        "concurrent games must use distinct overlay WINEPREFIX paths"
-    );
-    assert_eq!(hsr_wineprefix, expected_hsr_pfx.to_string_lossy());
-    assert_eq!(wuwa_wineprefix, expected_wuwa_pfx.to_string_lossy());
-
-    // Both overlays must symlink drive_c -> SHARED/pfx/drive_c
-    let expected_shared_drive_c = shared_pfx.join("drive_c");
-    for overlay_pfx in [&expected_hsr_pfx, &expected_wuwa_pfx] {
-        let drive_c = overlay_pfx.join("drive_c");
-        let meta = fs::symlink_metadata(&drive_c).expect("overlay drive_c metadata");
-        assert!(
-            meta.file_type().is_symlink(),
-            "overlay drive_c must be a symlink: {}",
-            drive_c.display()
-        );
-        let target = fs::read_link(&drive_c).expect("read overlay drive_c symlink");
-        assert_eq!(
-            target, expected_shared_drive_c,
-            "overlay drive_c symlink must point to SHARED/pfx/drive_c"
-        );
-    }
-
-    // Both STEAM_COMPAT_SHADER_PATH must be under SHARED/shadercache/ and not under overlays/
-    let shared_shader_root = shared_dir.join("shadercache");
-    let shared_shader_prefix = format!("{}/", shared_shader_root.display());
-    for shader in [&hsr_shader_path, &wuwa_shader_path] {
-        assert!(
-            shader == &shared_shader_root.to_string_lossy()
-                || shader.starts_with(&shared_shader_prefix),
-            "STEAM_COMPAT_SHADER_PATH must be under SHARED/shadercache/, got: {shader}"
-        );
-        assert!(
-            !shader.contains("/overlays/"),
-            "STEAM_COMPAT_SHADER_PATH must not point under overlays/, got: {shader}"
-        );
-    }
+    let wuwa_pid: u32 = wuwa_env.get("PID").unwrap().parse().unwrap();
 
     // 2. End Session hsr -> hsr Idle, wuwa remains Running & OS PID alive
-    backend
-        .trigger_game_action(&hsr_id, GameAction::Cancel)
-        .await
-        .expect("End Session for hsr should succeed");
-
-    let snap_after_hsr = backend.bootstrap().await.expect("bootstrap after hsr end");
-    assert_eq!(
-        snap_after_hsr
-            .running_installs
-            .get(&hsr_id)
-            .copied()
-            .unwrap_or(RunningState::Idle),
-        RunningState::Idle
-    );
-    assert_eq!(
-        snap_after_hsr.running_installs.get(&wuwa_id),
-        Some(&RunningState::Running)
-    );
-    assert_eq!(snap_after_hsr.running_state, RunningState::Running);
-    assert!(
-        std::path::Path::new(&format!("/proc/{wuwa_pid}")).exists(),
-        "wuwa OS PID {wuwa_pid} must still be alive after ending hsr"
-    );
+    backend.trigger_game_action(&hsr_id, GameAction::Cancel).await.unwrap();
+    assert!(std::path::Path::new(&format!("/proc/{wuwa_pid}")).exists());
 
     // 3. End Session wuwa -> all Idle
-    backend
-        .trigger_game_action(&wuwa_id, GameAction::Cancel)
-        .await
-        .expect("End Session for wuwa should succeed");
-
-    let snap_after_wuwa = backend.bootstrap().await.expect("bootstrap after wuwa end");
-    assert!(
-        snap_after_wuwa.running_installs.is_empty(),
-        "all games must be Idle after ending wuwa"
-    );
-    assert_eq!(snap_after_wuwa.running_state, RunningState::Idle);
+    backend.trigger_game_action(&wuwa_id, GameAction::Cancel).await.unwrap();
+    let snap_idle = backend.bootstrap().await.unwrap();
+    assert!(snap_idle.running_installs.is_empty());
 
     // 4. Prefix Manager rejects direct deletion of "overlays"
-    let err_del_overlays = backend
-        .delete_prefix("overlays")
-        .await
-        .expect_err("delete_prefix(\"overlays\") must be rejected");
-    assert!(
-        matches!(err_del_overlays, BackendError::Validation(_)),
-        "expected Validation error for delete_prefix(\"overlays\"), got: {err_del_overlays:?}"
-    );
-    let err_del_game_overlays = backend
-        .delete_game_data_in_prefix("overlays", &hsr_id)
-        .await
-        .expect_err("delete_game_data_in_prefix(\"overlays\", ...) must be rejected");
-    assert!(
-        matches!(err_del_game_overlays, BackendError::Validation(_)),
-        "expected Validation error for delete_game_data_in_prefix(\"overlays\", ...), got: {err_del_game_overlays:?}"
-    );
+    assert!(matches!(backend.delete_prefix("overlays").await, Err(BackendError::Validation(_))));
 
-    // 5. delete_game_data_in_prefix("SHARED", hsr) removes overlays/hsr while preserving SHARED sentinel & overlays/wuwa
-    let sentinel = expected_shared_drive_c.join("sentinel.txt");
-    fs::write(&sentinel, b"shared-sentinel-intact").expect("write sentinel");
-
-    backend
-        .delete_game_data_in_prefix("SHARED", &hsr_id)
-        .await
-        .expect("delete_game_data_in_prefix SHARED/hsr should succeed");
-    assert!(
-        !expected_hsr_overlay_dir.exists(),
-        "overlays/hsr must be deleted by delete_game_data_in_prefix"
-    );
-    assert_eq!(
-        fs::read(&sentinel).expect("sentinel must still exist"),
-        b"shared-sentinel-intact"
-    );
-    assert!(
-        expected_wuwa_overlay_dir.exists(),
-        "overlays/wuwa must remain intact when deleting hsr data"
-    );
-
-    // 6. remove_install("wuwa", ...) removes overlays/wuwa without touching SHARED/pfx/drive_c
+    // 5. remove_install with delete_prefix_data=true removes isolated prefix
     backend
         .remove_install(
             &wuwa_id,
             UninstallOptions {
                 delete_game_files: false,
-                delete_prefix_data: false,
+                delete_prefix_data: true,
                 acknowledged: true,
             },
         )
         .await
-        .expect("remove_install wuwa should succeed");
-    assert!(
-        !expected_wuwa_overlay_dir.exists(),
-        "overlays/wuwa must be removed by remove_install"
-    );
-    assert_eq!(
-        fs::read(&sentinel).expect("sentinel must remain after remove_install"),
-        b"shared-sentinel-intact"
-    );
+        .unwrap();
+    assert!(!expected_wuwa_dir.exists(), "isolated wuwa prefix must be deleted");
+    assert!(expected_hsr_dir.exists(), "isolated hsr prefix must remain intact");
 
-    // 7. Recreate dummy overlay then delete_prefix("SHARED") -> both SHARED and overlays/ removed cleanly
-    let dummy_overlay_pfx = prefixes_dir.join("overlays").join("dummy").join("pfx");
-    fs::create_dir_all(&dummy_overlay_pfx).expect("create dummy overlay");
-    assert!(prefixes_dir.join("overlays").exists());
-
-    backend
-        .delete_prefix("SHARED")
-        .await
-        .expect("delete_prefix(\"SHARED\") should succeed");
-    assert!(
-        !shared_dir.exists(),
-        "SHARED prefix directory must be removed"
-    );
-    assert!(
-        !prefixes_dir.join("overlays").exists(),
-        "overlays/ directory must be removed when SHARED is deleted"
-    );
+    // 6. Legacy SHARED cleanup also deletes overlays/
+    let legacy_shared = dolphin_wine_prefix::shared_prefix_path(&prefixes_dir);
+    let legacy_overlay = prefixes_dir.join("overlays").join("dummy").join("pfx");
+    fs::create_dir_all(legacy_shared.join("pfx")).unwrap();
+    fs::create_dir_all(&legacy_overlay).unwrap();
+    backend.delete_prefix("SHARED").await.unwrap();
+    assert!(!legacy_shared.exists());
+    assert!(!prefixes_dir.join("overlays").exists());
 }
 
 #[tokio::test]

@@ -170,7 +170,12 @@ pub fn after_launch_options() -> &'static [(&'static str, &'static str, AfterLau
 pub fn delete_prefix_warning_message(target: &PrefixEntryInfo) -> String {
     if target.is_shared {
         format!(
-            "Prefix '{}' is a Shared Prefix. Deleting it will remove Wine/AppData for all games using it (a new prefix will be created when a game is launched again).",
+            "Prefix '{}' is a Shared Prefix (legacy). Deleting it will also remove legacy overlays and shader caches stored inside it.",
+            target.name
+        )
+    } else if !target.is_legacy {
+        format!(
+            "Delete prefix '{}'? You will need to sign in again the next time you launch this game.",
             target.name
         )
     } else {
@@ -907,6 +912,7 @@ mod tests {
             path: "/prefixes/SHARED".into(),
             size_bytes: 1024,
             is_shared: true,
+            is_legacy: true,
             used_by_install_ids: vec!["wuwa".into(), "hsr".into()],
             per_game_sizes: std::collections::HashMap::new(),
         };
@@ -1176,6 +1182,7 @@ mod tests {
             path: "/prefixes/SHARED".into(),
             size_bytes: 0,
             is_shared: true,
+            is_legacy: true,
             used_by_install_ids: vec![],
             per_game_sizes: std::collections::HashMap::new(),
         };

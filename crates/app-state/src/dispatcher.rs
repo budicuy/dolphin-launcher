@@ -519,6 +519,7 @@ mod tests {
                     path: "/prefixes/default".into(),
                     size_bytes: 1024,
                     is_shared: true,
+                    is_legacy: false,
                     used_by_install_ids: vec!["game-1".into()],
                     per_game_sizes: std::collections::HashMap::new(),
                 }]),

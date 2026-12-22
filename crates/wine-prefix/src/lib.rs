@@ -22,11 +22,17 @@ pub const OVERLAYS_DIR_NAME: &str = "overlays";
 /// Directory name under `<prefixes_root>` storing isolated local game prefixes.
 pub const LOCAL_PREFIXES_DIR_NAME: &str = "local";
 
-/// Regular file stored at `<overlay_dir>/.overlay-proton-version` (outside `pfx/`) tracking
-/// the last Dolphin-Proton version synced into this overlay.
-pub const OVERLAY_VERSION_MARKER_FILE: &str = ".overlay-proton-version";
+/// Returns the isolated catalog game prefix directory path: `<base_dir>/<sanitized_install_id>`.
+pub fn game_prefix_path(base_dir: &Path, install_id: &str) -> PathBuf {
+    base_dir.join(sanitize_session_filename(install_id))
+}
 
-/// Returns the shared prefix directory path: `<base_dir>/SHARED`.
+/// Returns the isolated catalog game shader cache directory path: `<base_dir>/<sanitized_install_id>/shadercache`.
+pub fn game_shader_cache_path(base_dir: &Path, install_id: &str) -> PathBuf {
+    game_prefix_path(base_dir, install_id).join("shadercache")
+}
+
+/// Returns the legacy shared prefix directory path: `<base_dir>/SHARED`.
 pub fn shared_prefix_path(base_dir: &Path) -> PathBuf {
     base_dir.join("SHARED")
 }
@@ -48,18 +54,18 @@ fn read_trimmed_nonempty(path: &Path) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Returns `true` when `shared_prefix_dir` is missing its initialized `pfx` structure
+/// Returns `true` when `prefix_dir` is missing its initialized `pfx` structure
 /// (`drive_c` dir, `system.reg`, `user.reg`, `userdef.reg` files) or when `expected_proton_version`
-/// is `Some(v)` (trimmed non-empty) and `<shared_pfx>/.dolphin-proton-version` is missing or differs from `v`.
-pub fn shared_prefix_needs_bootstrap(
-    shared_prefix_dir: &Path,
+/// is `Some(v)` (trimmed non-empty) and `<pfx>/.dolphin-proton-version` is missing or differs from `v`.
+pub fn prefix_needs_bootstrap(
+    prefix_dir: &Path,
     expected_proton_version: Option<&str>,
 ) -> bool {
-    let shared_pfx = resolve_effective_wineprefix(shared_prefix_dir);
-    if !shared_pfx.join("drive_c").is_dir()
-        || !shared_pfx.join("system.reg").is_file()
-        || !shared_pfx.join("user.reg").is_file()
-        || !shared_pfx.join("userdef.reg").is_file()
+    let pfx = resolve_effective_wineprefix(prefix_dir);
+    if !pfx.join("drive_c").is_dir()
+        || !pfx.join("system.reg").is_file()
+        || !pfx.join("user.reg").is_file()
+        || !pfx.join("userdef.reg").is_file()
     {
         return true;
     }
@@ -68,7 +74,7 @@ pub fn shared_prefix_needs_bootstrap(
         .map(str::trim)
         .filter(|v| !v.is_empty())
     {
-        let current = read_trimmed_nonempty(&shared_pfx.join(".dolphin-proton-version"));
+        let current = read_trimmed_nonempty(&pfx.join(".dolphin-proton-version"));
         if current.as_deref() != Some(expected) {
             return true;
         }
@@ -278,116 +284,6 @@ pub fn ensure_runtime_drive_symlink(
     Ok(None)
 }
 
-/// Ensures `<base_dir>/overlays/<sanitized_install_id>/pfx` exists with valid symlinks pointing
-/// to normalized absolute paths under `<shared_pfx>`.
-///
-/// Returns the effective overlay `WINEPREFIX` path (`<overlay_dir>/pfx`).
-pub fn ensure_game_overlay_prefix(
-    base_dir: &Path,
-    shared_prefix_dir: &Path,
-    install_id: &str,
-) -> Result<PathBuf, BackendError> {
-    let raw_shared_pfx = resolve_effective_wineprefix(shared_prefix_dir);
-    let abs_shared_pfx = std::path::absolute(&raw_shared_pfx).map_err(|e| {
-        BackendError::Io(format!(
-            "Failed to resolve absolute path for shared prefix {}: {e}",
-            raw_shared_pfx.display()
-        ))
-    })?;
-    let shared_pfx = normalize_path(&abs_shared_pfx);
-    let shared_drive_c = shared_pfx.join("drive_c");
-    if !shared_drive_c.is_dir() {
-        return Err(BackendError::Validation(format!(
-            "Shared Wine prefix is not initialized: missing drive_c at {}",
-            shared_drive_c.display()
-        )));
-    }
-
-    let overlay_dir = game_overlay_prefix_path(base_dir, install_id);
-    let overlay_pfx = overlay_dir.join("pfx");
-    let dosdevices_dir = overlay_pfx.join("dosdevices");
-    fs::create_dir_all(&dosdevices_dir).map_err(|e| {
-        BackendError::Io(format!(
-            "Failed to create overlay prefix directory {}: {e}",
-            dosdevices_dir.display()
-        ))
-    })?;
-
-    ensure_symlink(&overlay_pfx.join("drive_c"), &shared_drive_c)?;
-    ensure_symlink(&dosdevices_dir.join("c:"), Path::new("../drive_c"))?;
-    ensure_symlink(&dosdevices_dir.join("z:"), Path::new("/"))?;
-
-    // Optional metadata files: never create dangling symlinks, and always restore regular files to symlinks.
-    for meta_name in [".dolphin-proton-version", ".update-timestamp"] {
-        let src = shared_pfx.join(meta_name);
-        let dst = overlay_pfx.join(meta_name);
-        if src.is_file() {
-            ensure_symlink(&dst, &src)?;
-        } else if fs::symlink_metadata(&dst).is_ok_and(|m| m.file_type().is_symlink()) {
-            fs::remove_file(&dst).map_err(|e| {
-                BackendError::Io(format!(
-                    "Failed to remove dangling metadata symlink {}: {e}",
-                    dst.display()
-                ))
-            })?;
-        }
-    }
-
-    let shared_version = read_trimmed_nonempty(&shared_pfx.join(".dolphin-proton-version"));
-    let marker_path = overlay_dir.join(OVERLAY_VERSION_MARKER_FILE);
-    let overlay_marker = read_trimmed_nonempty(&marker_path);
-    let proton_upgraded = match (&shared_version, &overlay_marker) {
-        (Some(sv), Some(mv)) => sv != mv,
-        (Some(_), None) => true,
-        (None, _) => false,
-    };
-
-    // Registry files: preserve Wine CoW regular files for user.reg & userdef.reg;
-    // refresh system.reg regular file only when a Proton upgrade is detected.
-    for reg_name in ["system.reg", "user.reg", "userdef.reg"] {
-        let src = shared_pfx.join(reg_name);
-        let dst = overlay_pfx.join(reg_name);
-        if !src.is_file() {
-            continue;
-        }
-        match fs::symlink_metadata(&dst) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                ensure_symlink(&dst, &src)?;
-            }
-            Err(e) => {
-                return Err(BackendError::Io(format!(
-                    "Failed to inspect registry file {}: {e}",
-                    dst.display()
-                )));
-            }
-            Ok(meta) if meta.file_type().is_symlink() => {
-                ensure_symlink(&dst, &src)?;
-            }
-            Ok(meta) if meta.file_type().is_file() => {
-                if reg_name == "system.reg" && proton_upgraded {
-                    ensure_symlink(&dst, &src)?;
-                }
-            }
-            Ok(_) => {
-                ensure_symlink(&dst, &src)?;
-            }
-        }
-    }
-
-    if let Some(ver) = shared_version.as_deref()
-        && overlay_marker.as_deref() != Some(ver)
-    {
-        atomic_write_bytes(&marker_path, ver.as_bytes()).map_err(|e| {
-            BackendError::Io(format!(
-                "Failed to write overlay Proton version marker {}: {e}",
-                marker_path.display()
-            ))
-        })?;
-    }
-
-    Ok(overlay_pfx)
-}
-
 fn has_parent_dir_component(path: &Path) -> bool {
     path.components().any(|c| matches!(c, Component::ParentDir))
 }
@@ -516,12 +412,32 @@ pub fn resolve_effective_wineprefix(dir: &Path) -> PathBuf {
 }
 
 /// Scans configured prefix directory to build UI metadata for Prefix Manager.
+///
+/// Active isolated catalog game prefixes (`<root>/<sanitized_install_id>`) are returned
+/// first with `is_legacy = false`. Legacy `SHARED` (including `overlays/` size) and any
+/// unrecognized/orphaned prefix directories are returned afterward with `is_legacy = true`.
 pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> Vec<PrefixEntryInfo> {
     let custom_root = schema.global.default_prefix_dir.trim();
     let root = if custom_root.is_empty() {
         dirs.prefixes_dir()
     } else {
         PathBuf::from(custom_root)
+    };
+
+    let catalog_by_dir: std::collections::HashMap<String, &str> = schema
+        .installs
+        .iter()
+        .filter(|inst| !inst.is_local_game)
+        .map(|inst| (sanitize_session_filename(&inst.id), inst.id.as_str()))
+        .collect();
+
+    let overlays_root = overlays_root_path(&root);
+    let overlays_size = if fs::symlink_metadata(&overlays_root)
+        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir())
+    {
+        calculate_dir_size_bytes(&overlays_root)
+    } else {
+        0
     };
 
     let mut entries = Vec::new();
@@ -540,30 +456,44 @@ pub fn list_prefixes_for_schema(dirs: &LinuxDirs, schema: &ConfigFileSchema) -> 
                 continue;
             }
             let path_str = path.to_string_lossy().to_string();
-            let mut used_by_install_ids: Vec<String> = Vec::new();
-            let mut per_game_sizes = std::collections::HashMap::new();
-            for inst in &schema.installs {
-                if has_game_appdata_in_prefix(&path, &inst.game_id) {
-                    let game_bytes =
-                        calculate_game_prefix_data_size(&root, &path, &inst.game_id, &inst.id);
-                    used_by_install_ids.push(inst.id.clone());
-                    per_game_sizes.insert(inst.id.clone(), game_bytes);
+
+            if let Some(&install_id) = catalog_by_dir.get(&name) {
+                let size_bytes = calculate_dir_size_bytes(&path);
+                let mut per_game_sizes = std::collections::HashMap::new();
+                per_game_sizes.insert(install_id.to_string(), size_bytes);
+                entries.push(PrefixEntryInfo {
+                    name,
+                    path: path_str,
+                    size_bytes,
+                    is_shared: false,
+                    is_legacy: false,
+                    used_by_install_ids: vec![install_id.to_string()],
+                    per_game_sizes,
+                });
+            } else {
+                let is_shared = name.eq_ignore_ascii_case("shared");
+                let mut size_bytes = calculate_dir_size_bytes(&path);
+                if is_shared {
+                    size_bytes = size_bytes.saturating_add(overlays_size);
                 }
+                entries.push(PrefixEntryInfo {
+                    name,
+                    path: path_str,
+                    size_bytes,
+                    is_shared,
+                    is_legacy: true,
+                    used_by_install_ids: Vec::new(),
+                    per_game_sizes: std::collections::HashMap::new(),
+                });
             }
-            let is_shared = name.eq_ignore_ascii_case("shared") || used_by_install_ids.len() > 1;
-            let effective_pfx = resolve_effective_wineprefix(&path);
-            let size_bytes = calculate_dir_size_bytes(&effective_pfx);
-            entries.push(PrefixEntryInfo {
-                name,
-                path: path_str,
-                size_bytes,
-                is_shared,
-                used_by_install_ids,
-                per_game_sizes,
-            });
         }
     }
-    entries.sort_by(|a, b| b.is_shared.cmp(&a.is_shared).then_with(|| a.name.cmp(&b.name)));
+    entries.sort_by(|a, b| {
+        a.is_legacy
+            .cmp(&b.is_legacy)
+            .then_with(|| b.is_shared.cmp(&a.is_shared))
+            .then_with(|| a.name.cmp(&b.name))
+    });
     entries
 }
 

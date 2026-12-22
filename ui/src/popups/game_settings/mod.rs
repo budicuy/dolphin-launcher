@@ -878,13 +878,13 @@ impl GameSettingsModal {
     }
 
     /// Returns the delete prefix toggle entity (for reactive testing).
-    pub(crate) fn shared_prefix_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
+    pub(crate) fn game_prefix_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
         let base = &self.session.read(cx).global_settings.default_prefix_dir;
-        dolphin_wine_prefix::shared_prefix_path(std::path::Path::new(base))
+        dolphin_wine_prefix::game_prefix_path(std::path::Path::new(base), &self.ctrl.install_id)
     }
 
     pub(crate) fn game_prefix_data_dir(&self, cx: &gpui::App) -> std::path::PathBuf {
-        let shared = self.shared_prefix_dir(cx);
+        let game_prefix = self.game_prefix_dir(cx);
         let game_id = self
             .library
             .read(cx)
@@ -892,7 +892,12 @@ impl GameSettingsModal {
             .get(&self.ctrl.install_id)
             .map(|d| d.game_id.as_str())
             .unwrap_or(self.ctrl.install_id.as_str());
-        dolphin_wine_prefix::resolve_game_prefix_data_path(&shared, game_id)
+        let data_dir = dolphin_wine_prefix::resolve_game_prefix_data_path(&game_prefix, game_id);
+        if data_dir.exists() {
+            data_dir
+        } else {
+            game_prefix
+        }
     }
 
     pub fn delete_prefix_toggle(&self) -> &Entity<ToggleSwitch> {

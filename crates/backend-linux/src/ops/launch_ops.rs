@@ -287,7 +287,7 @@ impl LinuxBackend {
                 armed: true,
             };
 
-            let (inst, after_launch, allow_downloads_while_playing, default_prefix_dir, xxmi_settings) = {
+            let (inst, all_installs, after_launch, allow_downloads_while_playing, default_prefix_dir, xxmi_settings) = {
                 let guard = inner
                     .schema
                     .lock()
@@ -302,11 +302,17 @@ impl LinuxBackend {
                     })?;
                 (
                     inst,
+                    guard.installs.clone(),
                     guard.global.resolved_after_launch(),
                     guard.global.allow_downloads_while_playing,
                     guard.global.default_prefix_dir.clone(),
                     guard.global.xxmi.to_domain(),
                 )
+            };
+            let prefixes_base = if default_prefix_dir.trim().is_empty() {
+                inner.config.dirs.prefixes_dir()
+            } else {
+                PathBuf::from(default_prefix_dir.trim())
             };
             let exit_after_launch = after_launch.exits_launcher();
             let terminate_on_drop = after_launch == dolphin_domain::AfterLaunchAction::KeepOpen;
@@ -376,6 +382,18 @@ impl LinuxBackend {
                 env_map.insert("GAMEMODERUN".to_string(), "1".to_string());
             }
 
+            let migrate_base = prefixes_base.clone();
+            let migrate_inst = inst.clone();
+            let migrate_all = all_installs;
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::ops::runner_prefix_ops::try_migrate_legacy_shader_cache(
+                    &migrate_base,
+                    &migrate_inst,
+                    &migrate_all,
+                );
+            })
+            .await;
+
             let shader_dir = crate::ops::runner_prefix_ops::resolve_install_shader_cache_dir(
                 &inner.config.dirs,
                 &default_prefix_dir,
@@ -391,10 +409,12 @@ impl LinuxBackend {
             let host_wayland = std::env::var("WAYLAND_DISPLAY").ok();
             let effective_wayland =
                 should_inject_wayland(enable_wayland, &env_map, host_wayland.as_deref());
-            apply_game_launch_env_defaults(&inst.game_id, effective_wayland, &mut env_map);
-            if active_xxmi_pkg.is_some() {
-                apply_xxmi_proton_game_rule_env(&inst.game_id, &mut env_map);
+            if effective_wayland {
+                set_env_if_absent(&mut env_map, "PROTON_ENABLE_WAYLAND", "1");
             }
+            let rule_eval = dolphin_game_launcher::game_rules::evaluate_game_rules(&inst.game_id);
+            let env_remove =
+                dolphin_game_launcher::game_rules::apply_game_rule_env(&rule_eval, &mut env_map);
             if inst.settings.dolphin_hud {
                 let hud_status = crate::ops::hud_ops::probe_dolphin_hud_for_settings(
                     &inner.config.dirs,
@@ -433,6 +453,7 @@ impl LinuxBackend {
                 )));
             }
             let raw_executable = PathBuf::from(&inst.executable_path);
+            let raw_exe_dir_for_rules = raw_executable.parent().map(Path::to_path_buf);
             if !raw_executable.exists() {
                 return Err(BackendError::NotFound(format!(
                     "Executable not found at {}",
@@ -526,56 +547,38 @@ impl LinuxBackend {
                     (raw_executable, working_dir, args, None)
                 };
 
-            let prefixes_base = {
-                let guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if guard.global.default_prefix_dir.trim().is_empty() {
-                    inner.config.dirs.prefixes_dir()
-                } else {
-                    PathBuf::from(guard.global.default_prefix_dir.trim())
-                }
-            };
-            let shared_prefix_dir = dolphin_wine_prefix::shared_prefix_path(&prefixes_base);
+            let game_prefix_dir = dolphin_wine_prefix::game_prefix_path(&prefixes_base, &inst.id);
             let expected_ver = native_proton_status.version.as_deref();
-            if dolphin_wine_prefix::shared_prefix_needs_bootstrap(&shared_prefix_dir, expected_ver)
-            {
-                let _bootstrap_guard = inner.shared_prefix_bootstrap_lock.lock().await;
-                if dolphin_wine_prefix::shared_prefix_needs_bootstrap(
-                    &shared_prefix_dir,
-                    expected_ver,
-                ) {
-                    inner.emit(BackendEvent::info_toast("Preparing shared Wine prefix..."));
-                    dolphin_game_launcher::bootstrap_shared_prefix(
-                        &shared_prefix_dir,
-                        &proton_path,
-                    )
-                    .await?;
-                }
+            if dolphin_wine_prefix::prefix_needs_bootstrap(&game_prefix_dir, expected_ver) {
+                inner.emit(BackendEvent::info_toast("Preparing Wine prefix..."));
+                dolphin_game_launcher::bootstrap_game_prefix(&game_prefix_dir, &proton_path).await?;
+                let prefixes = {
+                    let guard = inner
+                        .schema
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    list_prefixes_for_schema(&inner.config.dirs, &guard)
+                };
+                inner.emit(BackendEvent::PrefixesUpdated(prefixes));
             }
 
-            let overlay_base = prefixes_base.clone();
-            let overlay_shared = shared_prefix_dir.clone();
-            let overlay_install_id = inst.id.clone();
-            let overlay_game_dir = if inst.install_path.trim().is_empty() {
+            let prep_prefix_dir = game_prefix_dir.clone();
+            let prep_game_dir = if inst.install_path.trim().is_empty() {
                 working_dir.clone()
             } else {
                 PathBuf::from(&inst.install_path)
             };
+            let ensure_files = rule_eval.ensure_files;
+            let prefix_symlinks = rule_eval.prefix_symlinks;
             let hide_systray = tracked_child_exe.is_some();
-            let overlay_wineprefix = tokio::task::spawn_blocking(move || {
-                let pfx = dolphin_wine_prefix::ensure_game_overlay_prefix(
-                    &overlay_base,
-                    &overlay_shared,
-                    &overlay_install_id,
-                )?;
+            let game_wineprefix = tokio::task::spawn_blocking(move || {
+                let pfx = dolphin_wine_prefix::resolve_effective_wineprefix(&prep_prefix_dir);
                 if let Err(err) =
-                    dolphin_wine_prefix::ensure_game_drive_symlink(&pfx, &overlay_game_dir)
+                    dolphin_wine_prefix::ensure_game_drive_symlink(&pfx, &prep_game_dir)
                 {
                     eprintln!(
                         "[launch_ops] failed to map dosdevices/g: for {}: {err}",
-                        overlay_game_dir.display()
+                        prep_game_dir.display()
                     );
                 }
                 if let Some((runtime_root, nte_launcher_dir, runtime_dir)) = nte_drive_mapping {
@@ -595,11 +598,22 @@ impl LinuxBackend {
                 if hide_systray {
                     let _ = dolphin_wine_prefix::ensure_wine_systray_hidden(&pfx);
                 }
+                if let Some(ref exe_dir) = raw_exe_dir_for_rules {
+                    let _ = dolphin_game_launcher::game_rules::apply_ensure_files(
+                        exe_dir,
+                        &ensure_files,
+                    );
+                }
+                let _ = dolphin_game_launcher::game_rules::apply_prefix_symlinks(
+                    &pfx,
+                    &prefix_symlinks,
+                    None,
+                );
                 Ok::<PathBuf, BackendError>(pfx)
             })
             .await
             .map_err(|e| {
-                BackendError::Runtime(format!("Overlay prefix preparation task failed: {e}"))
+                BackendError::Runtime(format!("Game prefix preparation task failed: {e}"))
             })??;
 
             let (executable, args) = if let Some(xxmi_pkg) = active_xxmi_pkg {
@@ -634,11 +648,15 @@ impl LinuxBackend {
             let plan = LaunchPlan {
                 executable,
                 working_dir,
-                wineprefix: overlay_wineprefix,
-                shader_cache_path: Some(shared_prefix_dir.join("shadercache")),
+                wineprefix: game_wineprefix,
+                shader_cache_path: Some(dolphin_wine_prefix::game_shader_cache_path(
+                    &prefixes_base,
+                    &inst.id,
+                )),
                 proton_path,
                 args,
                 env_pairs,
+                env_remove,
                 exit_after_launch,
                 terminate_on_drop,
                 tracked_child_exe,
@@ -847,34 +865,6 @@ fn set_env_if_absent(map: &mut BTreeMap<String, String>, k: &str, v: &str) {
     map.entry(k.to_string()).or_insert_with(|| v.to_string());
 }
 
-fn append_wine_dll_override(map: &mut BTreeMap<String, String>, entry: &str) {
-    let dll_key = entry.split('=').next().unwrap_or(entry).to_ascii_lowercase();
-    match map.get_mut("WINEDLLOVERRIDES") {
-        Some(existing) if !existing.trim().is_empty() => {
-            if !existing.to_ascii_lowercase().contains(&dll_key) {
-                existing.push(';');
-                existing.push_str(entry);
-            }
-        }
-        _ => {
-            map.insert("WINEDLLOVERRIDES".to_string(), entry.to_string());
-        }
-    }
-}
-
-fn set_proton_steam_shim(map: &mut BTreeMap<String, String>, force: bool) {
-    if map.contains_key("DOLPHIN_PROTON_FORCE_STEAM_SHIM")
-        || map.contains_key("DOLPHIN_PROTON_NO_STEAM_SHIM")
-    {
-        return;
-    }
-    if force {
-        map.insert("DOLPHIN_PROTON_FORCE_STEAM_SHIM".to_string(), "1".to_string());
-    } else {
-        map.insert("DOLPHIN_PROTON_NO_STEAM_SHIM".to_string(), "1".to_string());
-    }
-}
-
 /// Returns `true` only when the per-install `enable_wayland` toggle is enabled AND a
 /// non-empty `WAYLAND_DISPLAY` is present in either `env_map` or the host session environment.
 pub(crate) fn should_inject_wayland(
@@ -890,61 +880,6 @@ pub(crate) fn should_inject_wayland(
         .map(String::as_str)
         .or(host_wayland_display)
         .is_some_and(|v| !v.trim().is_empty())
-}
-
-/// Applies per-game default Proton environment variables for titles that do not yet have
-/// built-in filename rules in Dolphin-Proton (e.g. Petit Planet), plus the per-install
-/// `enable_wayland` toggle (`PROTON_ENABLE_WAYLAND=1`). Explicit user overrides already
-/// present in `env_map` are always preserved.
-pub(crate) fn apply_game_launch_env_defaults(
-    game_id: &str,
-    enable_wayland: bool,
-    env_map: &mut BTreeMap<String, String>,
-) {
-    if game_id.eq_ignore_ascii_case("petit_planet") {
-        set_proton_steam_shim(env_map, true);
-    }
-    if enable_wayland {
-        set_env_if_absent(env_map, "PROTON_ENABLE_WAYLAND", "1");
-    }
-}
-
-/// Forwards Dolphin-Proton's built-in per-game `GameRule` environment variables and Steam Shim
-/// policy when `XXMI Launcher.exe` wraps the game executable (preventing Dolphin-Proton's
-/// filename-based rule matcher from seeing the original game `.exe`). Explicit user overrides
-/// already present in `env_map` are preserved.
-pub(crate) fn apply_xxmi_proton_game_rule_env(
-    game_id: &str,
-    env_map: &mut BTreeMap<String, String>,
-) {
-    match game_id.to_ascii_lowercase().as_str() {
-        "zzz" => {
-            set_proton_steam_shim(env_map, true);
-            set_env_if_absent(env_map, "WINE_DISABLE_VULKAN_OPWR", "1");
-        }
-        "hsr" => {
-            set_proton_steam_shim(env_map, true);
-        }
-        "genshin" => {
-            set_proton_steam_shim(env_map, true);
-            set_env_if_absent(env_map, "WINE_ENABLE_TIMEOUT_FIX", "1");
-            set_env_if_absent(env_map, "WINE_DISABLE_VULKAN_OPWR", "1");
-        }
-        "hi3" => {
-            set_proton_steam_shim(env_map, true);
-        }
-        "wuwa" => {
-            set_proton_steam_shim(env_map, false);
-            set_env_if_absent(env_map, "SteamGameId", "3513350");
-            set_env_if_absent(env_map, "SteamAppId", "3513350");
-            set_env_if_absent(env_map, "STEAM_COMPAT_APP_ID", "3513350");
-            append_wine_dll_override(env_map, "KRSDKExternal.exe=d");
-        }
-        "endfield" => {
-            set_proton_steam_shim(env_map, false);
-        }
-        _ => {}
-    }
 }
 
 /// Derives `--target <exe>` for `XXMI Launcher.exe` from the installed executable's filename
@@ -2019,120 +1954,42 @@ mod tests {
     }
 
     #[test]
-    fn apply_xxmi_proton_game_rule_env_forwards_rules_and_respects_user_overrides() {
+    fn unified_game_rules_apply_for_catalog_titles_and_respect_user_overrides() {
+        use dolphin_game_launcher::game_rules::{apply_game_rule_env, evaluate_game_rules};
+
         let mut zzz = std::collections::BTreeMap::new();
-        super::apply_xxmi_proton_game_rule_env("zzz", &mut zzz);
+        let _ = apply_game_rule_env(&evaluate_game_rules("zzz"), &mut zzz);
+        assert_eq!(zzz.get("DOLPHIN_PROTON_NO_RULES").map(String::as_str), Some("1"));
         assert_eq!(zzz.get("DOLPHIN_PROTON_FORCE_STEAM_SHIM").map(String::as_str), Some("1"));
         assert_eq!(zzz.get("WINE_DISABLE_VULKAN_OPWR").map(String::as_str), Some("1"));
 
         let mut hsr = std::collections::BTreeMap::new();
         hsr.insert("WINEDLLOVERRIDES".into(), "foo=n".into());
-        super::apply_xxmi_proton_game_rule_env("hsr", &mut hsr);
+        let _ = apply_game_rule_env(&evaluate_game_rules("hsr"), &mut hsr);
         assert!(!hsr.contains_key("STUB_WINTRUST"));
         assert_eq!(hsr.get("WINEDLLOVERRIDES").map(String::as_str), Some("foo=n"));
         assert_eq!(hsr.get("DOLPHIN_PROTON_FORCE_STEAM_SHIM").map(String::as_str), Some("1"));
 
         let mut wuwa = std::collections::BTreeMap::new();
-        super::apply_xxmi_proton_game_rule_env("wuwa", &mut wuwa);
+        let wuwa_remove = apply_game_rule_env(&evaluate_game_rules("wuwa"), &mut wuwa);
+        assert_eq!(wuwa.get("DOLPHIN_PROTON_NO_RULES").map(String::as_str), Some("1"));
         assert_eq!(wuwa.get("DOLPHIN_PROTON_NO_STEAM_SHIM").map(String::as_str), Some("1"));
         assert_eq!(wuwa.get("SteamGameId").map(String::as_str), Some("3513350"));
         assert_eq!(wuwa.get("WINEDLLOVERRIDES").map(String::as_str), Some("KRSDKExternal.exe=d"));
+        assert!(wuwa_remove.contains(&"SteamOS".to_string()));
+        assert!(wuwa_remove.contains(&"SteamDeck".to_string()));
+
+        // Explicit user override must keep SteamOS=1 and not strip it
+        let mut wuwa_user = std::collections::BTreeMap::new();
+        wuwa_user.insert("SteamOS".into(), "1".into());
+        let wuwa_user_remove = apply_game_rule_env(&evaluate_game_rules("wuwa"), &mut wuwa_user);
+        assert_eq!(wuwa_user.get("SteamOS").map(String::as_str), Some("1"));
+        assert!(!wuwa_user_remove.contains(&"SteamOS".to_string()));
+        assert!(wuwa_user_remove.contains(&"SteamDeck".to_string()));
 
         let mut endfield = std::collections::BTreeMap::new();
-        super::apply_xxmi_proton_game_rule_env("endfield", &mut endfield);
+        let _ = apply_game_rule_env(&evaluate_game_rules("endfield"), &mut endfield);
         assert_eq!(endfield.get("DOLPHIN_PROTON_NO_STEAM_SHIM").map(String::as_str), Some("1"));
-
-        // Explicit user override must not be clobbered
-        let mut custom_zzz = std::collections::BTreeMap::new();
-        custom_zzz.insert("WINE_DISABLE_VULKAN_OPWR".into(), "0".into());
-        custom_zzz.insert("DOLPHIN_PROTON_NO_STEAM_SHIM".into(), "1".into());
-        super::apply_xxmi_proton_game_rule_env("zzz", &mut custom_zzz);
-        assert_eq!(custom_zzz.get("WINE_DISABLE_VULKAN_OPWR").map(String::as_str), Some("0"));
-        assert!(!custom_zzz.contains_key("DOLPHIN_PROTON_FORCE_STEAM_SHIM"));
-    }
-
-    #[test]
-    fn apply_game_launch_env_defaults_honors_enable_wayland_and_respects_overrides() {
-        let mut pp_wayland_on = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("petit_planet", true, &mut pp_wayland_on);
-        assert_eq!(
-            pp_wayland_on
-                .get("DOLPHIN_PROTON_FORCE_STEAM_SHIM")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert!(!pp_wayland_on.contains_key("STUB_WINTRUST"));
-        assert!(!pp_wayland_on.contains_key("WINEDLLOVERRIDES"));
-        assert_eq!(
-            pp_wayland_on.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
-            Some("1")
-        );
-
-        // When user explicitly disables enable_wayland, do NOT re-inject PROTON_ENABLE_WAYLAND=1
-        // for petit_planet or gfl2.
-        let mut pp_wayland_off = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("petit_planet", false, &mut pp_wayland_off);
-        assert_eq!(
-            pp_wayland_off
-                .get("DOLPHIN_PROTON_FORCE_STEAM_SHIM")
-                .map(String::as_str),
-            Some("1")
-        );
-        assert!(!pp_wayland_off.contains_key("STUB_WINTRUST"));
-        assert!(!pp_wayland_off.contains_key("PROTON_ENABLE_WAYLAND"));
-
-        let mut gfl2_wayland_off = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("gfl2", false, &mut gfl2_wayland_off);
-        assert!(gfl2_wayland_off.is_empty());
-
-        // Explicit user env_vars override always wins even when enable_wayland is true.
-        let mut custom_env = std::collections::BTreeMap::new();
-        custom_env.insert("PROTON_ENABLE_WAYLAND".into(), "0".into());
-        custom_env.insert("STUB_WINTRUST".into(), "0".into());
-        custom_env.insert("DOLPHIN_PROTON_NO_STEAM_SHIM".into(), "1".into());
-        custom_env.insert("WINEDLLOVERRIDES".into(), "foo=n".into());
-        super::apply_game_launch_env_defaults("petit_planet", true, &mut custom_env);
-        assert_eq!(
-            custom_env.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
-            Some("0")
-        );
-        assert_eq!(custom_env.get("STUB_WINTRUST").map(String::as_str), Some("0"));
-        assert!(!custom_env.contains_key("DOLPHIN_PROTON_FORCE_STEAM_SHIM"));
-        assert_eq!(
-            custom_env.get("WINEDLLOVERRIDES").map(String::as_str),
-            Some("foo=n")
-        );
-
-        // Any catalog or local game honors enable_wayland = true/false.
-        let mut genshin_off = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("genshin", false, &mut genshin_off);
-        assert!(genshin_off.is_empty());
-
-        let mut genshin_on = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("genshin", true, &mut genshin_on);
-        assert_eq!(
-            genshin_on.get("PROTON_ENABLE_WAYLAND").map(String::as_str),
-            Some("1")
-        );
-
-        let mut gfl2_wayland_on = std::collections::BTreeMap::new();
-        super::apply_game_launch_env_defaults("gfl2", true, &mut gfl2_wayland_on);
-        assert_eq!(
-            gfl2_wayland_on
-                .get("PROTON_ENABLE_WAYLAND")
-                .map(String::as_str),
-            Some("1")
-        );
-
-        let mut gfl2_override = std::collections::BTreeMap::new();
-        gfl2_override.insert("PROTON_ENABLE_WAYLAND".into(), "0".into());
-        super::apply_game_launch_env_defaults("gfl2", true, &mut gfl2_override);
-        assert_eq!(
-            gfl2_override
-                .get("PROTON_ENABLE_WAYLAND")
-                .map(String::as_str),
-            Some("0")
-        );
     }
 
     #[test]

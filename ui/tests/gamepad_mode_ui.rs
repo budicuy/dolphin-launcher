@@ -1641,10 +1641,11 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                     sess.global_settings.setup_completed = true;
                     sess.global_settings.gamepad_mode_ui = true;
                     sess.prefixes = vec![PrefixEntryInfo {
-                        name: "SHARED".to_string(),
-                        path: "/tmp/dolphin-prefixes/SHARED".to_string(),
+                        name: "genshin".to_string(),
+                        path: "/tmp/dolphin-prefixes/genshin".to_string(),
                         size_bytes: 1_073_741_824,
-                        is_shared: true,
+                        is_shared: false,
+                        is_legacy: false,
                         used_by_install_ids: vec!["genshin".to_string()],
                         per_game_sizes: std::collections::HashMap::new(),
                     }];
@@ -1710,27 +1711,15 @@ fn settings_drawer_shared_prefix_overview_only_allows_per_game_delete_and_blocks
                             assert_eq!(
                                 panel.focus_rows(app),
                                 vec![
-                                    SettingsRow::OpenSharedPrefix("SHARED".to_string()),
-                                    SettingsRow::OpenGameInPrefix(
-                                        "SHARED".to_string(),
-                                        "genshin".to_string(),
-                                    ),
-                                    SettingsRow::DeleteGameInPrefix(
-                                        "SHARED".to_string(),
-                                        "genshin".to_string(),
-                                    ),
+                                    SettingsRow::OpenGamePrefix("genshin".to_string()),
+                                    SettingsRow::DeleteGamePrefix("genshin".to_string()),
                                 ]
                             );
                         }
 
-                        // Enter Content, move down to DeleteGameInPrefix, and trigger inline delete confirmation
+                        // Enter Content, move down to DeleteGamePrefix, and trigger inline delete confirmation
                         assert!(shell.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Right),
-                            win,
-                            app
-                        ));
-                        assert!(shell.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
                             win,
                             app
                         ));

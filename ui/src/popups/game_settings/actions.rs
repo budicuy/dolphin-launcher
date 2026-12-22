@@ -1782,11 +1782,18 @@ impl GameSettingsModal {
                 }
             }
             SettingsFocusTarget::OpenPrefixDir => {
-                let prefix_path = self
-                    .game_prefix_data_dir(cx)
-                    .to_string_lossy()
-                    .to_string();
-                self.open_directory(prefix_path, cx);
+                let prefix_path = self.game_prefix_data_dir(cx);
+                if !prefix_path.exists() {
+                    self.session.update(cx, |sess, cx| {
+                        sess.push_toast(
+                            cx.tr("game_settings.prefix_not_created_yet"),
+                            false,
+                        );
+                        cx.notify();
+                    });
+                } else {
+                    self.open_directory(prefix_path.to_string_lossy().to_string(), cx);
+                }
             }
             SettingsFocusTarget::DeleteGameFiles => {
                 self.delete_game_files_toggle.update(cx, |t, cx| {

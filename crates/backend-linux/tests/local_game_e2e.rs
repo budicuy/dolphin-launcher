@@ -377,7 +377,7 @@ async fn launch_local_game_when_runtime_not_ready_fails_without_touching_shared_
 }
 
 #[tokio::test]
-async fn catalog_game_shader_cache_stays_on_shared_prefix_slug() {
+async fn catalog_game_shader_cache_uses_isolated_prefix_dir() {
     let tmp = tempdir().expect("tempdir");
     let (backend, dirs) = make_test_backend(tmp.path());
 
@@ -397,9 +397,7 @@ async fn catalog_game_shader_cache_stays_on_shared_prefix_slug() {
         .await
         .expect("add catalog install");
 
-    let expected_dir = dolphin_wine_prefix::shared_prefix_path(&dirs.prefixes_dir())
-        .join("shadercache")
-        .join(shader_cache_slug("Genshin Impact", "genshin", &id));
+    let expected_dir = dolphin_wine_prefix::game_shader_cache_path(&dirs.prefixes_dir(), &id);
     let info = backend
         .get_shader_cache_info(&id)
         .await

@@ -18,6 +18,7 @@ pub struct PrefixEntryInfo {
     pub path: String,
     pub size_bytes: u64,
     pub is_shared: bool,
+    pub is_legacy: bool,
     pub used_by_install_ids: Vec<InstallId>,
     pub per_game_sizes: HashMap<InstallId, u64>,
 }

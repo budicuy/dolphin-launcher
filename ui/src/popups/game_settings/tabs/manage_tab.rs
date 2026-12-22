@@ -502,7 +502,17 @@ impl GameSettingsModal {
                                         move |_window, cx| {
                                             let dir = prefix_dir.clone();
                                             entity_prefix_dir.update(cx, |this, cx| {
-                                                this.open_directory(dir, cx);
+                                                if !std::path::Path::new(&dir).exists() {
+                                                    this.session.update(cx, |sess, cx| {
+                                                        sess.push_toast(
+                                                            cx.tr("game_settings.prefix_not_created_yet"),
+                                                            false,
+                                                        );
+                                                        cx.notify();
+                                                    });
+                                                } else {
+                                                    this.open_directory(dir, cx);
+                                                }
                                             });
                                         },
                                     ),

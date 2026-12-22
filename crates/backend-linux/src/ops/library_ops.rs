@@ -616,27 +616,6 @@ impl LinuxBackend {
                 (install_dir_path, exe_path, "0.0.0".to_string(), 0u64)
             };
 
-            let default_pfx_dir = {
-                let guard = inner
-                    .schema
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if guard.global.default_prefix_dir.trim().is_empty() {
-                    inner.config.dirs.prefixes_dir()
-                } else {
-                    PathBuf::from(guard.global.default_prefix_dir.trim())
-                }
-            };
-
-            let prefix_path = dolphin_wine_prefix::shared_prefix_path(&default_pfx_dir);
-
-            std::fs::create_dir_all(&prefix_path).map_err(|e| {
-                BackendError::Io(format!(
-                    "Failed to create prefix directory {}: {e}",
-                    prefix_path.display()
-                ))
-            })?;
-
             let builtin = builtin_catalog_entries();
             let catalog_entry = builtin.into_iter().find(|e| e.id == game_id);
             let (display_name, icon_path) = match (&catalog_entry, &spec_opt) {
@@ -872,12 +851,6 @@ impl LinuxBackend {
                     .schema
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let default_prefix_dir = if guard.global.default_prefix_dir.trim().is_empty() {
-                    inner.config.dirs.prefixes_dir()
-                } else {
-                    PathBuf::from(guard.global.default_prefix_dir.trim())
-                };
-
                 let inst = guard
                     .installs
                     .iter_mut()
@@ -887,47 +860,6 @@ impl LinuxBackend {
                 if let Some(raw_name) = patch.display_name {
                     let trimmed = raw_name.trim();
                     if !trimmed.is_empty() && trimmed != inst.display_name {
-                        // Local game shader caches live at `<local_prefix>/shadercache/`,
-                        // keyed by prefix path rather than display_name slug.
-                        if !inst.is_local_game {
-                            let old_slug = dolphin_domain::shader_cache_slug(
-                                &inst.display_name,
-                                &inst.game_id,
-                                &inst.id,
-                            );
-                            let new_slug = dolphin_domain::shader_cache_slug(
-                                trimmed,
-                                &inst.game_id,
-                                &inst.id,
-                            );
-                            if old_slug != new_slug {
-                                let is_idle = *inner
-                                    .running_state
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    == dolphin_domain::RunningState::Idle;
-                                if is_idle {
-                                    let shared_prefix =
-                                        dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
-                                    let shader_root = shared_prefix.join("shadercache");
-                                    let old_dir = shader_root.join(&old_slug);
-                                    let new_dir = shader_root.join(&new_slug);
-                                    if old_dir.exists()
-                                        && !new_dir.exists()
-                                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                            &shader_root,
-                                            &old_dir,
-                                        )
-                                        && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                            &shader_root,
-                                            &new_dir,
-                                        )
-                                    {
-                                        let _ = std::fs::rename(&old_dir, &new_dir);
-                                    }
-                                }
-                            }
-                        }
                         inst.display_name = trimmed.to_string();
                     }
                 }
@@ -1102,45 +1034,18 @@ impl LinuxBackend {
                 let shared_prefix = dolphin_wine_prefix::shared_prefix_path(&default_prefix_dir);
 
                 if !target.is_local_game {
-                    // Always clean up the per-install symlink overlay directory safely (never follows symlinks),
-                    // regardless of `delete_prefix_data`, to avoid leaving orphaned overlays.
+                    // Always clean up any legacy per-install symlink overlay directory safely (never follows symlinks).
                     let _ = dolphin_wine_prefix::remove_game_overlay_prefix(
                         &default_prefix_dir,
                         &target.id,
                     );
 
-                    // Handle per-game prefix data removal (NEVER delete the shared prefix itself)
-                    if effective_opts.delete_prefix_data {
-                        let _ = dolphin_wine_prefix::remove_game_data_in_prefix(
-                            &shared_prefix,
-                            &target.game_id,
-                        );
-                    }
-
-                    // Clean per-game shader cache if no remaining catalog install shares the same slug
-                    let target_slug = dolphin_domain::shader_cache_slug(
-                        &target.display_name,
-                        &target.game_id,
-                        &target.id,
-                    );
-                    let slug_shared = guard.installs.iter().any(|other| {
-                        !other.is_local_game
-                            && dolphin_domain::shader_cache_slug(
-                                &other.display_name,
-                                &other.game_id,
-                                &other.id,
-                            ) == target_slug
-                    });
-                    if !slug_shared {
-                        let shader_root = shared_prefix.join("shadercache");
-                        let target_shader_dir = shader_root.join(&target_slug);
-                        if target_shader_dir.exists()
-                            && crate::ops::runner_prefix_ops::is_safe_shader_subdir(
-                                &shader_root,
-                                &target_shader_dir,
-                            )
-                        {
-                            let _ = std::fs::remove_dir_all(&target_shader_dir);
+                    // Handle isolated per-game prefix removal (removes `pfx/` + `shadercache/`).
+                    if effective_opts.delete_prefix_data && !is_target_running {
+                        let game_prefix =
+                            dolphin_wine_prefix::game_prefix_path(&default_prefix_dir, &target.id);
+                        if game_prefix.exists() && is_safe_user_subdir_for_removal(&game_prefix) {
+                            let _ = std::fs::remove_dir_all(&game_prefix);
                         }
                     }
                 } else if effective_opts.delete_prefix_data
@@ -1614,13 +1519,11 @@ mod tests {
             std::fs::write(shared_pfx.join(reg), b"WINE REGISTRY").expect(reg);
         }
 
-        let overlay_pfx = dolphin_wine_prefix::ensure_game_overlay_prefix(
-            &prefixes_root,
-            &shared_prefix,
-            &install_id,
-        )
-        .expect("ensure overlay");
+        let overlay_pfx = dolphin_wine_prefix::game_overlay_prefix_path(&prefixes_root, &install_id).join("pfx");
         let overlay_dir = dolphin_wine_prefix::game_overlay_prefix_path(&prefixes_root, &install_id);
+        std::fs::create_dir_all(&overlay_pfx).expect("create legacy overlay pfx");
+        std::os::unix::fs::symlink(shared_pfx.join("drive_c"), overlay_pfx.join("drive_c"))
+            .expect("symlink overlay drive_c");
         assert!(overlay_pfx.join("drive_c").symlink_metadata().is_ok());
 
         backend

@@ -235,18 +235,6 @@ fn render_download_size_badge(size_bytes: Option<u64>, t: &DesignTokens) -> Opti
     )
 }
 
-fn resolve_existing_game_prefix_dir(prefix_path: &str, game_id: &str) -> String {
-    let resolved = dolphin_wine_prefix::resolve_game_prefix_data_path(
-        std::path::Path::new(prefix_path),
-        game_id,
-    );
-    if resolved.is_dir() {
-        resolved.to_string_lossy().to_string()
-    } else {
-        prefix_path.to_string()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChangelogScope {
     Launcher,
@@ -464,9 +452,8 @@ pub enum SettingsRow {
     CheckForUpdates,
     InstallOrRestart,
     RepairLauncher,
-    OpenSharedPrefix(String),
-    OpenGameInPrefix(String, String),
-    DeleteGameInPrefix(String, String),
+    OpenGamePrefix(String),
+    DeleteGamePrefix(String),
     OpenLegacyPrefix(String),
     DeleteLegacyPrefix(String),
     XxmiMasterToggle,
@@ -1179,26 +1166,13 @@ impl SettingsPanel {
                 let prefixes = &self.session.read(cx).prefixes;
                 let mut rows = Vec::new();
                 for pfx in prefixes {
-                    if pfx.is_shared {
-                        rows.push(SettingsRow::OpenSharedPrefix(pfx.name.clone()));
+                    if !pfx.is_legacy {
+                        rows.push(SettingsRow::OpenGamePrefix(pfx.name.clone()));
+                        rows.push(SettingsRow::DeleteGamePrefix(pfx.name.clone()));
                     }
                 }
                 for pfx in prefixes {
-                    if pfx.is_shared {
-                        for install_id in &pfx.used_by_install_ids {
-                            rows.push(SettingsRow::OpenGameInPrefix(
-                                pfx.name.clone(),
-                                install_id.clone(),
-                            ));
-                            rows.push(SettingsRow::DeleteGameInPrefix(
-                                pfx.name.clone(),
-                                install_id.clone(),
-                            ));
-                        }
-                    }
-                }
-                for pfx in prefixes {
-                    if !pfx.is_shared {
+                    if pfx.is_legacy {
                         rows.push(SettingsRow::OpenLegacyPrefix(pfx.name.clone()));
                         rows.push(SettingsRow::DeleteLegacyPrefix(pfx.name.clone()));
                     }
@@ -1972,44 +1946,31 @@ impl SettingsPanel {
             SettingsRow::RepairLauncher => {
                 self.repair_app_update(cx);
             }
-            SettingsRow::OpenSharedPrefix(prefix_name) => {
+            SettingsRow::OpenGamePrefix(prefix_name) => {
                 if let Some(path) = self
                     .session
                     .read(cx)
                     .prefixes
                     .iter()
-                    .find(|p| p.name == prefix_name && p.is_shared)
+                    .find(|p| p.name == prefix_name && !p.is_legacy)
                     .map(|p| p.path.clone())
                 {
                     self.open_external_dir(path, cx);
                 }
             }
-            SettingsRow::OpenGameInPrefix(prefix_name, install_id) => {
-                if let Some(prefix_path) = self
+            SettingsRow::DeleteGamePrefix(prefix_name) => {
+                if let Some(pfx) = self
                     .session
                     .read(cx)
                     .prefixes
                     .iter()
-                    .find(|p| p.name == prefix_name && p.is_shared)
-                    .map(|p| p.path.clone())
+                    .find(|p| p.name == prefix_name && !p.is_legacy)
+                    .cloned()
                 {
-                    let game_id = self
-                        .library
-                        .read(cx)
-                        .installs
-                        .iter()
-                        .find(|c| c.id == install_id)
-                        .map(|c| c.game_id.clone())
-                        .unwrap_or(install_id);
-                    let dir = resolve_existing_game_prefix_dir(&prefix_path, &game_id);
-                    self.open_external_dir(dir, cx);
+                    self.state.request_delete_prefix(pfx);
+                    self.inline_prompt_choice = 0;
+                    self.pending_scroll_to_focus = true;
                 }
-            }
-            SettingsRow::DeleteGameInPrefix(prefix_name, install_id) => {
-                self.state
-                    .request_delete_game_in_prefix(prefix_name, install_id);
-                self.inline_prompt_choice = 0;
-                self.pending_scroll_to_focus = true;
             }
             SettingsRow::OpenLegacyPrefix(prefix_name) => {
                 if let Some(path) = self
@@ -2017,7 +1978,7 @@ impl SettingsPanel {
                     .read(cx)
                     .prefixes
                     .iter()
-                    .find(|p| p.name == prefix_name && !p.is_shared)
+                    .find(|p| p.name == prefix_name && p.is_legacy)
                     .map(|p| p.path.clone())
                 {
                     self.open_external_dir(path, cx);
@@ -2029,7 +1990,7 @@ impl SettingsPanel {
                     .read(cx)
                     .prefixes
                     .iter()
-                    .find(|p| p.name == prefix_name && !p.is_shared)
+                    .find(|p| p.name == prefix_name && p.is_legacy)
                     .cloned()
                 {
                     self.state.request_delete_prefix(pfx);
@@ -5587,73 +5548,79 @@ impl SettingsPanel {
                     .into_any_element(),
             );
         } else {
-            let shared_prefixes: Vec<_> = prefixes.iter().filter(|p| p.is_shared).collect();
-            let legacy_prefixes: Vec<_> = prefixes.iter().filter(|p| !p.is_shared).collect();
+            let active_prefixes: Vec<_> = prefixes.iter().filter(|p| !p.is_legacy).collect();
+            let legacy_prefixes: Vec<_> = prefixes.iter().filter(|p| p.is_legacy).collect();
 
-            for pfx in &shared_prefixes {
-                let pfx_path_open = pfx.path.clone();
+            if !active_prefixes.is_empty() {
                 items.push(
-                    self.row_container(
-                        SharedString::from(format!("gp_set_shared_prefix_overview_{}", pfx.name)),
-                        SettingsRow::OpenSharedPrefix(pfx.name.clone()),
-                        cx,
-                        t,
-                    )
-                    .flex()
-                    .flex_col()
-                    .gap(t.scale.space_xs())
-                    .child(
-                        div()
-                            .w_full()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_sm())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(
-                                        svg()
-                                            .path("icons/layers.svg")
-                                            .size(t.scale.icon_sm())
-                                            .text_color(t.colors.accent_primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(t.typography.sm())
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(t.colors.text_primary)
-                                            .child(pfx.name.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_xs())
-                                    .child(
-                                        div()
-                                            .px(t.scale.space_xs())
-                                            .py(t.scale.space_xxs())
-                                            .rounded(t.radius.sm)
-                                            .bg(t.colors.bg_surface_elevated)
-                                            .text_size(t.typography.xs())
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .text_color(t.colors.text_secondary)
-                                            .child({
-                                                let count_str = pfx.used_by_install_ids.len().to_string();
-                                                let size_str = format_bytes_compact(pfx.size_bytes);
-                                                cx.tf(
-                                                    "settings.prefixes_games_summary",
-                                                    &[("count", &count_str), ("size", &size_str)],
-                                                )
-                                            }),
-                                    )
-                                    .child(
+                    div()
+                        .pt(t.scale.space_xs())
+                        .text_size(t.typography.xs())
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.colors.text_muted)
+                        .child(cx.tr("settings.prefixes_game_header"))
+                        .into_any_element(),
+                );
+                for pfx in active_prefixes {
+                    let pfx_clone = (*pfx).clone();
+                    let pfx_path_open = pfx.path.clone();
+                    let display_title = pfx
+                        .used_by_install_ids
+                        .first()
+                        .and_then(|iid| installs.iter().find(|c| c.id == *iid))
+                        .map(|c| c.display_name.clone())
+                        .unwrap_or_else(|| pfx.name.clone());
+                    let open_row = SettingsRow::OpenGamePrefix(pfx.name.clone());
+                    let delete_row = SettingsRow::DeleteGamePrefix(pfx.name.clone());
+
+                    items.push(
+                        self.dual_row_container(
+                            SharedString::from(format!("gp_set_row_game_pfx_{}", pfx.name)),
+                            open_row.clone(),
+                            Some(delete_row.clone()),
+                            cx,
+                            t,
+                        )
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(t.scale.space_md())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(t.scale.space_xxs())
+                                .child(
+                                    div()
+                                        .text_size(t.typography.sm())
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.colors.text_primary)
+                                        .truncate()
+                                        .child(display_title),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(t.typography.xs())
+                                        .text_color(t.colors.text_muted)
+                                        .truncate()
+                                        .child(format!(
+                                            "{} · {}",
+                                            pfx.name,
+                                            format_bytes_compact(pfx.size_bytes)
+                                        )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(t.scale.space_xs())
+                                .child(
+                                    self.focus_button_wrap(&open_row, t, cx).child(
                                         Button::new(cx.tr("common.open_folder"))
-                                            .id(format!("gp_set_open_shared_pfx_{}", pfx.name))
+                                            .id(format!("gp_set_open_game_pfx_{}", pfx.name))
                                             .tone(ButtonTone::Secondary)
                                             .size(ButtonSize::Sm)
                                             .icon(
@@ -5666,184 +5633,46 @@ impl SettingsPanel {
                                                 this.open_external_dir(pfx_path_open.clone(), cx);
                                             })),
                                     ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .truncate()
-                            .child(pfx.path.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_secondary)
-                            .child(cx.tr("settings.prefixes_shared_protected")),
-                    )
-                    .into_any_element(),
-                );
-            }
-
-            if !shared_prefixes.is_empty() {
-                items.push(
-                    div()
-                        .pt(t.scale.space_xs())
-                        .text_size(t.typography.xs())
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.colors.text_muted)
-                        .child(cx.tr("settings.prefixes_per_game_header"))
-                        .into_any_element(),
-                );
-
-                let mut has_per_game_rows = false;
-                for pfx in &shared_prefixes {
-                    for install_id in &pfx.used_by_install_ids {
-                        has_per_game_rows = true;
-                        let matched_card = installs.iter().find(|c| c.id == *install_id);
-                        let game_name = matched_card
-                            .map(|c| c.display_name.clone())
-                            .unwrap_or_else(|| install_id.clone());
-                        let game_id = matched_card
-                            .map(|c| c.game_id.clone())
-                            .unwrap_or_else(|| install_id.clone());
-                        let open_dir = resolve_existing_game_prefix_dir(&pfx.path, &game_id);
-                        let pfx_name = pfx.name.clone();
-                        let iid = install_id.clone();
-                        let game_size = pfx
-                            .per_game_sizes
-                            .get(install_id)
-                            .copied()
-                            .unwrap_or(0);
-                        let open_row =
-                            SettingsRow::OpenGameInPrefix(pfx.name.clone(), install_id.clone());
-                        let delete_row =
-                            SettingsRow::DeleteGameInPrefix(pfx.name.clone(), install_id.clone());
-
-                        items.push(
-                            self.dual_row_container(
-                                SharedString::from(format!(
-                                    "gp_set_row_del_game_{}_{}",
-                                    pfx.name, install_id
-                                )),
-                                open_row.clone(),
-                                Some(delete_row.clone()),
-                                cx,
-                                t,
-                            )
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(t.scale.space_md())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(t.typography.sm())
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.colors.text_primary)
-                                    .truncate()
-                                    .child(game_name),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(t.scale.space_sm())
-                                    .child(
-                                        div()
-                                            .px(t.scale.space_xs())
-                                            .py(t.scale.space_xxs())
-                                            .rounded(t.radius.sm)
-                                            .bg(t.colors.bg_surface_elevated)
-                                            .text_size(t.typography.xs())
-                                            .text_color(t.colors.text_secondary)
-                                            .child(format_bytes_compact(game_size)),
-                                    )
-                                    .child(
-                                        self.focus_button_wrap(&open_row, t, cx).child(
-                                            Button::new(cx.tr("common.open_folder"))
-                                                .id(format!(
-                                                    "gp_set_open_game_{}_{}",
-                                                    pfx.name, install_id
-                                                ))
-                                                .tone(ButtonTone::Secondary)
-                                                .size(ButtonSize::Sm)
-                                                .icon(
-                                                    svg()
-                                                        .path("icons/folder.svg")
-                                                        .size(t.scale.icon_sm())
-                                                        .text_color(t.colors.text_primary),
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.open_external_dir(open_dir.clone(), cx);
-                                                })),
-                                        ),
-                                    )
-                                    .child(
-                                        self.focus_button_wrap(&delete_row, t, cx).child(
-                                            Button::new(cx.tr("settings.prefixes_delete_data"))
-                                                .id(format!(
-                                                    "gp_set_del_game_{}_{}",
-                                                    pfx.name, install_id
-                                                ))
-                                                .tone(ButtonTone::Danger)
-                                                .size(ButtonSize::Sm)
-                                                .icon(
-                                                    svg()
-                                                        .path("icons/trash.svg")
-                                                        .size(t.scale.icon_sm())
-                                                        .text_color(t.colors.text_on_accent),
-                                                )
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.state.request_delete_game_in_prefix(
-                                                        pfx_name.clone(),
-                                                        iid.clone(),
-                                                    );
-                                                    this.inline_prompt_choice = 0;
-                                                    this.pending_scroll_to_focus = true;
-                                                    cx.notify();
-                                                })),
-                                        ),
+                                )
+                                .child(
+                                    self.focus_button_wrap(&delete_row, t, cx).child(
+                                        Button::new(cx.tr("common.delete"))
+                                            .id(format!("gp_set_del_game_pfx_{}", pfx.name))
+                                            .tone(ButtonTone::Danger)
+                                            .size(ButtonSize::Sm)
+                                            .icon(
+                                                svg()
+                                                    .path("icons/trash.svg")
+                                                    .size(t.scale.icon_sm())
+                                                    .text_color(t.colors.text_on_accent),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.state.request_delete_prefix(pfx_clone.clone());
+                                                this.inline_prompt_choice = 0;
+                                                this.pending_scroll_to_focus = true;
+                                                cx.notify();
+                                            })),
                                     ),
-                            )
-                            .into_any_element(),
-                        );
-
-                        if confirm_game_target
-                            .as_ref()
-                            .is_some_and(|(c_pfx, c_iid)| c_pfx == &pfx.name && c_iid == install_id)
-                        {
-                            let game_name = installs
-                                .iter()
-                                .find(|c| c.id == *install_id)
-                                .map(|c| c.display_name.clone())
-                                .unwrap_or_else(|| install_id.clone());
-                            let warning_msg = cx.tf(
-                                "dialogs.delete_game_in_prefix",
-                                &[("install_id", &game_name), ("prefix_name", &pfx.name)],
-                            );
-                            items.push(self.render_confirm_banner(
-                                "gp_set_confirm_delete_game_banner",
-                                warning_msg,
-                                cx.tr("settings.prefixes_confirm_delete_data"),
-                                t.colors.warning,
-                                t,
-                                cx,
-                            ));
-                            rendered_confirm = true;
-                        }
-                    }
-                }
-
-                if !has_per_game_rows {
-                    items.push(
-                        div()
-                            .text_size(t.typography.xs())
-                            .text_color(t.colors.text_muted)
-                            .child(cx.tr("settings.prefixes_no_per_game"))
-                            .into_any_element(),
+                                ),
+                        )
+                        .into_any_element(),
                     );
+
+                    if let Some(ref target) = confirm_prefix_target
+                        && target.name == pfx.name
+                    {
+                        let warning_msg =
+                            cx.tf("dialogs.delete_prefix_game", &[("name", &target.name)]);
+                        items.push(self.render_confirm_banner(
+                            "gp_set_confirm_delete_prefix_banner",
+                            warning_msg,
+                            cx.tr("settings.prefixes_confirm_delete_prefix"),
+                            t.colors.danger,
+                            t,
+                            cx,
+                        ));
+                        rendered_confirm = true;
+                    }
                 }
             }
 
@@ -5985,6 +5814,8 @@ impl SettingsPanel {
             } else if let Some(target) = confirm_prefix_target {
                 let warning_msg = if target.is_shared {
                     cx.tf("dialogs.delete_prefix_shared", &[("name", &target.name)])
+                } else if !target.is_legacy {
+                    cx.tf("dialogs.delete_prefix_game", &[("name", &target.name)])
                 } else {
                     cx.tf("dialogs.delete_prefix_single", &[("name", &target.name)])
                 };
@@ -8889,11 +8720,12 @@ mod tests {
     #[test]
     fn content_back_returns_to_rail_and_inline_confirm_traps_navigation() {
         let backend = Arc::new(MockSettingsBackend::new());
-        let shared = PrefixEntryInfo {
-            name: "SHARED".into(),
-            path: "/prefixes/SHARED".into(),
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: "/prefixes/genshin".into(),
             size_bytes: 1_024_000,
-            is_shared: true,
+            is_shared: false,
+            is_legacy: false,
             used_by_install_ids: vec!["genshin".into()],
             per_game_sizes: std::collections::HashMap::new(),
         };
@@ -8903,7 +8735,7 @@ mod tests {
                     let (win, _) = open_test_panel(
                         cx,
                         backend,
-                        vec![shared],
+                        vec![game_pfx],
                         vec![InstallCard {
                             id: "genshin".into(),
                             game_id: "genshin".into(),
@@ -8952,12 +8784,7 @@ mod tests {
                             cx,
                         );
                         assert_eq!(panel.active_zone(), SettingsFocusZone::Content);
-                        // Step from OpenSharedPrefix -> OpenGameInPrefix -> DeleteGameInPrefix
-                        panel.handle_gamepad_command(
-                            GamepadCommand::Navigate(Direction::Down),
-                            window,
-                            cx,
-                        );
+                        // Step from OpenGamePrefix -> DeleteGamePrefix
                         panel.handle_gamepad_command(
                             GamepadCommand::Navigate(Direction::Down),
                             window,
@@ -9004,28 +8831,31 @@ mod tests {
     }
 
     #[test]
-    fn shared_prefix_has_no_full_delete_target_only_per_game_delete() {
+    fn prefixes_tab_partitions_game_prefixes_and_legacy_shared_prefix() {
         let backend = Arc::new(MockSettingsBackend::new());
-        let shared = PrefixEntryInfo {
-            name: "SHARED".into(),
-            path: "/prefixes/SHARED".into(),
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: "/prefixes/genshin".into(),
             size_bytes: 2_048_000,
-            is_shared: true,
-            used_by_install_ids: vec!["genshin".into(), "hsr".into()],
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec!["genshin".into()],
             per_game_sizes: std::collections::HashMap::new(),
         };
-        let legacy = PrefixEntryInfo {
-            name: "legacy-wuwa".into(),
-            path: "/prefixes/legacy-wuwa".into(),
+        let legacy_shared = PrefixEntryInfo {
+            name: "SHARED".into(),
+            path: "/prefixes/SHARED".into(),
             size_bytes: 512_000,
-            is_shared: false,
-            used_by_install_ids: vec!["wuwa".into()],
+            is_shared: true,
+            is_legacy: true,
+            used_by_install_ids: vec![],
             per_game_sizes: std::collections::HashMap::new(),
         };
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
-                    let (win, _) = open_test_panel(cx, backend, vec![shared, legacy], Vec::new());
+                    let (win, _) =
+                        open_test_panel(cx, backend, vec![game_pfx, legacy_shared], Vec::new());
                     win.update(cx, |panel, window, cx| {
                         for _ in 0..6 {
                             panel.handle_gamepad_command(
@@ -9039,16 +8869,12 @@ mod tests {
                         assert_eq!(
                             rows,
                             vec![
-                                SettingsRow::OpenSharedPrefix("SHARED".into()),
-                                SettingsRow::OpenGameInPrefix("SHARED".into(), "genshin".into()),
-                                SettingsRow::DeleteGameInPrefix("SHARED".into(), "genshin".into()),
-                                SettingsRow::OpenGameInPrefix("SHARED".into(), "hsr".into()),
-                                SettingsRow::DeleteGameInPrefix("SHARED".into(), "hsr".into()),
-                                SettingsRow::OpenLegacyPrefix("legacy-wuwa".into()),
-                                SettingsRow::DeleteLegacyPrefix("legacy-wuwa".into()),
+                                SettingsRow::OpenGamePrefix("genshin".into()),
+                                SettingsRow::DeleteGamePrefix("genshin".into()),
+                                SettingsRow::OpenLegacyPrefix("SHARED".into()),
+                                SettingsRow::DeleteLegacyPrefix("SHARED".into()),
                             ]
                         );
-                        assert!(!rows.contains(&SettingsRow::DeleteLegacyPrefix("SHARED".into())));
                     })
                     .expect("panel update succeeds");
                     cx.quit();
@@ -9173,18 +8999,19 @@ mod tests {
     #[test]
     fn on_drawer_opened_clears_inline_confirmation_and_resets_to_rail() {
         let backend = Arc::new(MockSettingsBackend::new());
-        let shared = PrefixEntryInfo {
-            name: "SHARED".into(),
-            path: "/prefixes/SHARED".into(),
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: "/prefixes/genshin".into(),
             size_bytes: 1_024_000,
-            is_shared: true,
+            is_shared: false,
+            is_legacy: false,
             used_by_install_ids: vec!["genshin".into()],
             per_game_sizes: std::collections::HashMap::new(),
         };
         gpui_platform::headless().run(move |cx: &mut App| {
             cx.spawn(async move |cx| {
                 cx.update(|cx| {
-                    let (win, _) = open_test_panel(cx, backend, vec![shared], Vec::new());
+                    let (win, _) = open_test_panel(cx, backend, vec![game_pfx], Vec::new());
                     win.update(cx, |panel, window, cx| {
                         for _ in 0..6 {
                             panel.handle_gamepad_command(
@@ -10355,33 +10182,32 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp_dir);
-        let shared_dir = tmp_dir.join("SHARED");
-        let genshin_data = shared_dir
-            .join("pfx/drive_c/users/steamuser/AppData/LocalLow/miHoYo/Genshin Impact");
-        let legacy_dir = tmp_dir.join("legacy-wuwa");
-        std::fs::create_dir_all(&genshin_data).unwrap();
+        let game_dir = tmp_dir.join("genshin");
+        let legacy_dir = tmp_dir.join("SHARED");
+        std::fs::create_dir_all(&game_dir).unwrap();
         std::fs::create_dir_all(&legacy_dir).unwrap();
 
-        let shared_path = shared_dir.to_string_lossy().to_string();
-        let genshin_path = genshin_data.to_string_lossy().to_string();
+        let game_path = game_dir.to_string_lossy().to_string();
         let legacy_path = legacy_dir.to_string_lossy().to_string();
 
         let backend = Arc::new(MockSettingsBackend::new());
         let backend_c = Arc::clone(&backend);
-        let shared = PrefixEntryInfo {
-            name: "SHARED".into(),
-            path: shared_path.clone(),
+        let game_pfx = PrefixEntryInfo {
+            name: "genshin".into(),
+            path: game_path.clone(),
             size_bytes: 2_048_000,
-            is_shared: true,
-            used_by_install_ids: vec!["genshin".into(), "hsr".into()],
+            is_shared: false,
+            is_legacy: false,
+            used_by_install_ids: vec!["genshin".into()],
             per_game_sizes: std::collections::HashMap::new(),
         };
         let legacy = PrefixEntryInfo {
-            name: "legacy-wuwa".into(),
+            name: "SHARED".into(),
             path: legacy_path.clone(),
             size_bytes: 512_000,
-            is_shared: false,
-            used_by_install_ids: vec!["wuwa".into()],
+            is_shared: true,
+            is_legacy: true,
+            used_by_install_ids: vec![],
             per_game_sizes: std::collections::HashMap::new(),
         };
 
@@ -10391,7 +10217,7 @@ mod tests {
                     open_test_panel(
                         cx,
                         backend_c,
-                        vec![shared, legacy],
+                        vec![game_pfx, legacy],
                         vec![InstallCard {
                             id: "genshin".into(),
                             game_id: "genshin".into(),
@@ -10413,22 +10239,17 @@ mod tests {
                         assert_eq!(
                             panel.focus_rows(cx),
                             vec![
-                                SettingsRow::OpenSharedPrefix("SHARED".into()),
-                                SettingsRow::OpenGameInPrefix("SHARED".into(), "genshin".into()),
-                                SettingsRow::DeleteGameInPrefix("SHARED".into(), "genshin".into()),
-                                SettingsRow::OpenGameInPrefix("SHARED".into(), "hsr".into()),
-                                SettingsRow::DeleteGameInPrefix("SHARED".into(), "hsr".into()),
-                                SettingsRow::OpenLegacyPrefix("legacy-wuwa".into()),
-                                SettingsRow::DeleteLegacyPrefix("legacy-wuwa".into()),
+                                SettingsRow::OpenGamePrefix("genshin".into()),
+                                SettingsRow::DeleteGamePrefix("genshin".into()),
+                                SettingsRow::OpenLegacyPrefix("SHARED".into()),
+                                SettingsRow::DeleteLegacyPrefix("SHARED".into()),
                             ]
                         );
 
                         panel.active_zone = SettingsFocusZone::Content;
                         for row in [
-                            SettingsRow::OpenSharedPrefix("SHARED".into()),
-                            SettingsRow::OpenGameInPrefix("SHARED".into(), "genshin".into()),
-                            SettingsRow::OpenGameInPrefix("SHARED".into(), "hsr".into()),
-                            SettingsRow::OpenLegacyPrefix("legacy-wuwa".into()),
+                            SettingsRow::OpenGamePrefix("genshin".into()),
+                            SettingsRow::OpenLegacyPrefix("SHARED".into()),
                         ] {
                             panel.focused_row = Some(row);
                             assert!(panel.handle_gamepad_command(
@@ -10449,9 +10270,7 @@ mod tests {
                 assert_eq!(
                     opened,
                     vec![
-                        ExternalTarget::OpenDir(shared_path.clone()),
-                        ExternalTarget::OpenDir(genshin_path),
-                        ExternalTarget::OpenDir(shared_path),
+                        ExternalTarget::OpenDir(game_path),
                         ExternalTarget::OpenDir(legacy_path),
                     ]
                 );

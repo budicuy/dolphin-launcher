@@ -5,7 +5,7 @@ use tempfile::TempDir;
 
 use dolphin_domain::{BackendError, BackendEvent, ConnectivityStatus, RunningState};
 use dolphin_game_launcher::{
-    bootstrap_shared_prefix, collect_descendants, environ_matches_session,
+    bootstrap_game_prefix, collect_descendants, environ_matches_session,
     find_primary_session_pid, is_pid_alive_non_zombie, is_session_alive, parse_env_vars,
     parse_launch_args, prepare_launch_plan, probe_dolphin_proton, read_proton_version,
     resolve_dolphin_proton_root_with_candidates, session_has_matching_process,
@@ -314,6 +314,7 @@ exit 0
             ("FOO".to_string(), "bar baz".to_string()),
             ("WINEDLLOVERRIDES".to_string(), "d3d11=n,b".to_string()),
         ],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -404,6 +405,7 @@ exit 0
         proton_path,
         args: vec!["--fail".to_string()],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -487,6 +489,7 @@ async fn test_spawn_and_track_game_exit_after_launch_true() {
         proton_path,
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: true,
         terminate_on_drop: false,
         tracked_child_exe: None,
@@ -550,6 +553,7 @@ async fn test_terminate_running_process_session() {
         proton_path: proton,
         args: Vec::new(),
         env_pairs: Vec::new(),
+        env_remove: Vec::new(),
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -657,6 +661,7 @@ async fn test_drop_running_session_terminates_process_group() {
         proton_path,
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -709,6 +714,7 @@ async fn test_detached_exit_after_launch_survives_terminate_if_attached() {
         proton_path,
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: true,
         terminate_on_drop: false,
         tracked_child_exe: None,
@@ -784,6 +790,7 @@ done
             "HX_MARKER_FILE".to_string(),
             marker_file.to_string_lossy().to_string(),
         )],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -942,6 +949,7 @@ echo "stderr diagnostic line" >&2
             "HX_FD_MARKER".to_string(),
             fd_marker.to_string_lossy().to_string(),
         )],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -981,6 +989,7 @@ echo "stderr diagnostic line" >&2
         proton_path,
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -1043,6 +1052,7 @@ exit 0
         proton_path,
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -1221,6 +1231,7 @@ exit 0
             "/autoplay".to_string(),
         ],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: Some("HTGame.exe".to_string()),
@@ -1309,6 +1320,7 @@ exit 0
         proton_path: proton_path.clone(),
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -1342,6 +1354,7 @@ exit 0
             "STEAM_COMPAT_SHADER_PATH".to_string(),
             per_game_shader_dir.to_string_lossy().to_string(),
         )],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: true,
         tracked_child_exe: None,
@@ -1365,7 +1378,7 @@ exit 0
 }
 
 #[tokio::test]
-async fn bootstrap_shared_prefix_succeeds_with_non_executable_dummy_wineserver_and_writes_fallback_version()
+async fn bootstrap_game_prefix_succeeds_with_non_executable_dummy_wineserver_and_writes_fallback_version()
 {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
@@ -1406,12 +1419,12 @@ exit 0
         Some("dolphin-proton-11.0-test")
     );
 
-    let shared_dir = base.join("prefixes/SHARED");
-    let effective_pfx = bootstrap_shared_prefix(&shared_dir, &proton_path)
+    let game_dir_pfx = base.join("prefixes/inst-wuwa");
+    let effective_pfx = bootstrap_game_prefix(&game_dir_pfx, &proton_path)
         .await
-        .expect("bootstrap_shared_prefix should succeed");
+        .expect("bootstrap_game_prefix should succeed");
 
-    assert_eq!(effective_pfx, shared_dir.join("pfx"));
+    assert_eq!(effective_pfx, game_dir_pfx.join("pfx"));
     assert!(effective_pfx.join("drive_c").is_dir());
     assert!(effective_pfx.join("system.reg").is_file());
     assert!(effective_pfx.join("user.reg").is_file());
@@ -1425,14 +1438,14 @@ exit 0
     // Verify all required env vars and command arguments
     let dumped = fs::read_to_string(&env_dump).expect("read bootstrap_env.txt");
     assert!(dumped.contains("WINEARCH=win64\n"));
-    assert!(dumped.contains(&format!("WINEPREFIX={}\n", shared_dir.join("pfx").display())));
-    assert!(dumped.contains(&format!("STEAM_COMPAT_DATA_PATH={}\n", shared_dir.display())));
+    assert!(dumped.contains(&format!("WINEPREFIX={}\n", game_dir_pfx.join("pfx").display())));
+    assert!(dumped.contains(&format!("STEAM_COMPAT_DATA_PATH={}\n", game_dir_pfx.display())));
     assert!(dumped.contains(&format!(
         "STEAM_COMPAT_SHADER_PATH={}\n",
-        shared_dir.join("shadercache").display()
+        game_dir_pfx.join("shadercache").display()
     )));
     assert!(dumped.contains(&format!("STEAM_COMPAT_TOOL_PATHS={}\n", proton_path.display())));
-    assert!(dumped.contains(&format!("STEAM_COMPAT_INSTALL_PATH={}\n", shared_dir.display())));
+    assert!(dumped.contains(&format!("STEAM_COMPAT_INSTALL_PATH={}\n", game_dir_pfx.display())));
     assert!(dumped.contains("STEAM_COMPAT_APP_ID=0\n"));
     assert!(dumped.contains("SteamAppId=0\n"));
     assert!(dumped.contains("SteamGameId=0\n"));
@@ -1440,7 +1453,7 @@ exit 0
 }
 
 #[tokio::test]
-async fn bootstrap_shared_prefix_fails_when_proton_exits_nonzero_or_prefix_incomplete() {
+async fn bootstrap_game_prefix_fails_when_proton_exits_nonzero_or_prefix_incomplete() {
     let tmp = TempDir::new().expect("tempdir");
     let base = tmp.path();
 
@@ -1451,7 +1464,7 @@ async fn bootstrap_shared_prefix_fails_when_proton_exits_nonzero_or_prefix_incom
         "1.0",
         "#!/bin/sh\necho 'mock bootstrap failure stderr' >&2\nexit 42\n",
     );
-    let err = bootstrap_shared_prefix(&base.join("shared-fail"), &proton_fail)
+    let err = bootstrap_game_prefix(&base.join("game-fail"), &proton_fail)
         .await
         .expect_err("non-zero exit must fail bootstrap");
     let msg = err.to_string();
@@ -1467,7 +1480,7 @@ async fn bootstrap_shared_prefix_fails_when_proton_exits_nonzero_or_prefix_incom
         "1.0",
         "#!/bin/sh\nmkdir -p \"$WINEPREFIX/drive_c\"\nexit 0\n",
     );
-    let err = bootstrap_shared_prefix(&base.join("shared-incomplete"), &proton_incomplete)
+    let err = bootstrap_game_prefix(&base.join("game-incomplete"), &proton_incomplete)
         .await
         .expect_err("incomplete prefix must fail bootstrap");
     assert!(
@@ -1507,6 +1520,7 @@ async fn test_spawn_propagates_dolphin_hud_direct_env_without_wrapper() {
             ("LD_PRELOAD".into(), "/managed/current/libdolphin_hud.so".into()),
             ("VK_ADD_IMPLICIT_LAYER_PATH".into(), "/managed/current".into()),
         ],
+        env_remove: vec![],
         shader_cache_path: None,
         tracked_child_exe: None,
         exit_after_launch: false,
@@ -1563,6 +1577,7 @@ async fn test_drop_non_terminating_session_preserves_game_and_session_file_for_s
         proton_path,
         args: vec![],
         env_pairs: vec![],
+        env_remove: vec![],
         exit_after_launch: false,
         terminate_on_drop: false,
         tracked_child_exe: None,
@@ -1681,5 +1696,77 @@ async fn test_drop_attached_persisted_session_with_terminate_on_drop_kills_game_
     assert!(
         !session_file.exists(),
         "attached persisted session with terminate_on_drop=true must remove session file on drop"
+    );
+}
+
+#[tokio::test]
+async fn spawn_applies_env_remove_preserving_env_pairs_and_protected_keys() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base = tmp.path();
+
+    let out_file = base.join("env_remove_check.txt");
+    let proton_path = base.join("runners").join("Dolphin-Proton").join("current");
+    let script = format!(
+        r#"#!/bin/sh
+cat <<EOF > "{out}"
+STEAMOS=${{SteamOS-<UNSET>}}
+STEAMDECK=${{SteamDeck-<UNSET>}}
+WINEPREFIX=${{WINEPREFIX-<UNSET>}}
+EOF
+exit 0
+"#,
+        out = out_file.display()
+    );
+    create_mock_dolphin_proton(&proton_path, "1.0", &script);
+
+    let game_dir = base.join("game_root");
+    fs::create_dir_all(&game_dir).unwrap();
+    let game_exe = game_dir.join("game.exe");
+    fs::write(&game_exe, b"dummy").unwrap();
+    let wineprefix = base.join("pfx");
+    fs::create_dir_all(&wineprefix).unwrap();
+
+    // Seed parent env vars via unsafe set_var only inside this test key namespace;
+    // since SteamDeck might already be unset, we verify env_pairs wins over env_remove
+    // and WINEPREFIX cannot be removed.
+    unsafe {
+        std::env::set_var("SteamDeck", "1");
+        std::env::set_var("SteamOS", "1");
+    }
+
+    let plan = LaunchPlan {
+        executable: game_exe,
+        working_dir: game_dir,
+        wineprefix: wineprefix.clone(),
+        shader_cache_path: None,
+        proton_path,
+        args: vec![],
+        env_pairs: vec![("SteamOS".to_string(), "1".to_string())],
+        env_remove: vec![
+            "SteamOS".to_string(),
+            "SteamDeck".to_string(),
+            "WINEPREFIX".to_string(),
+        ],
+        exit_after_launch: false,
+        terminate_on_drop: true,
+        tracked_child_exe: None,
+    };
+
+    let session = spawn_and_track_game(
+        "test-env-remove".to_string(),
+        base.join("session.json"),
+        plan,
+        ConnectivityStatus::Online,
+        |_| {},
+    )
+    .expect("spawn_and_track_game");
+    session.handle.await.unwrap();
+
+    let dumped = fs::read_to_string(&out_file).expect("read env_remove_check.txt");
+    assert!(dumped.contains("STEAMOS=1\n"), "env_pairs must override env_remove:\n{dumped}");
+    assert!(dumped.contains("STEAMDECK=<UNSET>\n"), "env_remove must strip host SteamDeck:\n{dumped}");
+    assert!(
+        dumped.contains(&format!("WINEPREFIX={}\n", wineprefix.display())),
+        "protected WINEPREFIX must not be removed:\n{dumped}"
     );
 }

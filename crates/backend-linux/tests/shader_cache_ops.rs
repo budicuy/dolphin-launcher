@@ -184,7 +184,7 @@ fn clear_shader_cache_rejected_while_game_running() {
 }
 
 #[tokio::test]
-async fn uninstall_and_delete_game_data_clean_shader_only_when_slug_unshared() {
+async fn uninstall_removes_isolated_prefix_and_shader_only_when_requested() {
     let temp = tempdir().expect("tempdir");
     let backend = test_backend(temp.path());
 
@@ -227,24 +227,24 @@ async fn uninstall_and_delete_game_data_clean_shader_only_when_slug_unshared() {
         .await
         .expect("add inst2");
 
-    let info = backend
+    let info1 = backend
         .get_shader_cache_info(&inst1_id)
         .await
-        .expect("get_shader_cache_info");
-    let shader_dir = PathBuf::from(&info.path);
-    fs::create_dir_all(shader_dir.join("nvidia")).expect("mkdir nvidia");
-    fs::write(shader_dir.join("nvidia/test.bin"), vec![1u8; 512]).expect("write shader");
-
-    // Shared-slug preservation during delete_game_data_in_prefix
-    backend
-        .delete_game_data_in_prefix("SHARED", &inst1_id)
+        .expect("get_shader_cache_info inst1");
+    let info2 = backend
+        .get_shader_cache_info(&inst2_id)
         .await
-        .expect("delete_game_data_in_prefix inst1");
-    assert!(
-        shader_dir.exists(),
-        "shader dir must remain after delete_game_data_in_prefix while inst2 shares the slug"
-    );
+        .expect("get_shader_cache_info inst2");
+    assert_ne!(info1.path, info2.path, "isolated installs must have distinct shader cache dirs");
 
+    let shader_dir1 = PathBuf::from(&info1.path);
+    let shader_dir2 = PathBuf::from(&info2.path);
+    fs::create_dir_all(shader_dir1.join("nvidia")).expect("mkdir nvidia 1");
+    fs::write(shader_dir1.join("nvidia/test.bin"), vec![1u8; 512]).expect("write shader 1");
+    fs::create_dir_all(shader_dir2.join("nvidia")).expect("mkdir nvidia 2");
+    fs::write(shader_dir2.join("nvidia/test.bin"), vec![2u8; 512]).expect("write shader 2");
+
+    // Removing inst1 without delete_prefix_data preserves its isolated prefix & shader cache.
     backend
         .remove_install(
             &inst1_id,
@@ -255,39 +255,22 @@ async fn uninstall_and_delete_game_data_clean_shader_only_when_slug_unshared() {
             },
         )
         .await
-        .expect("remove inst1");
-    assert!(
-        shader_dir.exists(),
-        "shader dir must remain while inst2 shares the slug"
-    );
+        .expect("remove inst1 keep prefix");
+    assert!(shader_dir1.exists());
+    assert!(shader_dir2.exists());
 
-    // Single-install deletion via delete_game_data_in_prefix
-    backend
-        .delete_game_data_in_prefix("SHARED", &inst2_id)
-        .await
-        .expect("delete_game_data_in_prefix inst2");
-    assert!(
-        !shader_dir.exists(),
-        "shader dir must be removed by delete_game_data_in_prefix when no other install shares the slug"
-    );
-
-    // Recreate shader file and verify remove_install also cleans unshared slug
-    fs::create_dir_all(shader_dir.join("nvidia")).expect("mkdir nvidia again");
-    fs::write(shader_dir.join("nvidia/test.bin"), vec![1u8; 512]).expect("write shader again");
-
+    // Removing inst2 with delete_prefix_data=true removes inst2's isolated prefix & shader cache.
     backend
         .remove_install(
             &inst2_id,
             UninstallOptions {
                 acknowledged: true,
                 delete_game_files: false,
-                delete_prefix_data: false,
+                delete_prefix_data: true,
             },
         )
         .await
-        .expect("remove inst2");
-    assert!(
-        !shader_dir.exists(),
-        "shader dir must be removed when no remaining install shares the slug"
-    );
+        .expect("remove inst2 delete prefix");
+    assert!(!shader_dir2.exists());
+    assert!(shader_dir1.exists());
 }

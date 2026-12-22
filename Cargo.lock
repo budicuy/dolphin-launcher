@@ -1848,6 +1848,7 @@ dependencies = [
  "dolphin-domain",
  "dolphin-storage",
  "dolphin-wine-prefix",
+ "libc",
  "serde",
  "serde_json",
  "shell-words",
