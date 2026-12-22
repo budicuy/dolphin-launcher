@@ -33,6 +33,7 @@ pub use perfectworld_launcher::{
     parse_all_files_xml, parse_version_ini, resolve_nte_launcher_background_url,
     resolve_nte_launcher_manifest, sync_nte_launcher_runtime,
 };
+pub use kuro::{KuroPatchGroup, KuroPatchPack, KuroPatchRelease};
 pub use sophon::{SophonAssetPlan, SophonChunkPlan, SophonResolvedRelease};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +94,7 @@ pub struct Archive7zRelease {
 pub enum UnifiedResolvedRelease {
     Sophon(SophonResolvedRelease),
     DirectFiles(DirectFileRelease),
+    KuroPatch(KuroPatchRelease),
     SplitZip(SplitZipRelease),
     Archive7z(Archive7zRelease),
 }
@@ -177,6 +179,21 @@ pub async fn resolve_release(
             let rel = sunborn::resolve_sunborn_release(http, spec).await?;
             Ok(UnifiedResolvedRelease::SplitZip(rel))
         }
+    }
+}
+
+/// Resolves an update plan; for `KuroCdn`, prefers `patchConfig` + `.krpdiff` matching
+/// `from_version` and falls back to `DirectFiles` otherwise.
+pub async fn resolve_release_for_update(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+    selected_components: &[String],
+    from_version: Option<&str>,
+) -> Result<UnifiedResolvedRelease, BackendError> {
+    if spec.provider == ManifestProviderKind::KuroCdn {
+        kuro::resolve_kuro_update_release(http, spec, selected_components, from_version).await
+    } else {
+        resolve_release(http, spec, selected_components).await
     }
 }
 

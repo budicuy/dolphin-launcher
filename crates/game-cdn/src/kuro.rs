@@ -33,6 +33,38 @@ pub struct KuroResolvedRelease {
     pub files: Vec<KuroFilePlan>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KuroPatchGroup {
+    pub group_id: String,
+    pub diff_dest: String,
+    pub diff_url_rel_path: String,
+    pub diff_md5: String,
+    pub diff_size: u64,
+    pub src_files: Vec<KuroFilePlan>,
+    pub dst_files: Vec<KuroFilePlan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KuroPatchPack {
+    pub pack_id: String,
+    pub patch_base_path: String,
+    pub full_base_path: String,
+    pub required_disk_bytes: u64,
+    pub groups: Vec<KuroPatchGroup>,
+    pub direct_files: Vec<crate::DirectFileEntry>,
+    pub delete_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KuroPatchRelease {
+    pub version: String,
+    pub from_version: String,
+    pub cdn_base_urls: Vec<String>,
+    pub total_download_bytes: u64,
+    pub packs: Vec<KuroPatchPack>,
+    pub fallback_files: Vec<crate::DirectFileEntry>,
+}
+
 #[derive(Debug, Deserialize)]
 struct KuroIndexResponse {
     #[serde(default, rename = "cdnList")]
@@ -51,6 +83,26 @@ struct KuroResourcePackEntry {
     base_url: String,
     #[serde(default)]
     size: u64,
+    #[serde(default, rename = "patchConfig")]
+    patch_config: Vec<KuroPatchConfigEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct KuroPatchConfigEntry {
+    #[serde(default)]
+    version: String,
+    #[serde(default, rename = "indexFile")]
+    index_file: String,
+    #[serde(default, rename = "baseUrl")]
+    base_url: String,
+    #[serde(default)]
+    ext: Option<KuroPatchExt>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct KuroPatchExt {
+    #[serde(default, rename = "requiredDiskSpace")]
+    required_disk_space: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,10 +119,36 @@ struct KuroResourcePayload {
 }
 
 #[derive(Debug, Deserialize)]
+struct KuroPatchPayload {
+    #[serde(default)]
+    resource: Vec<KuroRawResourceItem>,
+    #[serde(default, rename = "deleteFiles")]
+    delete_files: Vec<String>,
+    #[serde(default, rename = "groupInfos")]
+    group_infos: Vec<KuroRawGroupInfo>,
+    #[serde(default, rename = "applyTypes")]
+    apply_types: Option<Vec<String>>,
+    #[serde(default, rename = "patchInfos")]
+    patch_infos: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KuroRawGroupInfo {
+    #[serde(default)]
+    dest: String,
+    #[serde(default, rename = "srcFiles")]
+    src_files: Vec<KuroRawResourceItem>,
+    #[serde(default, rename = "dstFiles")]
+    dst_files: Vec<KuroRawResourceItem>,
+}
+
+#[derive(Debug, Deserialize)]
 struct KuroRawResourceItem {
     dest: String,
     md5: String,
     size: u64,
+    #[serde(default, rename = "fromFolder")]
+    from_folder: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -400,6 +478,322 @@ pub async fn resolve_kuro_preflight(
         total_size_bytes: primary.size,
         optional_packages: unified_optional_packages(&index.resource_packs),
     })
+}
+
+async fn fetch_kuro_patch_payload_from_cdns(
+    http: &reqwest::Client,
+    cdns: &[String],
+    index_file: &str,
+) -> Result<KuroPatchPayload, BackendError> {
+    let index_rel = index_file.trim_start_matches('/');
+    if index_rel.is_empty() {
+        return Err(BackendError::Validation(
+            "Kuro patchConfig entry has an empty indexFile".to_string(),
+        ));
+    }
+    let mut last_err = None;
+    for cdn in cdns {
+        let url = format!("{cdn}/{index_rel}");
+        match fetch_json_maybe_gzip::<KuroPatchPayload>(http, &url).await {
+            Ok(p) => return Ok(p),
+            Err(err) => last_err = Some(err),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| BackendError::Network("All Kuro CDNs failed".to_string())))
+}
+
+fn is_excluded_dest(dest: &str, exclude_prefixes: &[String]) -> bool {
+    exclude_prefixes
+        .iter()
+        .any(|p| !p.is_empty() && dest.starts_with(p))
+}
+
+fn join_url_rel(base: &str, rel: &str) -> String {
+    let b = base.trim_matches('/');
+    let r = rel.trim_start_matches('/');
+    if b.is_empty() {
+        r.to_string()
+    } else {
+        format!("{b}/{r}")
+    }
+}
+
+async fn try_build_patch_pack(
+    http: &reqwest::Client,
+    cdns: &[String],
+    pack_id: &str,
+    pack: &KuroResourcePackEntry,
+    from_version: &str,
+    exclude_prefixes: &[String],
+) -> Result<Option<KuroPatchPack>, BackendError> {
+    let Some(pc) = pack
+        .patch_config
+        .iter()
+        .find(|p| p.version.trim() == from_version && !p.index_file.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+
+    let Ok(payload) = fetch_kuro_patch_payload_from_cdns(http, cdns, &pc.index_file).await else {
+        return Ok(None);
+    };
+
+    let is_strict_group = payload
+        .apply_types
+        .as_deref()
+        .is_some_and(|t| t.len() == 1 && t[0] == "group");
+    if !is_strict_group || !payload.patch_infos.is_empty() || payload.group_infos.is_empty() {
+        return Ok(None);
+    }
+
+    let mut resource_map: HashMap<String, &KuroRawResourceItem> = HashMap::new();
+    for item in &payload.resource {
+        let norm = item.dest.trim_start_matches('/').to_string();
+        if resource_map.contains_key(&norm) {
+            return Ok(None);
+        }
+        resource_map.insert(norm, item);
+    }
+
+    let patch_base = pc.base_url.trim_matches('/').to_string();
+    let full_base = pack.base_url.trim_matches('/').to_string();
+    let mut consumed_diffs = std::collections::HashSet::new();
+    let mut groups = Vec::with_capacity(payload.group_infos.len());
+
+    for g in payload.group_infos {
+        let diff_dest = g.dest.trim_start_matches('/').to_string();
+        if !diff_dest.ends_with(".krpdiff") || consumed_diffs.contains(&diff_dest) {
+            return Ok(None);
+        }
+        let Some(diff_entry) = resource_map.get(&diff_dest) else {
+            return Ok(None);
+        };
+        let _ = validate_safe_relative_path(&diff_dest)?;
+        consumed_diffs.insert(diff_dest.clone());
+
+        let mut src_files = Vec::with_capacity(g.src_files.len());
+        for sf in g.src_files {
+            let norm = sf.dest.trim_start_matches('/').to_string();
+            let _ = validate_safe_relative_path(&norm)?;
+            src_files.push(KuroFilePlan {
+                dest: norm,
+                md5: sf.md5,
+                size: sf.size,
+            });
+        }
+
+        let mut dst_files = Vec::with_capacity(g.dst_files.len());
+        for df in g.dst_files {
+            let norm = df.dest.trim_start_matches('/').to_string();
+            let _ = validate_safe_relative_path(&norm)?;
+            if is_excluded_dest(&norm, exclude_prefixes) {
+                continue;
+            }
+            dst_files.push(KuroFilePlan {
+                dest: norm,
+                md5: df.md5,
+                size: df.size,
+            });
+        }
+
+        groups.push(KuroPatchGroup {
+            group_id: format!("{pack_id}:{diff_dest}"),
+            diff_url_rel_path: join_url_rel(&patch_base, &diff_dest),
+            diff_md5: diff_entry.md5.clone(),
+            diff_size: diff_entry.size,
+            diff_dest,
+            src_files,
+            dst_files,
+        });
+    }
+
+    let mut direct_files = Vec::new();
+    for item in &payload.resource {
+        let norm = item.dest.trim_start_matches('/').to_string();
+        if consumed_diffs.contains(&norm) {
+            continue;
+        }
+        if norm.ends_with(".krpdiff") {
+            return Ok(None);
+        }
+        let _ = validate_safe_relative_path(&norm)?;
+        if is_excluded_dest(&norm, exclude_prefixes) {
+            continue;
+        }
+        let base_for_item = item
+            .from_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&full_base);
+        direct_files.push(crate::DirectFileEntry {
+            dest: norm.clone(),
+            url_rel_path: join_url_rel(base_for_item, &norm),
+            source_offset: None,
+            md5: item.md5.clone(),
+            size: item.size,
+        });
+    }
+
+    Ok(Some(KuroPatchPack {
+        pack_id: pack_id.to_string(),
+        patch_base_path: patch_base,
+        full_base_path: full_base,
+        required_disk_bytes: pc.ext.as_ref().map_or(0, |e| e.required_disk_space),
+        groups,
+        direct_files,
+        delete_files: payload.delete_files,
+    }))
+}
+
+fn primary_pack_with_id(
+    resource_packs: &HashMap<String, KuroResourcePackEntry>,
+) -> Option<(&'static str, &KuroResourcePackEntry)> {
+    resource_packs
+        .get("common")
+        .map(|p| ("common", p))
+        .or_else(|| resource_packs.get("default").map(|p| ("default", p)))
+}
+
+/// Resolves a Kuro v2 update plan, using `patchConfig` + `.krpdiff` per selected pack when
+/// `from_version` matches a strict `["group"]` patch payload, and falling back per pack (or
+/// completely to `DirectFiles`) otherwise.
+pub async fn resolve_kuro_update_release(
+    http: &reqwest::Client,
+    spec: &GameManifestSpec,
+    selected_components: &[String],
+    from_version: Option<&str>,
+) -> Result<crate::UnifiedResolvedRelease, BackendError> {
+    let from = from_version
+        .map(str::trim)
+        .filter(|v| !v.is_empty() && *v != "0.0.0");
+    let Some(from_ver) = from else {
+        let rel = resolve_kuro_release(http, spec, selected_components).await?;
+        return Ok(crate::UnifiedResolvedRelease::DirectFiles(rel));
+    };
+
+    let index = fetch_kuro_index(http, spec).await?;
+    let cdns = sorted_cdn_urls(&index.cdn_list);
+    if cdns.is_empty() {
+        return Err(BackendError::NotFound(
+            "Kuro index.json returned no CDN URLs".to_string(),
+        ));
+    }
+    let Some((primary_id, primary_pack)) = primary_pack_with_id(&index.resource_packs) else {
+        return Err(BackendError::NotFound(format!(
+            "Kuro v2 index for '{}' defines neither 'common' nor 'default' pack",
+            spec.game_id
+        )));
+    };
+    let target_version = primary_pack.version.trim();
+    if target_version.is_empty() {
+        return Err(BackendError::Validation(format!(
+            "Kuro v2 primary pack for '{}' returned an empty version",
+            spec.game_id
+        )));
+    }
+
+    let mut selected_packs: Vec<(&str, &KuroResourcePackEntry)> = vec![(primary_id, primary_pack)];
+    for (id, _) in KURO_QUALITY_PACKS {
+        if selected_components
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(id))
+            && let Some(pack) = index.resource_packs.get(id)
+        {
+            selected_packs.push((id, pack));
+        }
+    }
+
+    if from_ver == target_version {
+        let mut entries = Vec::new();
+        let mut total_size = 0u64;
+        let mut seen = HashMap::new();
+        for (_, pack) in selected_packs {
+            let payload = fetch_kuro_resource_payload_from_cdns(http, &cdns, &pack.index_file).await?;
+            append_kuro_direct_entries(
+                payload.resource,
+                &pack.base_url,
+                &spec.exclude_prefixes,
+                &mut entries,
+                &mut total_size,
+                &mut seen,
+            )?;
+        }
+        return Ok(crate::UnifiedResolvedRelease::DirectFiles(
+            crate::DirectFileRelease {
+                version: target_version.to_string(),
+                cdn_base_urls: cdns,
+                total_size_bytes: total_size,
+                headers: Vec::new(),
+                files: entries,
+            },
+        ));
+    }
+
+    let mut patch_packs = Vec::new();
+    let mut fallback_files = Vec::new();
+    let mut fallback_total = 0u64;
+    let mut fallback_seen = HashMap::new();
+    let mut total_download_bytes = 0u64;
+
+    for (pack_id, pack) in selected_packs {
+        if let Some(patch_pack) = try_build_patch_pack(
+            http,
+            &cdns,
+            pack_id,
+            pack,
+            from_ver,
+            &spec.exclude_prefixes,
+        )
+        .await?
+        {
+            let pack_bytes = patch_pack
+                .groups
+                .iter()
+                .fold(0u64, |acc, g| acc.saturating_add(g.diff_size))
+                .saturating_add(
+                    patch_pack
+                        .direct_files
+                        .iter()
+                        .fold(0u64, |acc, f| acc.saturating_add(f.size)),
+                );
+            total_download_bytes = total_download_bytes.saturating_add(pack_bytes);
+            patch_packs.push(patch_pack);
+        } else {
+            let payload = fetch_kuro_resource_payload_from_cdns(http, &cdns, &pack.index_file).await?;
+            append_kuro_direct_entries(
+                payload.resource,
+                &pack.base_url,
+                &spec.exclude_prefixes,
+                &mut fallback_files,
+                &mut fallback_total,
+                &mut fallback_seen,
+            )?;
+        }
+    }
+
+    if patch_packs.is_empty() {
+        return Ok(crate::UnifiedResolvedRelease::DirectFiles(
+            crate::DirectFileRelease {
+                version: target_version.to_string(),
+                cdn_base_urls: cdns,
+                total_size_bytes: fallback_total,
+                headers: Vec::new(),
+                files: fallback_files,
+            },
+        ));
+    }
+
+    total_download_bytes = total_download_bytes.saturating_add(fallback_total);
+
+    Ok(crate::UnifiedResolvedRelease::KuroPatch(KuroPatchRelease {
+        version: target_version.to_string(),
+        from_version: from_ver.to_string(),
+        cdn_base_urls: cdns,
+        total_download_bytes,
+        packs: patch_packs,
+        fallback_files,
+    }))
 }
 
 /// Resolves the full file list from Kuro unified launcher v2 `resourcePacks` (+ selected quality packs).
