@@ -6,6 +6,19 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-23
+
+### Added
+- **Delta updates for Kuro Games (*Wuthering Waves* & *Punishing: Gray Raven*):** Updates now download compact `.krpdiff` patch bundles instead of re-downloading the entire game, including only the quality packs you have installed (`SD` / `HD` / `UHD`).
+- **Pure-Rust `HDiffPatch` engine (`dolphin-hdiffpatch`):** Implemented a pure-Rust (`#![forbid(unsafe_code)]`) patcher with single-pass inline MD5 verification, real-time progress reporting, cooperative cancellation, and strict path allowlisting.
+- **Disk-space preflight & safe cleanup:** Checks available disk space before starting an update, orders space-reclaiming patch groups first, and removes obsolete old files listed in the manifest as soon as each group finishes committing.
+
+### Changed
+- **Faster resumable verification & unified update progress:** Local file verification now runs in parallel and caches verified `(size, mtime, md5)` fingerprints across resumes. Downloads and background patching now share one continuous progress bar without resetting per group, and `Applying patch` reports live progress and disk speed.
+
+### Fixed
+- **No full-file fallback on disk-full errors:** Out-of-space (`ENOSPC`) and disk I/O errors now fail fast with a clear error message instead of attempting to download full multi-gigabyte replacement files onto a full drive.
+
 ## [0.16.1] - 2026-12-21
 
 ### Fixed
